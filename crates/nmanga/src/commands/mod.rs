@@ -17,6 +17,7 @@ pub mod colorama;
 pub mod completion;
 pub mod config;
 pub mod convert;
+pub mod epub;
 pub mod levels;
 pub mod lookup;
 pub mod manualsplit;
@@ -120,6 +121,9 @@ pub enum Command {
     Calc(calc::Calc),
     /// Configure nmanga CLI
     Config,
+    /// EPUB operation toolsets
+    #[command(subcommand, arg_required_else_help = true)]
+    Epub(epub::Epub),
     /// Force convert all images in a directory to grayscale.
     Forcegray(convert::Forcegray),
     /// Image operations commands
@@ -213,6 +217,7 @@ impl Command {
             }
             Self::Autosplit(command) => timed(|| command.run()),
             Self::Calc(command) => command.run(),
+            Self::Epub(command) => timed(|| command.run()),
             Self::Config => config::run(),
             Self::InstallCompletion => completion::install(),
             Self::Manualsplit(command) => timed(|| command.run()),

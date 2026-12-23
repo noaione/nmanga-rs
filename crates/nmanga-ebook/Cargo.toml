@@ -12,4 +12,8 @@ description = "Taking EPUB and PDF files apart for nmanga"
 
 [dependencies]
 lopdf.workspace = true
+nmanga-core.workspace = true
+nmanga-image.workspace = true
+quick-xml.workspace = true
 thiserror.workspace = true
+zip.workspace = true

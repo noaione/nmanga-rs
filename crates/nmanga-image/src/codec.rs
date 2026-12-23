@@ -1,6 +1,7 @@
 //! Open images, and encode them as PNG, JPEG or JPEG XL, from `encoder.py`.
 
 use std::io::Cursor;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use gambaran::OpenOptions;
@@ -256,6 +257,16 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>, ImageError> {
     encode(&image, |image| {
         lukisan::gambaran::encode_png(image, &PngOptions::default())
     })
+}
+
+/// A white page in gray, as a PNG.
+pub fn white_png((width, height): (u32, u32)) -> Result<Vec<u8>, ImageError> {
+    let pixels = vec![u8::MAX; width as usize * height as usize];
+    let shape = vec![height as usize, width as usize];
+    let threads = NonZeroUsize::MIN;
+    let image = edit::from_samples(Samples::U8(pixels), shape, None, None, None, None, threads)
+        .map_err(|error| ImageError::Edit(error.to_string()))?;
+    encode_png(&image)
 }
 
 /// Encode as JPEG, with a quality from 1 to 100. Alpha and Exif are dropped.

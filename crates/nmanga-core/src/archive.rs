@@ -396,7 +396,7 @@ fn image(index: usize, name: String, path: Option<PathBuf>) -> Option<Image> {
 }
 
 /// A name from a zip or a tar, which may not say what it is encoded in.
-fn decode_name(bytes: &[u8]) -> String {
+pub fn decode_name(bytes: &[u8]) -> String {
     if let Ok(name) = str::from_utf8(bytes) {
         return name.to_string();
     }
