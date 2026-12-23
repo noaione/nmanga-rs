@@ -12,6 +12,7 @@ use crate::settings::SETTINGS;
 pub mod calc;
 pub mod completion;
 pub mod config;
+pub mod pack;
 pub mod version;
 
 /// How the commands are grouped in the help. A command in none of them is listed last.
@@ -41,6 +42,12 @@ pub enum Command {
     Config,
     /// Install shell completion for the current user shell
     InstallCompletion,
+    /// Pack a release to an archive.
+    Pack(pack::Pack),
+    /// Comment an archive file.
+    Packcomment(pack::Packcomment),
+    /// Pack a release to an epub archive.
+    Packepub(pack::Packepub),
     /// Show nmanga version information
     Version,
 }
@@ -62,6 +69,15 @@ impl Command {
             Self::Calc(command) => command.run(),
             Self::Config => config::run(),
             Self::InstallCompletion => completion::install(),
+            Self::Pack(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Packcomment(command) => timed(|| command.run()),
+            Self::Packepub(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
             Self::Version => version::run(),
         }
     }
@@ -80,6 +96,12 @@ pub fn timed(command: impl FnOnce() -> color_eyre::Result<()>) -> color_eyre::Re
     command()?;
     console::done(&format!("Done in {}", elapsed(start.elapsed())));
     Ok(())
+}
+
+/// `1 page`, `2 pages`.
+pub fn plural(count: usize, noun: &str) -> String {
+    let s = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{s}")
 }
 
 /// `6.2s`, or `1h2m3s` from a minute on.

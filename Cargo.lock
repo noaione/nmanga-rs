@@ -875,9 +875,11 @@ dependencies = [
  "console",
  "indicatif",
  "inquire",
+ "jiff",
  "nmanga-core",
  "tempfile",
  "thiserror",
+ "zip",
 ]
 
 [[package]]

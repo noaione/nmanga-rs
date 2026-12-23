@@ -256,3 +256,273 @@ fn the_startup_line_gets_a_script() {
         assert!(script.contains("install-completion"), "{shell}");
     }
 }
+
+/// The header of a PNG, which is all that packing needs.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x14\0\0\0\x1e\x08\0\0\0\0\0\0\0\0";
+
+/// A temporary folder with `files` in it.
+fn work(files: &[&str]) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    for file in files {
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, PNG).unwrap();
+    }
+    dir
+}
+
+/// The names in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn zip(path: &Path) -> zip::ZipArchive<fs::File> {
+    zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap()
+}
+
+/// The entries in the order they were written.
+fn entries(path: &Path) -> Vec<String> {
+    let mut zip = zip(path);
+    (0..zip.len())
+        .map(|index| zip.by_index(index).unwrap().name().unwrap().into_owned())
+        .collect()
+}
+
+fn comment(path: &Path) -> Option<String> {
+    nmanga_core::archive::Source::open(path)
+        .unwrap()
+        .comment()
+        .unwrap()
+}
+
+/// Runs `command` on `path`, with `options` split at spaces.
+fn on(home: &TempDir, command: &str, path: &Path, options: &str) -> Run {
+    let mut args = vec![command, path.to_str().unwrap()];
+    args.extend(options.split_whitespace());
+    run(home, &args)
+}
+
+#[test]
+fn pack_names() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["book/p1.png"]);
+    let folder = work.path().join("book");
+    for (options, name) in [
+        ("-t T -vol 1", "T v01 (2024) (Digital) (nao).cbz"),
+        ("-t T -vol 1-2", "T v01-02 (2024) (Digital) (nao).cbz"),
+        ("-t T -ch 3", "T 003 (2024) (Digital) (nao).cbz"),
+        ("-t T -ch 3.5", "T 003x1 (2024) (Digital) (nao).cbz"),
+        ("-t T -vol 2 -ch 3", "T v02 (2024) (Digital) (nao).cbz"),
+        (
+            "-t T -vol 1 -r 2 -ex Omnibus -br square -pt scan -c me",
+            "T v01 (2024) (Omnibus) (c2c) [me] (v2).cbz",
+        ),
+        ("-t A/B: -vol 1", "A／B： v01 (2024) (Digital) (nao).cbz"),
+    ] {
+        let run = on(&home, "pack", &folder, &format!("{options} -y 2024"));
+        assert_eq!(run.code, Some(0), "{options}: {}", run.err);
+        assert!(run.err.contains("Packed 1 page into "), "{}", run.err);
+        assert!(!run.err.contains("replacing"), "{}", run.err);
+        assert!(work.path().join(name).is_file(), "{options}");
+    }
+    assert_eq!(names(work.path()).len(), 8);
+
+    let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
+    let year = jiff::Timestamp::now().to_zoned_datetime(zone).year();
+    assert_eq!(on(&home, "pack", &folder, "-t Now -vol 1").code, Some(0));
+    let name = format!("Now v01 ({year}) (Digital) (nao).cbz");
+    assert!(work.path().join(name).is_file());
+}
+
+#[test]
+fn pack_modes() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["book/p10.png", "book/p2.png", "book/p1.png"]);
+    let folder = work.path().join("book");
+    let pack = |mode: &str| {
+        let options = format!("-t A/B -vol 1 -y 2024 -e a@b.c -m {mode}");
+        let run = on(&home, "pack", &folder, &options);
+        assert_eq!(run.code, Some(0), "{mode}: {}", run.err);
+        run.err
+    };
+    let output = |mode: &str| {
+        work.path()
+            .join(format!("A／B v01 (2024) (Digital) (nao).{mode}"))
+    };
+
+    pack("cbz");
+    assert_eq!(entries(&output("cbz")), ["p1.png", "p2.png", "p10.png"]);
+    assert_eq!(comment(&output("cbz")).as_deref(), Some("a@b.c"));
+    fs::write(output("cbz"), "old").unwrap();
+    assert!(pack("cbz").contains("replacing the old file"));
+    assert_eq!(entries(&output("cbz")).len(), 3);
+
+    let cb7 = pack("cb7");
+    assert_eq!(cb7.matches("cannot hold a comment").count(), 1, "{cb7}");
+    let source = nmanga_core::archive::Source::open(output("cb7")).unwrap();
+    assert_eq!(source.images().len(), 3);
+
+    pack("epub");
+    assert_eq!(comment(&output("epub")).as_deref(), Some("a@b.c"));
+    let mut package = String::new();
+    let mut epub = zip(&output("epub"));
+    let mut entry = epub.by_name("OEBPS/content.opf").unwrap();
+    std::io::Read::read_to_string(&mut entry, &mut package).unwrap();
+    assert!(package.contains(">A/B</dc:title>"), "{package}");
+}
+
+#[test]
+fn pack_refuses() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["book/p1.png", "empty/notes.txt"]);
+    let book = work.path().join("book");
+    for (path, options, code, message) in [
+        (&book, "-t T -vol 1 -m raw", 2, "use cbz, cb7 or epub"),
+        (&book, "-t T", 2, "-vol or a chapter"),
+        (&book, "-vol 1", 2, "--title"),
+        (&book.join("p1.png"), "-t T -vol 1", 2, "not a folder"),
+        (&work.path().join("empty"), "-t T -vol 1", 1, "no images in"),
+    ] {
+        let run = on(&home, "pack", path, options);
+        assert_eq!(run.code, Some(code), "{options}: {}", run.err);
+        assert!(run.err.contains(message), "{}", run.err);
+    }
+    assert_eq!(names(work.path()), ["book", "empty"]);
+}
+
+#[test]
+fn packepub_writes_an_epub() {
+    let home = TempDir::new().unwrap();
+    let work = work(&[
+        "book/OEBPS/Images/p2.png",
+        "book/OEBPS/Images/.DS_Store",
+        "book/OEBPS/Images/Thumbs.db",
+        "book/__MACOSX/p2.png",
+        "book/META-INF/container.xml",
+        "book/mimetype",
+    ]);
+    let folder = work.path().join("book");
+    // The middle of 2001, so that the year is the same in every time zone.
+    let old = nmanga_core::times::unix_time(993_000_000).unwrap();
+    nmanga_core::times::set_file_times(&folder.join("OEBPS/Images/p2.png"), old).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(folder.join("OEBPS/Images/p2.png"), folder.join("link.png")).unwrap();
+        symlink(folder.join("OEBPS"), folder.join("linked")).unwrap();
+    }
+
+    let pack = || on(&home, "packepub", &folder, "-t A/B -s Src -vol 1-2");
+    let first = pack();
+    assert_eq!(first.code, Some(0), "{}", first.err);
+    let epub = work.path().join("A／B v01-02 [Src] [nao].epub");
+    let bytes = fs::read(&epub).unwrap();
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    // Stored, without an extra field.
+    assert_eq!(bytes[8..10], [0, 0]);
+    assert_eq!(bytes[28..30], [0, 0]);
+    assert_eq!(&bytes[30..58], b"mimetypeapplication/epub+zip");
+
+    let mut expected = vec!["mimetype", "META-INF/container.xml", "OEBPS/Images/p2.png"];
+    if cfg!(unix) {
+        expected.push("link.png");
+        assert!(
+            first.err.contains("left out 1 linked folder"),
+            "{}",
+            first.err
+        );
+    }
+    assert_eq!(entries(&epub), expected);
+    let year = zip(&epub)
+        .by_name("OEBPS/Images/p2.png")
+        .unwrap()
+        .last_modified()
+        .unwrap()
+        .year();
+    assert_eq!(year, 2001);
+
+    assert!(pack().err.contains("replacing the old file"));
+}
+
+#[test]
+fn packepub_refuses() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["book/OEBPS/p1.png"]);
+    let folder = work.path().join("book");
+    let invalid = on(&home, "packepub", &folder, "-t T -s S -vol 1");
+    assert_eq!(invalid.code, Some(1));
+    assert!(
+        invalid.err.contains("nothing was written"),
+        "{}",
+        invalid.err
+    );
+    assert!(
+        invalid.err.contains("META-INF/container.xml"),
+        "{}",
+        invalid.err
+    );
+    for options in ["-t T -s S", "-t T -vol 1"] {
+        let run = on(&home, "packepub", &folder, options);
+        assert_eq!(run.code, Some(2), "{options}: {}", run.err);
+    }
+    assert_eq!(names(work.path()), ["book"]);
+}
+
+#[test]
+fn packcomment_saves_the_comment() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["book/p1.png"]);
+    let folder = work.path().join("book");
+    for mode in ["cbz", "cb7"] {
+        let options = format!("-t T -vol 1 -y 2024 -m {mode}");
+        assert_eq!(on(&home, "pack", &folder, &options).code, Some(0));
+    }
+    let cbz = work.path().join("T v01 (2024) (Digital) (nao).cbz");
+
+    let add = on(&home, "packcomment", &cbz, "-c hello");
+    assert_eq!(add.code, Some(0), "{}", add.err);
+    assert_eq!(comment(&cbz).as_deref(), Some("hello"));
+    for options in ["", "-c other --remove"] {
+        let run = on(&home, "packcomment", &cbz, options);
+        assert_eq!(run.code, Some(2), "{options}: {}", run.err);
+    }
+    assert_eq!(comment(&cbz).as_deref(), Some("hello"));
+    assert_eq!(on(&home, "packcomment", &cbz, "--remove").code, Some(0));
+    assert_eq!(comment(&cbz), None);
+
+    let cb7 = cbz.with_extension("cb7");
+    let before = fs::read(&cb7).unwrap();
+    let refused = on(&home, "packcomment", &cb7, "-c x");
+    assert_eq!(refused.code, Some(1));
+    assert!(refused.err.contains("only a zip"), "{}", refused.err);
+    assert_eq!(fs::read(&cb7).unwrap(), before);
+    assert_eq!(on(&home, "packcomment", &folder, "-c x").code, Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_page() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempDir::new().unwrap();
+    let work = work(&["book/p1.png", "book/p2.png", "book/p3.png"]);
+    let folder = work.path().join("book");
+    let page = folder.join("p2.png");
+    fs::set_permissions(&page, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it anyway.
+    if fs::File::open(&page).is_ok() {
+        return;
+    }
+
+    let pack = on(&home, "pack", &folder, "-t T -vol 1");
+    assert_eq!(pack.code, Some(1));
+    for part in ["nothing was written", "p2.png", "Permission denied", "at "] {
+        assert!(pack.err.contains(part), "{}", pack.err);
+    }
+    assert_eq!(names(work.path()), ["book"]);
+}
