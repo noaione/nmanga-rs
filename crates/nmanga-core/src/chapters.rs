@@ -448,20 +448,7 @@ pub fn split_by_names(
     let mut source = Source::open(path)?;
     let images = source.images();
 
-    let mut planned: Vec<(String, Vec<&Image>)> = Vec::new();
-    for image in images.iter() {
-        let Some(found) = pattern.parse(&image.file_name) else {
-            return Err(ChapterError::Unmatched {
-                path: path.to_path_buf(),
-                name: image.name.clone(),
-            });
-        };
-        let name = create_chapter(&found, publisher.is_some());
-        match planned.iter_mut().find(|(other, _)| *other == name) {
-            Some((_, pages)) => pages.push(image),
-            None => planned.push((name, vec![image])),
-        }
-    }
+    let planned = chapters_by_name(path, &images, &pattern, publisher.is_some())?;
     let report = SplitReport {
         pages_total: images.len(),
         ..SplitReport::default()
@@ -477,15 +464,54 @@ pub fn split_by_names(
     )
 }
 
-fn write_chapters(
-    source: &mut Source,
+/// Everything [`split_by_names`] can find wrong before it writes, so that a whole series can be
+/// checked before the first volume of it is split.
+pub fn check_split_by_names(
     path: &Path,
     output_dir: &Path,
-    chapters: &[(String, Vec<&Image>)],
+    title: &str,
+    publisher: Option<&str>,
+) -> Result<(), ChapterError> {
+    let pattern = ChapterPattern::new(title, publisher)?;
+    let images = Source::open(path)?.images();
+    let chapters = chapters_by_name(path, &images, &pattern, publisher.is_some())?;
+    chapter_targets(path, output_dir, &chapters, false)?;
+    Ok(())
+}
+
+fn chapters_by_name<'a>(
+    path: &Path,
+    images: &'a [Image],
+    pattern: &ChapterPattern,
+    has_publisher: bool,
+) -> Result<Vec<(String, Vec<&'a Image>)>, ChapterError> {
+    let mut chapters: Vec<(String, Vec<&Image>)> = Vec::new();
+    for image in images {
+        let Some(found) = pattern.parse(&image.file_name) else {
+            return Err(ChapterError::Unmatched {
+                path: path.to_path_buf(),
+                name: image.name.clone(),
+            });
+        };
+        let name = create_chapter(&found, has_publisher);
+        match chapters.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, pages)) => pages.push(image),
+            None => chapters.push((name, vec![image])),
+        }
+    }
+    Ok(chapters)
+}
+
+/// A chapter that has pages, its file and those pages.
+type Target<'a, 'b> = (&'a String, PathBuf, &'a Vec<&'b Image>);
+
+/// Where each chapter goes, refusing what would lose a page.
+fn chapter_targets<'a, 'b>(
+    path: &Path,
+    output_dir: &Path,
+    chapters: &'a [(String, Vec<&'b Image>)],
     overwrite: bool,
-    observer: &mut dyn ChapterObserver,
-    mut report: SplitReport,
-) -> Result<SplitReport, ChapterError> {
+) -> Result<Vec<Target<'a, 'b>>, ChapterError> {
     let mut files = HashSet::new();
     let mut planned = Vec::new();
     for (name, pages) in chapters {
@@ -508,6 +534,19 @@ fn write_chapters(
             planned.push((name, target, pages));
         }
     }
+    Ok(planned)
+}
+
+fn write_chapters(
+    source: &mut Source,
+    path: &Path,
+    output_dir: &Path,
+    chapters: &[(String, Vec<&Image>)],
+    overwrite: bool,
+    observer: &mut dyn ChapterObserver,
+    mut report: SplitReport,
+) -> Result<SplitReport, ChapterError> {
+    let planned = chapter_targets(path, output_dir, chapters, overwrite)?;
 
     for (name, target, pages) in planned {
         if !overwrite && target.is_file() {
