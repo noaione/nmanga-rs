@@ -26,7 +26,7 @@ images, levels, posterizing, sharpening, and finding color pages, spreads and up
 - `imops deblur`.
 - `lookup colorama`, with a `.mclrpack` model or by comparing the channels.
 - `lookup unsize`. `-t` is how many pages are checked at once.
-- `pgrt backends`, `pgrt peek` and `pgrt to-ummodel`, only in builds with inference.
+- `pgrt backends`, `pgrt infer`, `pgrt peek` and `pgrt to-ummodel`, only in builds with inference.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 
@@ -74,6 +74,13 @@ These are the differences from the Python version.
   missing, is in two spreads or has two images, nothing is changed. The pages of a spread have to follow
   each other.
 - `spreads` with `-f auto` makes JPEG only from JPEG, and PNG from everything else.
+- `pgrt infer` skips pages that exist, `-f` replaces them. A page that fails does not stop the others.
+- `pgrt infer` no longer breaks 16-bit, CMYK and WebP pages, and keeps color profiles. Palette pages come
+  out in gray or RGB.
+- `pgrt infer --tta` works with every `--tiling`. Its pixels differ slightly.
+- `pgrt infer` has no `--fit-vram` yet.
+- `pgrt peek` and `pgrt to-ummodel` fail when a package or a checkpoint did not work.
+- `pgrt to-ummodel` refuses two checkpoints that would become one package.
 - `spreads split` leaves out names of more than two pages, such as `p001-003`.
 - `spreads detect` uses a newer detector, which can find other spreads than the Python version.
 - `imops deblur --iterations` goes up to 64.

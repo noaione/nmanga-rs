@@ -4,8 +4,8 @@ A command line tool that helps with archiving manga: naming pages, packing relea
 volumes into chapters. It is a port of [nao-manga-rls](https://github.com/noaione/nao-manga-rls),
 which is written in Python.
 
-The port is not finished. Everything for names, archives, single images and spreads works. Upscaling
-and the like with machine learning, PDF files, taking an EPUB apart and `orchestra` are not here yet.
+The port is not finished. Everything for names, archives, single images, spreads and upscaling works.
+PDF files, taking an EPUB apart and `orchestra` are not here yet.
 
 ## install
 
@@ -33,6 +33,19 @@ nmanga install-completion
 Completion supports bash, zsh, fish and PowerShell 7. The config is the same file the Python version
 uses, so an existing one keeps working.
 
+## upscaling and denoising
+
+`nmanga pgrt` is only there in a build for the GPU. Add `--features vulkan` to the `cargo install`
+command, or `cuda` or `hip`, which need the tools of NVIDIA or AMD to build. Vulkan works on most GPUs.
+On a Mac, install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) with its system-wide files first.
+
+```sh
+nmanga pgrt backends
+nmanga pgrt infer ./c012 -o ./c012-2x -m 2x_model.ummodel
+```
+
+`nmanga pgrt to-ummodel` makes a package from a `.safetensors` or `.pth` checkpoint.
+
 ## commands
 
 | command | what it does |
@@ -53,6 +66,7 @@ uses, so an existing one keeps working.
 | `spreads` | Find two-page spreads, join their pages into one image, or split them again. |
 | `mixmatch` | Take the smaller file of each pair from two folders. |
 | `lookup` | Find sizes, broken images, images in color, the black and white or the shades of pages, the size a page had before it was upscaled, or the quality of JPEG, WebP and AVIF files. |
+| `pgrt` | Denoise or upscale images on a GPU with a `.ummodel` package, and make or look at those packages. See below. |
 | `timewizard` | Set the date of the images in a folder, or of an archive. |
 | `pack`, `packepub` | Pack a folder into a CBZ, CB7 or EPUB. |
 | `packcomment` | Change the comment of an archive. |

@@ -158,8 +158,22 @@ None of this has been tried on real scans.
 
 ### 4. inference
 
-`pgrt infer`, `peek`, `backends`, `to-ummodel`. Off by default until the release builds are
-sorted out. CUDA and HIP need testing on machines that have them.
+Done: `pgrt infer`, `peek`, `backends`, `to-ummodel`. Off by default until the release builds are
+sorted out, with a feature for each of `vulkan`, `cuda` and `hip`. `pgrt` alone builds without a GPU
+backend, which is enough for `peek` and `to-ummodel`.
+
+Compared with the Python version on a Mac with Vulkan:
+
+- `infer` gave the same pixels with a 1x and a 2x model, for every `--tiling` and the other options.
+  Palette and 16-bit pages differ, because the Python version breaks or limits them.
+- `--tta` turns whole pages instead of tiles, so it is off by 0.3 of 255 on average at most.
+- 11 checkpoints of 7 families gave the same packages.
+
+Left to do:
+
+- CUDA and HIP were neither built nor run. They need machines that have them.
+- `--fit-vram`. The estimate behind it only exists in the Python part of the runtime.
+- Very small tiles, such as `-t 8 -to 3`, crash the Metal driver. The Python version does the same.
 
 ### 5. ebooks
 

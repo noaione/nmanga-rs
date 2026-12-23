@@ -194,9 +194,8 @@ From `ml/pgrt.py` and `cli/pgrt.py`.
 | `run_pgrt_tiled_image` | `InferenceSession::run_tiled` |
 | `list_backends` | `get_providers`, `available_providers` |
 
-Still to port: the recommended kernel options per model family and precision, the precision
-choice, the minimum tile sizes, and the session cache. The tiler in `ml/tiler.py` is not
-needed, because the runtime has its own.
+Of the recommended kernel options, only those that still change something in runtime 0.3.0 are
+ported. The tiler in `ml/tiler.py` is not needed, because the runtime has its own.
 
 ## defects to leave behind
 
