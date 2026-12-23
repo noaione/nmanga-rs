@@ -9,9 +9,12 @@ use color_eyre::eyre::Report;
 use crate::console;
 use crate::settings::SETTINGS;
 
+pub mod autosplit;
 pub mod calc;
 pub mod completion;
 pub mod config;
+pub mod manualsplit;
+pub mod merge;
 pub mod pack;
 pub mod questions;
 pub mod releases;
@@ -51,6 +54,8 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Automatically split volumes into chapters using regex
+    Autosplit(autosplit::Autosplit),
     /// Calculate image and book measurements
     #[command(subcommand, arg_required_else_help = true)]
     Calc(calc::Calc),
@@ -58,6 +63,10 @@ pub enum Command {
     Config,
     /// Install shell completion for the current user shell
     InstallCompletion,
+    /// Manually split volumes into chapters using multiple modes
+    Manualsplit(manualsplit::Manualsplit),
+    /// Merge chapters together into a single chapter, deleting the originals
+    Merge(merge::Merge),
     /// Pack a release to an archive.
     Pack(pack::Pack),
     /// Comment an archive file.
@@ -90,9 +99,12 @@ impl Command {
             console::debug(&format!("Using the config at {}", path.display()));
         }
         match self {
+            Self::Autosplit(command) => timed(|| command.run()),
             Self::Calc(command) => command.run(),
             Self::Config => config::run(),
             Self::InstallCompletion => completion::install(),
+            Self::Manualsplit(command) => timed(|| command.run()),
+            Self::Merge(command) => timed(|| command.run()),
             Self::Pack(command) => {
                 warn_if_first_time();
                 timed(|| command.run())
