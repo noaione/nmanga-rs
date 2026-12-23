@@ -10,3 +10,11 @@ keywords.workspace = true
 description = "Tooling to help manage manga archival process and management tools."
 
 [dependencies]
+anstream.workspace = true
+anstyle.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+console.workspace = true
+indicatif.workspace = true
+inquire.workspace = true
+thiserror.workspace = true
