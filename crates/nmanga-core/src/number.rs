@@ -112,8 +112,9 @@ impl FromStr for Volume {
 
 /// Pads the whole part to `digit` places and joins the decimal part with `separator`.
 ///
-/// With `use_minus`, a decimal part of 5 or more has 4 subtracted, because split chapters are
-/// numbered `.1`, `.2` and so on while extras start at `.5`.
+/// With `use_minus`, a decimal part of 5 or more has 4 subtracted, so the extra `1.5` is `001x1`.
+/// Split chapters `.1` to `.4` then keep their dot and digit, as in `001.1`, so that they never
+/// share a name with an extra. A `.` separator subtracts nothing.
 pub fn format_daiz_like_numbering(
     number: Number,
     digit: usize,
@@ -121,13 +122,14 @@ pub fn format_daiz_like_numbering(
     separator: &str,
 ) -> String {
     let whole = format!("{:0digit$}", number.whole);
-    let Some(mut decimal) = number.decimal else {
+    let Some(decimal) = number.decimal else {
         return whole;
     };
-    if use_minus && decimal >= 5 {
-        decimal -= 4;
+    match decimal {
+        _ if !use_minus || separator == "." => format!("{whole}{separator}{decimal}"),
+        5.. => format!("{whole}{separator}{}", decimal - 4),
+        _ => format!("{whole}.{decimal}"),
     }
-    format!("{whole}{separator}{decimal}")
 }
 
 /// The `v01` or `001` part of a name. The volume wins when both are given.
@@ -169,7 +171,7 @@ impl ChapterRange {
         format_page_numbers(self.pages.iter().copied(), None)
     }
 
-    /// The chapter number as used in page names, such as `001x1`.
+    /// The chapter number as used in names, such as `001x1` for `1.5` and `001.1` for `1.1`.
     pub fn number_label(&self, separator: &str) -> String {
         format_daiz_like_numbering(self.number, 3, true, separator)
     }
@@ -295,14 +297,16 @@ mod tests {
         assert_eq!(format_daiz_like_numbering(n("1"), 2, true, "x"), "01");
         assert_eq!(format_daiz_like_numbering(n("1.5"), 3, true, "x"), "001x1");
         assert_eq!(format_daiz_like_numbering(n("1.5"), 2, false, "."), "01.5");
-        assert_eq!(format_daiz_like_numbering(n("1.3"), 2, true, "x"), "01x3");
+        assert_eq!(format_daiz_like_numbering(n("1.3"), 2, true, "x"), "01.3");
     }
 
     #[test]
     fn daiz_numbering_edges() {
-        assert_eq!(format_daiz_like_numbering(n("1.4"), 3, true, "x"), "001x4");
+        assert_eq!(format_daiz_like_numbering(n("1.1"), 3, true, "x"), "001.1");
+        assert_eq!(format_daiz_like_numbering(n("1.4"), 3, true, "#"), "001.4");
         assert_eq!(format_daiz_like_numbering(n("1.10"), 3, true, "x"), "001x6");
-        assert_eq!(format_daiz_like_numbering(n("1.0"), 3, true, "x"), "001x0");
+        assert_eq!(format_daiz_like_numbering(n("1.0"), 3, true, "x"), "001.0");
+        assert_eq!(format_daiz_like_numbering(n("1.5"), 3, true, "."), "001.5");
         assert_eq!(
             format_daiz_like_numbering(n("1.10"), 2, false, "."),
             "01.10"
@@ -486,7 +490,7 @@ mod tests {
 
         assert_eq!(first.number_label("x"), "001");
         assert_eq!(extra.number_label("x"), "001x1");
-        assert_eq!(split.number_label("x"), "002x1");
+        assert_eq!(split.number_label("x"), "002.1");
     }
 
     #[test]
