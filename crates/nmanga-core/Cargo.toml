@@ -1,0 +1,16 @@
+[package]
+name = "nmanga-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+description = "Names, archives, renaming and chapters for nmanga, without any image code."
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
