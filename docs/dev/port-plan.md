@@ -54,7 +54,7 @@ Start with these:
 ```toml
 [workspace.dependencies]
 gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
-lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "2283f77" }
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "469422c" }
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
 mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 mangaspreads = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }

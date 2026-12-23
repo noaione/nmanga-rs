@@ -738,7 +738,7 @@ dependencies = [
  "rusty_exr",
  "ruzstd",
  "tealdust",
- "weezl 0.2.1",
+ "weezl",
  "wpd",
  "zune-core",
  "zune-inflate",
@@ -1010,7 +1010,7 @@ dependencies = [
 [[package]]
 name = "jpegli-bridge"
 version = "0.0.6"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=469422c#469422c4459bcd5c3fa0dba8cf4ebdd60d11b384"
 dependencies = [
  "cc",
  "cmake",
@@ -1084,7 +1084,7 @@ dependencies = [
 [[package]]
 name = "libaom-bridge"
 version = "0.0.2"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=469422c#469422c4459bcd5c3fa0dba8cf4ebdd60d11b384"
 dependencies = [
  "cc",
  "cmake",
@@ -1136,7 +1136,7 @@ dependencies = [
 [[package]]
 name = "libwebp-bridge"
 version = "0.0.1"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=469422c#469422c4459bcd5c3fa0dba8cf4ebdd60d11b384"
 dependencies = [
  "libwebp-sys",
  "thiserror",
@@ -1183,9 +1183,10 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lukisan"
 version = "0.0.8"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=469422c#469422c4459bcd5c3fa0dba8cf4ebdd60d11b384"
 dependencies = [
  "brotli",
+ "flate2",
  "gambaran-dasar",
  "jhm17",
  "jixel",
@@ -1197,7 +1198,7 @@ dependencies = [
  "png",
  "ssimu2-lite",
  "thiserror",
- "tiff",
+ "weezl",
 ]
 
 [[package]]
@@ -1588,12 +1589,6 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
-
-[[package]]
-name = "quick-error"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quote"
@@ -2019,18 +2014,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiff"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63feaf3343d35b6ca4d50483f94843803b0f51634937cc2ec519fc32232bc52"
-dependencies = [
- "flate2",
- "half",
- "quick-error",
- "weezl 0.1.12",
-]
-
-[[package]]
 name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2191,12 +2174,6 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "weezl"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "weezl"
