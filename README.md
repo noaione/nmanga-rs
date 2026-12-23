@@ -4,8 +4,8 @@ A command line tool that helps with archiving manga: naming pages, packing relea
 volumes into chapters. It is a port of [nao-manga-rls](https://github.com/noaione/nao-manga-rls),
 which is written in Python.
 
-The port is not finished. Names, archives, converting and optimizing work. Levels, posterizing,
-spreads and everything with machine learning are not here yet.
+The port is not finished. Names, archives, converting, optimizing, levels and posterizing work.
+Spreads and everything with machine learning are not here yet.
 
 ## install
 

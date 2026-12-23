@@ -20,3 +20,11 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lib]
+# Its test runner does not know the options of the benchmark.
+bench = false
+
+[[bench]]
+name = "decode"
+harness = false
