@@ -6,42 +6,40 @@ pub use lukisan::libaom::{AvifEncoder, Tune};
 
 use crate::codec::ImageError;
 
-/// Such as `quality 90, table jpegli, distance 1.00`.
-pub fn jpeg(path: &Path) -> Result<String, ImageError> {
+/// The quality, the table, the distance and `XYB`, such as `90`, `jpegli`, `1.00` and nothing.
+pub fn jpeg(path: &Path) -> Result<[String; 4], ImageError> {
     let found = lukisan::estimate_jpeg_quality_file(path).map_err(unknown)?;
-    let mut text = match found.quality {
-        Some(quality) => format!("quality {quality}, table {}", found.table),
-        None => format!("unknown quality, table {}", found.table),
-    };
-    if let Some(distance) = found.distance {
-        text.push_str(&format!(", distance {distance:.2}"));
-    }
-    if found.xyb {
-        text.push_str(", XYB");
-    }
-    Ok(text)
+    Ok([
+        found
+            .quality
+            .map_or("unknown".into(), |quality| quality.to_string()),
+        found.table.to_string(),
+        found
+            .distance
+            .map_or(String::new(), |distance| format!("{distance:.2}")),
+        if found.xyb { "XYB" } else { "" }.into(),
+    ])
 }
 
-/// Such as `quality 82, quantizer 20, segments [20, 24]`, or `lossless`.
-pub fn webp(path: &Path) -> Result<String, ImageError> {
+/// The quality, the quantizer and the one of each segment, such as `82`, `20` and `20, 24`. For a
+/// lossless image it is only `lossless`.
+pub fn webp(path: &Path) -> Result<[String; 3], ImageError> {
     let found = lukisan::estimate_webp_quantizers_file(path).map_err(unknown)?;
     if found.lossless {
-        return Ok("lossless".into());
+        return Ok(["lossless".into(), String::new(), String::new()]);
     }
     let quality = match found.quality {
         // Halves go to the even number, as in Python.
-        Some(quality) => format!("quality {}", quality.round_ties_even()),
-        None => "unknown quality".into(),
+        Some(quality) => quality.round_ties_even().to_string(),
+        None => "unknown".into(),
     };
-    Ok(format!(
-        "{quality}, quantizer {}, segments {:?}",
-        found.base_q, found.segment_q
-    ))
+    let segments: Vec<String> = found.segment_q.iter().map(ToString::to_string).collect();
+    Ok([quality, found.base_q.to_string(), segments.join(", ")])
 }
 
-/// Such as `quality 75, quantizer 15, base_q_idx 60`. More than one quality can give the same
+/// The quality, the quantizer and `base_q_idx`, such as `75`, `15` and `60`. More than one quality can give the same
 /// quantizer, which adds the range. The encoder and its tune are a guess of the caller.
-pub fn avif(path: &Path, encoder: AvifEncoder, tune: Tune) -> Result<String, ImageError> {
+pub fn avif(path: &Path, encoder: AvifEncoder, tune: Tune) -> Result<[String; 3], ImageError> {
     let found = lukisan::estimate_avif_quality_file(path, encoder, tune).map_err(unknown)?;
     let (low, high) = found.quality;
     let middle = (u16::from(low) + u16::from(high)).div_ceil(2);
@@ -50,10 +48,11 @@ pub fn avif(path: &Path, encoder: AvifEncoder, tune: Tune) -> Result<String, Ima
     } else {
         format!(" ({low}-{high})")
     };
-    Ok(format!(
-        "quality {middle}{range}, quantizer {}, base_q_idx {}",
-        found.quantizer, found.base_q_idx
-    ))
+    Ok([
+        format!("{middle}{range}"),
+        found.quantizer.to_string(),
+        found.base_q_idx.to_string(),
+    ])
 }
 
 fn unknown(error: lukisan::Error) -> ImageError {
@@ -88,20 +87,20 @@ mod tests {
         let source = GambaranImage::from_raster(&planes[0]);
 
         let path = file("a.jpg", encode_jpeg(&image, 85, false).unwrap());
-        assert!(jpeg(&path).unwrap().starts_with("quality 85, table jpegli"));
+        assert_eq!(jpeg(&path).unwrap()[..2], ["85", "jpegli"]);
 
         let lossy = WebpOptions {
             quality: Some(82.0),
             ..WebpOptions::default()
         };
         let path = file("a.webp", encode_webp(source, &lossy).unwrap());
-        assert!(webp(&path).unwrap().starts_with("quality 8"));
+        assert!(webp(&path).unwrap()[0].starts_with('8'));
         let lossless = WebpOptions {
             lossless: Some(true),
             ..WebpOptions::default()
         };
         let path = file("b.webp", encode_webp(source, &lossless).unwrap());
-        assert_eq!(webp(&path).unwrap(), "lossless");
+        assert_eq!(webp(&path).unwrap(), ["lossless", "", ""]);
 
         let options = LibaomOptions {
             quality: Some(80),
@@ -110,7 +109,7 @@ mod tests {
         let path = file("a.avif", encode_libaom(source, &options).unwrap());
         let found = avif(&path, AvifEncoder::Libaom, Tune::Iq).unwrap();
         // 80 and 81 give the same quantizer, and the middle is rounded up.
-        assert_eq!(found, "quality 81 (80-81), quantizer 15, base_q_idx 60");
+        assert_eq!(found, ["81 (80-81)", "15", "60"]);
 
         let broken = file("broken", b"RIFF0000WEBP".to_vec());
         assert!(jpeg(&broken).is_err() && webp(&broken).is_err());

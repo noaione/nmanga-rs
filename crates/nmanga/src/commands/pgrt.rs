@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 
+use anstyle::{AnsiColor, Style};
 use clap::{Args, Subcommand};
 use nmanga_infer::backends;
 
-use crate::console;
+use crate::console::{self, Cell};
 use crate::options::existing_folder;
 
 #[derive(Debug, Subcommand)]
@@ -41,24 +42,50 @@ impl Backends {
         let libraries = backends::load_libraries(&self.libraries.dll_dir)?;
         let built = backends::get_providers();
         let working = backends::available_providers();
-        for backend in backends::ORDER {
+        let green = AnsiColor::Green.on_default();
+        let rows: Vec<Vec<Cell>> = backends::ORDER
+            .iter()
+            .map(|backend| {
+                let (compiled, status) = if working.contains(backend) {
+                    (Cell::new(green, "yes"), Cell::new(green, "available"))
+                } else if built.contains(backend) {
+                    let yellow = AnsiColor::Yellow.on_default();
+                    (Cell::new(green, "yes"), Cell::new(yellow, "not available"))
+                } else {
+                    let dim = Style::new().dimmed();
+                    (Cell::new(dim, "no"), Cell::new(dim, "-"))
+                };
+                vec![backends::name(*backend).into(), compiled, status]
+            })
+            .collect();
+        console::table("GPU backends:", &["backend", "compiled", "status"], &rows);
+        for backend in built {
             let name = backends::name(backend);
-            let state = if working.contains(&backend) {
-                "works"
-            } else if built.contains(&backend) {
-                "does not work here"
-            } else {
-                "is not in this build"
+            let devices = match backends::devices(backend) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    console::warn(&format!("cannot list the GPUs of {name}: {error}"));
+                    continue;
+                }
             };
-            console::info(&format!("{name} {state}"));
-            if !built.contains(&backend) {
+            if devices.is_empty() {
                 continue;
             }
-            match backends::devices(backend) {
-                Ok(devices) if devices.is_empty() => {}
-                Ok(devices) => console::info(&devices.join("\n")),
-                Err(error) => console::warn(&format!("cannot list the GPUs of {name}: {error}")),
-            }
+            let rows: Vec<Vec<Cell>> = devices
+                .into_iter()
+                .map(|device| {
+                    vec![
+                        device.index.into(),
+                        device.name.into(),
+                        device.driver.into(),
+                        device.kind.into(),
+                        device.version.into(),
+                        device.features.into(),
+                    ]
+                })
+                .collect();
+            let headers = ["device", "name", "driver", "type", "vulkan", "features"];
+            console::table(&format!("GPUs for {name}:"), &headers, &rows);
         }
         match working.first() {
             Some(&first) => {

@@ -315,11 +315,12 @@ fn lookups() {
     let run = lookup("imagesize", &first, "");
     ok(&run);
     assert!(run.out.contains("Image sizes in v01:\n"), "{}", run.out);
-    assert!(run.out.contains("2x2: 2 images\n"), "{}", run.out);
+    let table = "size  images\n  2x2        2\n";
+    assert!(run.out.contains(table), "{}", run.out);
     ok(&on(&home, "pack", &[&first], "-t T -vol 1"));
     let run = lookup("imagesize", work.path(), "-r");
     ok(&run);
-    assert_eq!(run.out.matches("2x2: 2 images").count(), 2, "{}", run.out);
+    assert_eq!(run.out.matches(table).count(), 2, "{}", run.out);
     let archive = fs::read_dir(work.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -351,9 +352,9 @@ fn lookups() {
         "-q 90",
     ));
     let run = lookup("jpeg-quality", &jpegs, "");
-    let expected = "2 JPEG images in jpegs:\n";
-    assert!(run.out.contains(expected), "{}", run.out);
-    let expected = "p001.jpg: quality 90, table jpegli, distance 1.00\n";
+    let expected = "2 JPEG images in jpegs:\n  \
+                    image     quality  table   distance\n  \
+                    p001.jpg       90  jpegli      1.00\n";
     assert!(run.out.contains(expected), "{}", run.out);
 }
 
@@ -546,6 +547,6 @@ fn posterizing_copies_what_it_cannot_improve() {
 
     let run = on(&home, "lookup", &[Path::new("shades"), &input], "");
     ok(&run);
-    let expected = "2 images in in:\n  p1.png: 3 shades in 2 bits\n  p2.jpg: ";
+    let expected = "2 images in in:\n  image   shades  bits\n  p1.png       3     2\n  p2.jpg  ";
     assert!(run.out.contains(expected), "{}", run.out);
 }

@@ -19,6 +19,7 @@ use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::spreads::{self, DetectOptions, PageFeatures};
 
 use super::{check_failed, images_in, plural};
+use crate::console::Cell;
 use crate::options::{FolderArg, ShortThreadsArg};
 use crate::{console, jobs};
 
@@ -482,13 +483,19 @@ impl Detect {
         } else if found.is_empty() {
             console::info("No spreads detected.");
         } else {
-            for spread in &found {
-                let score = spread.score.as_ref().map_or_else(String::new, |score| {
-                    format!("  ({} seam={:.2})", score.reason, score.seam_ratio)
-                });
-                console::info(&format!("p{:03}-p{:03}{score}", spread.left, spread.right));
-            }
-            console::done(&format!("Detected {}", plural(found.len(), "spread")));
+            let rows: Vec<Vec<Cell>> = found
+                .iter()
+                .map(|spread| {
+                    let mut row = vec![format!("p{:03}-p{:03}", spread.left, spread.right).into()];
+                    if let Some(score) = &spread.score {
+                        row.push(score.reason.to_string().into());
+                        row.push(format!("{:.2}", score.seam_ratio).into());
+                    }
+                    row
+                })
+                .collect();
+            let title = format!("Detected {}:", plural(found.len(), "spread"));
+            console::table(&title, &["pages", "reason", "seam"], &rows);
             let spreads: String = pairs.map(|(a, b)| format!(" -s {a}-{b}")).collect();
             let reverse = if self.reverse { " -r" } else { "" };
             console::info(&format!(

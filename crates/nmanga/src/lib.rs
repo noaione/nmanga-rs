@@ -20,6 +20,7 @@ mod progress;
 pub mod report;
 pub mod settings;
 pub mod shortflags;
+mod table;
 pub mod usage;
 
 #[derive(Debug, Parser)]

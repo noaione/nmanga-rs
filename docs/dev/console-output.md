@@ -28,6 +28,20 @@ A coloured dot, then what happened. No `[INFO]`, no timestamps and no logger nam
 - Say what happened to the pages. Leave out settings and thread counts.
 - Many warnings of one kind become one line with a count.
 
+What has rows and columns is a table under such a message, printed with `console::table`. The
+header is bold, the first column is cyan, and a status has its own colour.
+
+```text
+● GPU backends:
+  backend  compiled  status
+  cuda     no        -
+  vulkan   yes       available
+```
+
+- Numbers go to the right. A column that would be empty is left out.
+- In a terminal that is too narrow, the widest columns are folded. Anywhere else, a row is always
+  one line.
+
 While work runs, a progress line sits at the bottom. It has what the Python version shows, with a
 thinner bar: the count, the speed, the time so far and the time left.
 

@@ -42,8 +42,21 @@ fn vulkan_folders() -> Vec<PathBuf> {
         .collect()
 }
 
-/// A line for each GPU that `backend` finds. `--device` is the number at the start.
-pub fn devices(backend: Backend) -> Result<Vec<String>, InferError> {
+/// A GPU. What its backend does not tell is empty.
+#[derive(Debug, Default)]
+pub struct Device {
+    /// What `--device` takes.
+    pub index: String,
+    pub name: String,
+    pub driver: String,
+    pub kind: &'static str,
+    /// The version of Vulkan.
+    pub version: String,
+    pub features: String,
+}
+
+/// The GPUs that `backend` finds. CUDA does not list them.
+pub fn devices(backend: Backend) -> Result<Vec<Device>, InferError> {
     match backend {
         #[cfg(feature = "vulkan")]
         Backend::Vulkan => Ok(pemulih_gambar_rt::vulkan_adapters()
@@ -54,14 +67,18 @@ pub fn devices(backend: Backend) -> Result<Vec<String>, InferError> {
         #[cfg(feature = "hip")]
         Backend::Hip => Ok(pemulih_gambar_rt::hip_adapters()?
             .iter()
-            .map(|device| format!("{}: {}", device.index, device.device_name))
+            .map(|device| Device {
+                index: device.index.to_string(),
+                name: device.device_name.clone(),
+                ..Device::default()
+            })
             .collect()),
         _ => Ok(Vec::new()),
     }
 }
 
 #[cfg(feature = "vulkan")]
-fn vulkan_device(device: &pemulih_gambar_rt::VulkanAdapter) -> String {
+fn vulkan_device(device: &pemulih_gambar_rt::VulkanAdapter) -> Device {
     let kind = match device.device_type {
         1 => "integrated",
         2 => "discrete",
@@ -70,21 +87,24 @@ fn vulkan_device(device: &pemulih_gambar_rt::VulkanAdapter) -> String {
         _ => "other",
     };
     let version = device.api_version;
-    let mut line = format!(
-        "{}: {} with {} {}, {kind}, Vulkan {}.{}.{}",
-        device.index,
-        device.device_name,
-        device.driver_name,
-        device.driver_info,
-        version >> 22,
-        (version >> 12) & 0x3ff,
-        version & 0xfff,
-    );
+    let mut features = Vec::new();
     if device.shader_float16 && device.storage_buffer16 {
-        line.push_str(", fp16");
+        features.push("fp16");
     }
     if device.cooperative_matrix {
-        line.push_str(", matrix cores");
+        features.push("matrix cores");
     }
-    line
+    Device {
+        index: device.index.to_string(),
+        name: device.device_name.clone(),
+        driver: format!("{} {}", device.driver_name, device.driver_info),
+        kind,
+        version: format!(
+            "{}.{}.{}",
+            version >> 22,
+            (version >> 12) & 0x3ff,
+            version & 0xfff
+        ),
+        features: features.join(", "),
+    }
 }

@@ -3,7 +3,7 @@
 //! Results go to stdout through [`info`]. Everything else goes to stderr. Every text is passed
 //! through [`sanitize`], because file names end up in them.
 
-use std::io::{IsTerminal, Write, stderr, stdin};
+use std::io::{IsTerminal, Write, stderr, stdin, stdout};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -12,7 +12,10 @@ use anstyle::{AnsiColor, Style};
 use inquire::validator::Validation;
 use inquire::{Confirm, InquireError, Select, Text};
 
+use crate::help::terminal_width;
+
 pub use crate::progress::{Progress, start as progress};
+pub use crate::table::Cell;
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 /// In milliseconds, see [`waited`].
@@ -67,6 +70,17 @@ fn message(color: AnsiColor, word: &str, text: &str) {
 /// What was asked for, or what is about to happen. This is the only one on stdout.
 pub fn info(text: &str) {
     let text = format(AnsiColor::Blue, "", text);
+    print(|| Box::new(anstream::stdout()), &text);
+}
+
+/// [`info`] with rows under it, which are as wide as they need to be outside a terminal.
+pub fn table(title: &str, headers: &[&str], rows: &[Vec<Cell>]) {
+    const INDENT: &str = "\n  ";
+    let width = stdout()
+        .is_terminal()
+        .then(|| terminal_width().saturating_sub(INDENT.len() - 1));
+    let rows = crate::table::draw(headers, rows, width).replace('\n', INDENT);
+    let text = format!("{}{INDENT}{rows}", format(AnsiColor::Blue, "", title));
     print(|| Box::new(anstream::stdout()), &text);
 }
 

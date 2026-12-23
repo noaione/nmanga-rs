@@ -7,6 +7,7 @@ use nmanga_image::codec;
 use nmanga_image::original_size::{Detection, Resolution, Scoring, detect, estimate};
 
 use super::{Failure, folders, images_in, plural, warn_failed};
+use crate::console::Cell;
 use crate::options::{FolderArg, RecursiveArg, ShortThreadsArg, one_of};
 use crate::{console, jobs};
 
@@ -87,7 +88,7 @@ impl Unsize {
         });
 
         let mut read = 0;
-        let mut lines = Vec::new();
+        let mut rows: Vec<Vec<Cell>> = Vec::new();
         let mut upscaled: Vec<(String, Detection)> = Vec::new();
         let mut failed: Vec<Failure> = Vec::new();
         for (path, result) in images.iter().zip(results) {
@@ -103,21 +104,25 @@ impl Unsize {
                 continue;
             };
             let name = console::file_name(path);
-            lines.push(format!(
-                "{name} ({width}x{height}): {}x{} (width {:.2}, height {:.2})",
-                wide.size, high.size, wide.confidence, high.confidence
-            ));
+            rows.push(vec![
+                name.as_str().into(),
+                format!("{width}x{height}").into(),
+                format!("{}x{}", wide.size, high.size).into(),
+                format!("{:.2}", wide.confidence).into(),
+                format!("{:.2}", high.confidence).into(),
+            ]);
             upscaled.push((name, detection));
         }
 
         let name = console::file_name(folder);
-        if !lines.is_empty() {
-            console::info(&format!(
-                "Found {} in {name} ({} at native size):\n{}",
-                plural(lines.len(), "upscaled image"),
-                read - lines.len(),
-                lines.join("\n")
-            ));
+        if !rows.is_empty() {
+            let title = format!(
+                "Found {} in {name} ({} at native size), with how sure that is:",
+                plural(rows.len(), "upscaled image"),
+                read - rows.len()
+            );
+            let headers = ["image", "size", "before", "width", "height"];
+            console::table(&title, &headers, &rows);
         } else if read > 0 {
             let read = plural(read, "image");
             console::info(&format!("No upscaled images detected in {read} in {name}"));

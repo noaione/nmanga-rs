@@ -331,7 +331,9 @@ fn detect() {
 
     let run = spreads(dir.path(), "detect", "-t 1");
     assert!(
-        run.out.contains("p001-p002  (") && run.out.contains("seam="),
+        run.out
+            .contains("● Detected 1 spread:\n  pages      reason")
+            && run.out.contains("\n  p001-p002  "),
         "{}",
         run.out
     );

@@ -338,8 +338,8 @@ fn shiftname_renames_or_shows() {
         "● Renaming the images in ".to_owned()
             + &shown.display().to_string()
             + ", starting at 5\n● Would rename 3 images, in this order:\n  \
-               10.png -> T - v01 - p005.png\n  2.png -> T - v01 - p006.png\n  \
-               1.png -> T - v01 - p007.png\n"
+               old name  new name\n  10.png    T - v01 - p005.png\n  \
+               2.png     T - v01 - p006.png\n  1.png     T - v01 - p007.png\n"
     );
     assert_eq!(names(work.path()), pages);
 

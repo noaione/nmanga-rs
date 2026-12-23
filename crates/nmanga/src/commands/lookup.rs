@@ -13,6 +13,7 @@ use nmanga_image::quality::{self, AvifEncoder, Tune};
 use super::colorama::Colorama;
 use super::convert::{copy, same_folder, warn_existing};
 use super::{Failure, folders, images_in, levels, plural, posterize, unsize, warn_failed};
+use crate::console::Cell;
 use crate::options::{
     FolderArg, ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
     one_of,
@@ -115,11 +116,24 @@ impl Lookup {
             Self::Peaks(command) => command.run(),
             Self::Shades(command) => command.run(),
             Self::Unsize(command) => command.run(),
-            Self::JpegQuality(images) => images.quality("JPEG", &["jpg", "jpeg"], quality::jpeg),
-            Self::WebpQuality(images) => images.quality("WebP", &["webp"], quality::webp),
-            Self::AvifQuality(command) => command.images.quality("AVIF", &["avif"], |image| {
-                quality::avif(image, command.encoder, command.tune)
-            }),
+            Self::JpegQuality(images) => images.quality(
+                "JPEG",
+                &["jpg", "jpeg"],
+                &["quality", "table", "distance", "color"],
+                quality::jpeg,
+            ),
+            Self::WebpQuality(images) => images.quality(
+                "WebP",
+                &["webp"],
+                &["quality", "quantizer", "segments"],
+                quality::webp,
+            ),
+            Self::AvifQuality(command) => command.images.quality(
+                "AVIF",
+                &["avif"],
+                &["quality", "quantizer", "base_q_idx"],
+                |image| quality::avif(image, command.encoder, command.tune),
+            ),
         }
     }
 }
@@ -172,14 +186,19 @@ fn image_sizes(comic: &Path) -> color_eyre::Result<()> {
         console::warn(&format!("there are no images in {}", comic.display()));
         return Ok(());
     }
-    let mut text = format!("Image sizes in {}:", console::file_name(comic));
-    for ((width, height), names) in &sizes {
-        text.push_str(&format!(
-            "\n{width}x{height}: {}",
-            plural(names.len(), "image")
-        ));
+    if !sizes.is_empty() {
+        let rows: Vec<Vec<Cell>> = sizes
+            .iter()
+            .map(|((width, height), names)| {
+                vec![
+                    format!("{width}x{height}").into(),
+                    names.len().to_string().into(),
+                ]
+            })
+            .collect();
+        let title = format!("Image sizes in {}:", console::file_name(comic));
+        console::table(&title, &["size", "images"], &rows);
     }
-    console::info(&text);
     for ((width, height), names) in &sizes {
         console::debug(&format!("{width}x{height}:\n{}", names.join("\n")));
     }
@@ -290,13 +309,15 @@ fn split_off(
 }
 
 impl Images {
-    fn quality(
+    fn quality<const N: usize>(
         self,
         label: &str,
         extensions: &[&str],
-        estimate: impl Fn(&Path) -> Result<String, ImageError> + Sync,
+        headers: &[&str; N],
+        estimate: impl Fn(&Path) -> Result<[String; N], ImageError> + Sync,
     ) -> color_eyre::Result<()> {
-        self.list(Some((label, extensions)), "read the quality of", estimate)
+        let kind = Some((label, extensions));
+        self.list(kind, "read the quality of", headers, estimate)
     }
 
     fn broken(self) -> color_eyre::Result<()> {
@@ -331,13 +352,15 @@ impl Images {
         Ok(())
     }
 
-    /// Prints a line for each image, or only for those with the label and extensions in `kind`.
-    pub(super) fn list(
+    /// Prints a row for each image, or only for those with the label and extensions in `kind`.
+    pub(super) fn list<const N: usize>(
         self,
         kind: Option<(&str, &[&str])>,
         verb: &str,
-        estimate: impl Fn(&Path) -> Result<String, ImageError> + Sync,
+        headers: &[&str; N],
+        estimate: impl Fn(&Path) -> Result<[String; N], ImageError> + Sync,
     ) -> color_eyre::Result<()> {
+        let headers = [&["image"], headers.as_slice()].concat();
         for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
             let name = console::file_name(&folder);
             let mut images = images_in(&folder)?;
@@ -361,17 +384,21 @@ impl Images {
                 estimate(image)
             });
             let noun = kind.map_or("image".into(), |(label, _)| format!("{label} image"));
-            let mut lines = Vec::new();
+            let mut rows: Vec<Vec<Cell>> = Vec::new();
             let mut failed: Vec<Failure> = Vec::new();
             for (image, result) in images.iter().zip(results) {
                 match result {
-                    Ok(text) => lines.push(format!("{}: {text}", console::file_name(image))),
+                    Ok(found) => {
+                        let mut row = vec![console::file_name(image).into()];
+                        row.extend(found.map(Cell::from));
+                        rows.push(row);
+                    }
                     Err(error) => failed.push((image, error.to_string())),
                 }
             }
-            if !lines.is_empty() {
-                let count = plural(lines.len(), &noun);
-                console::info(&format!("{count} in {name}:\n{}", lines.join("\n")));
+            if !rows.is_empty() {
+                let count = plural(rows.len(), &noun);
+                console::table(&format!("{count} in {name}:"), &headers, &rows);
             }
             warn_failed(verb, &failed);
         }

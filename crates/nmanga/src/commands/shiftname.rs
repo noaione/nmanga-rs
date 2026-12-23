@@ -6,7 +6,7 @@ use nmanga_core::release::{ShiftOptions, plan_shift};
 
 use super::plural;
 use super::releases::rename;
-use crate::console;
+use crate::console::{self, Cell};
 use crate::options::{FolderArg, OptionalTitleArg, VolumeArg};
 
 #[derive(Debug, Args)]
@@ -71,18 +71,21 @@ impl Shiftname {
             ));
             return Ok(());
         }
-        let mut text = format!(
+        let title = format!(
             "Would rename {}, in this order:",
             plural(result.planned.len(), "image")
         );
-        for (from, to) in &result.planned {
-            text.push_str(&format!(
-                "\n{} -> {}",
-                console::file_name(from),
-                console::file_name(to)
-            ));
-        }
-        console::info(&text);
+        let rows: Vec<Vec<Cell>> = result
+            .planned
+            .iter()
+            .map(|(from, to)| {
+                vec![
+                    console::file_name(from).into(),
+                    console::file_name(to).into(),
+                ]
+            })
+            .collect();
+        console::table(&title, &["old name", "new name"], &rows);
         Ok(())
     }
 }
