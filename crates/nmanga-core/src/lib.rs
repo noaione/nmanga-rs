@@ -13,3 +13,4 @@ pub mod naming;
 pub mod number;
 pub mod release;
 pub mod rename;
+pub mod times;
