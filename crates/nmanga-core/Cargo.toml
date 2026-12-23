@@ -10,6 +10,7 @@ keywords.workspace = true
 description = "Names, archives, renaming and chapters for nmanga, without any image code."
 
 [dependencies]
+regex.workspace = true
 thiserror.workspace = true
 
 # renamore covers all three systems, but its Linux build falls back to a rename that can replace

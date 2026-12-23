@@ -5,5 +5,6 @@
 
 #![forbid(unsafe_code)]
 
+pub mod naming;
 pub mod number;
 pub mod rename;
