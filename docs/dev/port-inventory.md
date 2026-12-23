@@ -10,9 +10,9 @@ Verdicts:
 - **later**: possible, but not needed for the first usable release.
 - **drop**: not ported.
 
-Commands are listed by their Python names. Their new names are in
-[cli-design.md](cli-design.md). The "crate" column is where the code goes in this workspace.
-The verdicts are proposals until the maintainer confirms them.
+Commands keep their names and options. What they print is in
+[console-output.md](console-output.md). The "crate" column is where the code goes in this
+workspace. The verdicts are proposals until the maintainer confirms them.
 
 ## commands
 
@@ -41,7 +41,7 @@ The verdicts are proposals until the maintainer confirms them.
 | `autolevel2`, `analyze-peaks` | port | image | `mangafilters` peaks, book peak and levels. |
 | `posterize`, `autoposterize`, `analyze-shades` | port | image | `mangafilters` for bits, gambaran `quantize` for exact shades. |
 | `forcegray` | change | image | Only create `backup/` when working in place. |
-| `rescale`, `rescale2` | change | image | One command. `rescale2` becomes an optional gray kernel. |
+| `rescale`, `rescale2` | port | image | The same code under both, with an optional gray kernel. |
 | `jpegify`, `jxlify` | port | image | `jxlify`: make help and code agree on whether quality or distance wins. |
 | `optimize` | port | image | Lossless PNG and JPEG. Aggressive mode re-encodes JPEG at quality 97. |
 | `spreads detect`, `join`, `split` | port | image | Detection is `mangaspreads`. |
@@ -63,7 +63,7 @@ The verdicts are proposals until the maintainer confirms them.
 | command | verdict | crate | note |
 | --- | --- | --- | --- |
 | `orchestra run`, `run-target`, `process` | change | orchestra | One `run`, with a new file format. Old files are not read. |
-| `orchestra validate` | change | orchestra | Becomes `check`. |
+| `orchestra validate` | change | orchestra | Checks the new format. |
 | `orchestra gen` | drop | | Wrote a file for a whole series. Ship example workflows instead. |
 
 ### inference

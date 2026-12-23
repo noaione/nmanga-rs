@@ -136,7 +136,7 @@ on every action. The number of pages in flight is limited too.
 - Two pages with the same output name stop the run before anything is moved.
 - A page that fails stops the run by default. A node can be set to pass the page on unchanged,
   and the report lists each one.
-- `orchestra check` validates a file and shows the plan without running it.
+- `orchestra validate` checks a file and shows the plan without running it.
 
 ## releases
 

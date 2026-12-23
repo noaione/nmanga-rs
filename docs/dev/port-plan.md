@@ -2,8 +2,8 @@
 
 How `nao-manga-rls` moves to this repository. What gets ported is in
 [port-inventory.md](port-inventory.md). The new orchestrator is in
-[orchestra-design.md](orchestra-design.md), and the command line is in
-[cli-design.md](cli-design.md).
+[orchestra-design.md](orchestra-design.md), and what the commands print is in
+[console-output.md](console-output.md).
 
 ## crates
 
@@ -96,8 +96,8 @@ CI for Linux, macOS and Windows here, while builds are still quick.
 
 ### 2. images
 
-Open and save, then `jpegify`, `jxlify`, `optimize`, `rescale`, `forcegray`, `tag`, `rawtag`,
-`strip`, `imops chop`, `mixmatch`, and the lookups that only read files.
+Open and save, then `jpegify`, `jxlify`, `optimize`, `rescale`, `rescale2`, `forcegray`,
+`tag`, `rawtag`, `strip`, `imops chop`, `mixmatch`, and the lookups that only read files.
 
 Compare against the Python version on the same pages. Lossless output must have equal pixels.
 For JPEG and JXL, compare the bytes first, since both versions use the same encoder.
