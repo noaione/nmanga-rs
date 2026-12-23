@@ -27,6 +27,8 @@ regex = "1.13.1"
 renamore = "0.3.2"
 roxmltree = "0.21.3"
 rustix = { version = "1.1.7", features = ["fs"] }
+serde = "1.0.230"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["bzip2", "compress", "deflate", "ppmd"] }
 tar = { version = "0.4.47", default-features = false }
 tempfile = "3.27.0"

@@ -18,6 +18,8 @@ jiff.workspace = true
 lzma-rust2.workspace = true
 rar-reader.workspace = true
 regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sevenz-rust2.workspace = true
 tar.workspace = true
 tempfile.workspace = true
@@ -31,8 +33,8 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 renamore.workspace = true
+# The tests write the archives they read.
 
 [dev-dependencies]
-# The tests write the archives they read.
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 roxmltree.workspace = true
