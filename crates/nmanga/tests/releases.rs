@@ -1,4 +1,4 @@
-//! `releases` and `releasesch`.
+//! `releases`, `releasesch` and `shiftname`.
 
 mod common;
 
@@ -305,4 +305,52 @@ fn releases_that_fails_changes_nothing() {
         "{error:#}"
     );
     assert_eq!(names(work.path()), pages);
+}
+
+#[test]
+fn shiftname_renames_or_shows() {
+    let home = TempDir::new().unwrap();
+    let pages = ["1.png", "10.png", "2.png"];
+    let work = work(&pages);
+    let dry = on(&home, "shiftname", &[work.path()], "-s 5 -t T -vol 1 -r -n");
+    assert_eq!(dry.code, Some(0), "{}", dry.err);
+    assert_eq!(
+        dry.out,
+        "● Renaming the images in ".to_owned()
+            + &work.path().canonicalize().unwrap().display().to_string()
+            + ", starting at 5\n● Would rename 3 images, in this order:\n  \
+               10.png -> T - v01 - p005.png\n  2.png -> T - v01 - p006.png\n  \
+               1.png -> T - v01 - p007.png\n"
+    );
+    assert_eq!(names(work.path()), pages);
+
+    let run = on(&home, "shiftname", &[work.path()], "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("● Renamed 3 images\n"), "{}", run.err);
+    assert_eq!(names(work.path()), ["p000.png", "p001.png", "p002.png"]);
+
+    let again = on(&home, "shiftname", &[work.path()], "");
+    assert!(again.err.contains("● Renamed 0 images\n"), "{}", again.err);
+}
+
+#[test]
+fn shiftname_refuses_and_changes_nothing() {
+    let home = TempDir::new().unwrap();
+    let empty = work(&["notes.txt"]);
+    let run = on(&home, "shiftname", &[empty.path()], "");
+    assert_eq!(run.code, Some(0));
+    assert!(run.err.contains("● warning: no images in "), "{}", run.err);
+
+    // A folder holds the name the second page would get.
+    let work = work(&["a.png", "b.png", "p001.png/keep"]);
+    let run = on(&home, "shiftname", &[work.path()], "");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    for part in ["nothing was changed", "p001.png", "at crates"] {
+        assert!(run.err.contains(part), "{}", run.err);
+    }
+    assert_eq!(names(work.path()), ["a.png", "b.png", "p001.png"]);
+    for options in ["-s -1", "-s one", "-vol 2-1"] {
+        let run = on(&home, "shiftname", &[work.path()], options);
+        assert_eq!(run.code, Some(2), "{options}: {}", run.err);
+    }
 }

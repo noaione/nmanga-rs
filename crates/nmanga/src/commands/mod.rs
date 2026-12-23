@@ -15,6 +15,7 @@ pub mod config;
 pub mod pack;
 pub mod questions;
 pub mod releases;
+pub mod shiftname;
 pub mod timewizard;
 pub mod version;
 
@@ -67,6 +68,8 @@ pub enum Command {
     Releases(releases::Releases),
     /// Prepare a release of a manga chapter
     Releasesch(releases::Releasesch),
+    /// Quickly do renaming using padded start number
+    Shiftname(shiftname::Shiftname),
     /// Uh oh, a time wizard is here to modify your file timestamp
     Timewizard(timewizard::Timewizard),
     /// Show nmanga version information
@@ -107,6 +110,7 @@ impl Command {
                 warn_if_first_time();
                 timed(|| command.run())
             }
+            Self::Shiftname(command) => timed(|| command.run()),
             Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }
