@@ -11,13 +11,16 @@ use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
-use crate::archive::{ArchiveError, Image, Source, collect_all_comics, is_archive};
+use crate::archive::{
+    ARCHIVE_EXTENSIONS, ArchiveError, Image, Source, collect_all_comics, is_archive, natural_cmp,
+};
 use crate::export::{ExportError, ExportFormat, Exporter};
 use crate::naming::{
     ChapterName, ChapterPattern, PatternError, VolumePattern, create_chapter, parse_page_name,
-    secure_filename, unsecure_filename,
+    release_filename,
 };
 use crate::number::{ChapterRange, Volume, format_volume_text};
+use crate::rename::fold;
 
 const COMPRESSION_LEVEL: u8 = 5;
 
@@ -358,7 +361,6 @@ pub fn build_chapter_archive_name(chapter: &ChapterRange, volume: Option<Volume>
     let name = create_chapter(
         &ChapterName {
             number: chapter.number,
-            extra: None,
             volume: None,
             title: chapter.name.clone(),
         },
@@ -515,7 +517,7 @@ fn chapter_targets<'a, 'b>(
     let mut files = HashSet::new();
     let mut planned = Vec::new();
     for (name, pages) in chapters {
-        let file = format!("{}.cbz", unsecure_filename(&secure_filename(name)));
+        let file = format!("{}.cbz", release_filename(name));
         if !files.insert(fold(&file)) {
             return Err(ChapterError::SameChapterFile(file));
         }
@@ -583,11 +585,6 @@ fn write_chapter(
     }
     exporter.finish()?;
     Ok(())
-}
-
-/// A name as macOS and Windows compare it, the same way the exporter does.
-fn fold(name: &str) -> String {
-    name.chars().flat_map(char::to_lowercase).collect()
 }
 
 /// What is equal for two paths to one file. Canonical paths are not enough on macOS, where they
@@ -684,7 +681,8 @@ pub fn find_volumes(
 pub struct MergeReport {
     pub output: PathBuf,
     pub pages: usize,
-    /// Names clashed, so every page got the number of its archive in front.
+    /// Names clashed or would sort in another order, so every page got the number of its archive in
+    /// front.
     pub renamed: bool,
     /// Archives that are still there although they should be gone.
     pub not_deleted: Vec<(PathBuf, io::Error)>,
@@ -717,7 +715,7 @@ pub fn merge_archives(
 
     let mut ids = Vec::new();
     let mut plan = Vec::new();
-    let mut all_names = HashSet::new();
+    let mut last_name: Option<String> = None;
     let mut renamed = false;
     for path in archives {
         if path.is_dir() {
@@ -747,9 +745,11 @@ pub fn merge_archives(
                 });
             }
         }
-        for name in names {
-            renamed |= !all_names.insert(name);
-        }
+        // Readers sort by name, so each archive has to come after the one before it.
+        let mut names: Vec<String> = names.into_iter().collect();
+        names.sort_by(|a, b| natural_cmp(a, b));
+        renamed |= last_name.is_some_and(|last| natural_cmp(&last, &names[0]).is_ge());
+        last_name = names.pop();
         plan.push((path, images));
     }
 
@@ -791,9 +791,8 @@ pub fn merge_archives(
 
 /// Whether the extension says what kind of archive this is.
 fn has_archive_extension(path: &Path) -> bool {
-    let known = ["cbr", "rar", "cb7", "7z", "cbt", "tar"];
     path.extension().is_some_and(|extension| {
-        known
+        ARCHIVE_EXTENSIONS
             .iter()
             .any(|name| extension.eq_ignore_ascii_case(name))
     })

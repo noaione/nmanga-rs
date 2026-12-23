@@ -512,10 +512,7 @@ fn split_names_files_by_volume() {
     )
     .unwrap();
     let expected = [
-        format!(
-            "{}.cbz",
-            unsecure_filename(&secure_filename("01-02.001 - A: B?"))
-        ),
+        format!("{}.cbz", release_filename("01-02.001 - A: B?")),
         "04.002 - Extra.cbz".into(),
         "02.003 - Own.cbz".into(),
     ];
@@ -748,6 +745,35 @@ fn merge_numbers_every_page_when_names_clash() {
         names(&first),
         ["01-001.png", "01-002.png", "02-001.PNG", "02-003.png"]
     );
+}
+
+#[test]
+fn merge_numbers_every_page_when_the_order_would_change() {
+    for (first, second, renamed) in [
+        ("Main - p001.png", "Extra - p001.png", true),
+        ("p9.png", "p10.png", false),
+        ("a.png", "B.png", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let sources = [cbz(&dir, "1.cbz", &[first]), cbz(&dir, "2.cbz", &[second])];
+        let report = merge_archives(&sources, None, &mut ()).unwrap();
+        assert_eq!(report.renamed, renamed, "{first} {second}");
+        let mut sorted = names(&report.output);
+        sorted.sort_by(|a, b| natural_cmp(&a.to_lowercase(), &b.to_lowercase()));
+        assert!(sorted[0].ends_with(first), "{sorted:?}");
+    }
+}
+
+#[test]
+fn split_chapters_keep_their_title() {
+    let dir = TempDir::new().unwrap();
+    let title = "Don’t ❤ “Me” #1";
+    let page = format!("T - c001 (v01) - p001 [dig] [{title}] [P] [nao].png");
+    let source = cbz(&dir, "T v01.cbz", &[&page]);
+    let out = dir.path().join("v01");
+    let report = split_by_names(&source, &out, "T", Some("P"), false, &mut ()).unwrap();
+    let expected = format!("{}.cbz", release_filename(&format!("01.001 - {title}")));
+    assert_eq!(file_names(&report.created), [expected]);
 }
 
 #[test]

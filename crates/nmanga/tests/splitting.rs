@@ -207,7 +207,7 @@ fn merge_merges_and_deletes() {
         entries(&dir.join("all.cbz")),
         ["01-p001.png", "01-p002.png", "02-p001.png"]
     );
-    assert!(run.err.contains("had the same name"), "{}", run.err);
+    assert!(run.err.contains("the page names clash"), "{}", run.err);
 }
 
 #[test]

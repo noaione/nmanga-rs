@@ -22,6 +22,10 @@ const IMAGE_EXTENSIONS: [&str; 26] = [
     "pgm", "png", "pnm", "ppm", "ras", "rgb", "svg", "tif", "tiff", "webp", "xbm", "xpm", "xwd",
 ];
 
+/// The extensions of the archives looked for in a folder. The content decides what one really is.
+pub(crate) const ARCHIVE_EXTENSIONS: [&str; 8] =
+    ["cb7", "cbr", "cbt", "cbz", "7z", "rar", "tar", "zip"];
+
 /// Code page 437 from byte 128 up, what a zip name is in when nothing else fits.
 const CP437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐\
                      └┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
@@ -310,7 +314,7 @@ pub fn is_archive(path: &Path) -> bool {
     path.is_file() && matches!(sniff(path), Ok(Some(_)))
 }
 
-/// The folders and the cbz, cbr and cb7 archives in `folder`, in natural order.
+/// The folders and the archives in `folder`, in natural order.
 pub fn collect_all_comics(folder: &Path) -> Result<Vec<PathBuf>, ArchiveError> {
     let failed = |error| ArchiveError::Open {
         path: folder.to_path_buf(),
@@ -320,7 +324,7 @@ pub fn collect_all_comics(folder: &Path) -> Result<Vec<PathBuf>, ArchiveError> {
     for entry in fs::read_dir(folder).map_err(failed)? {
         let path = entry.map_err(failed)?.path();
         let comic = path.extension().is_some_and(|extension| {
-            ["cbz", "cbr", "cb7"]
+            ARCHIVE_EXTENSIONS
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
         });
@@ -1295,17 +1299,18 @@ mod tests {
     }
 
     #[test]
-    fn comics_are_folders_and_comic_book_archives() {
+    fn comics_are_folders_and_archives() {
         let dir = TempDir::new().unwrap();
         let zip = zip_of(&[]);
-        for name in ["v10.cbz", "v2.CBR", "v3.cb7", "v4.zip"] {
+        for name in ["v10.cbz", "v2.CBR", "v3.cb7", "v4.zip", "v6.epub"] {
             save_as(&dir, name, &zip);
         }
         save_as(&dir, "v5.cbz", b"not an archive");
         fs::create_dir(dir.path().join("v1")).unwrap();
 
         let found = collect_all_comics(dir.path()).unwrap();
-        let expected = ["v1", "v2.CBR", "v3.cb7", "v10.cbz"].map(|name| dir.path().join(name));
+        let expected =
+            ["v1", "v2.CBR", "v3.cb7", "v4.zip", "v10.cbz"].map(|name| dir.path().join(name));
         assert_eq!(found, expected);
     }
 }

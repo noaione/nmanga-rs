@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::number::{Number, Volume, format_daiz_like_numbering};
 
@@ -244,10 +245,10 @@ pub struct VolumePattern(Regex);
 impl VolumePattern {
     /// With `limit_credit`, only names that carry this ripper credit match.
     pub fn new(title: &str, limit_credit: Option<&str>) -> Result<Self, PatternError> {
-        let title = regex::escape(title);
+        let title = file_name_pattern(title);
         let mut pattern = format!("^{title} v({NUMBER})(?:-({NUMBER}))?");
         if let Some(credit) = limit_credit {
-            pattern += &format!(r".*[\[\(]{}", regex::escape(credit));
+            pattern += &format!(r".*[\[\(\{{]{}", file_name_pattern(credit));
         }
         Ok(Self(Regex::new(&pattern)?))
     }
@@ -256,22 +257,24 @@ impl VolumePattern {
     pub fn parse(&self, name: &str) -> Option<Volume> {
         // Or the 7 would be read as a decimal part.
         let name = name.strip_suffix(".7z").unwrap_or(name);
-        let captures = self.0.captures(name)?;
-        let first = read_number(&captures[1])?;
-        let Some(last) = captures.get(2) else {
-            return Some(Volume::Single(first));
-        };
-        let last = read_number(last.as_str())?;
-        (first < last).then_some(Volume::Omnibus(first, last))
+        read_volume(&self.0.captures(&name.nfc().collect::<String>())?)
     }
+}
+
+/// The volume in the first two groups, where the second one is the end of an omnibus.
+fn read_volume(captures: &Captures<'_>) -> Option<Volume> {
+    let first = read_number(&captures[1])?;
+    let Some(last) = captures.get(2) else {
+        return Some(Volume::Single(first));
+    };
+    let last = read_number(last.as_str())?;
+    (first < last).then_some(Volume::Omnibus(first, last))
 }
 
 /// A chapter read from a page name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChapterName {
     pub number: Number,
-    /// The digits after `x`, `#` or `.` in `c001x1`, used to label untitled extras.
-    pub extra: Option<u32>,
     /// Volume 0 for text such as `OShot` or `NA`.
     pub volume: Option<Number>,
     /// As written, only read when a publisher is given.
@@ -286,13 +289,13 @@ impl ChapterPattern {
     /// The chapter title sits between the publication tag and the publisher, so it is only read
     /// when `publisher` is given. Names without a publication tag then do not match.
     pub fn new(title: &str, publisher: Option<&str>) -> Result<Self, PatternError> {
-        let title = regex::escape(title);
+        let title = file_name_pattern(title);
         let mut pattern = format!(
-            r"^{title} - c(?P<number>[0-9]+(?:[.x#](?P<extra>[0-9]+))?)(?: ?\(?c?(?P<actual>[0-9]+\.[0-9]+)\)?)?(?: ?\(?(?P<volume>v{NUMBER}|[A-Za-z][A-Za-z -]*)\)?)? ?- p[0-9]"
+            r"^{title} - c(?P<number>[0-9]+(?:[.x#][0-9]+)?)(?: ?\(?c?(?P<actual>[0-9]+\.[0-9]+)\)?)?(?: ?\(?(?P<volume>v{NUMBER}|[A-Za-z][A-Za-z -]*)\)?)? ?- p[0-9]"
         );
         if let Some(publisher) = publisher {
             let publisher = filled(Some(publisher)).unwrap_or(UNKNOWN_PUBLISHER);
-            let publisher = regex::escape(publisher);
+            let publisher = file_name_pattern(publisher);
             pattern += &format!(
                 r".* \[(?:dig|web|c2c|mag|mix|scan|paper|raw|raw-d|raw-dig|raw-digital|raw-m|raw-mag|raw-magazine)\] (?:\[(?P<title>.*)\] )?\[{publisher}"
             );
@@ -302,14 +305,11 @@ impl ChapterPattern {
 
     /// `None` when the name is not a page of this series.
     pub fn parse(&self, name: &str) -> Option<ChapterName> {
-        let captures = self.0.captures(name)?;
+        let name: String = name.nfc().collect();
+        let captures = self.0.captures(&name)?;
         let group = |name| captures.name(name).map(|found| found.as_str());
 
         let number = actual_or_fallback(group("actual"), read_number(group("number")?)?);
-        let extra = match group("extra") {
-            Some(extra) => Some(extra.parse().ok()?),
-            None => None,
-        };
         let volume = match group("volume") {
             Some(text) => Some(
                 match text
@@ -326,7 +326,6 @@ impl ChapterPattern {
 
         Some(ChapterName {
             number,
-            extra,
             volume,
             title,
         })
@@ -349,14 +348,17 @@ pub fn create_chapter(chapter: &ChapterName, has_publisher: bool) -> String {
     if let Some(volume) = chapter.volume {
         name = format!("{}.{name}", text(volume, 2));
     }
-    match (&chapter.title, chapter.extra) {
+    match (&chapter.title, chapter.number.decimal()) {
         (Some(title), _) => {
             // Only a stray bracket is removed, so that `Part [1]` stays whole.
             let stray = title.matches(']').count() > title.matches('[').count();
             let title = if stray { clean_title(title) } else { title };
             name += &format!(" - {title}");
         }
-        (None, Some(extra)) if has_publisher => name += &format!(" - Extra {extra}"),
+        // Below 5 it is a part of a split chapter.
+        (None, Some(decimal @ 5..)) if has_publisher => {
+            name += &format!(" - Extra {}", decimal - 4);
+        }
         (None, _) => {}
     }
     name
@@ -412,21 +414,22 @@ pub fn parse_page_name(name: &str) -> Option<PageName<'_>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComicName<'a> {
     pub title: &'a str,
-    pub volume: Option<Number>,
+    pub volume: Option<Volume>,
     /// Its `prefix` still holds the title and volume.
     pub page: PageName<'a>,
 }
 
 pub fn parse_comic_name(name: &str) -> Option<ComicName<'_>> {
-    static VOLUME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(&format!("- v({NUMBER})$")).expect("fixed pattern"));
+    static VOLUME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!("- v({NUMBER})(?:-({NUMBER}))?$")).expect("fixed pattern")
+    });
 
     let page = find_page(name, |prefix| prefix.ends_with(" - "))?;
     let head = page.prefix.strip_suffix(" - ")?;
     let (title, volume) = match VOLUME.captures(head) {
         Some(captures) => (
             &head[..captures.get_match().start()],
-            Some(read_number(&captures[1])?),
+            Some(read_volume(&captures)?),
         ),
         None => (head, None),
     };
@@ -438,48 +441,42 @@ pub fn parse_comic_name(name: &str) -> Option<ComicName<'_>> {
     })
 }
 
-/// Swaps characters that file systems refuse for lookalikes, drops `#` and blanks out emoji.
-pub fn secure_filename(name: &str) -> String {
-    name.chars()
-        .filter(|&c| c != '#')
-        .map(|c| match c {
-            '/' => '／',
-            ':' => '：',
-            '<' => '＜',
-            '>' => '＞',
-            '"' => '”',
-            '\\' => '＼',
-            '?' => '？',
-            '*' => '⋆',
-            '|' => '｜',
-            '\u{1f1e0}'..='\u{1f1ff}'
-            | '\u{1f300}'..='\u{1f64f}'
-            | '\u{1f680}'..='\u{1faff}'
-            | '\u{2702}'..='\u{27b0}' => '_',
-            c => c,
-        })
-        .collect()
+/// What stands for a character that file systems refuse, or for an emoji.
+fn secure_char(c: char) -> char {
+    match c {
+        '/' => '／',
+        ':' => '：',
+        '<' => '＜',
+        '>' => '＞',
+        '"' => '”',
+        '\\' => '＼',
+        '?' => '？',
+        '*' => '⋆',
+        '|' => '｜',
+        '\u{1f1e0}'..='\u{1f1ff}'
+        | '\u{1f300}'..='\u{1f64f}'
+        | '\u{1f680}'..='\u{1faff}'
+        | '\u{2702}'..='\u{27b0}' => '_',
+        c => c,
+    }
 }
 
-/// Turns the lookalikes back, except on Windows where the originals cannot be in a name.
-///
-/// `／` stays, because `/` cannot be in a name anywhere.
-pub fn unsecure_filename(name: &str) -> String {
-    if cfg!(windows) {
-        return name.to_owned();
-    }
-    name.chars()
-        .map(|c| match c {
-            '：' => ':',
-            '＜' => '<',
-            '＞' => '>',
-            '”' | '“' => '"',
-            '’' | '‘' => '\'',
-            '＼' => '\\',
-            '？' => '?',
-            '⋆' => '*',
-            '｜' => '|',
-            c => c,
+/// Swaps characters that file systems refuse for lookalikes, and blanks out emoji.
+pub fn secure_filename(name: &str) -> String {
+    name.chars().map(secure_char).collect()
+}
+
+/// A pattern for `text` as it is in a file name, where some characters may have been swapped. The
+/// Python version also drops `#`.
+fn file_name_pattern(text: &str) -> String {
+    text.nfc()
+        .map(|c| {
+            let written = regex::escape(c.encode_utf8(&mut [0; 4]));
+            match secure_char(c) {
+                '#' => "#?".to_owned(),
+                safe if safe != c => format!("(?:{written}|{safe})"),
+                _ => written,
+            }
         })
         .collect()
 }
@@ -949,12 +946,14 @@ mod tests {
         assert_eq!(folder("c001 (c001.1) (v01)", None), "01.001.1");
         assert_eq!(folder("c001 (c001.1) (v01x1)", None), "01.5.001.1");
         assert_eq!(folder("c001x1", Some("P")), "001.5 - Extra 1");
-        assert_eq!(folder("c001.1", Some("P")), "001.1 - Extra 1");
+        assert_eq!(folder("c001.6", Some("P")), "001.6 - Extra 2");
+        // Parts of a split chapter are not extras.
+        assert_eq!(folder("c001.1", Some("P")), "001.1");
+        assert_eq!(folder("c001x2 (c001.3)", Some("P")), "001.3");
 
         let titled = |title: &str| {
             let chapter = ChapterName {
                 number: n("1"),
-                extra: None,
                 volume: None,
                 title: Some(title.to_owned()),
             };
@@ -1005,7 +1004,7 @@ mod tests {
             |name| parse_comic_name(name).map(|comic| (comic.title, comic.volume, comic.page.text));
         assert_eq!(
             read("Real Manga - v01 - p000"),
-            Some(("Real Manga", Some(n("1")), "000"))
+            Some(("Real Manga", Some(v("1")), "000"))
         );
         assert_eq!(read("Real Manga - p000"), Some(("Real Manga", None, "000")));
         assert_eq!(read("Real Manga - v01 - x000"), None);
@@ -1013,12 +1012,17 @@ mod tests {
         assert_eq!(read(" - p000"), None);
         assert_eq!(
             read("A - v01.5 - p001-002.png"),
-            Some(("A", Some(n("1.5")), "001-002"))
+            Some(("A", Some(v("1.5")), "001-002"))
         );
         assert_eq!(
             read("A - v01x1 - p1000 [Group2]"),
-            Some(("A", Some(n("1.5")), "1000"))
+            Some(("A", Some(v("1.5")), "1000"))
         );
+        assert_eq!(
+            read("A - v01-02 - p003"),
+            Some(("A", Some(v("1-2")), "003"))
+        );
+        assert_eq!(read("A - v02-01 - p003"), None);
     }
 
     #[test]
@@ -1026,18 +1030,34 @@ mod tests {
         assert_eq!(secure_filename("test"), "test");
         assert_eq!(secure_filename("test: test"), "test： test");
         assert_eq!(secure_filename("test: test 🤔"), "test： test _");
-        assert_eq!(secure_filename(r#"/<>"\?*|#"#), "／＜＞”＼？⋆｜");
-        assert_eq!(unsecure_filename("test"), "test");
-        assert_eq!(unsecure_filename("test／ test"), "test／ test");
-        if !cfg!(windows) {
-            assert_eq!(unsecure_filename("test： test"), "test: test");
+        assert_eq!(secure_filename(r#"/<>"\?*|#"#), "／＜＞”＼？⋆｜#");
+    }
+
+    #[test]
+    fn names_are_found_however_they_were_written() {
+        let title = "Fate/Zero: #1 Cafe\u{301} 🤔";
+        let volumes = VolumePattern::new(title, Some("nao")).unwrap();
+        let chapters = ChapterPattern::new(title, Some("A/B")).unwrap();
+        for written in [
+            // Linux and macOS, Windows, and the Python version.
+            "Fate／Zero: #1 Café 🤔",
+            "Fate／Zero： #1 Cafe\u{301} _",
+            "Fate／Zero： 1 Café _",
+        ] {
+            for credit in ["[nao]", "(nao)", "{nao}"] {
+                let name = format!("{written} v01-02 (2026) (Digital) {credit}");
+                assert_eq!(volumes.parse(&name), Some(v("1-2")), "{name}");
+            }
+            let name = format!("{written} - c001 (v01) - p001 [dig] [A／B] [nao]");
+            assert!(chapters.parse(&name).is_some(), "{name}");
         }
+        assert!(volumes.parse("Fate Zero: #1 Café 🤔 v01 [nao]").is_none());
     }
 
     #[test]
     fn release_file_names() {
         let expected = if cfg!(windows) {
-            "a／b： 1？"
+            "a／b： #1？"
         } else {
             "a／b: #1?"
         };

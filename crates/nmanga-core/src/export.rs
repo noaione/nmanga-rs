@@ -21,6 +21,8 @@ use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::rename::fold;
+
 pub use unpacked::{PackedFolder, pack_epub_folder};
 
 /// What an [`Exporter`] writes.
@@ -212,7 +214,7 @@ impl Exporter {
             name = epub::safe_name(&name);
         }
         // macOS and Windows would unpack names that only differ in case into one file.
-        let key: String = name.chars().flat_map(char::to_lowercase).collect();
+        let key = fold(&name);
         if self.names.contains(&key) {
             return Err(ExportError::DuplicateName {
                 name,

@@ -6,6 +6,8 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use unicode_normalization::UnicodeNormalization;
+
 /// One rename, as `(source, destination)`.
 pub type Move = (PathBuf, PathBuf);
 
@@ -369,15 +371,17 @@ fn names_in(dir: &Path) -> io::Result<HashSet<OsString>> {
         .collect()
 }
 
-/// `path` with its file name in lower case. A name that is not UTF-8 is kept as it is.
+/// A name as macOS and Windows compare it: without case, and on macOS an accent may be a character
+/// of its own.
+pub(crate) fn fold(name: &str) -> String {
+    // Per character, because `str::to_lowercase` treats a final sigma differently.
+    name.nfc().flat_map(char::to_lowercase).collect()
+}
+
+/// `path` with its file name as [`fold`] gives it. A name that is not UTF-8 is kept as it is.
 fn folded(path: &Path) -> PathBuf {
     match path.file_name().and_then(OsStr::to_str) {
-        // Per character, because `str::to_lowercase` treats a final sigma differently.
-        Some(name) => path.with_file_name(
-            name.chars()
-                .flat_map(char::to_lowercase)
-                .collect::<String>(),
-        ),
+        Some(name) => path.with_file_name(fold(name)),
         None => path.to_path_buf(),
     }
 }
@@ -827,6 +831,18 @@ mod tests {
         let moves = mapping(dir.path(), &[("page001.jpg", "Page001.jpg")]);
         apply_rename_order(&moves, false).unwrap();
         assert_eq!(snapshot(dir.path()), files(&[("Page001.jpg", "PAGE")]));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn another_form_of_an_accent_is_not_a_conflict() {
+        let dir = TempDir::new().unwrap();
+        let [old, new] = ["Cafe\u{301}.png", "Caf\u{e9}.png"].map(|name| dir.path().join(name));
+        fs::write(&old, "x").unwrap();
+        apply_rename_order(&[(old, new.clone())], false).unwrap();
+        let names = names_in(dir.path()).unwrap();
+        assert_eq!(names, HashSet::from([new.file_name().unwrap().to_owned()]));
+        assert_eq!(fs::read_to_string(new).unwrap(), "x");
     }
 
     #[test]

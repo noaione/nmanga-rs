@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use imagesize::ImageSize;
 
 use crate::archive::{ArchiveError, Source};
+use crate::chapters::find_chapter_for_page;
 use crate::naming::{
     ArchiveName, BracketType, ImageName, MangaPublication, format_archive_filename,
     format_daiz_like_filename, parse_comic_name, parse_page_name, release_filename,
@@ -274,7 +275,7 @@ pub fn plan_volume_release(
     let pages = list_pages(folder)?;
     let pages = read_names(folder, &pages, parse_comic_name, COMIC_NAME)?;
 
-    let mut chapters: Vec<&ChapterRange> = options.chapters.iter().collect();
+    let mut chapters = options.chapters.to_vec();
     chapters.sort_by_key(|chapter| chapter.number);
     let numbers: Vec<Number> = chapters.iter().map(|chapter| chapter.number).collect();
 
@@ -286,22 +287,18 @@ pub fn plan_volume_release(
     for (path, comic) in pages {
         let volume = comic.volume.filter(|_| !options.oneshot);
         missing_volume |= volume.is_none() && !options.oneshot;
-        volumes.extend(volume);
+        match volume {
+            Some(Volume::Single(number)) => volumes.extend([number]),
+            Some(Volume::Omnibus(first, last)) => volumes.extend([first, last]),
+            None => {}
+        }
 
         let number = comic.page.first;
-        let covering = chapters.iter().find(|chapter| {
-            if chapter.is_single {
-                chapter.pages.first().is_some_and(|&start| number >= start)
-            } else {
-                chapter.pages.contains(&number)
-            }
-        });
-        let Some(chapter) = covering else {
+        let Some(chapter) = find_chapter_for_page(&chapters, number) else {
             skipped.push(path.to_path_buf());
             continue;
         };
 
-        let volume = volume.map(Volume::Single);
         let name = ImageName {
             chapter_title: chapter.name.as_deref(),
             chapters: &numbers,
@@ -613,6 +610,19 @@ mod tests {
         options.omnibus = true;
         let again = plan_volume_release(dir.path(), &release, &options).unwrap();
         assert!(again.missing_volume && again.omnibus_ignored);
+    }
+
+    #[test]
+    fn names_from_shiftname_with_an_omnibus_are_read() {
+        let dir = singles(&["T - v01-02 - p001.png"]);
+        let chapters = [chapter("1", None, "1")];
+        let special = HashMap::new();
+        let options = volume_release(&chapters, &special);
+        let plan = plan_volume_release(dir.path(), &release("T"), &options).unwrap();
+        assert_eq!(plan.archive_title, "T v01-02 (2023) (Digital) [nao]");
+        assert!(!plan.missing_volume);
+        let name = plan.moves[0].1.to_string_lossy();
+        assert!(name.contains("T - c001 (v01) - p001 "), "{name}");
     }
 
     #[test]

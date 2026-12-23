@@ -46,7 +46,7 @@ impl Merge {
         ));
         if report.renamed {
             console::warn(
-                "some pages had the same name, so every page has the number of its archive in front",
+                "the page names clash or would sort in another order, so every page has the number of its archive in front",
             );
         }
         if let Some((_, first)) = report.not_deleted.first() {
