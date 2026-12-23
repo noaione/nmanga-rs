@@ -13,6 +13,7 @@ pub mod calc;
 pub mod completion;
 pub mod config;
 pub mod pack;
+pub mod timewizard;
 pub mod version;
 
 /// How the commands are grouped in the help. A command in none of them is listed last.
@@ -48,6 +49,8 @@ pub enum Command {
     Packcomment(pack::Packcomment),
     /// Pack a release to an epub archive.
     Packepub(pack::Packepub),
+    /// Uh oh, a time wizard is here to modify your file timestamp
+    Timewizard(timewizard::Timewizard),
     /// Show nmanga version information
     Version,
 }
@@ -78,6 +81,7 @@ impl Command {
                 warn_if_first_time();
                 timed(|| command.run())
             }
+            Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }
     }

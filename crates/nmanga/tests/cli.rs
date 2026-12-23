@@ -504,6 +504,55 @@ fn packcomment_saves_the_comment() {
     assert_eq!(on(&home, "packcomment", &folder, "-c x").code, Some(2));
 }
 
+#[test]
+fn timewizard_sets_the_times() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["book/p1.png", "book/p2.png", "book/notes.txt"]);
+    let folder = work.path().join("book");
+    let times = |path: &Path| {
+        let metadata = fs::metadata(path).unwrap();
+        (metadata.modified().unwrap(), metadata.accessed().unwrap())
+    };
+    let at = |seconds| {
+        let time = nmanga_core::times::unix_time(seconds).unwrap();
+        (time, time)
+    };
+    let untouched = times(&folder.join("notes.txt")).0;
+
+    for (options, seconds) in [("-t 1000000000", 1_000_000_000), ("-t -100", -100)] {
+        let run = on(&home, "timewizard", &folder, options);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        assert!(run.err.contains("of 2 files"), "{}", run.err);
+        assert_eq!(times(&folder.join("p1.png")), at(seconds));
+        assert_eq!(times(&folder.join("p2.png")), at(seconds));
+        assert_eq!(times(&folder.join("notes.txt")).0, untouched);
+    }
+
+    assert_eq!(on(&home, "pack", &folder, "-t T -vol 1 -y 1").code, Some(0));
+    let cbz = work.path().join("T v01 (1) (Digital) (nao).cbz");
+    assert_eq!(on(&home, "timewizard", &cbz, "-t 5").code, Some(0));
+    assert_eq!(times(&cbz), at(5));
+}
+
+#[test]
+fn timewizard_refuses() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["empty/notes.txt"]);
+    let notes = work.path().join("empty/notes.txt");
+    let before = fs::metadata(&notes).unwrap().modified().unwrap();
+    for (path, options, code, message) in [
+        (&notes, "-t 1", 1, "nothing was changed"),
+        (&work.path().join("empty"), "-t 1", 1, "no images in"),
+        (&notes, "", 2, "--timestamp"),
+        (&notes, "-t soon", 2, "soon"),
+    ] {
+        let run = on(&home, "timewizard", path, options);
+        assert_eq!(run.code, Some(code), "{options}: {}", run.err);
+        assert!(run.err.contains(message), "{}", run.err);
+    }
+    assert_eq!(fs::metadata(&notes).unwrap().modified().unwrap(), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unreadable_page() {
@@ -525,4 +574,14 @@ fn an_unreadable_page() {
         assert!(pack.err.contains(part), "{}", pack.err);
     }
     assert_eq!(names(work.path()), ["book"]);
+
+    // The other pages are still done.
+    let wizard = on(&home, "timewizard", &folder, "-t 5");
+    assert_eq!(wizard.code, Some(1));
+    assert!(wizard.err.contains("2 of 3 files"), "{}", wizard.err);
+    let third = fs::metadata(folder.join("p3.png")).unwrap();
+    assert_eq!(
+        Some(third.modified().unwrap()),
+        nmanga_core::times::unix_time(5)
+    );
 }
