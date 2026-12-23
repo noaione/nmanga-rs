@@ -61,8 +61,9 @@ until the maintainer confirms them.
 
 | command | verdict | crate | note |
 | --- | --- | --- | --- |
-| `orchestra run`, `run-target`, `process`, `validate` | port | orchestra | Existing JSON files must keep working. |
-| `orchestra gen` | change | orchestra | `$schema` has to point at a schema generated from this repository. |
+| `orchestra run`, `run-target`, `process` | change | orchestra | One `run`, with a new file format. Old files are not read. |
+| `orchestra validate` | change | orchestra | Becomes `check`. |
+| `orchestra gen` | drop | | Wrote a file for a whole series. Ship example workflows instead. |
 
 ### inference
 
@@ -76,8 +77,8 @@ until the maintainer confirms them.
 | command | verdict | crate | note |
 | --- | --- | --- | --- |
 | `epub extract`, `merge-images`, `diff` | later | ebook | Mostly path resolving and reference rewriting. |
-| `epub render` | drop | | Needs Chromium. Keep using the Python tool for this. |
-| `pdf expand`, `pdf wide` | later | ebook | Edits page boxes. See open questions in the plan. |
+| `epub render` | later | ebook | Optional feature. Uses a browser the user already has. |
+| `pdf expand`, `pdf wide` | later | ebook | Edits page boxes with `lopdf`. |
 
 ### everything else
 
@@ -176,26 +177,8 @@ Dropped from `ogsov.py`: the torch OGSOV kernel, the ONNX OGSOX kernel and the n
 
 ### orchestra
 
-From `orchestrator/` and `cli/orchestrator.py`.
-
-- The config models, with their validation: duplicate volumes, chapters and page tags,
-  sorted chapter starts, known steps in `skip_actions`, and a colour model for `auto`.
-- The condition rules: `condition`, `and`, `or`, `not`, and `ctx:` references.
-- The runner, its working directory, skip actions, detected colours and dry run.
-- The actions:
-
-| action | needs |
-| --- | --- |
-| `shift_rename`, `rename`, `pack`, `change_cwd` | core |
-| `move_color`, `color_detect`, `color_jpegify`, `jpegify`, `jxlify` | image |
-| `spreads`, `rescale`, `autolevel`, `level`, `posterize`, `optimize`, `tagging` | image |
-| `denoise`, `upscale` | infer |
-| `pause`, `interrupt` | an answer from the user, so a callback |
-
-Keep the misspelled keys `aggresive` and `contrast_strectch` as accepted names, or existing
-files stop loading. A PyTorch checkpoint needs an error that points at `pgrt to-ummodel`. An
-ONNX model or an npz colour model needs one that asks for a `.ummodel` or `.mclrpack` instead.
-The torch and TensorRT options have no meaning any more. Warn about them and carry on.
+Not ported. The new design and the node for each old action are in
+[orchestra-design.md](orchestra-design.md).
 
 ### infer
 
@@ -234,5 +217,4 @@ The Python tests double as a specification. Port these with the code they cover:
 - `test_common`, `test_regex`, `test_utils`, `test_renamer`, `test_chapter_split`.
 - `test_encoder`, `test_optimizer`, `test_metadata`, `test_resizer`, `test_spreads`.
 - `test_autolevel`, `test_posterize`, `test_lookup`, and the model pack parts of `test_ogsov`.
-- `test_orchestrator_colors`, `test_orchestrator_process`, `test_orchestrator_target`.
 - The parts of `test_ml_pgrt` that do not need a GPU.

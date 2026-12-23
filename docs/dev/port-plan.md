@@ -1,7 +1,8 @@
 # port plan
 
 How `nao-manga-rls` moves to this repository. What gets ported is in
-[port-inventory.md](port-inventory.md).
+[port-inventory.md](port-inventory.md). The new orchestrator is in
+[orchestra-design.md](orchestra-design.md).
 
 ## crates
 
@@ -10,7 +11,7 @@ How `nao-manga-rls` moves to this repository. What gets ported is in
 | `nmanga-core` | names, archives, exporters, renaming, chapter splitting, config | no image code |
 | `nmanga-image` | open, save, filter, detect, tag, optimize | core |
 | `nmanga-infer` | `.ummodel` inference | image |
-| `nmanga-orchestra` | config models, rules, runner, actions | core, image, infer (optional) |
+| `nmanga-orchestra` | the workflow graph, its nodes and the runner | core, image, infer (optional) |
 | `nmanga` | the command line | all of the above |
 | `nmanga-ebook` | EPUB and PDF, later | core, image |
 | `nmanga-gui` | later | the same libraries as the command line |
@@ -66,15 +67,14 @@ repository does not have to be split.
 ### what was tried
 
 On a Mac, a small program did this, once with the revisions above and once with local
-checkouts and that `[patch]`: encode a PNG with lukisan, decode it with gambaran, find the black peak and level it with
-`mangafilters`, encode and optimize it again, and read its tags with `prasasti-gambar`. It
-also linked `mangaspreads`, `mangacolor` and `unsize`.
+checkouts and that `[patch]`: encode a PNG with lukisan, decode it with gambaran, find the
+black peak and level it with `mangafilters`, encode and optimize it again, and read its tags
+with `prasasti-gambar`. It also linked `mangaspreads`, `mangacolor` and `unsize`.
 
 Two results matter for releases:
 
-- The program linked `libdav1d` from Homebrew. AVIF reading
-  therefore needs dav1d on the user's machine, unless it is linked statically or the `avif`
-  feature is turned off.
+- The program linked `libdav1d` from Homebrew. AVIF reading therefore needs dav1d on the
+  user's machine, unless it is linked statically or the `avif` feature is turned off.
 - `pemulih-gambar-rt` built with only its `vulkan` feature and listed Vulkan as available. No
   model was run.
 
@@ -114,36 +114,79 @@ colour pages, because those take different paths.
 `pgrt infer`, `peek`, `backends`, `to-ummodel`. Off by default until the release builds are
 sorted out. CUDA and HIP need testing on machines that have them.
 
-### 5. orchestra
+### 5. ebooks
 
-Goes after inference, so that `denoise` and `upscale` are not stubs. The files in the
-Python `samples/` folder must load, apart from any that use an ONNX or npz model.
-Generate the JSON schema from the Rust types.
+`epub extract`, `merge-images` and `diff`, then `pdf expand` and `pdf wide`. `epub render`
+goes last, as an optional feature.
 
-### 6. ebooks
+### 6. orchestra
 
-`epub extract`, `merge-images` and `diff`, then `pdf` once its library is decided.
+The new design in [orchestra-design.md](orchestra-design.md), not a port. It goes near the end
+because its nodes are thin wrappers over what the earlier phases built. Until then, a folder
+is processed with the separate commands.
 
 ### the GUI
 
-Can start any time after phase 2, beginning with manual splitting. It needs the core and
-image crates and nothing from the command line.
+Manual splitting can start any time after phase 2. The node editor needs phase 6. Both use the
+libraries and nothing from the command line.
+
+## decisions
+
+As of 2026-12-23. PDF, the optional `epub render` and the runtime name are settled. Short flags
+and RAR are proposals that were tried out, waiting for the maintainer.
+
+### short flags
+
+`clap` stays, and flags such as `-vol` and `-pub` keep working. Each one is a visible alias of
+its long name, so `--vol` works as well. Before parsing, an argument like `-vol` becomes
+`--vol` if the current command has that alias. Tried with `-vol 1`, `-vol=1`, a negative
+number as a value, and `-- -vol`.
+
+Two limits: help lists the alias as `--vol`, and an alias wins over a group of one-letter
+flags spelled the same way.
+
+### PDF
+
+`lopdf` (MIT) edits page boxes. It changed a `CropBox` and saved it on one sample file.
+`hayro` is for rendering.
+
+### `epub render`
+
+An optional feature that uses a Chromium browser the user already has. Nothing is bundled or
+downloaded. The `headless_chrome` crate (MIT) drives it without an async runtime. It opened an
+XHTML page at an exact size, ran a script and took a screenshot, with the Chromium that
+Playwright had installed. `chromiumoxide` does the same job but is async. The Python code that
+finds and hides images on a page still has to be ported.
+
+### RAR
+
+Use `rars` (Apache-2.0, pure Rust), for reading only.
+
+The `unrar` crate builds the UnRAR source. Its licence allows use in any program that handles
+RAR files, but not to recreate the RAR compression algorithm, and that text has to ship with
+the program. A limit on use means it is not an open source licence. It also needs a C++
+compiler.
+
+Both were run on 127 archives from the `rars` tests, without its multi-volume support:
+
+- 88 gave the same files.
+- 4 differed, and all of them contain links.
+- 4 were read by `rars` only.
+- 1 archive that is not split was read by `unrar` only.
+- The `unrar` wrapper crashed on 11 in a debug build, mostly split archives.
+- The rest are split, damaged, need a password or use features that `rars` leaves off.
+
+`rars` only appeared in May 2026, and those are its own test files. Try it on real CBR files
+before relying on it. Its format notes call themselves clean-room, and cite 7-Zip and The
+Unarchiver.
+
+### the inference runtime
+
+Pin it from `https://github.com/noaione/pemulih-gambar-rt.git`. A local checkout may still be
+in a folder with the old name, `umzi-native`.
 
 ## open questions
 
-For the maintainer:
-
-- **Short flags.** `-vol`, `-pub`, `-ch` and others have several letters after one dash.
-  `clap` does not support that. Either only keep `--volume` and friends, or rewrite the
-  arguments before parsing. Proposal: long names only. Old scripts would need changes.
-- **PDF editing.** `hayro` reads and renders, and `hayro-write` describes itself as internal.
-  `lopdf` (MIT) changed a `CropBox` and saved it on one sample file. Proposal: `lopdf` for
-  boxes, `hayro` for rendering.
-- **RAR.** The `unrar` crate is MIT or Apache-2.0, but it builds the UnRAR source, whose
-  licence forbids using it to make a RAR compressor. Proposal: an optional feature.
 - **Broken archive names.** Python repairs them with `ftfy`. Decide whether to look for a
-  port, or only decode Shift-JIS names from zip files.
-- **`epub render`.** Dropped above. Say so if it is still in use.
-- **The runtime repository.** The inference crates are in `umzi-native`, while their
-  metadata says `pemulih-gambar-rt`. Settle the name before pinning it. If it is private, CI
-  needs access.
+  port, or only decode Shift-JIS names from zip files. `rars` can decode old Asian names.
+- The two at the end of [orchestra-design.md](orchestra-design.md).
