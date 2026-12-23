@@ -43,6 +43,9 @@ gambaran-kerangka = { git = "https://github.com/noaione/gambaran-python.git" }
 # Encoding and optimizing
 lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "2283f77" }
 
+# Levels
+mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
+
 # Tags
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
 

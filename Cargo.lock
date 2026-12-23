@@ -1219,6 +1219,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "mangafilters"
+version = "0.4.0"
+source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
+
+[[package]]
 name = "maroontree"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1314,6 +1319,8 @@ dependencies = [
  "jiff",
  "nmanga-core",
  "nmanga-image",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "zip",
@@ -1351,6 +1358,7 @@ dependencies = [
  "gambaran",
  "jiff",
  "lukisan",
+ "mangafilters",
  "prasasti-gambar",
  "tempfile",
  "thiserror",

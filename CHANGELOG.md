@@ -6,8 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-The first two parts of the port of `nao-manga-rls`: names, archives and chapters, then converting and
-optimizing images. Levels, spreads and machine learning are not here yet.
+The first parts of the port of `nao-manga-rls`: names, archives and chapters, converting and optimizing
+images, and levels. Posterizing, spreads and machine learning are not here yet.
 
 ### Added
 
@@ -19,6 +19,7 @@ optimizing images. Levels, spreads and machine learning are not here yet.
   `--optimize` of `releases` and `releasesch`.
 - `lookup` with `imagesize`, `nongray`, `broken-images`, `jpeg-quality`, `webp-quality` and
   `avif-quality`.
+- `autolevel2`, and `lookup peaks`, which was `analyze-peaks`.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 
@@ -56,12 +57,21 @@ These are the differences from the Python version.
 - `lookup nongray` does not count 16-bit gray as color. Without `-f` it skips files that exist.
 - `forcegray` makes a `backup` folder only when it works in place. It leaves gray PNG files alone then,
   and never replaces an older backup.
+- `autolevel2 --legacy` is the same as `-nbp`, and deprecated. `lookup peaks` does not have it.
+- `autolevel2 -gr -f jpg` writes every image it changes as JPEG, not the gray ones as PNG.
+- `lookup peaks` lists the pages in natural order.
 
 ### Fixed
 
 - `jxlify`, `rescale`, `rescale2` and `imops chop` take WebP and AVIF files.
 - `rescale` no longer makes some images a pixel too small.
 - `lookup nongray -f` refuses to move images to the folder they are in, which deleted them.
+- `autolevel2` levels 16-bit pages, and they stay at 16 bits. `lookup peaks` shows their black and white
+  from 0 to 255, like those of the other pages.
+- `autolevel2 -gr` does not overwrite files. Images that exist are no longer counted as copied.
+- `autolevel2 -po` can take the black below 0, which was an error. Without a black it changes nothing.
+- `lookup peaks -po` works. It is added to the black, and the gamma stays that of the page.
+- A black of 128 or more, which needs a high `-ul`, no longer ends in `math domain error`.
 - `packcomment` saves the comment.
 - `-hq` of `releases` and `releasesch` works. It is the same as `-mq HQ`, and still deprecated.
 - `shiftname --spreads-aware` gives a spread the right numbers when no page has its height.

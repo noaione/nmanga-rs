@@ -294,7 +294,7 @@ fn without_palette(image: &Image) -> Result<Image, ImageError> {
 
 /// Turns integers other than 8 and 16 bits into 16 bits. Float samples become `float_depth` bits
 /// if there is one.
-fn common_samples(image: &Image, float_depth: Option<u8>) -> Result<Image, ImageError> {
+pub(crate) fn common_samples(image: &Image, float_depth: Option<u8>) -> Result<Image, ImageError> {
     let layout = image.layout();
     let depth = match (layout.sample, layout.depth) {
         (SampleType::Float, _) => float_depth,

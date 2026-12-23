@@ -126,11 +126,17 @@ and JPEG, JXL, WebP and AVIF. What Python can do had the same bytes, except for:
 
 ### 3. levels and detection
 
-`autolevel2`, `analyze-peaks`, `posterize`, `autoposterize`, `analyze-shades`, `spreads`,
-`imops deblur`, `lookup colorama`, `lookup unsize`.
+`autolevel2` and `lookup peaks`, which was `analyze-peaks`, are done. Still to do are `posterize`,
+`autoposterize`, `analyze-shades`, `spreads`, `imops deblur`, `lookup colorama` and `lookup unsize`.
 
 This is where the code from the goresan bindings is rebuilt. Test gray, palette, 16-bit and
 colour pages, because those take different paths.
+
+`autolevel2` was compared with the Python version on 17 pages: gray, RGB, palette, with alpha, and a
+JPEG. The PNG files are the same byte for byte, with the defaults, with `-nbp`, and with
+`-kc --no-white`. JPEG files have the same pixels but no JFIF header, as in `jpegify`. `lookup peaks`
+gave the same JSON for them, and for 24 random pages with 7 sets of options. 16-bit pages differ,
+because the Python version never levels them.
 
 ### 4. inference
 

@@ -22,6 +22,8 @@ inquire.workspace = true
 jiff.workspace = true
 nmanga-core.workspace = true
 nmanga-image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 

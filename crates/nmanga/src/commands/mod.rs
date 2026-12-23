@@ -16,6 +16,7 @@ pub mod calc;
 pub mod completion;
 pub mod config;
 pub mod convert;
+pub mod levels;
 pub mod lookup;
 pub mod manualsplit;
 pub mod merge;
@@ -36,6 +37,11 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
         "Analyze",
         "Commands for analyzing and processing images",
         &["lookup", "calc"],
+    ),
+    (
+        "Auto Processing",
+        "Commands for automatically analyzing and processing images",
+        &["autolevel2"],
     ),
     (
         "Release Management",
@@ -83,6 +89,8 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Stretch the shades of images so that ink is black and paper is white
+    Autolevel2(levels::Autolevel2),
     /// Automatically split volumes into chapters using regex
     Autosplit(autosplit::Autosplit),
     /// Calculate image and book measurements
@@ -157,6 +165,10 @@ impl Command {
             console::debug(&format!("Using the config at {}", path.display()));
         }
         match self {
+            Self::Autolevel2(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
             Self::Autosplit(command) => timed(|| command.run()),
             Self::Calc(command) => command.run(),
             Self::Config => config::run(),

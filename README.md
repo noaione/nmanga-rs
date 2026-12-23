@@ -44,10 +44,11 @@ uses, so an existing one keeps working.
 | `jpegify`, `jxlify` | Convert the images of a folder to JPEG or JPEG XL. |
 | `optimize` | Make PNG and JPEG files smaller without changing a pixel. |
 | `rescale`, `rescale2` | Resize images, `rescale2` with another kernel for gray pages. |
+| `autolevel2` | Stretch the shades of pages so that ink is black and paper is white. |
 | `forcegray` | Convert images to gray PNG. |
 | `imops chop` | Cut pixels off the sides of images. |
 | `mixmatch` | Take the smaller file of each pair from two folders. |
-| `lookup` | Find sizes, broken images, images in color, or the quality of JPEG, WebP and AVIF files. |
+| `lookup` | Find sizes, broken images, images in color, the black and white of pages, or the quality of JPEG, WebP and AVIF files. |
 | `timewizard` | Set the date of the images in a folder, or of an archive. |
 | `pack`, `packepub` | Pack a folder into a CBZ, CB7 or EPUB. |
 | `packcomment` | Change the comment of an archive. |

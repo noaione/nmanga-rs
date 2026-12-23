@@ -391,3 +391,89 @@ fn nongray_splits_off_what_is_in_color() {
     assert_eq!(names(&input), ["gray.png"]);
     assert_eq!(fs::read(output.join("color.png")).unwrap(), bytes(COLOR));
 }
+
+/// Two pages with a third of ink at `15` and paper at `240`, in gray and in color.
+fn inked(folder: &Path) {
+    use nmanga_image::codec;
+    fs::create_dir_all(folder).unwrap();
+    let mut pgm = b"P5 20 30 255\n".to_vec();
+    pgm.extend((0..600).map(|at| if at < 200 { 15 } else { 240 }));
+    let page = codec::encode_png(&codec::open_bytes(pgm).unwrap()).unwrap();
+    fs::write(folder.join("p2.png"), page).unwrap();
+    let mut ppm = b"P6 20 30 255\n".to_vec();
+    ppm.extend((0..1800).map(|at| if at < 600 { 15 } else { 240 }));
+    let page = codec::encode_png(&codec::open_bytes(ppm).unwrap()).unwrap();
+    fs::write(folder.join("p10.png"), page).unwrap();
+}
+
+#[test]
+fn autolevel2_levels_and_copies() {
+    let home = TempDir::new().unwrap();
+    // White only, so there is nothing to level.
+    let work = TempDir::new().unwrap();
+    let (input, output) = (work.path().join("in"), work.path().join("out"));
+    inked(&input);
+    let blank = nmanga_image::codec::open_bytes(b"P5 1 1 255\n\xff".to_vec()).unwrap();
+    let blank = nmanga_image::codec::encode_png(&blank).unwrap();
+    fs::write(input.join("blank.png"), &blank).unwrap();
+
+    let paths = [input.as_path(), Path::new("-o"), output.as_path()];
+    let run = on(&home, "autolevel2", &paths, "-nbp -t 2");
+    ok(&run);
+    for text in [
+        "● Leveled 2 images\n",
+        "● Copied 1 image without leveling\n",
+    ] {
+        assert!(run.err.contains(text), "{}", run.err);
+    }
+    assert_eq!(fs::read(output.join("blank.png")).unwrap(), blank);
+    for name in ["p2.png", "p10.png"] {
+        let page = nmanga_image::codec::open(&output.join(name)).unwrap();
+        let shades = page.tobytes().unwrap();
+        assert_eq!((page.mode(), shades[0], shades[599]), ("L", 0, 255));
+    }
+
+    // What exists stays, also with `-gr`, which would have made it anew.
+    fs::write(output.join("blank.png"), "mine").unwrap();
+    let run = on(&home, "autolevel2", &paths, "-gr -kc");
+    ok(&run);
+    assert!(
+        run.out.contains("Most pages have a black of 15"),
+        "{}",
+        run.out
+    );
+    assert!(run.err.contains("Skipped 3 images"), "{}", run.err);
+    assert_eq!(fs::read(output.join("blank.png")).unwrap(), b"mine");
+
+    let other = work.path().join("jpg");
+    let paths = [input.as_path(), Path::new("-o"), other.as_path()];
+    ok(&on(&home, "autolevel2", &paths, "-gr -f jpg --legacy"));
+    assert_eq!(names(&other), ["blank.jpg", "p10.jpg", "p2.jpg"]);
+
+    let paths = [input.as_path(), Path::new("-o"), input.as_path()];
+    let run = on(&home, "autolevel2", &paths, "");
+    assert_eq!(run.code, Some(2), "{}", run.err);
+}
+
+#[test]
+fn lookup_peaks_writes_json_in_the_current_folder() {
+    let home = TempDir::new().unwrap();
+    let work = TempDir::new().unwrap();
+    let input = work.path().join("v01");
+    inked(&input);
+    let run = on(&home, "lookup", &[Path::new("peaks"), &input], "-po 3");
+    ok(&run);
+    assert!(
+        run.err.contains("● Wrote the peaks of 2 images to "),
+        "{}",
+        run.err
+    );
+    let json = fs::read_to_string(home.path().join("v01_autolevel.json")).unwrap();
+    // In natural order, and with the gamma of the black without the offset.
+    let expected = concat!(
+        "p2.png\",\n        \"black\": 18,\n        \"white\": 240,\n",
+        "        \"gamma\": 1.09,\n        \"force_gray\": false\n    },\n    {",
+    );
+    assert!(json.contains(expected), "{json}");
+    assert!(json.contains("\"force_gray\": true\n    }\n]"), "{json}");
+}

@@ -643,7 +643,7 @@ impl Conversion<'_> {
 }
 
 /// Where each image goes. Two that would become one file are refused.
-fn plan(
+pub(super) fn plan(
     images: &[PathBuf],
     output: &Path,
     extension: &str,

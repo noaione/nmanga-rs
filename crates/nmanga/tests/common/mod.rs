@@ -64,7 +64,10 @@ pub struct Run {
 
 fn isolated(program: &Path, home: &TempDir) -> Command {
     let mut command = Command::new(program);
-    command.env_clear().stdin(Stdio::null());
+    command
+        .env_clear()
+        .current_dir(home.path())
+        .stdin(Stdio::null());
     for variable in ["HOME", "APPDATA", "USERPROFILE"] {
         command.env(variable, home.path());
     }

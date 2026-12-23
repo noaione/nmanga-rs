@@ -10,7 +10,7 @@ use nmanga_image::codec::{self, ImageError};
 use nmanga_image::quality::{self, AvifEncoder, Tune};
 
 use super::convert::{copy, same_folder, warn_existing};
-use super::{Failure, folders, images_in, plural, warn_failed};
+use super::{Failure, folders, images_in, levels, plural, warn_failed};
 use crate::options::{
     FolderArg, ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
     one_of,
@@ -25,6 +25,8 @@ pub enum Lookup {
     Nongray(Nongray),
     /// Lookup for broken images inside a folder
     BrokenImages(Images),
+    /// Lookup the black and white of each page, and write them to a JSON file
+    Peaks(levels::Peaks),
     /// Lookup the JPEG quality for a given folder
     JpegQuality(Images),
     /// Lookup the WebP quality for a given folder
@@ -101,6 +103,7 @@ impl Lookup {
             Self::Imagesize(command) => command.run(),
             Self::Nongray(command) => command.run(),
             Self::BrokenImages(images) => images.broken(),
+            Self::Peaks(command) => command.run(),
             Self::JpegQuality(images) => images.quality("JPEG", &["jpg", "jpeg"], quality::jpeg),
             Self::WebpQuality(images) => images.quality("WebP", &["webp"], quality::webp),
             Self::AvifQuality(command) => command.images.quality("AVIF", &["avif"], |image| {
