@@ -65,7 +65,7 @@ bzip2 = "0.6.1"
 flate2 = "1.1.9"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 
-# Page sizes without decoding, to find spreads and for EPUB
+# Page sizes, without decoding
 imagesize = { version = "0.15.0", default-features = false, features = [
     "bmp",
     "gif",
