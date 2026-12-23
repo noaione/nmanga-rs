@@ -28,11 +28,17 @@ A coloured dot, then what happened. No `[INFO]`, no timestamps and no logger nam
 - Say what happened to the pages. Leave out settings and thread counts.
 - Many warnings of one kind become one line with a count.
 
-While work runs, one progress line sits at the bottom and goes away when it is done:
+While work runs, a progress line sits at the bottom and goes away when it is done:
 
 ```text
 ● Leveling [======>                 ] 47/184
 ```
+
+- Jobs on several threads go through `jobs::run`, which draws that line. A long job can add its own
+  line below it with `console::progress`.
+- Without a known total, the line is `● Leveling 47` and its dot blinks.
+- Messages are printed above the lines, from any thread.
+- `nmanga simulate-progress` shows all of this. It is not in the help.
 
 ## errors
 

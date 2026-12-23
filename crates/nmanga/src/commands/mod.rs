@@ -19,6 +19,7 @@ pub mod pack;
 pub mod questions;
 pub mod releases;
 pub mod shiftname;
+pub mod simulate;
 pub mod timewizard;
 pub mod version;
 
@@ -79,6 +80,9 @@ pub enum Command {
     Releasesch(releases::Releasesch),
     /// Quickly do renaming using padded start number
     Shiftname(shiftname::Shiftname),
+    /// Simulate a progress bar for testing purposes
+    #[command(hide = true)]
+    SimulateProgress(simulate::SimulateProgress),
     /// Uh oh, a time wizard is here to modify your file timestamp
     Timewizard(timewizard::Timewizard),
     /// Show nmanga version information
@@ -123,6 +127,7 @@ impl Command {
                 timed(|| command.run())
             }
             Self::Shiftname(command) => timed(|| command.run()),
+            Self::SimulateProgress(command) => timed(|| command.run()),
             Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }
@@ -178,7 +183,7 @@ mod tests {
         for command in root.get_subcommands() {
             let name = command.get_name();
             assert!(
-                GROUPS.iter().any(|(_, _, names)| names.contains(&name)),
+                command.is_hide_set() || GROUPS.iter().any(|(_, _, names)| names.contains(&name)),
                 "{name}"
             );
         }
