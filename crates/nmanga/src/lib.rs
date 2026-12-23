@@ -6,4 +6,6 @@
 
 pub mod console;
 pub mod help;
+pub mod options;
+pub mod settings;
 pub mod shortflags;
