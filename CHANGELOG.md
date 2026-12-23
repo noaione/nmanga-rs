@@ -27,6 +27,7 @@ images, levels, posterizing, sharpening, and finding color pages, spreads and up
 - `lookup colorama`, with a `.mclrpack` model or by comparing the channels.
 - `lookup unsize`. `-t` is how many pages are checked at once.
 - `pgrt backends`, `pgrt infer`, `pgrt peek` and `pgrt to-ummodel`, only in builds with inference.
+- `pdf expand` and `pdf wide`.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 
@@ -81,6 +82,9 @@ These are the differences from the Python version.
 - `pgrt infer` has no `--fit-vram` yet.
 - `pgrt peek` and `pgrt to-ummodel` fail when a package or a checkpoint did not work.
 - `pgrt to-ummodel` refuses two checkpoints that would become one package.
+- `pdf expand` no longer swaps top and bottom. Both `pdf` commands take the sides as the reader sees
+  them, also on rotated pages, and keep the encryption of a file that opens without a password.
+- The `pdf` commands add the change to the end of the file, so everything else in it stays as it was.
 - `spreads split` leaves out names of more than two pages, such as `p001-003`.
 - `spreads detect` uses a newer detector, which can find other spreads than the Python version.
 - `imops deblur --iterations` goes up to 64.
