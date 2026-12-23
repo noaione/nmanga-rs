@@ -1,5 +1,5 @@
 //! The commands that make a new file of each image: `jpegify`, `jxlify`, `rescale`, `rescale2`,
-//! `imops chop`, `forcegray` and `mixmatch`.
+//! `imops chop`, `imops deblur`, `forcegray` and `mixmatch`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,6 +13,7 @@ use nmanga_core::export::write_bytes;
 use nmanga_core::rename::rename_no_replace;
 use nmanga_core::times::set_file_times;
 use nmanga_image::codec::{self, Image, ImageError, JxlTarget};
+use nmanga_image::deblur::{MAX_ITERATIONS, Method, Params, deblur};
 use nmanga_image::resize::{KERNELS, ResizeTarget, resize};
 
 use super::{Failure, folders, images_in, plural, warn_failed};
@@ -188,6 +189,8 @@ enum Mode {
 pub enum Imops {
     /// Chop/crop images in a directory
     Chop(Chop),
+    /// Deblur/sharpen images in a directory
+    Deblur(Deblur),
 }
 
 #[derive(Debug, Args)]
@@ -237,6 +240,83 @@ pub struct Chop {
 }
 
 #[derive(Debug, Args)]
+pub struct Deblur {
+    #[command(flatten)]
+    folder: FolderArg,
+    /// `deconv` is a deconvolution pass, `edge` is an edge-masked unsharp mask
+    #[arg(
+        long,
+        alias = "dm",
+        default_value = "deconv",
+        ignore_case = true,
+        value_parser = one_of([("deconv", Method::Deconvolution), ("edge", Method::EdgeSharpen)])
+    )]
+    method: Method,
+    /// The Gaussian blur radius in pixels, higher values target coarser softness, lower values
+    /// target fine lines
+    #[arg(
+        long,
+        alias = "ra",
+        value_name = "FLOAT RANGE 0.1<=x<=10.0",
+        value_parser = within(0.1, 10.0),
+        allow_negative_numbers = true,
+        default_value = "0.8"
+    )]
+    radius: f32,
+    /// How much of the correction is applied, higher values sharpen harder, lower values stay
+    /// closer to the original (default is 0.65 for deconv and 0.85 for edge)
+    #[arg(
+        short,
+        long,
+        value_name = "FLOAT RANGE 0.0<=x<=5.0",
+        value_parser = within(0.0, 5.0),
+        allow_negative_numbers = true
+    )]
+    strength: Option<f32>,
+    /// The number of refinement passes of the deconv method, higher values recover more detail
+    /// and take longer, the edge method ignores this
+    #[arg(
+        long,
+        alias = "it",
+        value_name = "INTEGER RANGE 0<=x<=64",
+        value_parser = clap::value_parser!(u32).range(0..=i64::from(MAX_ITERATIONS)),
+        allow_negative_numbers = true,
+        default_value_t = 6
+    )]
+    iterations: u32,
+    /// The edge threshold in 8-bit gray levels, higher values only sharpen stronger edges, lower
+    /// values also touch faint edges and fine texture
+    #[arg(
+        long,
+        alias = "et",
+        value_name = "FLOAT RANGE 0.0<=x<=255.0",
+        value_parser = within(0.0, 255.0),
+        allow_negative_numbers = true,
+        default_value = "2.0"
+    )]
+    threshold: f32,
+    /// How far the result may exceed the local extremes in 8-bit steps, higher values look
+    /// crisper but ring more
+    #[arg(
+        long,
+        alias = "ov",
+        value_name = "FLOAT RANGE 0.0<=x<=255.0",
+        value_parser = within(0.0, 255.0),
+        allow_negative_numbers = true,
+        default_value = "0.0"
+    )]
+    overshoot: f32,
+    #[command(flatten)]
+    output: RequiredOutputFolderArg,
+    #[command(flatten)]
+    recursive: RecursiveArg,
+    #[command(flatten)]
+    threads: ShortThreadsArg,
+    #[command(flatten)]
+    force: ForceArg,
+}
+
+#[derive(Debug, Args)]
 pub struct Forcegray {
     #[command(flatten)]
     folder: FolderArg,
@@ -261,6 +341,16 @@ fn distance(text: &str) -> Result<f32, &'static str> {
         .ok()
         .filter(|distance| (0.0..=25.0).contains(distance))
         .ok_or("not a number from 0 to 25")
+}
+
+/// A number from `low` to `high`.
+fn within(low: f32, high: f32) -> impl Fn(&str) -> Result<f32, String> + Clone {
+    move |text| {
+        text.parse()
+            .ok()
+            .filter(|number| (low..=high).contains(number))
+            .ok_or_else(|| format!("not a number from {low} to {high}"))
+    }
 }
 
 fn factor(text: &str) -> Result<f64, &'static str> {
@@ -397,6 +487,7 @@ impl Imops {
     pub fn run(self) -> color_eyre::Result<()> {
         match self {
             Self::Chop(command) => command.run(),
+            Self::Deblur(command) => command.run(),
         }
     }
 }
@@ -434,6 +525,29 @@ impl Chop {
                 bottom,
             )?)
         })
+    }
+}
+
+impl Deblur {
+    fn run(self) -> color_eyre::Result<()> {
+        let params = Params {
+            method: self.method,
+            radius: self.radius,
+            strength: self.strength.unwrap_or(self.method.default_strength()),
+            iterations: self.iterations,
+            threshold: self.threshold,
+            overshoot: self.overshoot,
+        };
+        let conversion = Conversion {
+            folder: &self.folder.path,
+            recursive: self.recursive.recursive,
+            output: &self.output.output,
+            force: self.force.force,
+            threads: self.threads.threads,
+            extension: "png",
+            words: ("Deblurring", "Deblurred", "deblur"),
+        };
+        conversion.run(|image, _| codec::encode_png(&deblur(&codec::open(image)?, &params)?))
     }
 }
 

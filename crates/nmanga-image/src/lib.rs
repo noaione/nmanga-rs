@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod codec;
+pub mod deblur;
 pub mod levels;
 pub mod optimize;
 pub mod posterize;
