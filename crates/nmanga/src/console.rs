@@ -5,7 +5,8 @@
 
 use std::io::{IsTerminal, Write, stderr, stdin};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use anstyle::{AnsiColor, Style};
 use inquire::validator::Validation;
@@ -14,6 +15,8 @@ use inquire::{Confirm, InquireError, Select, Text};
 pub use crate::progress::{Progress, start as progress};
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
+/// In milliseconds, see [`waited`].
+static WAITED: AtomicU64 = AtomicU64::new(0);
 /// Replaces control characters, so that text cannot move the cursor, recolour or retitle the
 /// terminal. New lines stay.
 pub fn sanitize(text: &str) -> String {
@@ -139,6 +142,11 @@ pub fn debug(text: &str) {
 #[error("interrupted")]
 pub struct Interrupted;
 
+/// How long questions have waited for an answer so far.
+pub fn waited() -> Duration {
+    Duration::from_millis(WAITED.load(Ordering::Relaxed))
+}
+
 fn ready(question: &str) -> color_eyre::Result<String> {
     let question = sanitize(question);
     if !(stdin().is_terminal() && stderr().is_terminal()) {
@@ -149,7 +157,11 @@ fn ready(question: &str) -> color_eyre::Result<String> {
     Ok(question)
 }
 
-fn answer<T>(result: Result<T, InquireError>) -> color_eyre::Result<T> {
+fn answer<T>(ask: impl FnOnce() -> Result<T, InquireError>) -> color_eyre::Result<T> {
+    let start = Instant::now();
+    let result = ask();
+    let waited = u64::try_from(start.elapsed().as_millis()).unwrap_or_default();
+    WAITED.fetch_add(waited, Ordering::Relaxed);
     result.map_err(|error| match error {
         InquireError::OperationCanceled | InquireError::OperationInterrupted => Interrupted.into(),
         error => error.into(),
@@ -174,13 +186,13 @@ pub fn text(
     if !default.is_empty() {
         prompt = prompt.with_default(&default);
     }
-    answer(prompt.prompt())
+    answer(|| prompt.prompt())
 }
 
 /// Asks yes or no.
 pub fn confirm(question: &str, default: bool) -> color_eyre::Result<bool> {
     let question = ready(question)?;
-    answer(Confirm::new(&question).with_default(default).prompt())
+    answer(|| Confirm::new(&question).with_default(default).prompt())
 }
 
 /// Asks to pick one of `choices`, starting on `start`, and returns its index.
@@ -194,13 +206,12 @@ pub fn select<T: AsRef<str>>(
         .iter()
         .map(|choice| sanitize(choice.as_ref()))
         .collect();
-    let picked = Select::new(&question, choices)
+    let prompt = Select::new(&question, choices)
         .with_starting_cursor(start)
         .with_page_size(12)
         .without_filtering()
-        .with_help_message("↑↓ to move, enter to select")
-        .raw_prompt();
-    Ok(answer(picked)?.index)
+        .with_help_message("↑↓ to move, enter to select");
+    Ok(answer(|| prompt.raw_prompt())?.index)
 }
 
 #[cfg(test)]

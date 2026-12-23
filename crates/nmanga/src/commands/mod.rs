@@ -145,7 +145,8 @@ pub fn warn_if_first_time() {
 pub fn timed(command: impl FnOnce() -> color_eyre::Result<()>) -> color_eyre::Result<()> {
     let start = Instant::now();
     command()?;
-    console::done(&format!("Done in {}", elapsed(start.elapsed())));
+    let worked = start.elapsed().saturating_sub(console::waited());
+    console::done(&format!("Done in {}", elapsed(worked)));
     Ok(())
 }
 
