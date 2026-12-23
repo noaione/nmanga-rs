@@ -383,12 +383,14 @@ fn nongray_splits_off_what_is_in_color() {
     assert_eq!(fs::read(output.join("color.png")).unwrap(), b"older");
 
     // Moving to where it is would delete it.
-    let same = [Path::new("nongray"), &input, Path::new("-o"), &input];
-    assert_eq!(on(&home, "lookup", &same, "-f").code, Some(2));
-    assert!(color.is_file());
+    for same in [input.clone(), input.join("new/..")] {
+        let same = [Path::new("nongray"), &input, Path::new("-o"), &same];
+        assert_eq!(on(&home, "lookup", &same, "-f").code, Some(2));
+        assert!(color.is_file());
+    }
 
     ok(&on(&home, "lookup", &paths, "-f"));
-    assert_eq!(names(&input), ["gray.png"]);
+    assert_eq!(names(&input), ["gray.png", "new"]);
     assert_eq!(fs::read(output.join("color.png")).unwrap(), bytes(COLOR));
 }
 

@@ -1,5 +1,6 @@
 //! The `lookup` commands, from `cli/lookup.py`.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -207,6 +208,7 @@ impl Nongray {
         let (recursive, force) = (self.recursive.recursive, self.force.force);
         let output = &self.output.output;
         let mut missed = 0;
+        let mut written = HashSet::new();
         for folder in folders(&self.folder.path, recursive, Some(output))? {
             let output = match folder.file_name().filter(|_| recursive) {
                 Some(name) => output.join(name),
@@ -240,7 +242,7 @@ impl Nongray {
             if found.is_empty() {
                 console::done(&format!("No images in color in {name}"));
             } else {
-                split_off(&found, &output, force)?;
+                split_off(&found, &output, force, &mut written)?;
             }
             missed += failed.len();
             warn_failed(verb, &failed);
@@ -250,19 +252,29 @@ impl Nongray {
     }
 }
 
-/// Copies `images` to `output`. With `force` they are moved, over what is there.
-fn split_off(images: &[&PathBuf], output: &Path, force: bool) -> color_eyre::Result<()> {
+/// Copies `images` to `output`. With `force` they are moved, over what is there but not over what is
+/// in `written`, the files of this run.
+fn split_off(
+    images: &[&PathBuf],
+    output: &Path,
+    force: bool,
+    written: &mut HashSet<PathBuf>,
+) -> color_eyre::Result<()> {
     let mut existing = Vec::new();
     for image in images {
         let target = output.join(image.file_name().unwrap_or_default());
+        // `A.png` and `a.png` can be two files where they come from and one file here. The real path
+        // is the same for both then.
+        let moved_before = target.canonicalize().is_ok_and(|at| written.contains(&at));
         // A link is never written through, as it may lead back to the image that is moved.
-        if target.is_symlink() || (target.exists() && !force) {
+        if target.is_symlink() || (target.exists() && !force) || moved_before {
             existing.push(target);
             continue;
         }
         copy(image, &target)
             .wrap_err_with(|| format!("cannot copy {} to {}", image.display(), output.display()))?;
         if force {
+            written.insert(target.canonicalize()?);
             fs::remove_file(image)
                 .wrap_err_with(|| format!("copied {}, but cannot delete it", image.display()))?;
         }
@@ -364,5 +376,41 @@ impl Images {
             warn_failed(verb, &failed);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_moved_image_is_not_replaced_by_the_next() {
+        let work = tempfile::TempDir::new().unwrap();
+        let path = |name: &str| work.path().join(name);
+        for folder in ["a", "b", "out"] {
+            fs::create_dir(path(folder)).unwrap();
+        }
+        let images = [path("a/p1.png"), path("b/p1.png"), path("b/P1.png")];
+        fs::write(&images[0], "first").unwrap();
+        fs::write(&images[1], "second").unwrap();
+        // What was there before is replaced.
+        fs::write(path("out/p1.png"), "old").unwrap();
+
+        let mut written = HashSet::new();
+        let mut split = |image| split_off(&[image], &path("out"), true, &mut written).unwrap();
+        split(&images[0]);
+        split(&images[1]);
+        assert_eq!(fs::read(path("out/p1.png")).unwrap(), b"first");
+        assert_eq!(fs::read(&images[1]).unwrap(), b"second");
+
+        // In other case it is the same file on some systems, and moved on the others.
+        fs::rename(&images[1], &images[2]).unwrap();
+        split(&images[2]);
+        assert_eq!(fs::read(path("out/p1.png")).unwrap(), b"first");
+        let kept = [images[2].clone(), path("out/P1.png")];
+        assert!(
+            kept.iter()
+                .any(|kept| fs::read(kept).is_ok_and(|data| data == b"second"))
+        );
     }
 }

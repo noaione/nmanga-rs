@@ -92,7 +92,9 @@ These are the differences from the Python version.
 - An unreadable page no longer stops `lookup colorama`, `lookup unsize` and `spreads detect`.
 - `jxlify`, `rescale`, `rescale2` and `imops chop` take WebP and AVIF files.
 - `rescale` no longer makes some images a pixel too small.
-- `lookup nongray -f` refuses to move images to the folder they are in, which deleted them.
+- `lookup nongray -f` refuses to move images to the folder they are in, which deleted them. It also
+  leaves an image where it is if one moved before it has the same name, or a name that differs only in
+  case on a disk that takes both for one file.
 - `autolevel2` levels 16-bit pages, and they stay at 16 bits. `lookup peaks` shows their black and white
   from 0 to 255, like those of the other pages.
 - `autolevel2 -gr` does not overwrite files. Images that exist are no longer counted as copied.
