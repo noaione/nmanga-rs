@@ -779,6 +779,38 @@ fn merge_output_can_be_elsewhere_or_a_source() {
 }
 
 #[test]
+fn merge_never_replaces_another_file() {
+    let dir = TempDir::new().unwrap();
+    let other = cbz(&dir, "a.cbz", &["009.png"]);
+    let sources = [
+        cbz(&dir, "b.cbz", &["001.png"]),
+        cbz(&dir, "c.cbz", &["002.png"]),
+    ];
+    let error = merge_archives(&sources, Some(&other), &mut ()).unwrap_err();
+    assert!(matches!(error, ChapterError::OutputExists(path) if path == other));
+    assert_eq!(listing(dir.path()), ["a.cbz", "b.cbz", "c.cbz"]);
+    assert_eq!(names(&other), ["009.png"]);
+}
+
+#[test]
+fn merge_output_is_named_like_a_zip() {
+    let dir = TempDir::new().unwrap();
+    // What an archive is comes from its content, so these are fine as sources.
+    for (name, output) in [
+        ("x v01.5.CBR", "x v01.5.cbz"),
+        ("y v01.5", "y v01.5.cbz"),
+        ("z.ZIP", "z.ZIP"),
+    ] {
+        let first = cbz(&dir, name, &["001.png"]);
+        let second = cbz(&dir, "c.cbz", &["002.png"]);
+        let report = merge_archives(&[first.clone(), second], None, &mut ()).unwrap();
+        assert_eq!(report.output, dir.path().join(output));
+        assert_eq!(listing(dir.path()), [output]);
+        fs::remove_file(report.output).unwrap();
+    }
+}
+
+#[test]
 fn merge_refuses_bad_input() {
     let dir = TempDir::new().unwrap();
     let good = cbz(&dir, "c1.cbz", &["001.png"]);

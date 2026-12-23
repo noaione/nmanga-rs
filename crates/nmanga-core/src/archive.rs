@@ -13,7 +13,7 @@ use encoding_rs::SHIFT_JIS;
 use flate2::read::MultiGzDecoder;
 use lzma_rust2::XzReader;
 use sevenz_rust2::{ArchiveReader, Password};
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::{NamedTempFile, SpooledTempFile, spooled_tempfile};
 use zip::ZipArchive;
 
 /// What Python's `mimetypes` and its additions in `nmanga` call an image.
@@ -31,6 +31,9 @@ const ZIP_END: &[u8] = b"PK\x05\x06";
 
 /// The size of that record without its comment.
 const ZIP_END_LEN: u64 = 22;
+
+/// The most that is unpacked into memory. A larger archive goes to a temporary file instead.
+const MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 
 /// Why a source or one of its images could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -96,15 +99,26 @@ enum Kind {
     Tar,
 }
 
+/// The start and length of every image in one file, by its position in the archive.
+type Places = HashMap<usize, (u64, u64)>;
+
+/// How the images of a source are read.
+#[derive(Debug)]
+enum Reader {
+    Folder,
+    Zip(ZipArchive<BufReader<File>>),
+    /// A tar that is not compressed holds its images as they are.
+    Tar(File, Places),
+    /// The rest cannot be read at random, so the first read unpacks every image.
+    Packed(Kind, Option<(SpooledTempFile, Places)>),
+}
+
 /// A folder or an archive of images.
 #[derive(Debug)]
 pub struct Source {
     path: PathBuf,
-    kind: Kind,
-    zip: Option<ZipArchive<BufReader<File>>>,
+    reader: Reader,
     images: Arc<[Image]>,
-    /// Rar, 7z and tar cannot be read at random, so their images are unpacked here once.
-    unpacked: Option<TempDir>,
 }
 
 /// An entry that is a regular file.
@@ -138,44 +152,49 @@ impl Source {
             return Err(ArchiveError::Unknown { path });
         };
 
-        let mut zip = None;
-        let entries = match kind {
-            Kind::Folder => Vec::new(),
+        let mut images = Vec::new();
+        let (reader, entries) = match kind {
+            Kind::Folder => {
+                images = list_folder(&path).map_err(failed)?;
+                (Reader::Folder, Vec::new())
+            }
             Kind::Zip => {
                 let file = BufReader::new(File::open(&path).map_err(failed)?);
-                let archive = zip.insert(ZipArchive::new(file).map_err(|e| failed(e.into()))?);
-                let entries = list_zip(archive).map_err(failed)?;
+                let mut archive = ZipArchive::new(file).map_err(|e| failed(e.into()))?;
+                let entries = list_zip(&mut archive).map_err(failed)?;
                 let repeated = zip_entry_count(&path, archive.central_directory_start())
                     .map_err(failed)?
                     .saturating_sub(archive.len());
                 if repeated > 0 {
                     return Err(ArchiveError::RepeatedNames { path, repeated });
                 }
-                entries
+                (Reader::Zip(archive), entries)
             }
-            Kind::Rar => list_rar(&path).map_err(|error| match error {
-                rar_reader::Error::Unsupported(rar_reader::Unsupported::EncryptedHeaders) => {
-                    encrypted()
-                }
-                error => failed(io::Error::other(error)),
-            })?,
-            Kind::SevenZip => list_7z(&path).map_err(|error| match error {
-                sevenz_rust2::Error::PasswordRequired => encrypted(),
-                // Without the AES feature, encrypted headers look like an unknown method.
-                sevenz_rust2::Error::UnsupportedCompressionMethod(method)
-                    if method.contains("AES") =>
-                {
-                    encrypted()
-                }
-                error => failed(io::Error::other(error)),
-            })?,
+            Kind::Rar => {
+                let entries = list_rar(&path).map_err(|error| match error {
+                    rar_reader::Error::Unsupported(rar_reader::Unsupported::EncryptedHeaders) => {
+                        encrypted()
+                    }
+                    error => failed(io::Error::other(error)),
+                })?;
+                (Reader::Packed(kind, None), entries)
+            }
+            Kind::SevenZip => {
+                let entries = list_7z(&path).map_err(|error| match error {
+                    sevenz_rust2::Error::PasswordRequired => encrypted(),
+                    // Without the AES feature, encrypted headers look like an unknown method.
+                    sevenz_rust2::Error::UnsupportedCompressionMethod(method)
+                        if method.contains("AES") =>
+                    {
+                        encrypted()
+                    }
+                    error => failed(io::Error::other(error)),
+                })?;
+                (Reader::Packed(kind, None), entries)
+            }
             Kind::Tar => list_tar(&path).map_err(failed)?,
         };
 
-        let mut images = Vec::new();
-        if let Kind::Folder = kind {
-            images = list_folder(&path).map_err(failed)?;
-        }
         for entry in entries {
             if let Some(image) = image(entry.index, entry.name, None) {
                 if entry.encrypted {
@@ -188,10 +207,8 @@ impl Source {
 
         Ok(Self {
             path,
-            kind,
-            zip,
+            reader,
             images: images.into(),
-            unpacked: None,
         })
     }
 
@@ -204,70 +221,69 @@ impl Source {
 
     /// Read one of [`Source::images`], in any order.
     pub fn read(&mut self, image: &Image) -> Result<Vec<u8>, ArchiveError> {
-        let failed = |path: &Path, name: &str, error| ArchiveError::Read {
-            path: path.to_path_buf(),
+        let Self {
+            path,
+            reader,
+            images,
+        } = self;
+        let failed = |name: &str, error| ArchiveError::Read {
+            path: path.clone(),
             image: name.to_string(),
             error,
         };
 
-        if let Some(file) = &image.path {
-            return fs::read(file).map_err(|error| failed(&self.path, &image.name, error));
-        }
-        if let Some(zip) = &mut self.zip {
-            let mut data = Vec::new();
-            return zip
-                .by_index(image.index)
-                .map_err(io::Error::from)
-                .and_then(|mut entry| entry.read_to_end(&mut data))
-                .map(|_| data)
-                .map_err(|error| failed(&self.path, &image.name, error));
-        }
-
-        let dir = match &mut self.unpacked {
-            Some(dir) => dir,
-            empty => {
-                let dir = TempDir::new().map_err(|error| failed(&self.path, &image.name, error))?;
-                let wanted = self.images.iter().map(|image| image.index).collect();
-                let mut current = image.index;
-                // A failure drops the folder, so half a file is never served.
-                unpack(self.kind, &self.path, &wanted, dir.path(), &mut current).map_err(
-                    |error| {
-                        let broken = self.images.iter().find(|image| image.index == current);
-                        failed(&self.path, &broken.unwrap_or(image).name, error)
-                    },
-                )?;
-                empty.insert(dir)
+        let result = match reader {
+            Reader::Folder => match &image.path {
+                Some(file) => fs::read(file),
+                None => Err(io::ErrorKind::NotFound.into()),
+            },
+            Reader::Zip(zip) => read_zip(zip, image.index),
+            Reader::Tar(file, places) => read_place(file, places, image.index),
+            Reader::Packed(kind, unpacked) => {
+                let (file, places) = match unpacked {
+                    Some(unpacked) => unpacked,
+                    empty => {
+                        let mut current = image.index;
+                        let wanted = images.iter().map(|image| image.index).collect();
+                        // A failure keeps nothing, so half an image is never served.
+                        let done = unpack(*kind, path, &wanted, MEMORY_LIMIT, &mut current)
+                            .map_err(|error| {
+                                let broken = images.iter().find(|image| image.index == current);
+                                failed(&broken.unwrap_or(image).name, error)
+                            })?;
+                        empty.insert(done)
+                    }
+                };
+                read_place(file, places, image.index)
             }
         };
-        fs::read(dir.path().join(image.index.to_string()))
-            .map_err(|error| failed(&self.path, &image.name, error))
+        result.map_err(|error| failed(&image.name, error))
     }
 
     /// The comment of a zip. Folders, 7z and tar have none, and the one of a rar cannot be read.
     pub fn comment(&self) -> Result<Option<String>, ArchiveError> {
-        if let Kind::Rar = self.kind {
-            return Err(ArchiveError::CommentUnsupported {
+        match &self.reader {
+            Reader::Zip(zip) => {
+                Ok(Some(decode_name(zip.comment())).filter(|comment| !comment.is_empty()))
+            }
+            Reader::Packed(Kind::Rar, _) => Err(ArchiveError::CommentUnsupported {
                 path: self.path.clone(),
                 reason: "the comment of a rar archive cannot be read",
-            });
+            }),
+            _ => Ok(None),
         }
-        Ok(self
-            .zip
-            .as_ref()
-            .map(|zip| decode_name(zip.comment()))
-            .filter(|comment| !comment.is_empty()))
     }
 
     /// Set the comment of a zip, or remove it with `None`.
     ///
     /// A new file is written next to the archive and renamed over it, so this closes the source.
     pub fn set_comment(self, comment: Option<&str>) -> Result<(), ArchiveError> {
-        let Self { path, zip, .. } = self;
+        let Self { path, reader, .. } = self;
         let unsupported = |reason| ArchiveError::CommentUnsupported {
             path: path.clone(),
             reason,
         };
-        let Some(zip) = zip else {
+        let Reader::Zip(zip) = reader else {
             return Err(unsupported(
                 "only a zip archive can have its comment changed",
             ));
@@ -407,7 +423,7 @@ fn sniff(path: &Path) -> io::Result<Option<Kind>> {
         Some(Kind::SevenZip)
     } else if head.starts_with(b"PK\x03\x04") || head.starts_with(ZIP_END) {
         Some(Kind::Zip)
-    } else if is_tar(&first_bytes(tar_stream(path)?, 1024)?) {
+    } else if is_tar(&first_bytes(tar_stream(path)?.0, 1024)?) {
         Some(Kind::Tar)
     } else if ends_like_zip(path)? {
         // A zip with something in front of it. Checked last, as a tar may end with a zip.
@@ -441,19 +457,20 @@ fn ends_like_zip(path: &Path) -> io::Result<bool> {
     Ok(tail.windows(ZIP_END.len()).any(|part| part == ZIP_END))
 }
 
-/// The bytes of a tar, decompressed if needed.
-fn tar_stream(path: &Path) -> io::Result<Box<dyn Read>> {
+/// The bytes of a tar, decompressed if needed, and whether that was needed.
+fn tar_stream(path: &Path) -> io::Result<(Box<dyn Read>, bool)> {
     let mut file = BufReader::new(File::open(path)?);
     let magic = file.fill_buf()?;
-    Ok(if magic.starts_with(b"\x1f\x8b") {
+    let stream: Box<dyn Read> = if magic.starts_with(b"\x1f\x8b") {
         Box::new(MultiGzDecoder::new(file))
     } else if magic.starts_with(b"BZh") {
         Box::new(MultiBzDecoder::new(file))
     } else if magic.starts_with(b"\xfd7zXZ\0") {
         Box::new(XzReader::new(file, true))
     } else {
-        Box::new(file)
-    })
+        return Ok((Box::new(file), false));
+    };
+    Ok((stream, true))
 }
 
 fn list_folder(path: &Path) -> io::Result<Vec<Image>> {
@@ -539,35 +556,91 @@ fn list_7z(path: &Path) -> Result<Vec<Entry>, sevenz_rust2::Error> {
         .collect())
 }
 
-fn list_tar(path: &Path) -> io::Result<Vec<Entry>> {
-    let mut tar = tar::Archive::new(tar_stream(path)?);
-    let mut entries = Vec::new();
-    for (index, entry) in tar.entries()?.enumerate() {
-        let entry = entry?;
-        let kind = entry.header().entry_type();
-        if kind.is_file() || kind.is_contiguous() || kind.is_gnu_sparse() {
-            entries.push(Entry {
-                index,
-                name: decode_name(&entry.path_bytes()),
-                encrypted: false,
-            });
-        }
+/// List a tar, and find out whether its images can be read where they are.
+fn list_tar(path: &Path) -> io::Result<(Reader, Vec<Entry>)> {
+    let (stream, compressed) = tar_stream(path)?;
+    if compressed {
+        let mut tar = tar::Archive::new(stream);
+        let (entries, _) = list_tar_entries(tar.entries()?)?;
+        // The checksum of a compressed stream is only checked at its end.
+        io::copy(&mut tar.into_inner(), &mut io::sink())?;
+        return Ok((Reader::Packed(Kind::Tar, None), entries));
     }
-    // The checksum of a compressed stream is only checked at its end.
-    io::copy(&mut tar.into_inner(), &mut io::sink())?;
-    Ok(entries)
+    let mut tar = tar::Archive::new(BufReader::new(File::open(path)?));
+    let (entries, places) = list_tar_entries(tar.entries_with_seek()?)?;
+    let reader = match places {
+        Some(places) => Reader::Tar(File::open(path)?, places),
+        None => Reader::Packed(Kind::Tar, None),
+    };
+    Ok((reader, entries))
 }
 
-/// Write the `wanted` entries of an archive into `dir`, each named by its index.
+/// The files of a tar and where they are, or no places if one of them is sparse.
+fn list_tar_entries<R: Read>(
+    found: tar::Entries<'_, R>,
+) -> io::Result<(Vec<Entry>, Option<Places>)> {
+    let mut entries = Vec::new();
+    let mut places = Some(Places::new());
+    for (index, entry) in found.enumerate() {
+        let entry = entry?;
+        let kind = entry.header().entry_type();
+        if kind.is_gnu_sparse() {
+            places = None;
+        } else if !kind.is_file() && !kind.is_contiguous() {
+            continue;
+        }
+        if let Some(places) = &mut places {
+            places.insert(index, (entry.raw_file_position(), entry.size()));
+        }
+        entries.push(Entry {
+            index,
+            name: decode_name(&entry.path_bytes()),
+            encrypted: false,
+        });
+    }
+    Ok((entries, places))
+}
+
+fn read_zip(zip: &mut ZipArchive<BufReader<File>>, index: usize) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    zip.by_index(index)?.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn read_place(file: &mut (impl Read + Seek), places: &Places, index: usize) -> io::Result<Vec<u8>> {
+    let &(start, length) = places.get(&index).ok_or(io::ErrorKind::NotFound)?;
+    file.seek(SeekFrom::Start(start))?;
+    let data = first_bytes(file, length)?;
+    if data.len() as u64 != length {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(data)
+}
+
+/// Unpack the `wanted` entries of an archive one after another, in memory up to `limit` bytes and
+/// in a temporary file past that. The bytes are counted as they come, not as the archive says.
 ///
 /// `current` is left at the entry being written, to name it if that fails.
 fn unpack(
     kind: Kind,
     path: &Path,
     wanted: &HashSet<usize>,
-    dir: &Path,
+    limit: usize,
     current: &mut usize,
-) -> io::Result<()> {
+) -> io::Result<(SpooledTempFile, Places)> {
+    let mut file = spooled_tempfile(limit);
+    let mut places = Places::new();
+    // `size` is what the archive says, for the formats that do not check it.
+    let mut save = |index, size: Option<u64>, copy: &mut dyn FnMut(&mut SpooledTempFile) -> _| {
+        let start = file.stream_position()?;
+        copy(&mut file)?;
+        let length = file.stream_position()? - start;
+        if size.is_some_and(|size| size != length) {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        places.insert(index, (start, length));
+        Ok(())
+    };
     match kind {
         // Read directly.
         Kind::Folder | Kind::Zip => {}
@@ -577,8 +650,9 @@ fn unpack(
             for index in 0..rar.entries().len() {
                 if wanted.contains(&index) {
                     *current = index;
-                    let mut file = File::create(dir.join(index.to_string()))?;
-                    rar.extract(index, &mut file).map_err(io::Error::other)?;
+                    save(index, None, &mut |file| {
+                        rar.extract(index, file).map(drop).map_err(io::Error::other)
+                    })?;
                 }
             }
         }
@@ -602,34 +676,30 @@ fn unpack(
                         && wanted.contains(&index)
                     {
                         *current = index;
-                        save(dir, index, data, entry.size)?;
+                        save(index, Some(entry.size), &mut |file| {
+                            io::copy(data, file).map(drop)
+                        })?;
                     }
                     Ok(true)
                 })
                 .map_err(io::Error::other)?;
         }
         Kind::Tar => {
-            let mut tar = tar::Archive::new(tar_stream(path)?);
+            let mut tar = tar::Archive::new(tar_stream(path)?.0);
             for (index, entry) in tar.entries()?.enumerate() {
                 let mut entry = entry?;
                 if wanted.contains(&index) {
                     *current = index;
                     let size = entry.size();
-                    save(dir, index, &mut entry, size)?;
+                    save(index, Some(size), &mut |file| {
+                        io::copy(&mut entry, file).map(drop)
+                    })?;
                 }
             }
             io::copy(&mut tar.into_inner(), &mut io::sink())?;
         }
     }
-    Ok(())
-}
-
-fn save(dir: &Path, index: usize, data: &mut dyn Read, size: u64) -> io::Result<()> {
-    let mut file = File::create(dir.join(index.to_string()))?;
-    if io::copy(data, &mut file)? != size {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(())
+    Ok((file, places))
 }
 
 /// Copy the zip up to its comment, add the new one, and rename the copy over the original.
@@ -674,6 +744,7 @@ mod tests {
     use lzma_rust2::{XzOptions, XzWriter};
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
     use std::io::Cursor;
+    use tempfile::TempDir;
     use zip::write::{SimpleFileOptions, ZipWriter};
 
     type Files<'a> = &'a [(&'a str, &'a [u8])];
@@ -875,7 +946,10 @@ mod tests {
             let path = save_as(&dir, file, &data);
             assert!(is_archive(&path), "{file}");
             let mut source = Source::open(&path).unwrap();
-            assert!(source.unpacked.is_none(), "{file}: listing unpacked");
+            assert!(
+                !matches!(source.reader, Reader::Packed(_, Some(_))),
+                "{file}: listing unpacked"
+            );
             let images = source.images();
             let parts: Vec<_> = images
                 .iter()
@@ -912,7 +986,7 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_names_stay_inside_the_temporary_folder() {
+    fn unsafe_names_are_only_names() {
         const UNSAFE: Files = &[
             ("..\\..\\back.jpg", b"1"),
             ("../../dots.jpg", b"2"),
@@ -930,15 +1004,43 @@ mod tests {
             files.sort_unstable();
             assert_eq!(files, ["back.jpg", "dots.jpg", "root.jpg"], "{file}");
             for image in images.iter() {
-                source.read(image).unwrap();
+                let (_, data) = UNSAFE
+                    .iter()
+                    .find(|(name, _)| name.ends_with(&image.file_name))
+                    .unwrap();
+                assert_eq!(source.read(image).unwrap(), *data, "{file}");
             }
-            if let Some(unpacked) = &source.unpacked {
-                for entry in fs::read_dir(unpacked.path()).unwrap() {
-                    let name = entry.unwrap().file_name().into_string().unwrap();
-                    assert!(name.parse::<usize>().is_ok(), "{file}: {name}");
+        }
+    }
+
+    #[test]
+    fn large_archives_go_to_a_temporary_file() {
+        let dir = TempDir::new().unwrap();
+        let mut packed = 0;
+        for (file, data) in every_format(FILES) {
+            let path = save_as(&dir, file, &data);
+            let source = Source::open(&path).unwrap();
+            let images = source.images();
+            let wanted = images.iter().map(|image| image.index).collect();
+            let Reader::Packed(kind, _) = source.reader else {
+                continue;
+            };
+            packed += 1;
+            let sizes: Vec<usize> = PAGES.iter().map(|(_, page)| page.len()).collect();
+            let total = sizes.iter().sum();
+            // Nothing in memory, the change in the middle of a page, and everything in memory.
+            for limit in [0, sizes[0] + 1, total] {
+                let (mut pages, places) = unpack(kind, &path, &wanted, limit, &mut 0).unwrap();
+                assert_eq!(pages.is_rolled(), limit < total, "{file}: {limit}");
+                // Backwards, as pages can be read in any order.
+                for (image, (_, page)) in images.iter().zip(PAGES).rev() {
+                    let read = read_place(&mut pages, &places, image.index).unwrap();
+                    assert_eq!(read, *page, "{file}: {limit}");
                 }
             }
         }
+        // rar, 7z twice, and three kinds of compressed tar.
+        assert!(packed >= 5, "{packed}");
     }
 
     #[test]

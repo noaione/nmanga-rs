@@ -143,6 +143,11 @@ pub enum ChapterError {
     NoImages(PathBuf),
     #[error("{} is a folder. Nothing was written. Give the output a file name", .0.display())]
     OutputIsFolder(PathBuf),
+    #[error(
+        "{} already exists. Nothing was merged. Move it away, or give another output",
+        .0.display()
+    )]
+    OutputExists(PathBuf),
     /// `written` holds the chapters that are complete and stay.
     #[error("{cause}. {}", kept(written))]
     Stopped {
@@ -648,8 +653,9 @@ pub struct MergeReport {
 
 /// Merge archives into one CBZ, then delete them.
 ///
-/// The output replaces the first archive, or goes to `output` with `.cbz` added if it is missing.
-/// Any file there is replaced. No archive is deleted unless the output is complete and on disk.
+/// The output takes the place of the first archive, as a `.cbz`, or goes to `output` with `.cbz`
+/// added if it is missing. It may replace one of the archives, but no other file. No archive is
+/// deleted unless the output is complete and on disk.
 pub fn merge_archives(
     archives: &[PathBuf],
     output: Option<&Path>,
@@ -660,7 +666,14 @@ pub fn merge_archives(
     };
     let output = match output {
         Some(output) => cbz_path(output)?,
-        None => first.clone(),
+        None => match first.extension().and_then(|extension| extension.to_str()) {
+            Some(extension) if ["cbz", "zip"].contains(&&*extension.to_lowercase()) => {
+                first.clone()
+            }
+            // The output is a zip, whatever the first archive was.
+            Some(_) if has_archive_extension(first) => first.with_extension("cbz"),
+            _ => cbz_path(first)?,
+        },
     };
 
     let mut ids = Vec::new();
@@ -703,6 +716,9 @@ pub fn merge_archives(
 
     // Looked up before the output exists under its name, so this is the file it replaces.
     let replaced = file_id(&output).ok();
+    if output.symlink_metadata().is_ok() && !replaced.as_ref().is_some_and(|id| ids.contains(id)) {
+        return Err(ChapterError::OutputExists(output));
+    }
     let pages = write_merged(&plan, &output, renamed, observer).map_err(ChapterError::NotMerged)?;
 
     // The rename has to reach the disk before the deletions do. Not every file system can sync a
@@ -731,6 +747,16 @@ pub fn merge_archives(
         pages,
         renamed,
         not_deleted,
+    })
+}
+
+/// Whether the extension says what kind of archive this is.
+fn has_archive_extension(path: &Path) -> bool {
+    let known = ["cbr", "rar", "cb7", "7z", "cbt", "tar"];
+    path.extension().is_some_and(|extension| {
+        known
+            .iter()
+            .any(|name| extension.eq_ignore_ascii_case(name))
     })
 }
 
