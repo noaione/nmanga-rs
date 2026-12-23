@@ -29,6 +29,7 @@ pub mod shiftname;
 pub mod simulate;
 pub mod tag;
 pub mod timewizard;
+pub mod unsize;
 pub mod version;
 
 /// How the commands are grouped in the help: the group, what it is for, and its commands. A command

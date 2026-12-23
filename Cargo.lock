@@ -608,6 +608,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast_transpose"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07bd67c090ecd6983f197dce3f9320941db804e9bfb023e378985923dce78af2"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1363,6 +1372,7 @@ dependencies = [
  "prasasti-gambar",
  "tempfile",
  "thiserror",
+ "unsize",
 ]
 
 [[package]]
@@ -1393,6 +1403,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -1573,6 +1592,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eae2856fe6ba13ec641ce403ce97bd686310992d7b50ddbd9039de509fa75aca"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "pxdct"
+version = "0.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f843d657ac0ba6413b87995c656f503c6493f59942a15920fd47830da788708"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "pxfm",
+ "zaft",
 ]
 
 [[package]]
@@ -2104,6 +2136,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
+name = "unsize"
+version = "0.0.1"
+source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
+dependencies = [
+ "fast_transpose",
+ "pxdct",
+ "thiserror",
+]
+
+[[package]]
 name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2255,6 +2297,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "617aa725cf8a3c24f6d1664de9f8f778335e82c07f3e6ecf5630cb7bf2df8810"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "zaft"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f699795aecb78d8fa97548a266a3423fda13e41b6b291f6a513f886fab2eb77"
+dependencies = [
+ "novtb",
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "pxfm",
 ]
 
 [[package]]

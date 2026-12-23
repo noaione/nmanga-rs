@@ -46,6 +46,9 @@ lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "469422
 # Levels
 mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 
+# Original sizes of upscaled pages
+unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
+
 # Tags
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
 

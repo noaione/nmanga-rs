@@ -1,0 +1,135 @@
+//! `lookup unsize`, from `cli/lookup.py`.
+
+use std::path::Path;
+
+use clap::Args;
+use nmanga_image::codec;
+use nmanga_image::original_size::{Detection, Resolution, Scoring, detect, estimate};
+
+use super::{Failure, folders, images_in, plural, warn_failed};
+use crate::options::{FolderArg, RecursiveArg, ShortThreadsArg, one_of};
+use crate::{console, jobs};
+
+#[derive(Debug, Args)]
+pub struct Unsize {
+    #[command(flatten)]
+    folder: FolderArg,
+    #[command(flatten)]
+    recursive: RecursiveArg,
+    #[command(flatten)]
+    threads: ShortThreadsArg,
+    /// Edge correlation scoring method
+    #[arg(
+        short,
+        long,
+        default_value = "sign",
+        value_parser = one_of([("sign", Scoring::Sign), ("magnitude", Scoring::Magnitude)])
+    )]
+    method: Scoring,
+    /// Number of candidate steps to test per axis
+    #[arg(
+        long,
+        value_name = "INTEGER RANGE x>=1",
+        value_parser = clap::value_parser!(u32).range(1..),
+        allow_negative_numbers = true,
+        default_value_t = 12
+    )]
+    range: u32,
+    /// Minimum normalized confidence to keep a candidate
+    #[arg(
+        long,
+        alias = "th",
+        value_name = "FLOAT RANGE 0.0<=x<=1.0",
+        value_parser = confidence,
+        allow_negative_numbers = true
+    )]
+    threshold: Option<f32>,
+}
+
+fn confidence(text: &str) -> Result<f32, &'static str> {
+    text.parse()
+        .ok()
+        .filter(|confidence| (0.0..=1.0).contains(confidence))
+        .ok_or("not a number from 0 to 1")
+}
+
+/// Such as `12 (0.91), 14 (0.62)`. The size of the image itself is left out.
+fn candidates(found: &[Resolution]) -> String {
+    let found: Vec<String> = found
+        .iter()
+        .filter(|candidate| candidate.confidence >= 0.0)
+        .map(|candidate| format!("{} ({:.2})", candidate.size, candidate.confidence))
+        .collect();
+    if found.is_empty() {
+        "none".into()
+    } else {
+        found.join(", ")
+    }
+}
+
+impl Unsize {
+    pub fn run(self) -> color_eyre::Result<()> {
+        for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
+            self.folder(&folder)?;
+        }
+        Ok(())
+    }
+
+    fn folder(&self, folder: &Path) -> color_eyre::Result<()> {
+        let images = images_in(folder)?;
+        if images.is_empty() {
+            return Ok(());
+        }
+        let results = jobs::run("Checking", &images, self.threads.threads, |path| {
+            let image = codec::open(path)?;
+            let detection = detect(&image, self.method, self.range as usize, self.threshold)?;
+            Ok::<_, codec::ImageError>((image.size(), detection))
+        });
+
+        let mut read = 0;
+        let mut lines = Vec::new();
+        let mut upscaled: Vec<(String, Detection)> = Vec::new();
+        let mut failed: Vec<Failure> = Vec::new();
+        for (path, result) in images.iter().zip(results) {
+            let ((width, height), detection) = match result {
+                Ok(found) => found,
+                Err(error) => {
+                    failed.push((path, error.to_string()));
+                    continue;
+                }
+            };
+            read += 1;
+            let Some((wide, high)) = estimate((width, height), &detection) else {
+                continue;
+            };
+            let name = console::file_name(path);
+            lines.push(format!(
+                "{name} ({width}x{height}): {}x{} (width {:.2}, height {:.2})",
+                wide.size, high.size, wide.confidence, high.confidence
+            ));
+            upscaled.push((name, detection));
+        }
+
+        let name = console::file_name(folder);
+        if !lines.is_empty() {
+            console::info(&format!(
+                "Found {} in {name} ({} at native size):\n{}",
+                plural(lines.len(), "upscaled image"),
+                read - lines.len(),
+                lines.join("\n")
+            ));
+        } else if read > 0 {
+            let read = plural(read, "image");
+            console::info(&format!("No upscaled images detected in {read} in {name}"));
+        }
+        for (name, detection) in &upscaled {
+            console::debug(&format!(
+                "{name}:\nwidths: {}\nheights: {}",
+                candidates(&detection.widths),
+                candidates(&detection.heights)
+            ));
+        }
+        warn_failed("read", &failed);
+        Ok(())
+    }
+}

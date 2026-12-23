@@ -17,6 +17,7 @@ lukisan.workspace = true
 mangafilters.workspace = true
 prasasti-gambar.workspace = true
 thiserror.workspace = true
+unsize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
