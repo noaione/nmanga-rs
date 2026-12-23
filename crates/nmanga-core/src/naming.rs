@@ -461,9 +461,13 @@ fn secure_char(c: char) -> char {
     }
 }
 
-/// Swaps characters that file systems refuse for lookalikes, and blanks out emoji.
+/// Swaps characters that file systems refuse for lookalikes, and blanks out emoji. Control
+/// characters are dropped, as Windows takes none of them.
 pub fn secure_filename(name: &str) -> String {
-    name.chars().map(secure_char).collect()
+    name.chars()
+        .filter(|c| !c.is_ascii_control())
+        .map(secure_char)
+        .collect()
 }
 
 /// A pattern for `text` as it is in a file name, where some characters may have been swapped. The
@@ -1029,6 +1033,7 @@ mod tests {
     fn safe_names() {
         assert_eq!(secure_filename("test"), "test");
         assert_eq!(secure_filename("test: test"), "test： test");
+        assert_eq!(secure_filename("te\0st\n"), "test");
         assert_eq!(secure_filename("test: test 🤔"), "test： test _");
         assert_eq!(secure_filename(r#"/<>"\?*|#"#), "／＜＞”＼？⋆｜#");
     }
