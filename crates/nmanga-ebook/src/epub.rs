@@ -18,6 +18,8 @@ use zip::ZipArchive;
 pub mod diff;
 pub mod extract;
 pub mod merge;
+#[cfg(feature = "epub-render")]
+pub mod render;
 
 const CONTAINER: &str = "META-INF/container.xml";
 
@@ -55,6 +57,15 @@ pub enum EpubError {
     Cancelled,
     #[error(transparent)]
     Merge(#[from] merge::MergeError),
+    #[cfg(feature = "epub-render")]
+    #[error(
+        "no Chromium browser was found. Install Chromium, Google Chrome or Microsoft Edge, or set \
+         the CHROME environment variable to the program of one"
+    )]
+    NoBrowser,
+    #[cfg(feature = "epub-render")]
+    #[error("cannot start the browser {}: {reason}", path.display())]
+    Browser { path: PathBuf, reason: String },
 }
 
 /// Where `href`, as written in the document `base`, leads inside the EPUB. `base` and the result

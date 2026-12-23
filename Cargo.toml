@@ -93,6 +93,13 @@ quick-xml = { version = "0.43.0", features = ["escape-html"] }
 # The text diffs of `epub diff`
 similar = "3.3.0"
 
+## EPUB rendering; only in builds with the `epub-render` feature
+# MIT. Drives a Chromium that the user has. Its `fetch` feature, which downloads one, is off by
+# default. The default features stay on, as without `offline` the build downloads the protocol.
+headless_chrome = "1.0.22"
+base64 = "0.22.1"
+ctrlc = { version = "3.5.4", features = ["termination"] }
+
 ## Files
 # Renames that never replace a file, on Windows and on the others
 renamore = "0.3.2"

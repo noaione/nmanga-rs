@@ -430,3 +430,43 @@ fn diff() {
     assert_eq!(broken.code, Some(1), "{}", broken.err);
     assert!(broken.err.contains("cannot open"), "{}", broken.err);
 }
+
+/// Image-only pages need no browser, and keep the number of their place in the spine.
+#[cfg(feature = "epub-render")]
+#[test]
+fn render_copies_image_only_pages() {
+    let home = TempDir::new().unwrap();
+    let pages = ["a.xhtml", "gone.xhtml", "b.xhtml"];
+    let jpg = b"not really a jpeg".to_vec();
+    unpacked(
+        &home.path().join("book"),
+        &[
+            ("META-INF/container.xml", CONTAINER.into()),
+            ("OEBPS/content.opf", package(&pages, &[], "now")),
+            ("OEBPS/a.xhtml", xhtml("<div><img src=\"A.JPG\"/></div>")),
+            ("OEBPS/b.xhtml", xhtml("<img src=\"b.webp\"/>")),
+            ("OEBPS/A.JPG", jpg.clone()),
+            ("OEBPS/b.webp", jpg.clone()),
+        ],
+    );
+    let run = |options: &str| {
+        let paths = [Path::new("render"), Path::new("book")];
+        on(&home, "epub", &paths, options)
+    };
+    let options = "-o out --default-w 10 --default-h 10";
+    let out = home.path().join("out");
+
+    let first = run(options);
+    assert_eq!(first.code, Some(1), "{}", first.err);
+    assert!(first.err.contains("2 copied"), "{}", first.err);
+    assert!(first.err.contains("OEBPS/gone.xhtml"), "{}", first.err);
+    assert_eq!(names(&out), ["i_0000.jpg", "i_0002.webp"]);
+    assert_eq!(fs::read(out.join("i_0000.jpg")).unwrap(), jpg);
+
+    fs::write(out.join("i_0000.jpg"), "mine").unwrap();
+    let again = run(options);
+    assert!(again.err.contains("Skipped 2 pages"), "{}", again.err);
+    assert_eq!(fs::read(out.join("i_0000.jpg")).unwrap(), b"mine");
+    run(&format!("{options} -f"));
+    assert_eq!(fs::read(out.join("i_0000.jpg")).unwrap(), jpg);
+}

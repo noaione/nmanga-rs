@@ -249,6 +249,17 @@ pub fn from_rgb8(
     Ok(made)
 }
 
+/// Convert to 8 bits of RGB with alpha.
+pub fn rgba8(image: &Image) -> Result<Image, ImageError> {
+    Ok(image.convert(Target {
+        space: Some(Space::Rgb),
+        alpha: Some(true),
+        depth: Some(8),
+        sample: Some(SampleType::Integer),
+        ..Target::default()
+    })?)
+}
+
 /// Convert to 8 bits of gray or RGB, without alpha.
 pub(crate) fn eight_bits(image: &Image, gray: bool) -> Result<Image, ImageError> {
     Ok(image.convert(Target {

@@ -30,6 +30,8 @@ pub mod pgrt;
 pub mod posterize;
 pub mod questions;
 pub mod releases;
+#[cfg(feature = "epub-render")]
+pub mod render;
 pub mod shiftname;
 pub mod simulate;
 pub mod spreads;
