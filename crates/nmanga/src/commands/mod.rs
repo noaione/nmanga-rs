@@ -20,6 +20,7 @@ pub mod questions;
 pub mod releases;
 pub mod shiftname;
 pub mod simulate;
+pub mod tag;
 pub mod timewizard;
 pub mod version;
 
@@ -34,7 +35,15 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Release Management",
         "Commands for managing manga releases and archives",
-        &["releases", "releasesch", "shiftname", "timewizard"],
+        &[
+            "releases",
+            "releasesch",
+            "tag",
+            "rawtag",
+            "strip",
+            "shiftname",
+            "timewizard",
+        ],
     ),
     (
         "Packing Utilities",
@@ -74,6 +83,8 @@ pub enum Command {
     Packcomment(pack::Packcomment),
     /// Pack a release to an epub archive.
     Packepub(pack::Packepub),
+    /// Tag images with a title and an email of your choice
+    Rawtag(tag::Rawtag),
     /// Prepare a release of a manga series
     Releases(releases::Releases),
     /// Prepare a release of a manga chapter
@@ -83,6 +94,10 @@ pub enum Command {
     /// Simulate a progress bar for testing purposes
     #[command(hide = true)]
     SimulateProgress(simulate::SimulateProgress),
+    /// Strip all metadata from images
+    Strip(tag::Strip),
+    /// Tag images with metadata
+    Tag(tag::Tag),
     /// Uh oh, a time wizard is here to modify your file timestamp
     Timewizard(timewizard::Timewizard),
     /// Show nmanga version information
@@ -128,6 +143,18 @@ impl Command {
             }
             Self::Shiftname(command) => timed(|| command.run()),
             Self::SimulateProgress(command) => timed(|| command.run()),
+            Self::Rawtag(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Strip(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Tag(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
             Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }

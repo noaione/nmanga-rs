@@ -23,6 +23,17 @@ pub struct Pack {
     #[command(flatten)]
     folder: FolderArg,
     #[command(flatten)]
+    name: NameArgs,
+    #[command(flatten)]
+    mode: OutputModeArg,
+    #[command(flatten)]
+    compression: CompressionArg,
+}
+
+// What the name of an archive is made of, and the email that goes with it.
+#[derive(Debug, Args)]
+pub struct NameArgs {
+    #[command(flatten)]
     title: TitleArg,
     #[command(flatten)]
     year: YearArg,
@@ -42,10 +53,6 @@ pub struct Pack {
     extra_meta: ExtraMetaArg,
     #[command(flatten)]
     bracket_type: BracketTypeArg,
-    #[command(flatten)]
-    mode: OutputModeArg,
-    #[command(flatten)]
-    compression: CompressionArg,
 }
 
 #[derive(Debug, Args)]
@@ -127,9 +134,9 @@ fn packed(
     }
 }
 
-impl Pack {
-    pub fn run(self) -> color_eyre::Result<()> {
-        let mode = self.mode.mode;
+impl NameArgs {
+    /// The archive name, without an extension and not made safe for a file yet.
+    pub(super) fn archive_name(&self) -> Result<String, UsageError> {
         let defaults = defaults();
         let volume = format_volume_text(
             self.volume.volume,
@@ -138,7 +145,7 @@ impl Pack {
             &defaults.chapter_special_tag,
         )
         .ok_or_else(|| UsageError("give a volume with -vol or a chapter with -ch".into()))?;
-        let name = format_archive_filename(&ArchiveName {
+        Ok(format_archive_filename(&ArchiveName {
             title: &self.title.title,
             year: self.year.year.unwrap_or_else(current_year),
             publication: self.publication_type.publication_type,
@@ -147,7 +154,18 @@ impl Pack {
             volume_text: Some(&volume),
             extra_metadata: self.extra_meta.extra_meta.as_deref(),
             revision: Some(self.revision.revision),
-        });
+        }))
+    }
+
+    pub(super) fn email(&self) -> &str {
+        &self.email.email
+    }
+}
+
+impl Pack {
+    pub fn run(self) -> color_eyre::Result<()> {
+        let mode = self.mode.mode;
+        let name = self.name.archive_name()?;
 
         let folder = &self.folder.path;
         let target = beside(folder, &name, mode);
@@ -161,9 +179,9 @@ impl Pack {
 
         let replaced = target.exists();
         let level = self.compression.compression_level;
-        let mut exporter =
-            Exporter::in_place(&target, mode, level, &self.title.title).wrap_err_with(failed)?;
-        let email = &self.email.email;
+        let mut exporter = Exporter::in_place(&target, mode, level, &self.name.title.title)
+            .wrap_err_with(failed)?;
+        let email = self.name.email();
         exporter.set_comment(email).wrap_err_with(failed)?;
         if mode == ExportFormat::Cb7 && !email.is_empty() {
             console::warn("a cb7 cannot hold a comment, so the email was left out");

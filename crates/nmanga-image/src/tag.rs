@@ -13,16 +13,16 @@ const TAG_EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "webp", "tif", "tiff", 
 /// The PNG textual chunks that carry a date.
 const PNG_DATE_TAGS: [&str; 3] = ["CreationTime", "CreateDate", "ModDate"];
 
-/// Why an image was not tagged. It is as it was.
+/// Why the tags of an image were not changed. It is as it was.
 #[derive(Debug, thiserror::Error)]
 pub enum TagError {
     #[error(
-        "cannot tag {}, only {} files can be tagged",
+        "cannot change the tags of {}, only those of {} files",
         .0.display(),
         TAG_EXTENSIONS.join(", ")
     )]
     Unsupported(PathBuf),
-    #[error("cannot tag {}: {error}", path.display())]
+    #[error("cannot change the tags of {}: {error}", path.display())]
     Failed {
         path: PathBuf,
         #[source]
@@ -31,7 +31,7 @@ pub enum TagError {
     },
 }
 
-/// Whether [`tag_image`] takes this file, going by its extension.
+/// Whether [`tag_image`] and [`strip_image`] take this file, going by its extension.
 pub fn can_tag(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
         TAG_EXTENSIONS
@@ -45,14 +45,6 @@ pub fn can_tag(path: &Path) -> bool {
 /// The pixels and the file times stay. The new file is written next to the old one and renamed
 /// over it. A bare JPEG XL codestream is wrapped in a container, which metadata needs.
 pub fn tag_image(path: &Path, title: &str, email: &str) -> Result<bool, TagError> {
-    if !can_tag(path) {
-        return Err(TagError::Unsupported(path.to_path_buf()));
-    }
-    let failed = |error| TagError::Failed {
-        path: path.to_path_buf(),
-        error: Box::new(error),
-    };
-
     // The `XP` tags are what Windows Explorer shows, the others are read everywhere else.
     let mut edits = vec![
         (Group::Ifd0, "Artist", email),
@@ -69,7 +61,7 @@ pub fn tag_image(path: &Path, title: &str, email: &str) -> Result<bool, TagError
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
     {
-        date = modified_date(path).map_err(|error| failed(error.into()))?;
+        date = modified_date(path).map_err(|error| failed(path, error.into()))?;
         edits.extend(PNG_DATE_TAGS.map(|name| (Group::Png, name, date.as_str())));
     }
     let mut plan = EditPlan::default();
@@ -77,9 +69,44 @@ pub fn tag_image(path: &Path, title: &str, email: &str) -> Result<bool, TagError
         plan.push(Edit::set(TagSelector::qualified(group, name), value));
     }
 
+    change(path, &plan)
+}
+
+/// Remove all metadata from an image in place, and tell whether it changed.
+///
+/// `keep_color_space` keeps the ICC profile and the Exif tags about the colour space. Without them
+/// the colours may look different. The pixels and the file times stay.
+pub fn strip_image(path: &Path, keep_color_space: bool) -> Result<bool, TagError> {
+    let edit = if keep_color_space {
+        Edit::ClearExcept(vec![
+            TagSelector::named("ICC_Profile"),
+            TagSelector::qualified(Group::ExifIfd, "ColorSpace"),
+            TagSelector::qualified(Group::ExifIfd, "Gamma"),
+            TagSelector::qualified(Group::InteropIfd, "InteropIndex"),
+        ])
+    } else {
+        Edit::ClearAll
+    };
+    let mut plan = EditPlan::default();
+    plan.push(edit);
+    change(path, &plan)
+}
+
+fn failed(path: &Path, error: prasasti_gambar::Error) -> TagError {
+    TagError::Failed {
+        path: path.to_path_buf(),
+        error: Box::new(error),
+    }
+}
+
+fn change(path: &Path, plan: &EditPlan) -> Result<bool, TagError> {
+    if !can_tag(path) {
+        return Err(TagError::Unsupported(path.to_path_buf()));
+    }
     let mut options = WriteOptions::default();
     options.wrap_jxl_codestream = true;
-    let report = rewrite_path(path, path, &plan, &options, true).map_err(failed)?;
+    let report =
+        rewrite_path(path, path, plan, &options, true).map_err(|error| failed(path, error))?;
     Ok(report.changed())
 }
 
@@ -247,6 +274,52 @@ mod tests {
         }
         // Nothing is left over from writing.
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 6);
+    }
+
+    #[test]
+    fn stripping_removes_what_tagging_wrote() {
+        let dir = TempDir::new().unwrap();
+        for (name, hex) in [
+            ("a.png", PNG),
+            ("a.jpg", JPEG),
+            ("a.jxl", JXL),
+            ("a.webp", WEBP),
+            ("a.avif", AVIF),
+        ] {
+            let path = page(&dir, name, hex);
+            let before = bytes(hex);
+            tag_image(&path, "Series v01", "me@example.com").unwrap();
+            assert!(strip_image(&path, false).unwrap(), "{name}");
+            let tags = metadata(&path);
+            for (group, tag) in [
+                (Group::Xmp, "Title"),
+                (Group::Ifd0, "Artist"),
+                (Group::Png, "CreationTime"),
+            ] {
+                assert_eq!(text(&tags, group, tag), None, "{name} {tag}");
+            }
+            find(&fs::read(&path).unwrap(), pixels(name, &before));
+        }
+    }
+
+    #[test]
+    fn stripping_can_keep_the_color_space() {
+        let dir = TempDir::new().unwrap();
+        let path = page(&dir, "a.jpg", JPEG);
+        let mut plan = EditPlan::default();
+        let color = TagSelector::qualified(Group::ExifIfd, "ColorSpace");
+        plan.push(Edit::set(color, 1_u32));
+        change(&path, &plan).unwrap();
+        tag_image(&path, "Series v01", "me@example.com").unwrap();
+
+        strip_image(&path, true).unwrap();
+        let tags = metadata(&path);
+        assert!(text(&tags, Group::ExifIfd, "ColorSpace").is_some());
+        assert_eq!(text(&tags, Group::Ifd0, "Artist"), None);
+        assert_eq!(text(&tags, Group::Xmp, "Title"), None);
+
+        strip_image(&path, false).unwrap();
+        assert_eq!(text(&metadata(&path), Group::ExifIfd, "ColorSpace"), None);
     }
 
     #[test]

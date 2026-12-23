@@ -14,6 +14,7 @@ not here yet.
 - `releases`, `releasesch`, `shiftname`, `timewizard`, `pack`, `packepub`, `packcomment`,
   `autosplit`, `manualsplit`, `merge`, `calc`, `config`, `install-completion` and `version`, with the
   names and options of the Python version.
+- `tag`, `rawtag` and `strip`. They also take `.tif` files.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 

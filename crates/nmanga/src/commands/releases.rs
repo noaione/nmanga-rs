@@ -5,7 +5,6 @@ use std::path::Path;
 
 use clap::Args;
 use color_eyre::eyre::{Report, WrapErr, ensure};
-use nmanga_core::archive::Source;
 use nmanga_core::config::Defaults;
 use nmanga_core::naming::MangaPublication;
 use nmanga_core::number::{Number, Volume};
@@ -14,9 +13,9 @@ use nmanga_core::release::{
     check_volume_folder, plan_chapter_release, plan_volume_release,
 };
 use nmanga_core::rename::{Move, RenameError, RenameResult, apply_rename_order};
-use nmanga_image::tag::tag_image;
 
 use super::pack::current_year;
+use super::tag::tag_folder;
 use super::{plural, questions};
 use crate::help::DEPRECATED;
 use crate::options::{
@@ -25,7 +24,7 @@ use crate::options::{
     YearArg, one_of,
 };
 use crate::settings::defaults;
-use crate::{UsageError, console, jobs};
+use crate::{UsageError, console};
 
 const RELEASE: &str = "Release Options";
 
@@ -317,44 +316,8 @@ fn apply(
         console::warn("--omni was given but fewer than 2 volumes were found, so it is ignored");
     }
     match tagging {
-        Some(tagging) => tag(folder, &plan.archive_title, tagging),
+        Some(tagging) => tag_folder(folder, &plan.archive_title, tagging.email, tagging.threads)
+            .wrap_err("the images are renamed, but not tagged"),
         None => Ok(()),
     }
-}
-
-/// Tags every image in `folder`. One that cannot be tagged is only warned about.
-fn tag(folder: &Path, title: &str, tagging: Tagging<'_>) -> color_eyre::Result<()> {
-    let source = Source::open(folder).wrap_err_with(|| {
-        format!(
-            "cannot tag the images in {}, they are renamed already",
-            folder.display()
-        )
-    })?;
-    let images = source.images();
-    let paths: Vec<&Path> = images
-        .iter()
-        .filter_map(|image| image.path.as_deref())
-        .collect();
-
-    let results = jobs::run("Tagging", &paths, tagging.threads, |path| {
-        tag_image(path, title, tagging.email)
-    });
-    let failed: Vec<_> = paths
-        .iter()
-        .zip(results)
-        .filter_map(|(path, result)| Some((path, result.err()?)))
-        .collect();
-    let tagged = paths.len() - failed.len();
-    if tagged > 0 {
-        console::done(&format!("Tagged {}", plural(tagged, "image")));
-    }
-    if let Some((_, first)) = failed.first() {
-        let names = failed.iter().map(|(path, _)| console::file_name(path));
-        console::warn(&format!(
-            "could not tag {}: {}\nThe first one: {first}",
-            plural(failed.len(), "image"),
-            console::few(names)
-        ));
-    }
-    Ok(())
 }

@@ -137,7 +137,8 @@ fn a_page_that_cannot_be_tagged_is_still_renamed() {
         run.err
     );
     assert!(
-        run.err.contains("The first one: cannot tag "),
+        run.err
+            .contains("The first one: cannot change the tags of "),
         "{}",
         run.err
     );
