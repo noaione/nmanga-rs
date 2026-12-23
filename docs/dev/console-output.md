@@ -43,6 +43,19 @@ Say what is wrong, where, whether anything was changed, and what to do about it.
   Nothing was renamed. Rename or remove one of them and run this again.
 ```
 
+Causes the message does not name follow it, then the line of code that gave up:
+
+```text
+● error: cannot change /home/me/.zshrc
+  caused by: Permission denied (os error 13)
+  at crates/nmanga/src/commands/completion.rs:69
+```
+
+- Commands wrap every failing call with what they were doing and to which file. Errors in the core
+  are types that keep their cause.
+- A mistake in how a command was called exits with 2 and shows no line of code.
+- `RUST_BACKTRACE=1` shows the full report of `color-eyre`, with a backtrace.
+
 ## output streams
 
 - Results, such as the table from `lookup imagesize`, go to stdout. Messages go to stderr.
@@ -52,6 +65,7 @@ Say what is wrong, where, whether anything was changed, and what to do about it.
 ## crates
 
 - `anstream` and `anstyle` for colour. `clap` already uses both.
+- `color-eyre` (MIT or Apache-2.0) for errors and crashes.
 - `indicatif` (MIT) for the progress line.
 - `inquire` (MIT) for questions.
 

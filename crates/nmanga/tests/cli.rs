@@ -178,6 +178,32 @@ fn a_broken_config() {
 }
 
 #[test]
+fn errors_say_why_and_where() {
+    let home = TempDir::new().unwrap();
+    // A folder where a file should be.
+    fs::create_dir(home.path().join(".zshrc")).unwrap();
+    let install = |backtrace| {
+        let mut command = command(&home, &["install-completion"]);
+        command
+            .env("SHELL", "/bin/zsh")
+            .env("RUST_BACKTRACE", backtrace);
+        finish(command)
+    };
+
+    let short = install("0");
+    assert_eq!(short.code, Some(1));
+    let lines: Vec<&str> = short.err.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", short.err);
+    assert!(lines[0].starts_with("● error: cannot change "));
+    assert!(lines[1].starts_with("  caused by: "));
+    assert!(lines[2].starts_with("  at ") && lines[2].contains("completion.rs:"));
+
+    let full = install("1");
+    assert_eq!(full.code, Some(1));
+    assert!(full.err.contains("BACKTRACE"), "{}", full.err);
+}
+
+#[test]
 fn completion_is_installed_once() {
     let home = TempDir::new().unwrap();
     let install = || {

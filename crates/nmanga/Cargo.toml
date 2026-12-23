@@ -12,9 +12,9 @@ description = "Tooling to help manage manga archival process and management tool
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true
-anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+color-eyre.workspace = true
 console.workspace = true
 indicatif.workspace = true
 inquire.workspace = true

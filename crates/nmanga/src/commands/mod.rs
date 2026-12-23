@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
+use color_eyre::eyre::Report;
 
 use crate::console;
 use crate::settings::SETTINGS;
@@ -27,13 +28,14 @@ pub enum Command {
 }
 
 impl Command {
-    pub fn run(self) -> anyhow::Result<()> {
+    pub fn run(self) -> color_eyre::Result<()> {
         // `config` is how a broken config gets replaced. Everything else stops, as in the
         // Python version, so that no command quietly works with the wrong defaults.
         if !matches!(self, Self::Config)
             && let Some(error) = &SETTINGS.error
         {
-            anyhow::bail!("{error}\nFix the file, or run `nmanga config` to replace it.");
+            let help = format!("{error}\nFix the file, or run `nmanga config` to replace it.");
+            return Err(Report::new(error).wrap_err(help));
         }
         if let Some(path) = nmanga_core::config::default_path() {
             console::debug(&format!("Using the config at {}", path.display()));
@@ -55,7 +57,7 @@ pub fn warn_if_first_time() {
 }
 
 /// `time_program` in the Python version: says how long a command that worked has taken.
-pub fn timed(command: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+pub fn timed(command: impl FnOnce() -> color_eyre::Result<()>) -> color_eyre::Result<()> {
     let start = Instant::now();
     command()?;
     console::done(&format!("Done in {}", elapsed(start.elapsed())));

@@ -3,16 +3,16 @@
 
 use std::fs;
 
-use anyhow::Context;
+use color_eyre::eyre::{OptionExt, WrapErr};
 use nmanga_core::config::{self, Config, Defaults};
 use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 
 use crate::console::{self, select, text};
 use crate::settings::SETTINGS;
 
-pub fn run() -> anyhow::Result<()> {
+pub fn run() -> color_eyre::Result<()> {
     let path = config::default_path()
-        .context("cannot find your home folder, so there is no config to change")?;
+        .ok_or_eyre("cannot find your home folder, so there is no config to change")?;
     let original = &SETTINGS.config;
     let broken = SETTINGS.error.as_ref();
     let backup = path.with_extension("json.broken");
@@ -30,7 +30,7 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     };
     if broken.is_some() {
-        fs::copy(&path, &backup).with_context(|| {
+        fs::copy(&path, &backup).wrap_err_with(|| {
             format!(
                 "cannot keep a copy of the old config as {}, nothing was changed",
                 backup.display()
@@ -63,7 +63,7 @@ fn to_write(original: &Config, edited: Config, save: bool, broken: bool) -> Opti
 }
 
 /// Returns whether to save.
-fn menu(config: &mut Config) -> anyhow::Result<bool> {
+fn menu(config: &mut Config) -> color_eyre::Result<bool> {
     loop {
         let choices = [
             "Configure defaults",
@@ -93,7 +93,7 @@ fn above_zero(input: &str) -> Result<(), &'static str> {
     }
 }
 
-fn defaults(defaults: &mut Defaults) -> anyhow::Result<()> {
+fn defaults(defaults: &mut Defaults) -> color_eyre::Result<()> {
     loop {
         let choices = [
             "Configure default bracket type",
@@ -147,7 +147,7 @@ fn defaults(defaults: &mut Defaults) -> anyhow::Result<()> {
     }
 }
 
-fn bracket_type(current: &mut String) -> anyhow::Result<()> {
+fn bracket_type(current: &mut String) -> color_eyre::Result<()> {
     const TYPES: [&str; 3] = ["round", "square", "curly"];
     let choices = [
         "Round bracket type -> (nao)",
@@ -167,7 +167,7 @@ fn capitalize(name: &str) -> String {
     first.into_iter().chain(chars).collect()
 }
 
-fn publication_type(command: &str, current: &mut String) -> anyhow::Result<()> {
+fn publication_type(command: &str, current: &mut String) -> color_eyre::Result<()> {
     let choices = MANGA_PUBLICATION_TYPES.map(|kind| {
         format!(
             "{}: {} ('{}'/'{}')",
@@ -186,7 +186,7 @@ fn publication_type(command: &str, current: &mut String) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn threshold(name: &str, current: &mut u32) -> anyhow::Result<()> {
+fn threshold(name: &str, current: &mut u32) -> color_eyre::Result<()> {
     let question = format!("Set the {name} threshold (in height pixels)");
     let answer = text(&question, &current.to_string(), above_zero)?;
     // Enter keeps what is there, even a zero from a file edited by hand.
@@ -198,12 +198,12 @@ fn enabled(value: bool) -> &'static str {
     if value { "enabled" } else { "disabled" }
 }
 
-fn enable(question: &str, current: bool) -> anyhow::Result<bool> {
+fn enable(question: &str, current: bool) -> color_eyre::Result<bool> {
     let start = usize::from(!current);
     Ok(select(question, &["Enable", "Disable"], start)? == 0)
 }
 
-fn experimentals(config: &mut Config) -> anyhow::Result<()> {
+fn experimentals(config: &mut Config) -> color_eyre::Result<()> {
     loop {
         let picked = select(
             "Select what you want to do for experimentals section",

@@ -18,10 +18,11 @@ keywords = ["image", "manga-processing"]
 # Every codec here is Rust, so the core needs no C compiler. Check `cargo tree` after a change.
 anstream = "1.0.1"
 anstyle = "1.0.15"
-anyhow = "1.0.105"
 bzip2 = "0.6.1"
 clap = { version = "4.6.10", features = ["derive"] }
 clap_complete = "4.6.12"
+# Without tracing, which nothing here uses.
+color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }
 console = "0.16.8"
 encoding_rs = "0.8.35"
 flate2 = "1.1.9"

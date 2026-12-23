@@ -135,15 +135,17 @@ impl Drop for Progress {
 #[error("interrupted")]
 pub struct Interrupted;
 
-fn ready(question: &str) -> anyhow::Result<String> {
+fn ready(question: &str) -> color_eyre::Result<String> {
     let question = sanitize(question);
     if !(stdin().is_terminal() && stderr().is_terminal()) {
-        anyhow::bail!("cannot ask \"{question}\", questions are only asked in a terminal");
+        color_eyre::eyre::bail!(
+            "cannot ask \"{question}\", questions are only asked in a terminal"
+        );
     }
     Ok(question)
 }
 
-fn answer<T>(result: Result<T, InquireError>) -> anyhow::Result<T> {
+fn answer<T>(result: Result<T, InquireError>) -> color_eyre::Result<T> {
     result.map_err(|error| match error {
         InquireError::OperationCanceled | InquireError::OperationInterrupted => Interrupted.into(),
         error => error.into(),
@@ -155,7 +157,7 @@ pub fn text(
     question: &str,
     default: &str,
     check: fn(&str) -> Result<(), &'static str>,
-) -> anyhow::Result<String> {
+) -> color_eyre::Result<String> {
     let question = ready(question)?;
     let default = sanitize(default);
     answer(
@@ -172,13 +174,17 @@ pub fn text(
 }
 
 /// Asks yes or no.
-pub fn confirm(question: &str, default: bool) -> anyhow::Result<bool> {
+pub fn confirm(question: &str, default: bool) -> color_eyre::Result<bool> {
     let question = ready(question)?;
     answer(Confirm::new(&question).with_default(default).prompt())
 }
 
 /// Asks to pick one of `choices`, starting on `start`, and returns its index.
-pub fn select<T: AsRef<str>>(question: &str, choices: &[T], start: usize) -> anyhow::Result<usize> {
+pub fn select<T: AsRef<str>>(
+    question: &str,
+    choices: &[T],
+    start: usize,
+) -> color_eyre::Result<usize> {
     let question = ready(question)?;
     let choices: Vec<String> = choices
         .iter()

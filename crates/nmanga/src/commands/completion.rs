@@ -7,9 +7,9 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use clap::CommandFactory;
 use clap_complete::Shell;
+use color_eyre::eyre::{OptionExt, WrapErr, ensure};
 
 use crate::{Cli, console};
 
@@ -61,12 +61,12 @@ fn detect(variable: impl Fn(&str) -> Option<String>) -> Option<Shell> {
 }
 
 /// Appends `line` to `file`, unless `marker` is in it already.
-fn add_line(file: &Path, marker: &str, line: &str) -> anyhow::Result<()> {
+fn add_line(file: &Path, marker: &str, line: &str) -> color_eyre::Result<()> {
     let failed = || format!("cannot change {}", file.display());
     let text = match fs::read(file) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error).with_context(failed),
+        Err(error) => return Err(error).wrap_err_with(failed),
     };
     if String::from_utf8_lossy(&text).contains(marker) {
         console::skipped(&format!(
@@ -79,16 +79,16 @@ fn add_line(file: &Path, marker: &str, line: &str) -> anyhow::Result<()> {
         .create(true)
         .append(true)
         .open(file)
-        .with_context(failed)?;
+        .wrap_err_with(failed)?;
     file_handle
         .write_all(format!("\n{line}\n").as_bytes())
-        .with_context(failed)?;
+        .wrap_err_with(failed)?;
     console::done(&format!("Added completion to {}", file.display()));
     Ok(())
 }
 
 /// Replaces a file that only holds our completion.
-fn write_file(file: &Path, contents: &[u8]) -> anyhow::Result<()> {
+fn write_file(file: &Path, contents: &[u8]) -> color_eyre::Result<()> {
     let write = || -> std::io::Result<()> {
         let folder = file.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(folder)?;
@@ -97,33 +97,33 @@ fn write_file(file: &Path, contents: &[u8]) -> anyhow::Result<()> {
         new.persist(file)?;
         Ok(())
     };
-    write().with_context(|| format!("cannot write {}", file.display()))?;
+    write().wrap_err_with(|| format!("cannot write {}", file.display()))?;
     console::done(&format!("Wrote {}", file.display()));
     Ok(())
 }
 
-fn powershell_profile() -> anyhow::Result<PathBuf> {
+fn powershell_profile() -> color_eyre::Result<PathBuf> {
     let output = std::process::Command::new("pwsh")
         .args(["-NoProfile", "-Command", "echo $PROFILE"])
         .output()
-        .context("cannot run pwsh to find your profile")?;
+        .wrap_err("cannot run pwsh to find your profile")?;
     let profile =
-        String::from_utf8(output.stdout).context("pwsh gave a profile path that is not UTF-8")?;
-    anyhow::ensure!(
+        String::from_utf8(output.stdout).wrap_err("pwsh gave a profile path that is not UTF-8")?;
+    ensure!(
         output.status.success() && !profile.trim().is_empty(),
         "pwsh did not say where your profile is"
     );
     Ok(PathBuf::from(profile.trim()))
 }
 
-pub fn install() -> anyhow::Result<()> {
-    let shell = detect(|name| std::env::var(name).ok()).context(
+pub fn install() -> color_eyre::Result<()> {
+    let shell = detect(|name| std::env::var(name).ok()).ok_or_eyre(
         "could not detect a supported shell\n\
          Supported are bash, zsh, fish and PowerShell 7. Nothing was changed.\n\
          To set one up by hand, load what `_NMANGA_COMPLETE=bash_source nmanga` prints \
          (or zsh_source, fish_source, pwsh_source).",
     )?;
-    let home = || std::env::home_dir().context("cannot find your home folder");
+    let home = || std::env::home_dir().ok_or_eyre("cannot find your home folder");
     match shell {
         Shell::Bash | Shell::Zsh => {
             let (file, source) = match shell {

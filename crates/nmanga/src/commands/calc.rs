@@ -132,7 +132,7 @@ fn pixel_size(dpi: Pair, page: PageSize) -> Pair {
 }
 
 impl Calc {
-    pub fn run(self) -> anyhow::Result<()> {
+    pub fn run(self) -> color_eyre::Result<()> {
         match self {
             Self::Dpi {
                 resolution,

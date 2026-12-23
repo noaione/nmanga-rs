@@ -14,6 +14,7 @@ pub mod commands;
 pub mod console;
 pub mod help;
 pub mod options;
+pub mod report;
 pub mod settings;
 pub mod shortflags;
 
@@ -55,6 +56,9 @@ impl std::error::Error for UsageError {}
 
 /// Parses the arguments of this process and runs the command.
 pub fn run() -> ExitCode {
+    if let Err(error) = report::install() {
+        console::warn(&format!("errors will have less detail: {error}"));
+    }
     if let Some(script) = commands::completion::script_from_env() {
         let _ = std::io::stdout().write_all(&script);
         return ExitCode::SUCCESS;
@@ -73,7 +77,7 @@ pub fn run() -> ExitCode {
     console::set_verbose(cli.verbose);
     match cli.command.run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => report(&error),
+        Err(error) => report::show(&error),
     }
 }
 
@@ -91,22 +95,6 @@ fn report_clap(error: &clap::Error) -> ExitCode {
         console::error(text.strip_prefix("error: ").unwrap_or(&text).trim_end());
     }
     ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(1))
-}
-
-fn report(error: &anyhow::Error) -> ExitCode {
-    if error.is::<console::Interrupted>() {
-        return ExitCode::from(130);
-    }
-    let mut text = error.to_string();
-    // Most of our errors already repeat their cause.
-    for cause in error.chain().skip(1) {
-        let cause = cause.to_string();
-        if !text.contains(&cause) {
-            text = format!("{text}\n{cause}");
-        }
-    }
-    console::error(&text);
-    ExitCode::from(if error.is::<UsageError>() { 2 } else { 1 })
 }
 
 #[cfg(test)]
