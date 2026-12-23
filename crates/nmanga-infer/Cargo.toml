@@ -18,3 +18,5 @@ vulkan = ["pemulih-gambar-rt/vulkan"]
 
 [dependencies]
 pemulih-gambar-rt.workspace = true
+pemulih-gambar-common.workspace = true
+thiserror.workspace = true

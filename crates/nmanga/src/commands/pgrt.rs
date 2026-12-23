@@ -9,10 +9,14 @@ use nmanga_infer::backends;
 use crate::console::{self, Cell};
 use crate::options::existing_folder;
 
+mod packages;
+
 #[derive(Debug, Subcommand)]
 pub enum Pgrt {
     /// Show which GPU backends can run on this machine
     Backends(Backends),
+    /// Show what `.ummodel` packages declare
+    Peek(packages::Peek),
 }
 
 /// Where to look for GPU libraries.
@@ -33,6 +37,7 @@ impl Pgrt {
     pub fn run(self) -> color_eyre::Result<()> {
         match self {
             Self::Backends(command) => command.run(),
+            Self::Peek(command) => command.run(),
         }
     }
 }

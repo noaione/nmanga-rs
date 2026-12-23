@@ -36,4 +36,5 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+pemulih-gambar-common.workspace = true
 zip.workspace = true

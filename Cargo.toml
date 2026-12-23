@@ -56,6 +56,7 @@ prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev 
 
 ## Inference; only in builds with the `pgrt` feature or one of the GPU features
 pemulih-gambar-rt = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "7b5368d", default-features = false }
+pemulih-gambar-common = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "7b5368d" }
 
 ## Archives; every codec here is Rust, so the core needs dav1d but no C compiler. Check `cargo tree`
 ## after a change
