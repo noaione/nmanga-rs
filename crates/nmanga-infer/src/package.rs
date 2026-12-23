@@ -1,20 +1,51 @@
-//! Reading `.ummodel` packages, which starts no GPU.
+//! Reading `.ummodel` packages and making them from checkpoints. Neither starts a GPU.
 
+use std::fs::{self, File};
+use std::io;
 use std::path::Path;
 
+use nmanga_core::rename::rename_no_replace;
 use pemulih_gambar_common::{InspectError, ModelPayload, inspect_model};
+use pemulih_gambar_export::{ExportError, export_model};
 
 pub use pemulih_gambar_common::{ModelFamily, PackageModelInfo};
+
+/// The checkpoint files a package can be made from.
+pub const CHECKPOINT_EXTENSIONS: [&str; 4] = ["safetensors", "pth", "pt", "ckpt"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum PackageError {
     #[error(transparent)]
     Inspect(#[from] InspectError),
+    #[error(transparent)]
+    Export(#[from] ExportError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
 }
 
 /// What the package at `path` declares. One that this build cannot run has `problems`.
 pub fn read(path: &Path) -> Result<PackageModelInfo, PackageError> {
     Ok(inspect_model(path)?)
+}
+
+/// Packs `checkpoint` into a new package at `output`, whose name ends in `.ummodel`. Nothing that is
+/// there is replaced. `kernel` is the family that the checkpoint has to be.
+pub fn export(
+    checkpoint: &Path,
+    output: &Path,
+    kernel: Option<&str>,
+) -> Result<PackageModelInfo, PackageError> {
+    // The runtime replaces what is there, so it writes in a folder of its own first.
+    let folder = output.parent().filter(|path| !path.as_os_str().is_empty());
+    let temp = tempfile::tempdir_in(folder.unwrap_or(Path::new(".")))?;
+    let made = temp.path().join(output.file_name().unwrap_or_default());
+    export_model(checkpoint, &made, kernel)?;
+    // The runtime leaves a file that only its owner can read. Give it what a new file gets.
+    let plain = temp.path().join("plain");
+    File::create(&plain)?;
+    fs::set_permissions(&made, fs::metadata(&plain)?.permissions())?;
+    rename_no_replace(&made, output)?;
+    read(output)
 }
 
 /// What `info` says, as pairs of a label and a value.

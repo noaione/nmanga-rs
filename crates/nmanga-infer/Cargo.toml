@@ -19,4 +19,8 @@ vulkan = ["pemulih-gambar-rt/vulkan"]
 [dependencies]
 pemulih-gambar-rt.workspace = true
 pemulih-gambar-common.workspace = true
+pemulih-gambar-export.workspace = true
+# Writing a package without replacing anything
+nmanga-core.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true

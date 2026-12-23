@@ -17,6 +17,8 @@ pub enum Pgrt {
     Backends(Backends),
     /// Show what `.ummodel` packages declare
     Peek(packages::Peek),
+    /// Pack checkpoints into `.ummodel` packages, next to them or in the output folder
+    ToUmmodel(packages::ToUmmodel),
 }
 
 /// Where to look for GPU libraries.
@@ -38,6 +40,7 @@ impl Pgrt {
         match self {
             Self::Backends(command) => command.run(),
             Self::Peek(command) => command.run(),
+            Self::ToUmmodel(command) => command.run(),
         }
     }
 }

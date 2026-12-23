@@ -1,22 +1,36 @@
-//! `pgrt peek`, which needs no GPU.
+//! `pgrt peek` and `pgrt to-ummodel`, which need no GPU.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use color_eyre::eyre::{WrapErr, ensure};
+use clap::builder::PossibleValuesParser;
+use color_eyre::eyre::{WrapErr, bail, ensure};
 use nmanga_core::archive::natural_cmp;
-use nmanga_infer::package::{self, PackageModelInfo};
+use nmanga_infer::package::{self, CHECKPOINT_EXTENSIONS, ModelFamily, PackageModelInfo};
 
 use crate::commands::plural;
-use crate::console;
-use crate::options::existing_path;
+use crate::options::{OutputFolderArg, existing_path};
+use crate::{UsageError, console};
 
 #[derive(Debug, Args)]
 pub struct Peek {
     /// Packages, or folders of them
     #[arg(value_name = "MODEL", required = true, value_parser = existing_path())]
     models: Vec<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ToUmmodel {
+    /// A `.safetensors`, `.pth`, `.pt` or `.ckpt` checkpoint, or a folder of them
+    #[arg(value_name = "PATH", value_parser = existing_path())]
+    path: PathBuf,
+    /// Fail unless the checkpoint is of this family
+    #[arg(short, long, value_parser = PossibleValuesParser::new(ModelFamily::ALL.map(ModelFamily::name)))]
+    kernel: Option<String>,
+    #[command(flatten)]
+    output: OutputFolderArg,
 }
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -84,6 +98,79 @@ impl Peek {
             failed == 0,
             "cannot use {failed} of {}",
             plural(models.len(), "package")
+        );
+        Ok(())
+    }
+}
+
+impl ToUmmodel {
+    pub fn run(self) -> color_eyre::Result<()> {
+        let path = &self.path;
+        let accepted = CHECKPOINT_EXTENSIONS.map(|e| format!(".{e}")).join(", ");
+        let checkpoints = if path.is_dir() {
+            files_in(path, &CHECKPOINT_EXTENSIONS)?
+        } else {
+            ensure!(
+                has_extension(path, &CHECKPOINT_EXTENSIONS),
+                UsageError(format!(
+                    "{} is not one of: {accepted}",
+                    console::file_name(path)
+                ))
+            );
+            vec![path.clone()]
+        };
+        ensure!(
+            !checkpoints.is_empty(),
+            "there are no {accepted} checkpoints in {}",
+            path.display()
+        );
+
+        // Names that differ only in case are one file on macOS and Windows.
+        let mut taken = HashMap::new();
+        let mut planned = Vec::new();
+        for checkpoint in &checkpoints {
+            let package = checkpoint.with_extension("ummodel");
+            let package = match &self.output.output {
+                Some(output) => output.join(package.file_name().unwrap_or_default()),
+                None => package,
+            };
+            let name = console::file_name(&package);
+            if let Some(first) = taken.insert(name.to_lowercase(), checkpoint) {
+                bail!(
+                    "two checkpoints would both be packed into {name}\nfirst:  {}\nsecond: {}\n\
+                     Nothing was written. Rename or move one of them and run this again.",
+                    first.display(),
+                    checkpoint.display()
+                );
+            }
+            planned.push((checkpoint, package, name));
+        }
+        if let Some(output) = &self.output.output {
+            fs::create_dir_all(output)
+                .wrap_err_with(|| format!("cannot make {}", output.display()))?;
+        }
+
+        let mut failed = 0;
+        for (checkpoint, package, name) in planned {
+            // A link to nowhere is something too.
+            if package.exists() || package.is_symlink() {
+                console::skipped(&format!("{name} already exists, skipping it"));
+                continue;
+            }
+            let from = console::file_name(checkpoint);
+            console::info(&format!("Packing {from} into {name}"));
+            match package::export(checkpoint, &package, self.kernel.as_deref()) {
+                Ok(info) => show(&info),
+                Err(error) => {
+                    console::error(&format!("cannot pack {from}\n{error}"));
+                    failed += 1;
+                }
+            }
+        }
+        ensure!(
+            failed == 0,
+            "could not pack {failed} of {}",
+            plural(checkpoints.len(), "checkpoint")
         );
         Ok(())
     }
