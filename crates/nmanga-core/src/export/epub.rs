@@ -50,14 +50,7 @@ impl Epub {
         title: &str,
     ) -> io::Result<Self> {
         let mut zip = ZipWriter::new(file);
-        // Has to be first and uncompressed, so the file type can be read at a fixed offset.
-        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        write_entry(
-            &mut zip,
-            "mimetype",
-            stored,
-            &mut &b"application/epub+zip"[..],
-        )?;
+        write_mimetype(&mut zip)?;
         for (name, text) in [
             ("META-INF/container.xml", CONTAINER),
             ("OEBPS/Styles/styles.css", STYLES),
@@ -268,6 +261,12 @@ impl Epub {
         }
         Ok(self.zip.finish()?)
     }
+}
+
+/// Has to be first and uncompressed, so the file type can be read at a fixed offset.
+pub(super) fn write_mimetype(zip: &mut ZipWriter<NamedTempFile>) -> io::Result<()> {
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    write_entry(zip, "mimetype", stored, &mut &b"application/epub+zip"[..])
 }
 
 /// Replace what EPUB does not allow in the name of a file inside it.

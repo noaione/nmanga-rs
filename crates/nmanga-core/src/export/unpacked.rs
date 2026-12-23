@@ -1,0 +1,150 @@
+//! Zipping the folder of an unpacked EPUB.
+
+use std::fs::{self, File};
+use std::io::BufReader;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+use zip::ZipWriter;
+
+use super::{ExportError, dir_of, epub, persist, temp_in, write_entry, zip_date, zip_options};
+
+/// What [`pack_epub_folder`] did.
+#[derive(Debug, Default)]
+pub struct PackedFolder {
+    /// How many files of the folder went in, without the `mimetype`.
+    pub files: usize,
+    /// Links to folders, which were left out.
+    pub linked_folders: Vec<PathBuf>,
+}
+
+/// Zip `folder`, an unpacked EPUB, into `output`, replacing any file of that name.
+///
+/// `progress` gets the number of files added and the total after each file, and can stop the
+/// work. Nothing is written unless every file made it in.
+pub fn pack_epub_folder(
+    folder: &Path,
+    output: &Path,
+    level: u8,
+    mut progress: impl FnMut(usize, usize) -> ControlFlow<()>,
+) -> Result<PackedFolder, ExportError> {
+    if level > 9 {
+        return Err(ExportError::Level(level));
+    }
+
+    let mut files = Vec::new();
+    let mut packed = PackedFolder::default();
+    list(folder, "", &mut files, &mut packed.linked_folders)?;
+    files.sort();
+    if !files
+        .iter()
+        .any(|(name, _)| name == "META-INF/container.xml")
+    {
+        return Err(ExportError::NotEpub(folder.to_path_buf()));
+    }
+
+    let failed = |error| ExportError::Write {
+        path: output.to_path_buf(),
+        error,
+    };
+    let mut zip = ZipWriter::new(temp_in(dir_of(output)).map_err(failed)?);
+    epub::write_mimetype(&mut zip).map_err(failed)?;
+    for (name, path) in &files {
+        let unreadable = |error| ExportError::Read {
+            path: path.clone(),
+            error,
+        };
+        let file = File::open(path).map_err(unreadable)?;
+        let modified = file
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .map_err(unreadable)?;
+        let options = zip_options(level).last_modified_time(zip_date(modified));
+        write_entry(&mut zip, name, options, &mut BufReader::new(file)).map_err(|error| {
+            ExportError::Add {
+                name: name.clone(),
+                path: output.to_path_buf(),
+                error,
+            }
+        })?;
+        packed.files += 1;
+        if progress(packed.files, files.len()).is_break() {
+            return Err(ExportError::Cancelled(output.to_path_buf()));
+        }
+    }
+    let temp = zip.finish().map_err(|error| failed(error.into()))?;
+    persist(temp, output).map_err(failed)?;
+    Ok(packed)
+}
+
+/// Collect every file to pack below `folder`, as its name in the EPUB and its path.
+fn list(
+    folder: &Path,
+    prefix: &str,
+    files: &mut Vec<(String, PathBuf)>,
+    linked_folders: &mut Vec<PathBuf>,
+) -> Result<(), ExportError> {
+    let unreadable = |path: &Path, error| ExportError::Read {
+        path: path.to_path_buf(),
+        error,
+    };
+    for entry in fs::read_dir(folder).map_err(|error| unreadable(folder, error))? {
+        let entry = entry.map_err(|error| unreadable(folder, error))?;
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            return Err(ExportError::BadName(path.display().to_string()));
+        };
+        // What Finder and Explorer leave behind. The `mimetype` is written on its own.
+        if file_name == ".DS_Store"
+            || file_name == "__MACOSX"
+            || file_name.starts_with("._")
+            || file_name.eq_ignore_ascii_case("Thumbs.db")
+            || (prefix.is_empty() && file_name == "mimetype")
+        {
+            continue;
+        }
+        let name = format!("{prefix}{file_name}");
+        let mut kind = entry
+            .file_type()
+            .map_err(|error| unreadable(&path, error))?;
+        if kind.is_dir() {
+            list(&path, &format!("{name}/"), files, linked_folders)?;
+            continue;
+        }
+        if kind.is_symlink() {
+            kind = fs::metadata(&path)
+                .map_err(|error| unreadable(&path, error))?
+                .file_type();
+            // A link to a folder could lead back here.
+            if kind.is_dir() {
+                linked_folders.push(path);
+                continue;
+            }
+        }
+        if kind.is_file() {
+            files.push((name, path));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn a_cancelled_pack_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("book");
+        fs::create_dir_all(folder.join("META-INF")).unwrap();
+        fs::write(folder.join("META-INF/container.xml"), "c").unwrap();
+        let output = dir.path().join("book.epub");
+
+        let stopped = pack_epub_folder(&folder, &output, 5, |_, _| ControlFlow::Break(()));
+        assert!(matches!(stopped, Err(ExportError::Cancelled(_))));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}

@@ -4,6 +4,7 @@
 //! in the same folder first, then renamed.
 
 mod epub;
+mod unpacked;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -19,6 +20,8 @@ use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
 use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+pub use unpacked::{PackedFolder, pack_epub_folder};
 
 /// What an [`Exporter`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,22 +76,35 @@ pub enum ExportError {
     #[error("more than one image is named {name:?} in {}", path.display())]
     DuplicateName { name: String, path: PathBuf },
     #[error("cannot read {}: {error}", path.display())]
-    Read { path: PathBuf, error: io::Error },
+    Read {
+        path: PathBuf,
+        #[source]
+        error: io::Error,
+    },
     #[error("cannot read the size of image {0:?}")]
     ImageSize(String),
     #[error("cannot add {name:?} to {}: {error}", path.display())]
     Add {
         name: String,
         path: PathBuf,
+        #[source]
         error: io::Error,
     },
     #[error("cannot write {}: {error}", path.display())]
-    Write { path: PathBuf, error: io::Error },
+    Write {
+        path: PathBuf,
+        #[source]
+        error: io::Error,
+    },
     /// An earlier [`ExportError::Add`] may have left half a page behind.
     #[error("cannot finish {} after a failed write", .0.display())]
     Broken(PathBuf),
     #[error("cannot create {} without any pages", .0.display())]
     NoPages(PathBuf),
+    #[error("{} is not an unpacked EPUB, it has no META-INF/container.xml", .0.display())]
+    NotEpub(PathBuf),
+    #[error("packing {} was cancelled", .0.display())]
+    Cancelled(PathBuf),
 }
 
 /// One output being written. Dropping it without [`Exporter::finish`] discards an archive.
@@ -272,9 +288,7 @@ impl Exporter {
             Output::Epub(epub) if epub.is_empty() => return Err(ExportError::NoPages(path)),
             Output::Epub(epub) => epub.finish().map_err(failed)?,
         };
-        // Callers delete their sources after this, so the data has to be on disk first.
-        temp.as_file().sync_all().map_err(failed)?;
-        temp.persist(&path).map_err(|error| failed(error.error))?;
+        persist(temp, &path).map_err(failed)?;
         Ok(path)
     }
 }
@@ -302,6 +316,14 @@ fn temp_in(dir: &Path) -> io::Result<NamedTempFile> {
     #[cfg(unix)]
     builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     builder.prefix(".nmanga-").suffix(".tmp").tempfile_in(dir)
+}
+
+/// Puts a complete temporary file under its final name, replacing what is there.
+fn persist(temp: NamedTempFile, path: &Path) -> io::Result<()> {
+    // Callers delete their sources after this, so the data has to be on disk first.
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
 }
 
 fn write_file(dir: &Path, name: &str, image: &mut impl BufRead) -> io::Result<()> {
