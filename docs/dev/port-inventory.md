@@ -210,6 +210,9 @@ Found by reading the Python code. None of them were reproduced by running it.
 - The orchestra `rename` action looks for duplicate names in a dictionary keyed by name, so
   it can never find one. Two pages with the same new name lose one entry silently.
 - The orchestra `rename` action also renames file by file, with no rollback.
+- On macOS the rename that should refuse to replace a file does replace it. `renamer.py` passes
+  `RENAME_SECLUDE` (1) where it means `RENAME_EXCL` (4). Shifting `P001`, `P002` to `p002`,
+  `p003` loses the second page.
 - `lookup colorama --force-gray` can write PNG data to a `.bmp` or `.tiff` path.
 
 ## tests worth carrying over
