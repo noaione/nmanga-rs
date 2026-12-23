@@ -13,6 +13,7 @@ use crate::settings::SETTINGS;
 
 pub mod autosplit;
 pub mod calc;
+pub mod colorama;
 pub mod completion;
 pub mod config;
 pub mod convert;

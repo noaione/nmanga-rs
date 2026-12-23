@@ -1229,6 +1229,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mangacolor"
+version = "0.2.0"
+source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
+dependencies = [
+ "lzma-rust2 0.27.0",
+ "thiserror",
+]
+
+[[package]]
 name = "mangafilters"
 version = "0.4.0"
 source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
@@ -1368,6 +1377,7 @@ dependencies = [
  "gambaran",
  "jiff",
  "lukisan",
+ "mangacolor",
  "mangafilters",
  "prasasti-gambar",
  "tempfile",

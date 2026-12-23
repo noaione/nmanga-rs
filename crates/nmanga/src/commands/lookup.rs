@@ -9,6 +9,7 @@ use nmanga_core::archive::{Source, collect_all_comics};
 use nmanga_image::codec::{self, ImageError};
 use nmanga_image::quality::{self, AvifEncoder, Tune};
 
+use super::colorama::Colorama;
 use super::convert::{copy, same_folder, warn_existing};
 use super::{Failure, folders, images_in, levels, plural, posterize, unsize, warn_failed};
 use crate::options::{
@@ -23,6 +24,8 @@ pub enum Lookup {
     Imagesize(Imagesize),
     /// Lookup non-L/LA images inside a folder, then split them into a separate folder
     Nongray(Nongray),
+    /// Find color images inside a folder, then split them into a separate folder
+    Colorama(Colorama),
     /// Lookup for broken images inside a folder
     BrokenImages(Images),
     /// Lookup the black and white of each page, and write them to a JSON file
@@ -54,11 +57,11 @@ pub struct Nongray {
     #[command(flatten)]
     output: RequiredOutputFolderArg,
     #[command(flatten)]
-    recursive: RecursiveArg,
+    pub(super) recursive: RecursiveArg,
     #[command(flatten)]
     threads: ShortThreadsArg,
     #[command(flatten)]
-    force: ForceArg,
+    pub(super) force: ForceArg,
 }
 
 #[derive(Debug, Args)]
@@ -106,6 +109,7 @@ impl Lookup {
         match self {
             Self::Imagesize(command) => command.run(),
             Self::Nongray(command) => command.run(),
+            Self::Colorama(command) => command.run(),
             Self::BrokenImages(images) => images.broken(),
             Self::Peaks(command) => command.run(),
             Self::Shades(command) => command.run(),
@@ -188,6 +192,18 @@ fn image_sizes(comic: &Path) -> color_eyre::Result<()> {
 
 impl Nongray {
     fn run(self) -> color_eyre::Result<()> {
+        self.split("read", |image| {
+            Ok(!codec::is_stored_gray(&codec::open(image)?))
+        })
+    }
+
+    /// Splits off the images that `in_color` says are in color, see [`split_off`]. `verb` is what
+    /// could not be done when it fails.
+    pub(super) fn split(
+        &self,
+        verb: &str,
+        in_color: impl Fn(&Path) -> color_eyre::Result<bool> + Sync,
+    ) -> color_eyre::Result<()> {
         let (recursive, force) = (self.recursive.recursive, self.force.force);
         let output = &self.output.output;
         let mut missed = 0;
@@ -209,15 +225,15 @@ impl Nongray {
                 UsageError("the output folder is the folder the images are in".into())
             );
             let results = jobs::run("Checking", &images, self.threads.threads, |image| {
-                codec::open(image).map(|image| codec::is_stored_gray(&image))
+                in_color(image)
             });
             let mut found = Vec::new();
             let mut failed: Vec<Failure> = Vec::new();
-            for (image, gray) in images.iter().zip(results) {
-                match gray {
-                    Ok(true) => {}
-                    Ok(false) => found.push(image),
-                    Err(error) => failed.push((image, error.to_string())),
+            for (image, color) in images.iter().zip(results) {
+                match color {
+                    Ok(false) => {}
+                    Ok(true) => found.push(image),
+                    Err(error) => failed.push((image, format!("{error:#}"))),
                 }
             }
             let name = console::file_name(&folder);
@@ -227,9 +243,9 @@ impl Nongray {
                 split_off(&found, &output, force)?;
             }
             missed += failed.len();
-            warn_failed("read", &failed);
+            warn_failed(verb, &failed);
         }
-        ensure!(missed == 0, "could not read {}", plural(missed, "image"));
+        ensure!(missed == 0, "could not {verb} {}", plural(missed, "image"));
         Ok(())
     }
 }

@@ -32,6 +32,8 @@ pub enum ImageError {
     Edit(String),
     #[error("cannot encode the image: {0}")]
     Encode(String),
+    #[error("cannot check for color: {0}")]
+    Color(String),
     #[error("cannot tell the quality: {0}")]
     Quality(String),
     #[error("{format} cannot hold {mode} pixels")]
