@@ -32,6 +32,12 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 ## code to simplify
 
+- Remove `imagesize` and use `probe` of gambaran, which is as fast. Of 199 test images of gambaran that
+  both could read, `imagesize` gave the wrong size for 3 BMP and 10 HEIC files. Two things have to
+  change in gambaran first:
+  - `probe` reads AVIF only with the `avif` feature, which needs dav1d. The header is read in Rust, so
+    that part can work without it, and the core stays free of C.
+  - The `gambaran` crate does not export `probe`, only `gambaran-kerangka` does.
 - `experimentals.png_tag` in the config is read by nothing, here and in Python. PNG files are always
   tagged.
 - `dir_of` is in both `export.rs` and `rename.rs`, and written out again in `chapters.rs` and
