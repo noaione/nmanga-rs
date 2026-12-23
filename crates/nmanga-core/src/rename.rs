@@ -373,7 +373,7 @@ fn names_in(dir: &Path) -> io::Result<HashSet<OsString>> {
 
 /// A name as macOS and Windows compare it: without case, and on macOS an accent may be a character
 /// of its own.
-pub(crate) fn fold(name: &str) -> String {
+pub fn fold(name: &str) -> String {
     // Per character, because `str::to_lowercase` treats a final sigma differently.
     name.nfc().flat_map(char::to_lowercase).collect()
 }

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
-use common::{names, on, png};
+use common::{Run, names, on, png};
 use nmanga_image::codec;
 use tempfile::TempDir;
 use zip::ZipWriter;
@@ -166,4 +166,152 @@ fn extract() {
     assert_eq!(fs::read(out.join("i_0001.png")).unwrap(), b"mine");
     run("-f");
     assert_eq!(fs::read(out.join("i_0001.png")).unwrap(), png());
+}
+
+fn unpacked(root: &Path, files: &[(&str, Vec<u8>)]) {
+    for (name, data) in files {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+}
+
+fn merge(home: &TempDir, options: &str) -> Run {
+    let paths = [
+        Path::new("merge-images"),
+        Path::new("book"),
+        Path::new("new"),
+    ];
+    on(home, "epub", &paths, options)
+}
+
+#[test]
+fn merge_images() {
+    let home = TempDir::new().unwrap();
+    let root = home.path().join("book");
+    let page = xhtml(
+        "\r\n<!-- <img src=\"../Images/表紙.png\"/> -->\r\n\
+         <![CDATA[<img src=\"../Images/表紙.png\"/>]]>\r\n\
+         <p>src=\"../Images/表紙.png\" url(../Images/a&amp;b.png)</p>\r\n\
+         <img  src = '../Images/%E8%A1%A8%E7%B4%99.png#x' srcset=\"../Images/a&amp;b.png 2x, c.png\"/>\r\n\
+         <a href=\"../Images/./表紙.png?v=1\">a</a>\r\n\
+         <div style=\"background:url(&quot;../Images/a&amp;b.png&quot;)\"/>\r\n\
+         <style>/* url(../Images/表紙.png) */ p { x: url( ../Images/表紙.png ) }</style>",
+    );
+    let css = "/* url(../Images/big.PNG) */\n.a { content: \"url(../Images/big.PNG)\"; \
+               b: URL('../Images/big.PNG') }\n";
+    let images = [
+        ("Images/%E8%A1%A8%E7%B4%99.png", "image/png"),
+        ("Images/a&amp;b.png", "image/png"),
+        ("Images/big.PNG", "image/png"),
+    ];
+    let opf = package(&["Text/p.xhtml"], &images, "now");
+    unpacked(
+        &root,
+        &[
+            ("META-INF/container.xml", CONTAINER.into()),
+            ("OEBPS/content.opf", opf.clone()),
+            ("OEBPS/Text/p.xhtml", page.clone()),
+            (
+                "OEBPS/Text/q.xhtml",
+                utf16("<img src=\"../Images/表紙.png\"/>"),
+            ),
+            ("OEBPS/Styles/s.css", css.into()),
+            ("OEBPS/Images/表紙.png", png()),
+            ("OEBPS/Images/a&b.png", png()),
+            ("OEBPS/Images/big.PNG", png()),
+        ],
+    );
+    unpacked(
+        &home.path().join("new"),
+        &[
+            ("表紙.jpg", b"one".to_vec()),
+            ("deep/A&B.WEBP", b"two".to_vec()),
+            ("big.png", b"three".to_vec()),
+        ],
+    );
+
+    let run = merge(&home, "--remove-originals");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("Merged 3 replacement images"),
+        "{}",
+        run.err
+    );
+    let images = root.join("OEBPS/Images");
+    assert_eq!(names(&images), ["a&b.webp", "big.png", "表紙.jpg"]);
+    assert_eq!(fs::read(images.join("big.png")).unwrap(), b"three");
+
+    let read = |name: &str| fs::read(root.join(name)).unwrap();
+    let expected = String::from_utf8(page)
+        .unwrap()
+        .replace("%E7%B4%99.png#x", "%E7%B4%99.jpg#x")
+        .replace("a&amp;b.png 2x", "a&amp;b.webp 2x")
+        .replace("./表紙.png?v=1", "./表紙.jpg?v=1")
+        .replace("b.png&quot;", "b.webp&quot;")
+        .replace("url( ../Images/表紙.png )", "url( ../Images/表紙.jpg )");
+    assert_eq!(
+        String::from_utf8(read("OEBPS/Text/p.xhtml")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        read("OEBPS/Text/q.xhtml"),
+        utf16("<img src=\"../Images/表紙.jpg\"/>")
+    );
+    assert_eq!(
+        String::from_utf8(read("OEBPS/Styles/s.css")).unwrap(),
+        css.replace("'../Images/big.PNG'", "'../Images/big.png'")
+    );
+    let expected = String::from_utf8(opf)
+        .unwrap()
+        .replace(
+            "%E7%B4%99.png\" media-type=\"image/png",
+            "%E7%B4%99.jpg\" media-type=\"image/jpeg",
+        )
+        .replace(
+            "b.png\" media-type=\"image/png",
+            "b.webp\" media-type=\"image/webp",
+        )
+        .replace("big.PNG", "big.png");
+    assert_eq!(
+        String::from_utf8(read("OEBPS/content.opf")).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn merge_images_changes_nothing_when_it_refuses() {
+    let home = TempDir::new().unwrap();
+    let root = home.path().join("book");
+    let images = [("Images/a.png", "image/png")];
+    let opf = package(&["p.xhtml"], &images, "now");
+    let page = xhtml("<img src=\"Images/a.png\"/>");
+    unpacked(
+        &root,
+        &[
+            ("META-INF/container.xml", CONTAINER.into()),
+            ("OEBPS/content.opf", opf.clone()),
+            ("OEBPS/p.xhtml", page.clone()),
+            ("OEBPS/Images/a.png", png()),
+        ],
+    );
+    let new = home.path().join("new");
+    let refused = |message: &str| {
+        let run = merge(&home, "--remove-originals");
+        assert_eq!(run.code, Some(1), "{}", run.err);
+        assert!(run.err.contains(message), "{}", run.err);
+        assert!(run.err.contains("Nothing was changed."), "{}", run.err);
+        assert_eq!(fs::read(root.join("OEBPS/content.opf")).unwrap(), opf);
+        assert_eq!(fs::read(root.join("OEBPS/p.xhtml")).unwrap(), page);
+        assert_eq!(fs::read(root.join("OEBPS/Images/a.png")).unwrap(), png());
+    };
+
+    unpacked(&new, &[("other.jpg", png())]);
+    refused("no image in");
+    unpacked(&new, &[("a.jpg", png())]);
+    fs::write(root.join("OEBPS/Images/A.JPG"), "taken").unwrap();
+    refused("is there already");
+    fs::remove_file(root.join("OEBPS/Images/A.JPG")).unwrap();
+    unpacked(&new, &[("x/a.webp", png())]);
+    refused("more than one image could replace");
 }

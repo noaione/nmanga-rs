@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use nmanga_core::archive::decode_name;
@@ -15,6 +16,7 @@ use quick_xml::reader::Reader;
 use zip::ZipArchive;
 
 pub mod extract;
+pub mod merge;
 
 const CONTAINER: &str = "META-INF/container.xml";
 
@@ -50,6 +52,8 @@ pub enum EpubError {
     },
     #[error("cancelled")]
     Cancelled,
+    #[error(transparent)]
+    Merge(#[from] merge::MergeError),
 }
 
 /// Where `href`, as written in the document `base`, leads inside the EPUB. `base` and the result
@@ -126,25 +130,65 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Encoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
+/// A text file, and what it takes to write it back.
+pub(crate) struct Text {
+    /// Without the byte order mark.
+    pub text: String,
+    encoding: Encoding,
+    mark: bool,
+}
+
 /// UTF-8 or UTF-16, which are what EPUB allows.
-pub(crate) fn decode(data: &[u8]) -> Option<String> {
-    let (big, rest) = match data {
-        [0xef, 0xbb, 0xbf, rest @ ..] => return String::from_utf8(rest.to_vec()).ok(),
-        [0xff, 0xfe, rest @ ..] => (false, rest),
-        [0xfe, 0xff, rest @ ..] => (true, rest),
-        [b'<', 0, ..] => (false, data),
-        [0, b'<', ..] => (true, data),
-        _ => return String::from_utf8(data.to_vec()).ok(),
+pub(crate) fn decode(data: &[u8]) -> Option<Text> {
+    let (encoding, mark, rest) = match data {
+        [0xef, 0xbb, 0xbf, rest @ ..] => (Encoding::Utf8, true, rest),
+        [0xff, 0xfe, rest @ ..] => (Encoding::Utf16Le, true, rest),
+        [0xfe, 0xff, rest @ ..] => (Encoding::Utf16Be, true, rest),
+        [b'<', 0, ..] => (Encoding::Utf16Le, false, data),
+        [0, b'<', ..] => (Encoding::Utf16Be, false, data),
+        _ => (Encoding::Utf8, false, data),
     };
-    let (pairs, odd) = rest.as_chunks::<2>();
-    let units = pairs.iter().map(|&pair| match big {
-        true => u16::from_be_bytes(pair),
-        false => u16::from_le_bytes(pair),
-    });
-    let text = char::decode_utf16(units)
-        .collect::<Result<String, _>>()
-        .ok()?;
-    odd.is_empty().then_some(text)
+    let text = match encoding {
+        Encoding::Utf8 => String::from_utf8(rest.to_vec()).ok()?,
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            let (pairs, odd) = rest.as_chunks::<2>();
+            let units = pairs.iter().map(|&pair| match encoding {
+                Encoding::Utf16Be => u16::from_be_bytes(pair),
+                _ => u16::from_le_bytes(pair),
+            });
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .ok()
+                .filter(|_| odd.is_empty())?
+        }
+    };
+    Some(Text {
+        text,
+        encoding,
+        mark,
+    })
+}
+
+impl Text {
+    /// `text` as bytes of the same kind as the file was.
+    pub(crate) fn encode(&self, text: &str) -> Vec<u8> {
+        let text = match self.mark {
+            true => format!("\u{feff}{text}"),
+            false => text.to_owned(),
+        };
+        match self.encoding {
+            Encoding::Utf8 => text.into_bytes(),
+            Encoding::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            Encoding::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        }
+    }
 }
 
 pub(crate) struct Attribute<'a> {
@@ -152,6 +196,8 @@ pub(crate) struct Attribute<'a> {
     pub name: &'a str,
     /// As it is written, with its entities.
     pub raw: &'a str,
+    /// Where `raw` starts.
+    pub at: usize,
 }
 
 impl Attribute<'_> {
@@ -172,10 +218,14 @@ pub(crate) enum Node<'a, 'b> {
     Element {
         name: &'a str,
         attributes: &'b [Attribute<'a>],
+        tag: Range<usize>,
         empty: bool,
     },
     /// An end tag.
-    End,
+    End {
+        name: &'a str,
+        tag: Range<usize>,
+    },
     Text(&'a str),
     /// An entity, without `&` and `;`.
     Reference(&'a str),
@@ -203,7 +253,9 @@ pub(crate) fn scan<'a>(
     };
     let local = |name: &'a str| name.rsplit(':').next().unwrap_or(name);
     loop {
+        let start = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|error| error.to_string())?;
+        let tag = start..reader.buffer_position() as usize;
         let empty = matches!(event, Event::Empty(_));
         match &event {
             Event::Start(element) | Event::Empty(element) => {
@@ -213,6 +265,7 @@ pub(crate) fn scan<'a>(
                 let node = Node::Element {
                     name,
                     attributes,
+                    tag,
                     empty,
                 };
                 visit(&around, node);
@@ -224,7 +277,7 @@ pub(crate) fn scan<'a>(
                 let name = local(part(element.name().as_ref()));
                 if let Some(at) = around.iter().rposition(|&open| open == name) {
                     around.truncate(at);
-                    visit(&around, Node::End);
+                    visit(&around, Node::End { name, tag });
                 }
             }
             Event::Text(found) => visit(&around, Node::Text(part(found))),
@@ -239,20 +292,20 @@ pub(crate) fn scan<'a>(
 fn attributes<'a>(element: &BytesStart, text: &'a str) -> Result<Vec<Attribute<'a>>, String> {
     let span = |part: &str| {
         let at = part.as_ptr() as usize - text.as_ptr() as usize;
-        &text[at..at + part.len()]
+        (&text[at..at + part.len()], at)
     };
     element
         .html_attributes()
         .with_checks(false)
         .map(|attribute| {
             let attribute = attribute.map_err(|error| error.to_string())?;
-            let name = span(attribute.key.as_ref());
+            let (name, _) = span(attribute.key.as_ref());
             // One without a value is given an empty one that is not part of the text.
-            let raw = match attribute.value.is_empty() {
-                true => "",
+            let (raw, at) = match attribute.value.is_empty() {
+                true => ("", 0),
                 false => span(&attribute.value),
             };
-            Ok(Attribute { name, raw })
+            Ok(Attribute { name, raw, at })
         })
         .collect()
 }
@@ -422,7 +475,7 @@ impl Book {
             });
         };
         match decode(&data) {
-            Some(text) => Ok(text),
+            Some(text) => Ok(text.text),
             None => Err(self.broken(name, "it is not UTF-8 or UTF-16".into())),
         }
     }
@@ -453,7 +506,7 @@ pub(crate) struct Page {
 }
 
 pub(crate) fn read_page(data: &[u8]) -> Result<Page, String> {
-    let text = decode(data).ok_or("it is not UTF-8 or UTF-16")?;
+    let text = decode(data).ok_or("it is not UTF-8 or UTF-16")?.text;
     let mut page = Page::default();
     // How deep the placeholder that is open is, whose images do not count.
     let mut placeholder = None;
@@ -496,7 +549,7 @@ pub(crate) fn read_page(data: &[u8]) -> Result<Page, String> {
                 let found = unescape(&format!("&{entity};"));
                 page.text |= !hidden && !found.trim().is_empty();
             }
-            Node::End => {}
+            Node::End { .. } => {}
         }
     })?;
     Ok(page)
@@ -539,12 +592,13 @@ mod tests {
     }
 
     #[test]
-    fn utf_8_and_16_are_read() {
+    fn text_is_written_back_as_it_was() {
         let text = "\u{feff}<a>表</a>\r\n";
         let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
-        for data in [text.as_bytes(), &le, &be, &le[2..], &be[2..]] {
-            assert_eq!(decode(data).as_deref(), Some(&text[3..]));
+        for data in [text.as_bytes(), &le, &be, &le[2..], &be[2..], b"<a/>"] {
+            let found = decode(data).unwrap();
+            assert_eq!(found.encode(&found.text), data);
         }
         assert!(decode(b"\xff\xfe<").is_none());
         assert!(decode(b"<a>\x93</a>").is_none());
