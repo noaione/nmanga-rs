@@ -28,7 +28,11 @@ These are the differences from the Python version.
 - Files are written next to their destination first, so a failure does not leave half a file.
 - `merge` does not overwrite a file that is not one of its inputs, and deletes the originals only
   after the result is written.
-- `merge` puts the number of the archive in front of every page when two pages have the same name.
+- `merge` puts the number of the archive in front of every page when two pages have the same name, or
+  when the pages would sort in another order than the archives.
+- `autosplit` also takes zip, rar, 7z and tar files in a folder, not only CBZ, CBR and CB7.
+- Splitting keeps chapter titles as they are in the page names.
+- "Done in" does not count the time spent on answering questions.
 - `shiftname` and `autosplit` sort numbers naturally, so `2` comes before `10`.
 - `1.05` is read as `1.5`, while `1.10` stays `1.10` and comes after `1.9`.
 - The archive title of a release without a volume has no number, instead of its first chapter.
@@ -40,4 +44,10 @@ These are the differences from the Python version.
 - `-hq` of `releases` and `releasesch` works. It is the same as `-mq HQ`, and still deprecated.
 - `shiftname --spreads-aware` gives a spread the right numbers when no page has its height.
 - `manualsplit` in regex mode finds a page number that comes after other text.
+- `autosplit` finds titles with characters that cannot be in a file name, such as `Fate/Zero`.
+- `autosplit --limit-to` finds a credit in curly brackets.
+- `autosplit` no longer calls a part of a split chapter, such as `2.1`, an extra.
+- `releases` reads the omnibus volume in names from `shiftname -vol 1-2`.
+- A wrong word in the config is reported as such.
+- `install-completion` uses `ZDOTDIR` if it is set.
 - Pages in a CBZ or CB7 keep the date of their file.
