@@ -22,9 +22,8 @@ these are direct instructions from the maintainer. follow them literally.
 ## rust conventions
 
 - no `unsafe` outside the small bindings that read buffers.
-- fix clippy findings instead of allowing them. `cargo clippy -- -D warnings` must stay
-  clean on linux, macos and windows.
-- must run formatting before committing. `cargo fmt --all` must stay clean on linux, macos and windows.
+- fix clippy findings instead of allowing them. `cargo clippy -- -D warnings` must stay clean.
+- must run formatting before committing. `cargo fmt --all` must stay clean.
 
 ## docs
 
