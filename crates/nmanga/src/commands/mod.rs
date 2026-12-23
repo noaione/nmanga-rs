@@ -23,6 +23,8 @@ pub mod manualsplit;
 pub mod merge;
 pub mod optimize;
 pub mod pack;
+#[cfg(feature = "pgrt")]
+pub mod pgrt;
 pub mod posterize;
 pub mod questions;
 pub mod releases;
@@ -46,6 +48,12 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
         "Auto Processing",
         "Commands for automatically analyzing and processing images",
         &["autolevel2", "autoposterize"],
+    ),
+    #[cfg(feature = "pgrt")]
+    (
+        "ML Processing",
+        "Commands for processing images using machine learning models",
+        &["pgrt"],
     ),
     (
         "Release Management",
@@ -154,6 +162,10 @@ pub enum Command {
     /// Manage spreads from a directory of images
     #[command(subcommand, arg_required_else_help = true)]
     Spreads(spreads::Spreads),
+    /// Upscale and denoise images with `.ummodel` packages, on CUDA, HIP or Vulkan
+    #[cfg(feature = "pgrt")]
+    #[command(subcommand, arg_required_else_help = true, alias = "umzi")]
+    Pgrt(pgrt::Pgrt),
     /// Strip all metadata from images
     Strip(tag::Strip),
     /// Tag images with metadata
@@ -258,6 +270,8 @@ impl Command {
             Self::Lookup(command) => timed(|| command.run()),
             Self::Imops(command) => timed(|| command.run()),
             Self::Spreads(command) => timed(|| command.run()),
+            #[cfg(feature = "pgrt")]
+            Self::Pgrt(command) => timed(|| command.run()),
             Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }

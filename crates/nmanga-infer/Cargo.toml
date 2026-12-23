@@ -1,0 +1,20 @@
+[package]
+name = "nmanga-infer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+publish.workspace = true
+description = "Upscaling and denoising with .ummodel packages for nmanga"
+
+[features]
+# The GPU backends. Without one, packages can still be made and read.
+cuda = ["pemulih-gambar-rt/cuda"]
+hip = ["pemulih-gambar-rt/hip"]
+vulkan = ["pemulih-gambar-rt/vulkan"]
+
+[dependencies]
+pemulih-gambar-rt.workspace = true

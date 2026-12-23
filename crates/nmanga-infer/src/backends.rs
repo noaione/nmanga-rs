@@ -1,0 +1,90 @@
+//! Which GPU backends there are, and the libraries they need.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub use pemulih_gambar_rt::{Backend, InferError, available_providers, get_providers};
+
+/// The backends in the order `auto` tries them.
+pub const ORDER: [Backend; 3] = [Backend::Cuda, Backend::Hip, Backend::Vulkan];
+
+/// The name of a backend as it is given to `--backend`.
+pub fn name(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Auto => "auto",
+        Backend::Cuda => "cuda",
+        Backend::Hip => "hip",
+        Backend::Vulkan => "vulkan",
+    }
+}
+
+/// Load the GPU libraries of the backends in this build. `folders` are searched first.
+///
+/// The result has the name of each library, and why it could not be loaded.
+pub fn load_libraries(
+    folders: &[PathBuf],
+) -> Result<BTreeMap<&'static str, Option<String>>, InferError> {
+    let mut folders = folders.to_vec();
+    folders.extend(vulkan_folders());
+    let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+    pemulih_gambar_rt::preload_dll_libraries(&folders)
+}
+
+/// Where Homebrew and the Vulkan SDK put the Vulkan loader, as macOS does not look there itself.
+fn vulkan_folders() -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let sdk = std::env::var_os("VULKAN_SDK").map(|sdk| Path::new(&sdk).join("lib"));
+    sdk.into_iter()
+        .chain(["/usr/local/lib".into(), "/opt/homebrew/lib".into()])
+        .filter(|folder| folder.join("libvulkan.dylib").is_file())
+        .collect()
+}
+
+/// A line for each GPU that `backend` finds. `--device` is the number at the start.
+pub fn devices(backend: Backend) -> Result<Vec<String>, InferError> {
+    match backend {
+        #[cfg(feature = "vulkan")]
+        Backend::Vulkan => Ok(pemulih_gambar_rt::vulkan_adapters()
+            .map_err(|error| InferError::InvalidArgument(error.to_string()))?
+            .iter()
+            .map(vulkan_device)
+            .collect()),
+        #[cfg(feature = "hip")]
+        Backend::Hip => Ok(pemulih_gambar_rt::hip_adapters()?
+            .iter()
+            .map(|device| format!("{}: {}", device.index, device.device_name))
+            .collect()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+#[cfg(feature = "vulkan")]
+fn vulkan_device(device: &pemulih_gambar_rt::VulkanAdapter) -> String {
+    let kind = match device.device_type {
+        1 => "integrated",
+        2 => "discrete",
+        3 => "virtual",
+        4 => "CPU",
+        _ => "other",
+    };
+    let version = device.api_version;
+    let mut line = format!(
+        "{}: {} with {} {}, {kind}, Vulkan {}.{}.{}",
+        device.index,
+        device.device_name,
+        device.driver_name,
+        device.driver_info,
+        version >> 22,
+        (version >> 12) & 0x3ff,
+        version & 0xfff,
+    );
+    if device.shader_float16 && device.storage_buffer16 {
+        line.push_str(", fp16");
+    }
+    if device.cooperative_matrix {
+        line.push_str(", matrix cores");
+    }
+    line
+}

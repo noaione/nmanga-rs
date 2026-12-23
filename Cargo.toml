@@ -4,6 +4,7 @@ members = [
     "crates/nmanga",
     "crates/nmanga-core",
     "crates/nmanga-image",
+    "crates/nmanga-infer",
 ]
 
 [workspace.package]
@@ -20,6 +21,7 @@ publish = false
 ## This workspace
 nmanga-core = { path = "crates/nmanga-core" }
 nmanga-image = { path = "crates/nmanga-image" }
+nmanga-infer = { path = "crates/nmanga-infer" }
 
 ## Command line
 # Arguments
@@ -51,6 +53,9 @@ unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521
 
 # Tags
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
+
+## Inference; only in builds with the `pgrt` feature or one of the GPU features
+pemulih-gambar-rt = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "7b5368d", default-features = false }
 
 ## Archives; every codec here is Rust, so the core needs dav1d but no C compiler. Check `cargo tree`
 ## after a change

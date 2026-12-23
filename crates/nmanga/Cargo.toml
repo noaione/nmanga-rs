@@ -10,6 +10,13 @@ keywords.workspace = true
 publish.workspace = true
 description = "Tooling to help manage manga archival process and management tools."
 
+[features]
+# `nmanga pgrt`. Each GPU backend turns it on, and without one it can only make and read packages.
+pgrt = ["dep:nmanga-infer"]
+cuda = ["pgrt", "nmanga-infer/cuda"]
+hip = ["pgrt", "nmanga-infer/hip"]
+vulkan = ["pgrt", "nmanga-infer/vulkan"]
+
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true
@@ -22,6 +29,7 @@ inquire.workspace = true
 jiff.workspace = true
 nmanga-core.workspace = true
 nmanga-image.workspace = true
+nmanga-infer = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
