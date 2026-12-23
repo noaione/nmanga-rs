@@ -326,10 +326,17 @@ fn shiftname_renames_or_shows() {
     let work = work(&pages);
     let dry = on(&home, "shiftname", &[work.path()], "-s 5 -t T -vol 1 -r -n");
     assert_eq!(dry.code, Some(0), "{}", dry.err);
+    // A canonical path starts with `\\?\` on Windows, which is not shown.
+    let shown = if cfg!(windows) {
+        std::path::absolute(work.path())
+    } else {
+        work.path().canonicalize()
+    }
+    .unwrap();
     assert_eq!(
         dry.out,
         "● Renaming the images in ".to_owned()
-            + &work.path().canonicalize().unwrap().display().to_string()
+            + &shown.display().to_string()
             + ", starting at 5\n● Would rename 3 images, in this order:\n  \
                10.png -> T - v01 - p005.png\n  2.png -> T - v01 - p006.png\n  \
                1.png -> T - v01 - p007.png\n"
