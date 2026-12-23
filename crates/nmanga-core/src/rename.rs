@@ -299,7 +299,7 @@ fn execute(
     })
 }
 
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     match rename_exclusive(from, to) {
         // This file system cannot do it in one step.
         Err(error) if error.kind() == ErrorKind::Unsupported => rename_checked(from, to),
