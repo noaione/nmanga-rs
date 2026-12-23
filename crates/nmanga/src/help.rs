@@ -21,6 +21,9 @@ const BOLD: Style = Style::new().bold();
 const DIM: Style = Style::new().dimmed();
 const PLAIN: Style = Style::new();
 
+/// The heading of options that only exist for old scripts.
+pub const DEPRECATED: &str = "Deprecated Options";
+
 /// `COLUMNS`, or the width of the terminal, or 80.
 pub fn terminal_width() -> usize {
     std::env::var("COLUMNS")
@@ -282,7 +285,23 @@ fn sections(command: &Command) -> Vec<Section> {
         if arg.is_positional() || arg.is_hide_set() {
             continue;
         }
-        let row = argument_row(arg);
+        let long = arg.get_long().unwrap_or_default();
+        let has = |long: &str| {
+            command
+                .get_arguments()
+                .any(|arg| arg.get_long() == Some(long))
+        };
+        // `--tag/--no-tag` is one row.
+        if long.strip_prefix("no-").is_some_and(has) {
+            continue;
+        }
+        let mut row = argument_row(arg);
+        let opposite = format!("no-{long}");
+        if has(&opposite) {
+            row.name.push(Piece::new(PLAIN, "/", Join::Glue));
+            row.name
+                .push(Piece::new(LONG, format!("--{opposite}"), Join::Glue));
+        }
         let Some(heading) = arg.get_help_heading() else {
             plain.push(row);
             continue;
@@ -423,6 +442,10 @@ fn description(arg: &Arg) -> Vec<Piece> {
         // A default can come from the config file.
         pieces.extend(words(DIM, &format!("(Default: {})", sanitize(&defaults))));
     }
+    if arg.get_help_heading() == Some(DEPRECATED) {
+        let style = AnsiColor::Blue.on_default().dimmed();
+        pieces.push(Piece::new(style, "(Deprecated)", Join::Space));
+    }
     if arg.is_required_set() {
         pieces.push(Piece::new(REQUIRED.dimmed(), "(Required)", Join::Space));
     }
@@ -476,6 +499,8 @@ mod tests {
                     .action(ArgAction::SetTrue)
                     .help("Overwrite {files}"),
             )
+            .arg(option("tag").action(ArgAction::SetTrue).help("Tag it"))
+            .arg(option("no-tag").action(ArgAction::SetTrue))
             .arg(option("secret").hide(true))
             .subcommand(Command::new("check").about("Check it"))
     }
@@ -497,9 +522,10 @@ mod tests {
     REST
 
  ═ Options ══════════════════════════════════════════════════════════
- -m,--mode   [cbz|cb7]  The output mode (Default: cbz)
- -f,--force             Overwrite {files}
- -h,--help              Show this message and exit
+ -m,--mode       [cbz|cb7]  The output mode (Default: cbz)
+ -f,--force                 Overwrite {files}
+ --tag/--no-tag             Tag it
+ -h,--help                  Show this message and exit
 
  ═ Commands ═════════════════════════════════════════════════════════
  check  Check it

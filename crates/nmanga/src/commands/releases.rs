@@ -20,6 +20,7 @@ use nmanga_image::tag::tag_image;
 
 use super::pack::current_year;
 use super::{plural, questions};
+use crate::help::DEPRECATED;
 use crate::options::{
     BracketTypeArg, ChapterPublicationTypeArg, CreditArg, EmailArg, ExtraMetaArg, FolderArg,
     OneshotArg, PublicationTypeArg, PublisherArg, RevisionArg, ThreadsArg, TitleArg, VolumeArg,
@@ -57,7 +58,7 @@ pub struct Releasesch {
     #[arg(
         long,
         alias = "ch",
-        value_name = "CHAPTER",
+        value_name = "INT_OR_FLOAT",
         required = true,
         allow_negative_numbers = true,
         help_heading = RELEASE
@@ -69,7 +70,7 @@ pub struct Releasesch {
     #[arg(
         long,
         alias = "cht",
-        value_name = "CHAPTER_TITLE",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         help_heading = RELEASE
     )]
@@ -101,7 +102,6 @@ pub struct Shared {
     #[arg(
         long,
         alias = "mq",
-        value_name = "QUALITY",
         value_parser = one_of([
             ("LQ", Quality::Low),
             ("HQ", Quality::High),
@@ -117,19 +117,19 @@ pub struct Shared {
         long,
         alias = "hq",
         overrides_with = "quality",
-        help_heading = "Deprecated Options"
+        help_heading = DEPRECATED
     )]
     is_high_quality: bool,
-    /// Do exif metadata tagging on the files, which is the default
+    /// Do exif metadata tagging on the files (Default: tag)
     #[arg(long, overrides_with = "no_tag")]
     tag: bool,
     /// Do not tag the files
     #[arg(long, overrides_with = "tag")]
     no_tag: bool,
-    /// Optimize the images losslessly, not available yet
+    /// Optimize the images losslessly, not available yet (Default: no-optimize)
     #[arg(long, overrides_with = "no_optimize")]
     optimize: bool,
-    /// Do not optimize the images, which is the default
+    /// Do not optimize the images
     #[arg(long, overrides_with = "optimize")]
     no_optimize: bool,
     #[command(flatten)]

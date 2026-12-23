@@ -93,13 +93,15 @@ fn explain<'a>(command: &'a Command, error: &Error) -> (String, Vec<&'a Arg>) {
             get(ContextKind::ValidValue).join("', '")
         ),
         ErrorKind::ValueValidation => {
-            let reason = error.source().map(ToString::to_string);
-            format!(
-                "Invalid value for {}: '{}', {}",
-                shown(&typed),
-                value(),
-                sanitize(&reason.unwrap_or_default())
-            )
+            let reason = error.source().map(ToString::to_string).unwrap_or_default();
+            let (reason, value) = (sanitize(&reason), value());
+            // Some reasons name the value themselves.
+            let value = if reason.contains(&format!("\"{value}\"")) {
+                String::new()
+            } else {
+                format!("'{value}', ")
+            };
+            format!("Invalid value for {}: {value}{reason}", shown(&typed))
         }
         ErrorKind::UnknownArgument if typed.starts_with('-') => {
             let near = get(ContextKind::SuggestedArg);

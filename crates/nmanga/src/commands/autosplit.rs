@@ -18,21 +18,16 @@ pub struct Autosplit {
     #[command(flatten)]
     path: PathOrArchiveArg,
     /// The title of the series (used on volume filename, and inner filename)
-    #[arg(short, long, value_name = "TITLE", allow_hyphen_values = true)]
+    #[arg(short, long, value_name = "TEXT", allow_hyphen_values = true)]
     title: String,
     /// The publisher of the series (used on inner filename)
-    #[arg(
-        long,
-        alias = "pub",
-        value_name = "PUBLISHER",
-        allow_hyphen_values = true
-    )]
+    #[arg(long, alias = "pub", value_name = "TEXT", allow_hyphen_values = true)]
     publisher: Option<String>,
     /// The title of the series (used on inner filename, will override --title)
-    #[arg(long, alias = "it", value_name = "TITLE", allow_hyphen_values = true)]
+    #[arg(long, alias = "it", value_name = "TEXT", allow_hyphen_values = true)]
     inner_title: Option<String>,
     /// Limit the volume regex to certain ripper only
-    #[arg(long, alias = "lt", value_name = "CREDIT", allow_hyphen_values = true)]
+    #[arg(long, alias = "lt", value_name = "TEXT", allow_hyphen_values = true)]
     limit_to: Option<String>,
     /// Mark the series as oneshot
     #[arg(long, alias = "oshot")]

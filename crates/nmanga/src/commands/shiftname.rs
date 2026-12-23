@@ -17,7 +17,7 @@ pub struct Shiftname {
     #[arg(
         short,
         long,
-        value_name = "START",
+        value_name = "INTEGER RANGE x>=0",
         allow_negative_numbers = true,
         default_value_t = 0
     )]

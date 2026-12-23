@@ -167,8 +167,8 @@ fn manualsplit_checks_before_it_asks() {
         ("book", "", 1, "in a terminal"),
         ("empty", "", 1, "there are no images in"),
         ("empty/notes.txt", "", 1, "nothing was written"),
-        ("book", "-vol x", 2, "does not work for"),
-        ("gone", "", 2, "does not work for"),
+        ("book", "-vol x", 2, "Invalid value for"),
+        ("gone", "", 2, "Invalid value for"),
     ] {
         let run = on(&home, "manualsplit", &[&work.path().join(folder)], options);
         assert_eq!(run.code, Some(code), "{folder}: {}", run.err);

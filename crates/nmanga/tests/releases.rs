@@ -160,7 +160,11 @@ fn releasesch_refuses_and_changes_nothing() {
             2,
             "`--optimize` is not available yet",
         ),
-        ("-t T -pub P -ch 1 -mq hq", 2, "`hq` is not a choice"),
+        (
+            "-t T -pub P -ch 1 -mq hq",
+            2,
+            "'hq' is not one of 'LQ', 'HQ', 'auto'",
+        ),
         ("-t T -ch 1", 2, "--publisher"),
         // Both would get one name.
         ("-t T -pub P -ch 1", 1, "nothing was changed"),

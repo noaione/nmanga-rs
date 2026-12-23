@@ -357,11 +357,11 @@ pub struct ForceArg {
 
 #[derive(Debug, Args)]
 pub struct OutputFolderArg {
-    /// The output directory/file to save the results
+    /// The folder to save the results
     #[arg(
         short,
         long,
-        value_name = "PATH",
+        value_name = "DIRECTORY",
         value_parser = output_folder(),
         help_heading = OUTPUT
     )]
@@ -370,11 +370,11 @@ pub struct OutputFolderArg {
 
 #[derive(Debug, Args)]
 pub struct OutputFileArg {
-    /// The output directory/file to save the results
+    /// The file to save the results
     #[arg(
         short,
         long,
-        value_name = "PATH",
+        value_name = "FILE",
         value_parser = output_file(),
         help_heading = OUTPUT
     )]
