@@ -13,6 +13,8 @@ pub mod calc;
 pub mod completion;
 pub mod config;
 pub mod pack;
+pub mod questions;
+pub mod releases;
 pub mod timewizard;
 pub mod version;
 
@@ -61,6 +63,10 @@ pub enum Command {
     Packcomment(pack::Packcomment),
     /// Pack a release to an epub archive.
     Packepub(pack::Packepub),
+    /// Prepare a release of a manga series
+    Releases(releases::Releases),
+    /// Prepare a release of a manga chapter
+    Releasesch(releases::Releasesch),
     /// Uh oh, a time wizard is here to modify your file timestamp
     Timewizard(timewizard::Timewizard),
     /// Show nmanga version information
@@ -90,6 +96,14 @@ impl Command {
             }
             Self::Packcomment(command) => timed(|| command.run()),
             Self::Packepub(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Releases(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Releasesch(command) => {
                 warn_if_first_time();
                 timed(|| command.run())
             }

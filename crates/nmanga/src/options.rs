@@ -79,7 +79,7 @@ fn output_file() -> impl TypedValueParser<Value = PathBuf> {
 }
 
 /// Takes one of the words in `choices`, and gives what it stands for.
-fn one_of<T: Clone + Send + Sync + 'static, const N: usize>(
+pub(crate) fn one_of<T: Clone + Send + Sync + 'static, const N: usize>(
     choices: [(&'static str, T); N],
 ) -> impl TypedValueParser<Value = T> {
     PossibleValuesParser::new(choices.each_ref().map(|(word, _)| *word)).try_map(move |picked| {

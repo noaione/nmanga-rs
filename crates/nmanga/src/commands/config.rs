@@ -79,7 +79,7 @@ fn menu(config: &mut Config) -> color_eyre::Result<bool> {
     }
 }
 
-fn not_empty(input: &str) -> Result<(), &'static str> {
+pub(super) fn not_empty(input: &str) -> Result<(), &'static str> {
     match input.trim() {
         "" => Err("this cannot be empty"),
         _ => Ok(()),

@@ -92,7 +92,7 @@ struct CommentChange {
 }
 
 /// The year at UTC-8, as the Python version takes it.
-fn current_year() -> u32 {
+pub(super) fn current_year() -> u32 {
     let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
     let year = jiff::Timestamp::now().to_zoned_datetime(zone).year();
     u32::try_from(year).unwrap_or_default()

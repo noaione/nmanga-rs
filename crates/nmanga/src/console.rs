@@ -4,6 +4,7 @@
 //! through [`sanitize`], because file names end up in them.
 
 use std::io::{IsTerminal, Write, stderr, stdin};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -115,6 +116,22 @@ pub fn deprecated(option: &str, preferred: &str) {
     warn(&format!(
         "option `{option}` is deprecated, use {preferred} instead"
     ));
+}
+
+/// The last part of a path, which is what a message needs when the folder is known.
+pub fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// The first few names of many, as `a, b, c and 2 more`.
+pub fn few(mut names: impl ExactSizeIterator<Item = String>) -> String {
+    let shown: Vec<String> = names.by_ref().take(3).collect();
+    let shown = shown.join(", ");
+    match names.len() {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 pub fn set_verbose(verbose: bool) {
@@ -237,6 +254,17 @@ mod tests {
             sanitize("a\x1b]0;title\x07\r\u{9b}2J\x7f\tb\nc ねこ"),
             "a\u{fffd}]0;title\u{fffd}\u{fffd}\u{fffd}2J\u{fffd} b\nc ねこ"
         );
+    }
+
+    #[test]
+    fn only_a_few_names_are_shown() {
+        let few_of = |names: &str| {
+            let names: Vec<String> = names.split(' ').map(str::to_owned).collect();
+            few(names.into_iter())
+        };
+        // A chapter title may hold a slash, so names are not read as paths.
+        assert_eq!(few_of("AC/DC b"), "AC/DC, b");
+        assert_eq!(few_of("a b c d e"), "a, b, c and 2 more");
     }
 
     #[test]

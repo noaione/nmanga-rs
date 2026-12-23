@@ -877,6 +877,7 @@ dependencies = [
  "inquire",
  "jiff",
  "nmanga-core",
+ "nmanga-image",
  "tempfile",
  "thiserror",
  "zip",
