@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/nmanga",
     "crates/nmanga-core",
+    "crates/nmanga-image",
 ]
 
 [workspace.package]
@@ -32,6 +33,7 @@ inquire = { version = "0.9.5", default-features = false, features = ["crossterm"
 jiff = "1.1.1"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 nmanga-core = { path = "crates/nmanga-core" }
+prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
 rar-reader = "0.1.0"
 regex = "1.13.1"
 renamore = "0.3.2"
