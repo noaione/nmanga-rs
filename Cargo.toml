@@ -43,13 +43,10 @@ gambaran-kerangka = { git = "https://github.com/noaione/gambaran-python.git" }
 # Encoding and optimizing
 lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "469422c" }
 
-# Color pages
-mangacolor = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
-
-# Levels
+# Levels and sharpening, then finding color pages, spreads and upscaled pages
 mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
-
-# Original sizes of upscaled pages
+mangacolor = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
+mangaspreads = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 
 # Tags

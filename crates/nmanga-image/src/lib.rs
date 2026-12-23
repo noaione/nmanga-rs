@@ -13,4 +13,5 @@ pub mod original_size;
 pub mod posterize;
 pub mod quality;
 pub mod resize;
+pub mod spreads;
 pub mod tag;

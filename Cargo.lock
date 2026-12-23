@@ -1243,6 +1243,15 @@ version = "0.4.0"
 source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
 
 [[package]]
+name = "mangaspreads"
+version = "0.1.0"
+source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
+dependencies = [
+ "mangafilters",
+ "thiserror",
+]
+
+[[package]]
 name = "maroontree"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1379,6 +1388,7 @@ dependencies = [
  "lukisan",
  "mangacolor",
  "mangafilters",
+ "mangaspreads",
  "prasasti-gambar",
  "tempfile",
  "thiserror",

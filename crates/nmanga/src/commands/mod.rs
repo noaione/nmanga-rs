@@ -28,6 +28,7 @@ pub mod questions;
 pub mod releases;
 pub mod shiftname;
 pub mod simulate;
+pub mod spreads;
 pub mod tag;
 pub mod timewizard;
 pub mod unsize;
@@ -77,6 +78,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
             "posterize",
             "rescale",
             "rescale2",
+            "spreads",
             "jpegify",
             "jxlify",
             "optimize",
@@ -149,6 +151,9 @@ pub enum Command {
     Rescale(convert::Rescale),
     /// Rescale images using separate kernels for color and gray pages.
     Rescale2(convert::Rescale2),
+    /// Manage spreads from a directory of images
+    #[command(subcommand, arg_required_else_help = true)]
+    Spreads(spreads::Spreads),
     /// Strip all metadata from images
     Strip(tag::Strip),
     /// Tag images with metadata
@@ -252,6 +257,7 @@ impl Command {
             }
             Self::Lookup(command) => timed(|| command.run()),
             Self::Imops(command) => timed(|| command.run()),
+            Self::Spreads(command) => timed(|| command.run()),
             Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }
