@@ -3,12 +3,10 @@
 use std::path::Path;
 
 use clap::Args;
-use color_eyre::eyre::WrapErr;
-use nmanga_core::archive::Source;
 use nmanga_image::tag::{TagError, strip_image, tag_image};
 
 use super::pack::NameArgs;
-use super::plural;
+use super::{Failure, images_in, plural, warn_failed};
 use crate::options::{EmailArg, FolderArg, ThreadsArg, TitleArg};
 use crate::{console, jobs};
 
@@ -114,36 +112,21 @@ fn each_image(
     words: &Words,
     change: impl Fn(&Path) -> Result<bool, TagError> + Sync,
 ) -> color_eyre::Result<()> {
-    let source = Source::open(folder)
-        .wrap_err_with(|| format!("cannot {} the images in {}", words.failed, folder.display()))?;
-    let images = source.images();
-    let paths: Vec<&Path> = images
-        .iter()
-        .filter_map(|image| image.path.as_deref())
-        .collect();
+    let paths = images_in(folder)?;
     if paths.is_empty() {
-        console::warn(&format!("there are no images in {}", folder.display()));
         return Ok(());
     }
 
     let results = jobs::run(words.label, &paths, threads, |path| change(path));
-    let failed: Vec<_> = paths
+    let failed: Vec<Failure> = paths
         .iter()
         .zip(results)
-        .filter_map(|(path, result)| Some((path, result.err()?)))
+        .filter_map(|(path, result)| Some((path.as_path(), result.err()?.to_string())))
         .collect();
     let changed = paths.len() - failed.len();
     if changed > 0 {
         console::done(&format!("{} {}", words.done, plural(changed, "image")));
     }
-    if let Some((_, first)) = failed.first() {
-        let names = failed.iter().map(|(path, _)| console::file_name(path));
-        console::warn(&format!(
-            "could not {} {}: {}\nThe first one: {first}",
-            words.failed,
-            plural(failed.len(), "image"),
-            console::few(names)
-        ));
-    }
+    warn_failed(words.failed, &failed);
     Ok(())
 }

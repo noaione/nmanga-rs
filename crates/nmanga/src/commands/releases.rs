@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use clap::Args;
-use color_eyre::eyre::{Report, WrapErr, ensure};
+use color_eyre::eyre::{Report, WrapErr};
 use nmanga_core::config::Defaults;
 use nmanga_core::naming::MangaPublication;
 use nmanga_core::number::{Number, Volume};
@@ -14,6 +14,7 @@ use nmanga_core::release::{
 };
 use nmanga_core::rename::{Move, RenameError, RenameResult, apply_rename_order};
 
+use super::optimize::optimize_release;
 use super::pack::current_year;
 use super::tag::tag_folder;
 use super::{plural, questions};
@@ -123,7 +124,7 @@ pub struct Shared {
     /// Do not tag the files
     #[arg(long, overrides_with = "tag")]
     no_tag: bool,
-    /// Optimize the images losslessly, not available yet (Default: no-optimize)
+    /// Optimize the images losslessly with oxipng and jpegtran-style JPEG rewriting (Default: no-optimize)
     #[arg(long, overrides_with = "no_optimize")]
     optimize: bool,
     /// Do not optimize the images
@@ -133,28 +134,21 @@ pub struct Shared {
     threads: ThreadsArg,
 }
 
-/// How the renamed images are tagged.
+/// What happens to the images once they are renamed.
 #[derive(Debug, Clone, Copy)]
-pub struct Tagging<'a> {
+pub struct Finish<'a> {
+    pub optimize: bool,
+    pub tag: bool,
+    /// Goes into the tags.
     pub email: &'a str,
     pub threads: u32,
 }
 
 impl Shared {
-    /// What is refused or said before anything else happens.
-    fn check(&self) -> color_eyre::Result<()> {
-        ensure!(
-            !self.optimize,
-            UsageError(
-                "`--optimize` is not available yet, the image optimizers are not ported\n\
-                 Nothing was changed. Run this without it."
-                    .into()
-            )
-        );
+    fn warn_if_deprecated(&self) {
         if self.is_high_quality {
             console::deprecated("-hq", "`-mq HQ`");
         }
-        Ok(())
     }
 
     fn release<'a>(
@@ -185,11 +179,13 @@ impl Shared {
         }
     }
 
-    fn tagging(&self) -> Option<Tagging<'_>> {
-        (!self.no_tag).then(|| Tagging {
+    fn finish(&self) -> Finish<'_> {
+        Finish {
+            optimize: self.optimize,
+            tag: !self.no_tag,
             email: &self.email.email,
             threads: self.threads.threads,
-        })
+        }
     }
 }
 
@@ -203,7 +199,7 @@ fn cannot_prepare(folder: &Path) -> String {
 impl Releases {
     pub fn run(self) -> color_eyre::Result<()> {
         let shared = &self.shared;
-        shared.check()?;
+        shared.warn_if_deprecated();
         let folder = &self.folder.path;
         check_volume_folder(folder).wrap_err_with(|| cannot_prepare(folder))?;
 
@@ -223,7 +219,7 @@ impl Releases {
                 oneshot: self.oneshot.is_oneshot,
                 omnibus: self.omni,
             },
-            shared.tagging(),
+            shared.finish(),
         )
     }
 }
@@ -239,7 +235,7 @@ impl Releasesch {
             None => None,
         };
         let shared = &self.shared;
-        shared.check()?;
+        shared.warn_if_deprecated();
         let folder = &self.folder.path;
         let release = shared.release(self.publication_type.publication_type, defaults());
         let options = ChapterRelease {
@@ -249,7 +245,7 @@ impl Releasesch {
         };
         let plan = plan_chapter_release(folder, &release, &options)
             .wrap_err_with(|| cannot_prepare(folder))?;
-        apply(folder, &plan, shared.tagging())
+        apply(folder, &plan, shared.finish())
     }
 }
 
@@ -258,7 +254,7 @@ pub fn release_volume(
     folder: &Path,
     release: &Release<'_>,
     options: &VolumeRelease<'_>,
-    tagging: Option<Tagging<'_>>,
+    finish: Finish<'_>,
 ) -> color_eyre::Result<()> {
     let plan =
         plan_volume_release(folder, release, options).wrap_err_with(|| cannot_prepare(folder))?;
@@ -271,7 +267,7 @@ pub fn release_volume(
             "marked as oneshot, pages are named OShot and the archive title has no volume",
         );
     }
-    apply(folder, &plan, tagging)
+    apply(folder, &plan, finish)
 }
 
 /// [`apply_rename_order`], saying which folder it was and whether anything changed.
@@ -291,12 +287,8 @@ pub(super) fn rename(
     })
 }
 
-/// Renames the pages of `plan`, says what was left out, then tags.
-fn apply(
-    folder: &Path,
-    plan: &ReleasePlan,
-    tagging: Option<Tagging<'_>>,
-) -> color_eyre::Result<()> {
+/// Renames the pages of `plan`, says what was left out, then optimizes and tags.
+fn apply(folder: &Path, plan: &ReleasePlan, finish: Finish<'_>) -> color_eyre::Result<()> {
     let renamed = rename(&plan.moves, folder, false)?;
     console::done(&format!(
         "Renamed {}",
@@ -315,9 +307,14 @@ fn apply(
     if plan.omnibus_ignored {
         console::warn("--omni was given but fewer than 2 volumes were found, so it is ignored");
     }
-    match tagging {
-        Some(tagging) => tag_folder(folder, &plan.archive_title, tagging.email, tagging.threads)
-            .wrap_err("the images are renamed, but not tagged"),
-        None => Ok(()),
+    if finish.optimize {
+        optimize_release(folder, finish.threads)
+            .wrap_err("the images are renamed, but not optimized or tagged")?;
     }
+    // Last, because optimizing removes some of the tags.
+    if finish.tag {
+        tag_folder(folder, &plan.archive_title, finish.email, finish.threads)
+            .wrap_err("the images are renamed, but not tagged")?;
+    }
+    Ok(())
 }

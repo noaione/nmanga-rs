@@ -1,10 +1,12 @@
 //! One module per command. A new one is a module, a variant of [`Command`] and an arm in
 //! [`Command::run`].
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
-use color_eyre::eyre::Report;
+use color_eyre::eyre::{Report, WrapErr, ensure};
+use nmanga_core::archive::{Source, collect_all_comics};
 
 use crate::console;
 use crate::settings::SETTINGS;
@@ -13,8 +15,11 @@ pub mod autosplit;
 pub mod calc;
 pub mod completion;
 pub mod config;
+pub mod convert;
+pub mod lookup;
 pub mod manualsplit;
 pub mod merge;
+pub mod optimize;
 pub mod pack;
 pub mod questions;
 pub mod releases;
@@ -30,7 +35,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Analyze",
         "Commands for analyzing and processing images",
-        &["calc"],
+        &["lookup", "calc"],
     ),
     (
         "Release Management",
@@ -56,6 +61,20 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
         &["autosplit", "manualsplit", "merge"],
     ),
     (
+        "Image Utilities",
+        "Commands for optimizing and converting images",
+        &[
+            "forcegray",
+            "rescale",
+            "rescale2",
+            "jpegify",
+            "jxlify",
+            "optimize",
+            "mixmatch",
+            "imops",
+        ],
+    ),
+    (
         "Configuration",
         "Commands for configuring nmanga",
         &["config", "install-completion", "version"],
@@ -71,12 +90,28 @@ pub enum Command {
     Calc(calc::Calc),
     /// Configure nmanga CLI
     Config,
+    /// Force convert all images in a directory to grayscale.
+    Forcegray(convert::Forcegray),
+    /// Image operations commands
+    #[command(subcommand, arg_required_else_help = true)]
+    Imops(convert::Imops),
     /// Install shell completion for the current user shell
     InstallCompletion,
+    /// Convert images to JPEG to save space
+    Jpegify(convert::Jpegify),
+    /// Convert images to JXL to save space
+    Jxlify(convert::Jxlify),
+    /// Lookup information from files or directories
+    #[command(subcommand, arg_required_else_help = true)]
+    Lookup(lookup::Lookup),
     /// Manually split volumes into chapters using multiple modes
     Manualsplit(manualsplit::Manualsplit),
     /// Merge chapters together into a single chapter, deleting the originals
     Merge(merge::Merge),
+    /// Mix and match images from two directories, taking the smaller one of each pair
+    Mixmatch(convert::Mixmatch),
+    /// Optimize PNG and JPEG images without touching their pixels
+    Optimize(optimize::Optimize),
     /// Pack a release to an archive.
     Pack(pack::Pack),
     /// Comment an archive file.
@@ -94,6 +129,10 @@ pub enum Command {
     /// Simulate a progress bar for testing purposes
     #[command(hide = true)]
     SimulateProgress(simulate::SimulateProgress),
+    /// Rescale images in a directory using various algorithms.
+    Rescale(convert::Rescale),
+    /// Rescale images using separate kernels for color and gray pages.
+    Rescale2(convert::Rescale2),
     /// Strip all metadata from images
     Strip(tag::Strip),
     /// Tag images with metadata
@@ -143,7 +182,35 @@ impl Command {
             }
             Self::Shiftname(command) => timed(|| command.run()),
             Self::SimulateProgress(command) => timed(|| command.run()),
+            Self::Forcegray(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Jpegify(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Jxlify(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Mixmatch(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Optimize(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
             Self::Rawtag(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Rescale(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Rescale2(command) => {
                 warn_if_first_time();
                 timed(|| command.run())
             }
@@ -155,6 +222,8 @@ impl Command {
                 warn_if_first_time();
                 timed(|| command.run())
             }
+            Self::Lookup(command) => timed(|| command.run()),
+            Self::Imops(command) => timed(|| command.run()),
             Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }
@@ -175,6 +244,56 @@ pub fn timed(command: impl FnOnce() -> color_eyre::Result<()>) -> color_eyre::Re
     let worked = start.elapsed().saturating_sub(console::waited());
     console::done(&format!("Done in {}", elapsed(worked)));
     Ok(())
+}
+
+/// The folder itself, or with `recursive` the folders in it. `output` is not one of them, as it
+/// holds what an earlier run has made.
+fn folders(
+    folder: &Path,
+    recursive: bool,
+    output: Option<&Path>,
+) -> color_eyre::Result<Vec<PathBuf>> {
+    if !recursive {
+        return Ok(vec![folder.to_path_buf()]);
+    }
+    let output = output.and_then(|output| output.canonicalize().ok());
+    let mut found = collect_all_comics(folder)?;
+    found.retain(|path| path.is_dir() && path.canonicalize().ok() != output);
+    ensure!(
+        !found.is_empty(),
+        "there are no folders in {}",
+        folder.display()
+    );
+    Ok(found)
+}
+
+/// The images of a folder in natural order, with a warning if there are none.
+fn images_in(folder: &Path) -> color_eyre::Result<Vec<PathBuf>> {
+    let source = Source::open(folder)
+        .wrap_err_with(|| format!("cannot look for images in {}", folder.display()))?;
+    let images: Vec<PathBuf> = source
+        .images()
+        .iter()
+        .filter_map(|image| image.path.clone())
+        .collect();
+    if images.is_empty() {
+        console::warn(&format!("there are no images in {}", folder.display()));
+    }
+    Ok(images)
+}
+
+/// An image that something did not work for, and why.
+type Failure<'a> = (&'a Path, String);
+
+/// Such as `could not tag 2 images: a.gif, b.gif`, with the reason of the first one.
+fn warn_failed(verb: &str, failed: &[Failure]) {
+    if let Some((_, first)) = failed.first() {
+        console::warn(&format!(
+            "could not {verb} {}: {}\nThe first one: {first}",
+            plural(failed.len(), "image"),
+            console::few(failed.iter().map(|(path, _)| console::file_name(path)))
+        ));
+    }
 }
 
 /// `1 page`, `2 pages`.

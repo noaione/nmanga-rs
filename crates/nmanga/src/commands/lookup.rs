@@ -1,0 +1,327 @@
+//! The `lookup` commands, from `cli/lookup.py`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use clap::{Args, Subcommand};
+use color_eyre::eyre::{WrapErr, ensure};
+use nmanga_core::archive::{Source, collect_all_comics};
+use nmanga_image::codec::{self, ImageError};
+use nmanga_image::quality::{self, AvifEncoder, Tune};
+
+use super::convert::{copy, same_folder, warn_existing};
+use super::{Failure, folders, images_in, plural, warn_failed};
+use crate::options::{
+    FolderArg, ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
+    one_of,
+};
+use crate::{UsageError, console, jobs};
+
+#[derive(Debug, Subcommand)]
+pub enum Lookup {
+    /// Lookup image sizes inside a manga archive or folder
+    Imagesize(Imagesize),
+    /// Lookup non-L/LA images inside a folder, then split them into a separate folder
+    Nongray(Nongray),
+    /// Lookup for broken images inside a folder
+    BrokenImages(Images),
+    /// Lookup the JPEG quality for a given folder
+    JpegQuality(Images),
+    /// Lookup the WebP quality for a given folder
+    WebpQuality(Images),
+    /// Lookup the AVIF quality for a given folder
+    AvifQuality(AvifQuality),
+}
+
+#[derive(Debug, Args)]
+pub struct Imagesize {
+    #[command(flatten)]
+    path: PathOrArchiveArg,
+    #[command(flatten)]
+    recursive: RecursiveArg,
+}
+
+#[derive(Debug, Args)]
+pub struct Nongray {
+    #[command(flatten)]
+    folder: FolderArg,
+    #[command(flatten)]
+    output: RequiredOutputFolderArg,
+    #[command(flatten)]
+    recursive: RecursiveArg,
+    #[command(flatten)]
+    threads: ShortThreadsArg,
+    #[command(flatten)]
+    force: ForceArg,
+}
+
+#[derive(Debug, Args)]
+pub struct Images {
+    #[command(flatten)]
+    folder: FolderArg,
+    #[command(flatten)]
+    recursive: RecursiveArg,
+    #[command(flatten)]
+    threads: ShortThreadsArg,
+}
+
+#[derive(Debug, Args)]
+pub struct AvifQuality {
+    #[command(flatten)]
+    images: Images,
+    /// The encoder quality curve to invert
+    #[arg(
+        short,
+        long,
+        default_value = "libaom",
+        value_parser = one_of([
+            ("libaom", AvifEncoder::Libaom),
+            ("maroontree", AvifEncoder::Maroontree),
+        ])
+    )]
+    encoder: AvifEncoder,
+    /// The libaom tune curve used when estimating libaom quality
+    #[arg(
+        long,
+        default_value = "iq",
+        value_parser = one_of([
+            ("psnr", Tune::Psnr),
+            ("ssim", Tune::Ssim),
+            ("butteraugli", Tune::Butteraugli),
+            ("iq", Tune::Iq),
+            ("ssimulacra2", Tune::Ssimulacra2),
+        ])
+    )]
+    tune: Tune,
+}
+
+impl Lookup {
+    pub fn run(self) -> color_eyre::Result<()> {
+        match self {
+            Self::Imagesize(command) => command.run(),
+            Self::Nongray(command) => command.run(),
+            Self::BrokenImages(images) => images.broken(),
+            Self::JpegQuality(images) => images.quality("JPEG", &["jpg", "jpeg"], quality::jpeg),
+            Self::WebpQuality(images) => images.quality("WebP", &["webp"], quality::webp),
+            Self::AvifQuality(command) => command.images.quality("AVIF", &["avif"], |image| {
+                quality::avif(image, command.encoder, command.tune)
+            }),
+        }
+    }
+}
+
+impl Imagesize {
+    fn run(self) -> color_eyre::Result<()> {
+        let path = &self.path.path;
+        let comics = if self.recursive.recursive {
+            ensure!(
+                path.is_dir(),
+                UsageError("`--recursive` is only for a folder, not for an archive".into())
+            );
+            collect_all_comics(path)?
+        } else {
+            vec![path.clone()]
+        };
+        ensure!(
+            !comics.is_empty(),
+            "there are no folders or archives in {}",
+            path.display()
+        );
+        for comic in &comics {
+            image_sizes(comic)?;
+        }
+        Ok(())
+    }
+}
+
+/// Prints how many images of `comic` have each size, in the order the sizes appear.
+fn image_sizes(comic: &Path) -> color_eyre::Result<()> {
+    let mut source = Source::open(comic)?;
+    let mut sizes: Vec<((u32, u32), Vec<String>)> = Vec::new();
+    let mut failed: Vec<(PathBuf, String)> = Vec::new();
+    for image in source.images().iter() {
+        let opened = match &image.path {
+            // Only the header is read.
+            Some(path) => codec::open(path),
+            None => codec::open_bytes(source.read(image)?),
+        };
+        match opened {
+            Ok(opened) => match sizes.iter_mut().find(|(size, _)| *size == opened.size()) {
+                Some((_, names)) => names.push(image.name.clone()),
+                None => sizes.push((opened.size(), vec![image.name.clone()])),
+            },
+            Err(error) => failed.push((image.name.clone().into(), error.to_string())),
+        }
+    }
+
+    if sizes.is_empty() && failed.is_empty() {
+        console::warn(&format!("there are no images in {}", comic.display()));
+        return Ok(());
+    }
+    let mut text = format!("Image sizes in {}:", console::file_name(comic));
+    for ((width, height), names) in &sizes {
+        text.push_str(&format!(
+            "\n{width}x{height}: {}",
+            plural(names.len(), "image")
+        ));
+    }
+    console::info(&text);
+    for ((width, height), names) in &sizes {
+        console::debug(&format!("{width}x{height}:\n{}", names.join("\n")));
+    }
+    let failed: Vec<Failure> = failed
+        .iter()
+        .map(|(name, error)| (name.as_path(), error.clone()))
+        .collect();
+    warn_failed("read", &failed);
+    Ok(())
+}
+
+impl Nongray {
+    fn run(self) -> color_eyre::Result<()> {
+        let (recursive, force) = (self.recursive.recursive, self.force.force);
+        let output = &self.output.output;
+        let mut missed = 0;
+        for folder in folders(&self.folder.path, recursive, Some(output))? {
+            let output = match folder.file_name().filter(|_| recursive) {
+                Some(name) => output.join(name),
+                None => output.clone(),
+            };
+            ensure!(
+                !same_folder(&folder, &output),
+                UsageError("the output folder is the folder the images are in".into())
+            );
+            let images = images_in(&folder)?;
+            if images.is_empty() {
+                continue;
+            }
+            let results = jobs::run("Checking", &images, self.threads.threads, |image| {
+                codec::open(image).map(|image| codec::is_stored_gray(&image))
+            });
+            let mut found = Vec::new();
+            let mut failed: Vec<Failure> = Vec::new();
+            for (image, gray) in images.iter().zip(results) {
+                match gray {
+                    Ok(true) => {}
+                    Ok(false) => found.push(image),
+                    Err(error) => failed.push((image, error.to_string())),
+                }
+            }
+            let name = console::file_name(&folder);
+            if found.is_empty() {
+                console::done(&format!("No images in color in {name}"));
+            } else {
+                split_off(&found, &output, force)?;
+            }
+            missed += failed.len();
+            warn_failed("read", &failed);
+        }
+        ensure!(missed == 0, "could not read {}", plural(missed, "image"));
+        Ok(())
+    }
+}
+
+/// Copies `images` to `output`. With `force` they are moved, over what is there.
+fn split_off(images: &[&PathBuf], output: &Path, force: bool) -> color_eyre::Result<()> {
+    fs::create_dir_all(output)
+        .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
+    let mut existing = Vec::new();
+    for image in images {
+        let target = output.join(image.file_name().unwrap_or_default());
+        if target.exists() && !force {
+            existing.push(target);
+            continue;
+        }
+        copy(image, &target)
+            .wrap_err_with(|| format!("cannot copy {} to {}", image.display(), output.display()))?;
+        if force {
+            fs::remove_file(image)
+                .wrap_err_with(|| format!("copied {}, but cannot delete it", image.display()))?;
+        }
+    }
+    warn_existing(&existing, "");
+    console::done(&format!(
+        "{} {} in color to {}",
+        if force { "Moved" } else { "Copied" },
+        plural(images.len() - existing.len(), "image"),
+        output.display()
+    ));
+    Ok(())
+}
+
+impl Images {
+    fn broken(self) -> color_eyre::Result<()> {
+        for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
+            let images = images_in(&folder)?;
+            if images.is_empty() {
+                continue;
+            }
+            let results = jobs::run("Checking", &images, self.threads.threads, |image| {
+                codec::open(image)?.load()?;
+                Ok::<_, ImageError>(())
+            });
+            let broken: Vec<String> = images
+                .iter()
+                .zip(results)
+                .filter_map(|(image, result)| {
+                    let error = result.err()?;
+                    Some(format!("{}: {error}", console::file_name(image)))
+                })
+                .collect();
+            let name = console::file_name(&folder);
+            if broken.is_empty() {
+                console::done(&format!("No broken images in {name}"));
+            } else {
+                console::warn(&format!(
+                    "{} in {name}:\n{}",
+                    plural(broken.len(), "broken image"),
+                    broken.join("\n")
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn quality(
+        self,
+        label: &str,
+        extensions: &[&str],
+        estimate: impl Fn(&Path) -> Result<String, ImageError> + Sync,
+    ) -> color_eyre::Result<()> {
+        for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
+            let name = console::file_name(&folder);
+            let mut images = images_in(&folder)?;
+            let any = !images.is_empty();
+            images.retain(|image| {
+                image.extension().is_some_and(|extension| {
+                    extensions
+                        .iter()
+                        .any(|known| extension.eq_ignore_ascii_case(known))
+                })
+            });
+            if images.is_empty() {
+                if any {
+                    console::warn(&format!("there are no {label} images in {name}"));
+                }
+                continue;
+            }
+            let results = jobs::run("Checking", &images, self.threads.threads, |image| {
+                estimate(image)
+            });
+            let mut lines = Vec::new();
+            let mut failed: Vec<Failure> = Vec::new();
+            for (image, result) in images.iter().zip(results) {
+                match result {
+                    Ok(text) => lines.push(format!("{}: {text}", console::file_name(image))),
+                    Err(error) => failed.push((image, error.to_string())),
+                }
+            }
+            if !lines.is_empty() {
+                let count = plural(lines.len(), &format!("{label} image"));
+                console::info(&format!("{count} in {name}:\n{}", lines.join("\n")));
+            }
+            warn_failed("read the quality of", &failed);
+        }
+        Ok(())
+    }
+}

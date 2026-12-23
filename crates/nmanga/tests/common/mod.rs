@@ -16,9 +16,14 @@ pub const PNG: &str = concat!(
 );
 
 pub fn png() -> Vec<u8> {
-    (0..PNG.len())
+    bytes(PNG)
+}
+
+/// What a string of hex digits stands for.
+pub fn bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
         .step_by(2)
-        .map(|at| u8::from_str_radix(&PNG[at..at + 2], 16).unwrap())
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
         .collect()
 }
 

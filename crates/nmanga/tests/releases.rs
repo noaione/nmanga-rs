@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{in_child, names, on, png, work};
-use nmanga::commands::releases::{Tagging, release_volume};
+use nmanga::commands::releases::{Finish, release_volume};
 use nmanga_core::naming::{BracketType, MANGA_PUBLICATION_TYPES};
 use nmanga_core::number::ChapterRange;
 use nmanga_core::release::{Quality, QualityMapping, Release, VolumeRelease};
@@ -21,6 +21,13 @@ fn header(height: u32) -> Vec<u8> {
     data.extend(b"\x08\0\0\0\0\0\0\0\0");
     data
 }
+
+const UNTOUCHED: Finish<'_> = Finish {
+    optimize: false,
+    tag: false,
+    email: "",
+    threads: 1,
+};
 
 fn holds(path: &Path, text: &str) -> bool {
     let data = fs::read(path).unwrap();
@@ -157,11 +164,6 @@ fn releasesch_refuses_and_changes_nothing() {
             "does not take an omnibus volume",
         ),
         (
-            "-t T -pub P -ch 1 --optimize",
-            2,
-            "`--optimize` is not available yet",
-        ),
-        (
             "-t T -pub P -ch 1 -mq hq",
             2,
             "'hq' is not one of 'LQ', 'HQ', 'auto'",
@@ -191,7 +193,6 @@ fn releases_checks_before_it_asks() {
     let bad = work(&["T - v01 - p000.png", "cover.png"]);
     for (folder, options, code, message) in [
         (&good, "-t T -pub P", 1, "in a terminal"),
-        (&good, "-t T -pub P --optimize", 2, "not available yet"),
         (&good, "-pub P", 2, "--title"),
         (&bad, "-t T -pub P", 1, "cover.png"),
     ] {
@@ -259,11 +260,13 @@ fn releases_with_its_answers() {
         oneshot: false,
         omnibus: true,
     };
-    let tagging = Tagging {
+    let finish = Finish {
+        optimize: false,
+        tag: true,
         email: "a@b.c",
         threads: 3,
     };
-    release_volume(work.path(), &release(), &options, Some(tagging)).unwrap();
+    release_volume(work.path(), &release(), &options, finish).unwrap();
     assert_eq!(
         names(work.path()),
         [
@@ -297,14 +300,14 @@ fn releases_that_fails_changes_nothing() {
         omnibus: false,
     };
     // Without their volumes both pages would get one name.
-    let error = release_volume(work.path(), &release(), &options, None).unwrap_err();
+    let error = release_volume(work.path(), &release(), &options, UNTOUCHED).unwrap_err();
     assert!(
         error.to_string().ends_with("nothing was changed"),
         "{error}"
     );
     let outside = [chapter("1", 5, 6)];
     options.chapters = &outside;
-    let error = release_volume(work.path(), &release(), &options, None).unwrap_err();
+    let error = release_volume(work.path(), &release(), &options, UNTOUCHED).unwrap_err();
     assert!(
         format!("{error:#}").contains("no page is in any"),
         "{error:#}"

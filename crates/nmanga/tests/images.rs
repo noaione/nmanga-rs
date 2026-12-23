@@ -3,8 +3,9 @@
 mod common;
 
 use std::fs;
+use std::path::Path;
 
-use common::{on, png, work};
+use common::{Run, bytes, names, on, png, work};
 use tempfile::TempDir;
 
 #[test]
@@ -61,4 +62,332 @@ fn tag_refuses() {
         assert!(run.err.contains(message), "{}", run.err);
     }
     assert_eq!(fs::read(work.path().join("p001.png")).unwrap(), png());
+}
+
+fn ok(run: &Run) {
+    assert_eq!(run.code, Some(0), "{}", run.err);
+}
+
+/// A 2x2 PNG in color.
+const COLOR: &str = concat!(
+    "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a7300000013494441",
+    "5478da63f8cfc0c000c20cff05140c001a94035e6863170c0000000049454e44ae426082",
+);
+
+fn is_png(path: &Path) -> bool {
+    fs::read(path).unwrap().starts_with(b"\x89PNG")
+}
+
+#[test]
+fn converting_skips_what_exists() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["in/p001.png", "in/p002.PNG"]);
+    let (input, output) = (work.path().join("in"), work.path().join("out/new"));
+    for (command, options, extension) in [
+        ("jpegify", "-q 90 -ps -t 2", "jpg"),
+        ("jxlify", "-d 0 -e 1", "jxl"),
+        ("jxlify", "-q 80 -e 1 -f", "jxl"),
+        ("rescale", "-k lanczos3 -w 1 -ht 1 -th 2", "png"),
+        ("rescale2", "-ck box -gk area -m Multiply -fr 2 -f", "png"),
+    ] {
+        let run = on(&home, command, &[&input, Path::new("-o"), &output], options);
+        ok(&run);
+        assert!(run.err.contains("2 images\n"), "{}", run.err);
+        for name in ["p001", "p002"] {
+            assert!(output.join(format!("{name}.{extension}")).is_file());
+        }
+    }
+    fs::write(output.join("p001.jpg"), "mine").unwrap();
+    fs::remove_file(output.join("p002.jpg")).unwrap();
+    let run = on(&home, "jpegify", &[&input, Path::new("-o"), &output], "");
+    ok(&run);
+    let expected = "Skipped 1 image that exist already, `-f` replaces them: p001.jpg";
+    assert!(run.err.contains(expected), "{}", run.err);
+    assert_eq!(fs::read(output.join("p001.jpg")).unwrap(), b"mine");
+    assert!(output.join("p002.jpg").is_file());
+}
+
+#[test]
+fn converting_folders_in_a_folder() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["v01/p001.png", "v02/p001.png", "loose.png"]);
+    fs::write(work.path().join("v01/p002.png"), "broken").unwrap();
+    // Inside of the input, so the second run has to leave it out.
+    let output = work.path().join("out");
+    for _ in 0..2 {
+        let paths = [work.path(), Path::new("-o"), output.as_path()];
+        let run = on(&home, "jpegify", &paths, "-r -f");
+        assert_eq!(run.code, Some(1), "{}", run.err);
+        for text in [
+            "could not convert 1 image: p002.png\n  The first one: cannot read the image",
+            "could not convert 1 of 2 images",
+        ] {
+            assert!(run.err.contains(text), "{}", run.err);
+        }
+        assert!(run.out.contains("● Processing v02\n"), "{}", run.out);
+        assert_eq!(names(&output), ["v01", "v02"]);
+        assert_eq!(names(&output.join("v01")), ["p001.jpg"]);
+        assert_eq!(names(&output.join("v02")), ["p001.jpg"]);
+    }
+}
+
+#[test]
+fn converting_refuses() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["p001.png", "P001.png.d/x.png", "p002.png"]);
+    fs::write(work.path().join("p002.jpg"), png()).unwrap();
+    for (command, options, code, message) in [
+        ("jpegify", "", 2, "--output"),
+        ("jpegify", "-o OUT -q 0", 2, "--quality"),
+        (
+            "jpegify",
+            "-o OUT",
+            1,
+            "p002.png would both become p002.jpg",
+        ),
+        ("jxlify", "-o OUT -q 90 -d 1", 2, "--distance"),
+        ("jxlify", "-o OUT -d 26", 2, "not a number from 0 to 25"),
+        ("jxlify", "-o OUT -e 11", 2, "--effort"),
+        ("rescale", "-o OUT -k nothing", 2, "nothing"),
+        ("rescale", "-o OUT -k box -w 5", 2, "`--mode width`"),
+        ("rescale", "-o OUT -k box -m multiply -fr 0", 2, "above 0"),
+        ("rescale2", "-o OUT -ck box -w 5 -ht 5", 2, "--gray-kernel"),
+    ] {
+        let output = work.path().join("out");
+        let options = options.replace("OUT", output.to_str().unwrap());
+        let run = on(&home, command, &[work.path()], &options);
+        assert_eq!(run.code, Some(code), "{command} {options}: {}", run.err);
+        assert!(
+            run.err.contains(message),
+            "{command} {options}: {}",
+            run.err
+        );
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn imops_chop() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["in/p001.png"]);
+    let (input, output) = (work.path().join("in"), work.path().join("out"));
+    let paths = [Path::new("chop"), &input, Path::new("-o"), &output];
+    let run = on(&home, "imops", &paths, "");
+    ok(&run);
+    assert!(run.err.contains("nothing to chop") && !output.exists());
+    ok(&on(&home, "imops", &paths, "-tp 1 -rt 1"));
+    let data = fs::read(output.join("p001.png")).unwrap();
+    // The width and height in the header.
+    assert_eq!(data[16..24], [0, 0, 0, 1, 0, 0, 0, 1]);
+    let run = on(&home, "imops", &paths, "-bm 2 -f");
+    assert_eq!(run.code, Some(1));
+    assert!(run.err.contains("nothing is left of 2x2"), "{}", run.err);
+}
+
+#[test]
+fn forcegray_keeps_the_originals() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["gray.png"]);
+    let jxl = work.path().join("page.jxl");
+    let other = TempDir::new().unwrap();
+    ok(&on(
+        &home,
+        "jxlify",
+        &[work.path(), Path::new("-o"), other.path()],
+        "-d 0 -e 1",
+    ));
+    fs::copy(other.path().join("gray.jxl"), &jxl).unwrap();
+
+    // To another folder nothing here changes.
+    let paths = [work.path(), Path::new("-o"), other.path()];
+    ok(&on(&home, "forcegray", &paths, ""));
+    assert_eq!(names(work.path()), ["gray.png", "page.jxl"]);
+    assert_eq!(names(other.path()), ["gray.jxl", "gray.png", "page.png"]);
+
+    let run = on(&home, "forcegray", &[work.path()], "-t 1");
+    ok(&run);
+    assert_eq!(names(work.path()), ["backup", "gray.png", "page.png"]);
+    assert_eq!(names(&work.path().join("backup")), ["page.jxl"]);
+    assert!(is_png(&work.path().join("page.png")));
+
+    let run = on(&home, "forcegray", &[work.path()], "");
+    ok(&run);
+    assert!(run.err.contains("gray already"), "{}", run.err);
+    // An original that is in the way is not replaced.
+    fs::rename(work.path().join("backup/page.jxl"), &jxl).unwrap();
+    fs::remove_file(work.path().join("page.png")).unwrap();
+    fs::write(work.path().join("backup/page.jxl"), "older").unwrap();
+    let run = on(&home, "forcegray", &[work.path()], "");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(jxl.is_file());
+    assert_eq!(
+        fs::read(work.path().join("backup/page.jxl")).unwrap(),
+        b"older"
+    );
+}
+
+#[test]
+fn mixmatch_takes_the_smaller_one() {
+    let home = TempDir::new().unwrap();
+    let work = TempDir::new().unwrap();
+    let write = |name: &str, size: usize| {
+        let path = work.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![0; size]).unwrap();
+    };
+    for (name, size) in [
+        ("a/p1.png", 5),
+        ("a/p2.png", 9),
+        ("a/p3.png", 4),
+        ("a/p4.png", 4),
+        ("b/p1.jpg", 6),
+        ("b/p2.jpg", 8),
+        // `p3` is missing here, which must not shift the others.
+        ("b/p4.jpg", 4),
+        ("b/p5.jpg", 1),
+    ] {
+        write(name, size);
+    }
+    let output = work.path().join("out");
+    let (a, b) = (work.path().join("a"), work.path().join("b"));
+    let run = on(&home, "mixmatch", &[&a, &b, Path::new("-o"), &output], "");
+    ok(&run);
+    assert_eq!(names(&output), ["p1.png", "p2.jpg", "p4.png"]);
+    assert!(run.err.contains("2 images left out"), "{}", run.err);
+    assert!(run.err.contains("p3.png, p5.jpg"), "{}", run.err);
+    let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    assert_eq!(time(&output.join("p2.jpg")), time(&b.join("p2.jpg")));
+}
+
+#[test]
+fn optimize_and_releases_with_it() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["p000.png"]);
+    let page = work.path().join("p000.png");
+    ok(&on(&home, "rawtag", &[work.path()], "-t Something"));
+    let tagged = fs::read(&page).unwrap();
+    fs::write(work.path().join("p001.webp"), "RIFF").unwrap();
+    let run = on(&home, "optimize", &[work.path()], "-l 1 -t 1");
+    ok(&run);
+    assert!(
+        run.err.contains("Optimized 1 of 1 image, saved "),
+        "{}",
+        run.err
+    );
+    assert!(
+        run.err.contains("skipped 1 that are not PNG or JPEG"),
+        "{}",
+        run.err
+    );
+    assert!(fs::read(&page).unwrap().len() < tagged.len());
+
+    fs::write(work.path().join("p002.png"), "broken").unwrap();
+    let run = on(&home, "optimize", &[work.path()], "-ax");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(
+        run.err.contains("could not optimize 1 image: p002.png"),
+        "{}",
+        run.err
+    );
+    assert_eq!(fs::read(work.path().join("p002.png")).unwrap(), b"broken");
+    fs::remove_file(work.path().join("p002.png")).unwrap();
+    fs::remove_file(work.path().join("p001.webp")).unwrap();
+
+    let options = "-t T -pub P -ch 5 --optimize";
+    let run = on(&home, "releasesch", &[work.path()], options);
+    ok(&run);
+    // The tags come after it, or they would be gone.
+    let optimized = run.err.find("● Optimized ").unwrap();
+    assert!(optimized < run.err.find("● Tagged 1 image").unwrap());
+    let page = work.path().join(&names(work.path())[0]);
+    let data = fs::read(page).unwrap();
+    assert!(data.windows(15).any(|part| part == b"(Digital) (nao)"));
+}
+
+#[test]
+fn lookups() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["v01/p001.png", "v01/p002.png", "v02/p001.png"]);
+    let first = work.path().join("v01");
+    let lookup = |name: &str, path: &Path, options: &str| {
+        on(&home, "lookup", &[Path::new(name), path], options)
+    };
+    let run = lookup("imagesize", &first, "");
+    ok(&run);
+    assert!(run.out.contains("Image sizes in v01:\n"), "{}", run.out);
+    assert!(run.out.contains("2x2: 2 images\n"), "{}", run.out);
+    ok(&on(&home, "pack", &[&first], "-t T -vol 1"));
+    let run = lookup("imagesize", work.path(), "-r");
+    ok(&run);
+    assert_eq!(run.out.matches("2x2: 2 images").count(), 2, "{}", run.out);
+    let archive = fs::read_dir(work.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_file())
+        .unwrap();
+    assert_eq!(lookup("imagesize", &archive, "-r").code, Some(2));
+
+    let run = lookup("broken-images", &first, "");
+    ok(&run);
+    assert!(run.err.contains("No broken images in v01"), "{}", run.err);
+    fs::write(first.join("p003.jpg"), "broken").unwrap();
+    let run = lookup("broken-images", &first, "-t 1");
+    ok(&run);
+    assert!(run.err.contains("1 broken image in v01:\n"), "{}", run.err);
+    let run = lookup("jpeg-quality", &first, "");
+    ok(&run);
+    let expected = "could not read the quality of 1 image: p003.jpg";
+    assert!(run.err.contains(expected), "{}", run.err);
+    let run = lookup("avif-quality", &first, "-e maroontree --tune ssim");
+    ok(&run);
+    assert!(run.err.contains("no AVIF images in v01"), "{}", run.err);
+    fs::remove_file(first.join("p003.jpg")).unwrap();
+
+    let jpegs = work.path().join("jpegs");
+    ok(&on(
+        &home,
+        "jpegify",
+        &[&first, Path::new("-o"), &jpegs],
+        "-q 90",
+    ));
+    let run = lookup("jpeg-quality", &jpegs, "");
+    let expected = "2 JPEG images in jpegs:\n";
+    assert!(run.out.contains(expected), "{}", run.out);
+    let expected = "p001.jpg: quality 90, table jpegli, distance 1.00\n";
+    assert!(run.out.contains(expected), "{}", run.out);
+}
+
+#[test]
+fn nongray_splits_off_what_is_in_color() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["in/gray.png"]);
+    let (input, output) = (work.path().join("in"), work.path().join("out"));
+    let color = input.join("color.png");
+    fs::write(&color, bytes(COLOR)).unwrap();
+    let paths = [Path::new("nongray"), &input, Path::new("-o"), &output];
+
+    let run = on(&home, "lookup", &paths, "");
+    ok(&run);
+    assert!(
+        run.err.contains("● Copied 1 image in color to "),
+        "{}",
+        run.err
+    );
+    assert_eq!(names(&output), ["color.png"]);
+    assert!(color.is_file());
+
+    fs::write(output.join("color.png"), "older").unwrap();
+    let run = on(&home, "lookup", &paths, "");
+    ok(&run);
+    assert!(run.err.contains("Skipped 1 image"), "{}", run.err);
+    assert_eq!(fs::read(output.join("color.png")).unwrap(), b"older");
+
+    // Moving to where it is would delete it.
+    let same = [Path::new("nongray"), &input, Path::new("-o"), &input];
+    assert_eq!(on(&home, "lookup", &same, "-f").code, Some(2));
+    assert!(color.is_file());
+
+    ok(&on(&home, "lookup", &paths, "-f"));
+    assert_eq!(names(&input), ["gray.png"]);
+    assert_eq!(fs::read(output.join("color.png")).unwrap(), bytes(COLOR));
 }

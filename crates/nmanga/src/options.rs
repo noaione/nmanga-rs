@@ -83,7 +83,9 @@ pub(crate) fn one_of<T: Clone + Send + Sync + 'static, const N: usize>(
     choices: [(&'static str, T); N],
 ) -> impl TypedValueParser<Value = T> {
     PossibleValuesParser::new(choices.each_ref().map(|(word, _)| *word)).try_map(move |picked| {
-        let found = choices.iter().find(|(word, _)| *word == picked);
+        let found = choices
+            .iter()
+            .find(|(word, _)| word.eq_ignore_ascii_case(&picked));
         found.map(|(_, value)| value.clone()).ok_or("unknown value")
     })
 }
@@ -316,6 +318,21 @@ pub struct ThreadsArg {
 }
 
 #[derive(Debug, Args)]
+pub struct ShortThreadsArg {
+    /// How many pages to process at once
+    #[arg(
+        short,
+        long,
+        value_name = "INTEGER RANGE x>=1",
+        value_parser = clap::value_parser!(u32).range(1..),
+        allow_negative_numbers = true,
+        default_value_t = default_threads(),
+        help_heading = PERFORMANCE
+    )]
+    pub threads: u32,
+}
+
+#[derive(Debug, Args)]
 pub struct OutputModeArg {
     /// The output mode for the archive packing
     #[arg(
@@ -355,6 +372,13 @@ pub struct ForceArg {
 }
 
 #[derive(Debug, Args)]
+pub struct RecursiveArg {
+    /// Do each folder inside of the folder instead of the folder itself
+    #[arg(short, long, help_heading = INPUT)]
+    pub recursive: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct OutputFolderArg {
     /// The folder to save the results
     #[arg(
@@ -365,6 +389,19 @@ pub struct OutputFolderArg {
         help_heading = OUTPUT
     )]
     pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct RequiredOutputFolderArg {
+    /// The folder to save the results
+    #[arg(
+        short,
+        long,
+        value_name = "DIRECTORY",
+        value_parser = output_folder(),
+        help_heading = OUTPUT
+    )]
+    pub output: PathBuf,
 }
 
 #[derive(Debug, Args)]
