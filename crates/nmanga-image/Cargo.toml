@@ -15,7 +15,6 @@ jiff.workspace = true
 lukisan.workspace = true
 prasasti-gambar.workspace = true
 thiserror.workspace = true
-zune-jpeg.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

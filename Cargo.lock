@@ -699,7 +699,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=17aa4ab7d4e586be6aea9f16e0d86223be636706#17aa4ab7d4e586be6aea9f16e0d86223be636706"
+source = "git+https://github.com/noaione/gambaran-python.git#026f69e7560628295337c9eb49d6564c2fa8472a"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -710,7 +710,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=17aa4ab7d4e586be6aea9f16e0d86223be636706#17aa4ab7d4e586be6aea9f16e0d86223be636706"
+source = "git+https://github.com/noaione/gambaran-python.git#026f69e7560628295337c9eb49d6564c2fa8472a"
 dependencies = [
  "thiserror",
  "yuv",
@@ -719,7 +719,7 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=17aa4ab7d4e586be6aea9f16e0d86223be636706#17aa4ab7d4e586be6aea9f16e0d86223be636706"
+source = "git+https://github.com/noaione/gambaran-python.git#026f69e7560628295337c9eb49d6564c2fa8472a"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
@@ -749,7 +749,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git?rev=17aa4ab7d4e586be6aea9f16e0d86223be636706#17aa4ab7d4e586be6aea9f16e0d86223be636706"
+source = "git+https://github.com/noaione/gambaran-python.git#026f69e7560628295337c9eb49d6564c2fa8472a"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -1016,7 +1016,7 @@ dependencies = [
 [[package]]
 name = "jpegli-bridge"
 version = "0.0.6"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=d480296#d480296a6a6ec677cab2be7eb14f5c02c24dd420"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
 dependencies = [
  "cc",
  "cmake",
@@ -1090,7 +1090,7 @@ dependencies = [
 [[package]]
 name = "libaom-bridge"
 version = "0.0.2"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=d480296#d480296a6a6ec677cab2be7eb14f5c02c24dd420"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
 dependencies = [
  "cc",
  "cmake",
@@ -1142,7 +1142,7 @@ dependencies = [
 [[package]]
 name = "libwebp-bridge"
 version = "0.0.1"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=d480296#d480296a6a6ec677cab2be7eb14f5c02c24dd420"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
 dependencies = [
  "libwebp-sys",
  "thiserror",
@@ -1189,7 +1189,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lukisan"
 version = "0.0.8"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=d480296#d480296a6a6ec677cab2be7eb14f5c02c24dd420"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=2283f77#2283f77dd2241b28a7e86d32cadc68af690cd290"
 dependencies = [
  "brotli",
  "gambaran-dasar",
@@ -1360,7 +1360,6 @@ dependencies = [
  "prasasti-gambar",
  "tempfile",
  "thiserror",
- "zune-jpeg",
 ]
 
 [[package]]

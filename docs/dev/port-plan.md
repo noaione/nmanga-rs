@@ -45,16 +45,16 @@ These are what make a GUI possible later.
 
 These are git dependencies, because none of them are used from crates.io here.
 
-`lukisan` pins `gambaran-dasar` to one commit. `gambaran` must come from that same commit, or
-the two disagree on what an image is and nothing encodes. On 2026-12-23 that is gambaran `17aa4ab`
-and lukisan `d480296`.
+`lukisan` reads images through `gambaran-dasar`. That must come from the same commit as `gambaran`,
+or the two disagree on what an image is and nothing encodes. So neither lukisan nor this workspace
+gives a `rev` for gambaran, and `Cargo.lock` holds the commit for both.
 
 Start with these:
 
 ```toml
 [workspace.dependencies]
-gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "17aa4ab7d4e586be6aea9f16e0d86223be636706" }
-lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "d480296" }
+gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "2283f77" }
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
 mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 mangaspreads = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
@@ -62,9 +62,15 @@ mangacolor = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2
 unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 ```
 
-To move gambaran forward, bump the revision in lukisan first, then both revisions here.
-To work on a local checkout, add a `[patch]` for `gambaran-dasar` and point `gambaran` at the
-same checkout. If gambaran lacks something, add it there and not here.
+To move gambaran, run this. lukisan only needs a change if `gambaran-dasar` breaks something in it.
+
+```sh
+cargo update gambaran-dasar --precise <commit>
+```
+
+Never give one of them a `rev` alone, because Cargo then builds `gambaran-dasar` twice.
+To work on a local checkout, add a `[patch]` for both `gambaran` and `gambaran-dasar`.
+If gambaran lacks something, add it there and not here.
 
 `goresan` itself stays a Python extension. Depending on the four crates under it means that
 repository does not have to be split.

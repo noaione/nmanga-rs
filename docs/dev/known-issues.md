@@ -32,9 +32,6 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 ## code to simplify
 
-- `zune-jpeg` is in `Cargo.toml` only to turn on its `scaled` feature. gambaran `17aa4ab` calls
-  `scaled_dimensions` without asking for it, so it does not compile alone. gambaran `026f69e` fixes that.
-  Remove the line here when lukisan uses that commit.
 - `experimentals.png_tag` in the config is read by nothing, here and in Python. PNG files are always
   tagged.
 - `dir_of` is in both `export.rs` and `rename.rs`, and written out again in `chapters.rs` and
