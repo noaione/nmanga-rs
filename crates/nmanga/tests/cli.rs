@@ -146,6 +146,16 @@ fn version_command() {
 }
 
 #[test]
+fn questions_need_a_terminal() {
+    let home = TempDir::new().unwrap();
+    let run = run(&home, &["config"]);
+    assert_eq!(run.code, Some(1));
+    assert_eq!(run.out, "");
+    assert!(run.err.contains("in a terminal"), "{}", run.err);
+    assert!(!config_path(home.path()).exists());
+}
+
+#[test]
 fn a_broken_config() {
     let home = TempDir::new().unwrap();
     let broken = r#"{"defaults": {"ripper_credit": 1}}"#;
@@ -160,5 +170,9 @@ fn a_broken_config() {
         "{}",
         calc.err
     );
+    // Gets as far as the first question.
+    let config = run(&home, &["config"]);
+    assert!(config.err.contains("● warning: "), "{}", config.err);
+    assert!(config.err.contains("in a terminal"), "{}", config.err);
     assert_eq!(fs::read_to_string(path).unwrap(), broken);
 }

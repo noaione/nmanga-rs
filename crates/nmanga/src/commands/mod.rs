@@ -9,6 +9,7 @@ use crate::console;
 use crate::settings::SETTINGS;
 
 pub mod calc;
+pub mod config;
 pub mod version;
 
 #[derive(Debug, Subcommand)]
@@ -16,21 +17,27 @@ pub enum Command {
     /// Calculate image and book measurements
     #[command(subcommand, arg_required_else_help = true)]
     Calc(calc::Calc),
+    /// Configure nmanga CLI
+    Config,
     /// Show nmanga version information
     Version,
 }
 
 impl Command {
     pub fn run(self) -> anyhow::Result<()> {
-        // As in the Python version, so that no command quietly works with the wrong defaults.
-        if let Some(error) = &SETTINGS.error {
-            anyhow::bail!("{error}");
+        // `config` is how a broken config gets replaced. Everything else stops, as in the
+        // Python version, so that no command quietly works with the wrong defaults.
+        if !matches!(self, Self::Config)
+            && let Some(error) = &SETTINGS.error
+        {
+            anyhow::bail!("{error}\nFix the file, or run `nmanga config` to replace it.");
         }
         if let Some(path) = nmanga_core::config::default_path() {
             console::debug(&format!("Using the config at {}", path.display()));
         }
         match self {
             Self::Calc(command) => command.run(),
+            Self::Config => config::run(),
             Self::Version => version::run(),
         }
     }
