@@ -166,7 +166,7 @@ impl Pack {
             plural(images.len(), "page"),
             folder.display()
         ));
-        let progress = console::progress("Packing", images.len() as u64);
+        let progress = console::progress("Packing", Some(images.len() as u64));
         for image in images.iter() {
             let path = image.path.as_deref().ok_or_eyre("a page has no file")?;
             exporter
@@ -207,7 +207,7 @@ impl Packepub {
             self.compression.compression_level,
             |_, total| {
                 progress
-                    .get_or_insert_with(|| console::progress("Packing", total as u64))
+                    .get_or_insert_with(|| console::progress("Packing", Some(total as u64)))
                     .inc();
                 ControlFlow::Continue(())
             },

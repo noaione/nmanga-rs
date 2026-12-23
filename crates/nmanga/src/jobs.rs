@@ -1,0 +1,68 @@
+//! Work on many things at once.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use crate::console;
+
+/// Calls `work` for each item, on up to `threads` threads, with a progress line. The results are
+/// in the order of the items.
+pub fn run<T: Sync, R: Send>(
+    label: &str,
+    items: &[T],
+    threads: u32,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(items.len()));
+    let progress = console::progress(label, Some(items.len() as u64));
+    std::thread::scope(|scope| {
+        for _ in 0..items.len().min(threads as usize) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let result = work(item);
+                    let mut results = results.lock().unwrap_or_else(PoisonError::into_inner);
+                    results.push((index, result));
+                    progress.inc();
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn results_keep_their_order_and_threads_are_limited() {
+        let items: Vec<u64> = (0..12).collect();
+        for threads in [1, 3, 50] {
+            let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let results = run("Testing", &items, threads, |item| {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                // The first ones finish last.
+                sleep(Duration::from_millis(12 - item));
+                running.fetch_sub(1, Ordering::SeqCst);
+                item * 2
+            });
+            assert_eq!(
+                results,
+                items.iter().map(|item| item * 2).collect::<Vec<_>>()
+            );
+            assert!(most.into_inner() <= threads as usize);
+        }
+        assert!(run("Testing", &[(); 0], 4, |()| ()).is_empty());
+    }
+}

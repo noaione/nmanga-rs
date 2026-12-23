@@ -14,6 +14,7 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 pub mod commands;
 pub mod console;
 pub mod help;
+pub mod jobs;
 pub mod options;
 pub mod report;
 pub mod settings;

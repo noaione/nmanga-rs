@@ -2,8 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use clap::Args;
 use color_eyre::eyre::{Report, WrapErr, ensure};
@@ -27,7 +25,7 @@ use crate::options::{
     YearArg, one_of,
 };
 use crate::settings::defaults;
-use crate::{UsageError, console};
+use crate::{UsageError, console, jobs};
 
 const RELEASE: &str = "Release Options";
 
@@ -338,39 +336,20 @@ fn tag(folder: &Path, title: &str, tagging: Tagging<'_>) -> color_eyre::Result<(
         .filter_map(|image| image.path.as_deref())
         .collect();
 
-    let next = AtomicUsize::new(0);
-    let failed = Mutex::new(Vec::new());
-    let progress = console::progress("Tagging", paths.len() as u64);
-    std::thread::scope(|scope| {
-        for _ in 0..paths.len().min(tagging.threads as usize) {
-            scope.spawn(|| {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(path) = paths.get(index) else {
-                        break;
-                    };
-                    if let Err(error) = tag_image(path, title, tagging.email) {
-                        let mut failed = failed.lock().unwrap_or_else(PoisonError::into_inner);
-                        failed.push((index, error));
-                    }
-                    progress.inc();
-                }
-            });
-        }
+    let results = jobs::run("Tagging", &paths, tagging.threads, |path| {
+        tag_image(path, title, tagging.email)
     });
-    drop(progress);
-
-    let mut failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
-    // Back into page order.
-    failed.sort_by_key(|(index, _)| *index);
+    let failed: Vec<_> = paths
+        .iter()
+        .zip(results)
+        .filter_map(|(path, result)| Some((path, result.err()?)))
+        .collect();
     let tagged = paths.len() - failed.len();
     if tagged > 0 {
         console::done(&format!("Tagged {}", plural(tagged, "image")));
     }
     if let Some((_, first)) = failed.first() {
-        let names = failed
-            .iter()
-            .map(|(index, _)| console::file_name(paths[*index]));
+        let names = failed.iter().map(|(path, _)| console::file_name(path));
         console::warn(&format!(
             "could not tag {}: {}\nThe first one: {first}",
             plural(failed.len(), "image"),

@@ -51,7 +51,7 @@ impl Timewizard {
             "Setting the time of {} to {timestamp}",
             plural(files.len(), "file")
         ));
-        let progress = console::progress("Setting times", files.len() as u64);
+        let progress = console::progress("Setting times", Some(files.len() as u64));
         let mut failed = 0;
         for file in &files {
             if let Err(error) = set_file_times(file, time) {
