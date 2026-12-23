@@ -23,12 +23,12 @@ fn wait(milliseconds: u64) {
 
 impl SimulateProgress {
     pub fn run(self) -> color_eyre::Result<()> {
-        let progress = console::progress("Simulating work", Some(10));
+        // Kept until the end, so that every finished line stays to be looked at.
+        let first = console::progress("Simulating work", Some(10));
         for _ in 0..10 {
             wait(100);
-            progress.inc();
+            first.inc();
         }
-        drop(progress);
         console::done("Simulated 10 steps");
 
         if !self.no_thread {

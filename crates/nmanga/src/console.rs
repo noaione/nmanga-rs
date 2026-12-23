@@ -1,24 +1,19 @@
-//! Messages, the progress lines and questions, as described in `docs/dev/console-output.md`.
+//! Messages and questions, as described in `docs/dev/console-output.md`.
 //!
 //! Results go to stdout through [`info`]. Everything else goes to stderr. Every text is passed
 //! through [`sanitize`], because file names end up in them.
 
 use std::io::{IsTerminal, Write, stderr, stdin};
 use std::path::Path;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use anstyle::{AnsiColor, Style};
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use inquire::validator::Validation;
 use inquire::{Confirm, InquireError, Select, Text};
 
-static VERBOSE: AtomicBool = AtomicBool::new(false);
-/// The progress lines, so messages can be printed above them.
-static BARS: LazyLock<MultiProgress> =
-    LazyLock::new(|| MultiProgress::with_draw_target(ProgressDrawTarget::stderr()));
+pub use crate::progress::{Progress, start as progress};
 
+static VERBOSE: AtomicBool = AtomicBool::new(false);
 /// Replaces control characters, so that text cannot move the cursor, recolour or retitle the
 /// terminal. New lines stay.
 pub fn sanitize(text: &str) -> String {
@@ -52,7 +47,7 @@ fn format(color: AnsiColor, word: &str, text: &str) -> String {
 
 /// Prints above the progress lines. Threads can do this at the same time.
 fn print(to: impl FnOnce() -> Box<dyn Write>, text: &str) {
-    BARS.suspend(|| {
+    crate::progress::suspend(|| {
         // A closed output is no reason to stop working.
         let _ = writeln!(to(), "{text}");
     });
@@ -136,49 +131,6 @@ pub fn set_verbose(verbose: bool) {
 pub fn debug(text: &str) {
     if VERBOSE.load(Ordering::Relaxed) {
         message(AnsiColor::BrightBlack, "", text);
-    }
-}
-
-/// A progress line. It goes away when dropped, and is not drawn outside a terminal.
-pub struct Progress(ProgressBar);
-
-/// Starts a progress line, such as `● Leveling [===>      ] 47/184`, below those that are there.
-/// Without a total it is `● Leveling 47`, with a dot that blinks.
-pub fn progress(label: &str, total: Option<u64>) -> Progress {
-    let template = match total {
-        Some(_) => "{spinner:.cyan} {msg} [{bar:24}] {pos}/{len}",
-        None => "{spinner:.cyan} {msg} {pos}",
-    };
-    let style = ProgressStyle::with_template(template)
-        .unwrap_or_else(|_| ProgressStyle::default_bar())
-        .progress_chars("=> ")
-        .tick_chars(if total.is_some() {
-            "●●"
-        } else {
-            "●○●"
-        });
-    // Complete before it is added, because it can be drawn from then on.
-    let new = ProgressBar::with_draw_target(total, ProgressDrawTarget::hidden())
-        .with_style(style)
-        .with_message(sanitize(label).replace('\n', " "));
-    let new = BARS.add(new);
-    if total.is_none() {
-        new.enable_steady_tick(Duration::from_millis(500));
-    }
-    new.tick();
-    Progress(new)
-}
-
-impl Progress {
-    pub fn inc(&self) {
-        self.0.inc(1);
-    }
-}
-
-impl Drop for Progress {
-    fn drop(&mut self) {
-        self.0.finish_and_clear();
-        BARS.remove(&self.0);
     }
 }
 

@@ -28,15 +28,20 @@ A coloured dot, then what happened. No `[INFO]`, no timestamps and no logger nam
 - Say what happened to the pages. Leave out settings and thread counts.
 - Many warnings of one kind become one line with a count.
 
-While work runs, a progress line sits at the bottom and goes away when it is done:
+While work runs, a progress line sits at the bottom. It has what the Python version shows, with a
+thinner bar: the count, the speed, the time so far and the time left.
 
 ```text
-● Leveling [======>                 ] 47/184
+✓ Loading    ━━━━━━━━━━━━━━━━━━━━━━━━ 184/184  61.3 it/s 0:00:03 0:00:00
+⠹ Leveling   ━━━━━━╸─────────────────  47/184   9.6 it/s 0:00:05 0:00:14
 ```
 
 - Jobs on several threads go through `jobs::run`, which draws that line. A long job can add its own
   line below it with `console::progress`.
-- Without a known total, the line is `● Leveling 47` and its dot blinks.
+- A finished line stays while others run. All go away with the last one, and a message says what was
+  done.
+- Without a known total, the count is `47/?` and a piece of the bar moves.
+- A narrow terminal gets fewer columns, not a shorter bar.
 - Messages are printed above the lines, from any thread.
 - `nmanga simulate-progress` shows all of this. It is not in the help.
 

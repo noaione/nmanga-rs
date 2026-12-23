@@ -16,6 +16,7 @@ pub mod console;
 pub mod help;
 pub mod jobs;
 pub mod options;
+mod progress;
 pub mod report;
 pub mod settings;
 pub mod shortflags;
