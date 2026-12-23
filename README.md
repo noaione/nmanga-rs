@@ -5,7 +5,7 @@ volumes into chapters. It is a port of [nao-manga-rls](https://github.com/noaion
 which is written in Python.
 
 The port is not finished. Everything for names, archives, single images, spreads and upscaling works.
-PDF files, taking an EPUB apart and `orchestra` are not here yet.
+`epub render` and `orchestra` are not here yet.
 
 ## install
 
@@ -67,6 +67,7 @@ nmanga pgrt infer ./c012 -o ./c012-2x -m 2x_model.ummodel
 | `mixmatch` | Take the smaller file of each pair from two folders. |
 | `lookup` | Find sizes, broken images, images in color, the black and white or the shades of pages, the size a page had before it was upscaled, or the quality of JPEG, WebP and AVIF files. |
 | `pgrt` | Denoise or upscale images on a GPU with a `.ummodel` package, and make or look at those packages. See below. |
+| `epub` | Take the images out of an EPUB, put new images into an unpacked one, or compare two EPUB files. |
 | `pdf expand`, `pdf wide` | Make the page boxes of a PDF larger, or show the whole of spreads that were cropped to one page. |
 | `timewizard` | Set the date of the images in a folder, or of an archive. |
 | `pack`, `packepub` | Pack a folder into a CBZ, CB7 or EPUB. |

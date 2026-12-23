@@ -7,7 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 The first parts of the port of `nao-manga-rls`: names, archives and chapters, converting and optimizing
-images, levels, posterizing, sharpening, and finding color pages, spreads and upscaled pages.
+images, levels, posterizing, sharpening, finding color pages, spreads and upscaled pages, and EPUB and PDF
+files.
 
 ### Added
 
@@ -27,6 +28,7 @@ images, levels, posterizing, sharpening, and finding color pages, spreads and up
 - `lookup colorama`, with a `.mclrpack` model or by comparing the channels.
 - `lookup unsize`. `-t` is how many pages are checked at once.
 - `pgrt backends`, `pgrt infer`, `pgrt peek` and `pgrt to-ummodel`, only in builds with inference.
+- `epub extract`, `epub merge-images` and `epub diff`.
 - `pdf expand` and `pdf wide`.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
@@ -82,6 +84,13 @@ These are the differences from the Python version.
 - `pgrt infer` has no `--fit-vram` yet.
 - `pgrt peek` and `pgrt to-ummodel` fail when a package or a checkpoint did not work.
 - `pgrt to-ummodel` refuses two checkpoints that would become one package.
+- `epub extract` skips files that exist, and `-f` replaces them. A page or image that is missing keeps
+  its number free. A page with text and no image is left out with a warning, not made a blank page.
+- `epub merge-images` only changes the links to the replaced images, and leaves the rest of every
+  document as it is.
+- `epub diff` lines the pages up by their images, so an inserted page does not make the later ones
+  differ. Pages that only have other page numbers are counted in one line. It also compares
+  transparency, and exits with 1 when the books differ.
 - `pdf expand` no longer swaps top and bottom. Both `pdf` commands take the sides as the reader sees
   them, also on rotated pages, and keep the encryption of a file that opens without a password.
 - The `pdf` commands add the change to the end of the file, so everything else in it stays as it was.

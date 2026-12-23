@@ -12,9 +12,9 @@ How `nao-manga-rls` moves to this repository. What gets ported is in
 | `nmanga-core` | names, archives, exporters, renaming, chapter splitting, config | no image code |
 | `nmanga-image` | open, save, filter, detect, tag, optimize | core |
 | `nmanga-infer` | `.ummodel` inference | image |
+| `nmanga-ebook` | EPUB and PDF | core, image |
 | `nmanga-orchestra` | the workflow graph, its nodes and the runner | core, image, infer (optional) |
 | `nmanga` | the command line | all of the above |
-| `nmanga-ebook` | EPUB and PDF, later | core, image |
 | `nmanga-gui` | later | the same libraries as the command line |
 
 Create a crate when its phase starts, not before.
@@ -178,7 +178,7 @@ Left to do:
 ### 5. ebooks
 
 `epub extract`, `merge-images` and `diff`, then `pdf expand` and `pdf wide`. `epub render`
-goes last, as an optional feature.
+goes last, as an optional feature. All but `epub render` is done.
 
 ### 6. orchestra
 
@@ -242,7 +242,8 @@ refuse such names.
 
 ### PDF
 
-`lopdf` (MIT) edits page boxes. It changed a `CropBox` and saved it on one sample file.
+`lopdf` (MIT) edits page boxes. The change is appended to the file, so nothing else in it can break.
+A file that needs a password, or whose cross-reference table is broken, is refused.
 `hayro` is for rendering.
 
 ### `epub render`
