@@ -26,7 +26,8 @@ pub enum TagError {
     Failed {
         path: PathBuf,
         #[source]
-        error: prasasti_gambar::Error,
+        // Boxed, because it is large.
+        error: Box<prasasti_gambar::Error>,
     },
 }
 
@@ -49,7 +50,7 @@ pub fn tag_image(path: &Path, title: &str, email: &str) -> Result<bool, TagError
     }
     let failed = |error| TagError::Failed {
         path: path.to_path_buf(),
-        error,
+        error: Box::new(error),
     };
 
     // The `XP` tags are what Windows Explorer shows, the others are read everywhere else.
