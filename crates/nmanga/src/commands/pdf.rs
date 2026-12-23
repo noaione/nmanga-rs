@@ -1,4 +1,4 @@
-//! `pdf expand`, from `cli/pdf_stuff.py`.
+//! `pdf expand` and `pdf wide`, from `cli/pdf_stuff.py`.
 
 use std::fs;
 use std::io::{BufWriter, Write};
@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::export::write_with;
 use nmanga_core::number::{PageSelection, format_page_numbers};
-use nmanga_ebook::pdf::{BoxKind, Change, Outcome, PdfFile};
+use nmanga_ebook::pdf::{BoxKind, Change, Outcome, PdfFile, Side};
 
 use super::plural;
 use crate::options::{ArchiveArg, ForceArg, one_of, output_file};
@@ -18,6 +18,8 @@ use crate::{UsageError, console};
 pub enum Pdf {
     /// Expand a PDF page bounding box by a fixed amount and write a new PDF
     Expand(Expand),
+    /// Detect spread pages cropped down to a fraction of the MediaBox and expand the box back out
+    Wide(Wide),
 }
 
 #[derive(Debug, Args)]
@@ -36,6 +38,34 @@ pub struct Expand {
         help_heading = "Expansion Options"
     )]
     expand: [f64; 4],
+    #[command(flatten)]
+    input: Input,
+}
+
+#[derive(Debug, Args)]
+pub struct Wide {
+    #[command(flatten)]
+    files: Files,
+    /// Which side to expand towards on detected wide pages
+    #[arg(
+        short,
+        long,
+        value_parser = one_of([("left", Side::Left), ("right", Side::Right)]),
+        default_value = "right",
+        help_heading = "Expansion Options"
+    )]
+    side: Side,
+    /// A page is considered wide if its MediaBox is at least this many times wider than its box
+    #[arg(
+        long,
+        alias = "fc",
+        value_name = "FLOAT RANGE x>1.0",
+        value_parser = factor,
+        allow_negative_numbers = true,
+        default_value = "2.0",
+        help_heading = "Expansion Options"
+    )]
+    factor: f64,
     #[command(flatten)]
     input: Input,
 }
@@ -100,11 +130,25 @@ fn shorthand(text: &str) -> Result<[f64; 4], &'static str> {
     }
 }
 
+fn factor(text: &str) -> Result<f64, &'static str> {
+    let factor = text.parse().ok();
+    factor
+        .filter(|factor: &f64| factor.is_finite() && *factor > 1.0)
+        .ok_or("not a number above 1")
+}
+
 impl Pdf {
     pub fn run(self) -> color_eyre::Result<()> {
         match self {
             Self::Expand(command) => {
                 let change = Change::Expand(command.expand);
+                run(command.files, command.input, change)
+            }
+            Self::Wide(command) => {
+                let change = Change::Widen {
+                    side: command.side,
+                    factor: command.factor,
+                };
                 run(command.files, command.input, change)
             }
         }
@@ -159,7 +203,7 @@ fn run(files: Files, input: Input, change: Change) -> color_eyre::Result<()> {
     if !outcome.changed.is_empty() && document.is_signed() {
         console::warn("this PDF has a signature field, a signature does not cover the change");
     }
-    report_stuck(&outcome, input.kind);
+    report_stuck(&outcome, input.kind, change);
 
     let save = || format!("cannot save {}", output.display());
     if let Some(folder) = output
@@ -180,19 +224,42 @@ fn run(files: Files, input: Input, change: Change) -> color_eyre::Result<()> {
 
     let changed = plural(outcome.changed.len(), "page");
     let saved = format!("saved to {}", output.display());
-    console::done(&format!("Expanded {changed}, {saved}"));
+    console::done(&match change {
+        Change::Expand(_) => format!("Expanded {changed}, {saved}"),
+        Change::Widen { .. } if outcome.changed.is_empty() => format!("Widened {changed}, {saved}"),
+        Change::Widen { .. } => {
+            let numbers = format_page_numbers(outcome.changed.iter().copied(), Some(8));
+            format!("Widened {changed} ({numbers}), {saved}")
+        }
+    });
     Ok(())
 }
 
-fn report_stuck(outcome: &Outcome, kind: BoxKind) {
-    let stuck = &outcome.stuck;
+fn report_stuck(outcome: &Outcome, kind: BoxKind, change: Change) {
+    let Outcome { changed, stuck } = outcome;
     if stuck.is_empty() {
+        if changed.is_empty() && matches!(change, Change::Widen { .. }) {
+            console::warn("found no wide pages, the output is the same as the input");
+        }
         return;
     }
     let pages = plural(stuck.len(), "page");
     let numbers = format_page_numbers(stuck.iter().copied(), Some(8));
     let kind = kind.name();
-    console::warn(&format!(
-        "nothing to expand on {pages}, the {kind} is already at the edge of the MediaBox: {numbers}"
-    ));
+    console::warn(&match change {
+        Change::Expand(_) => format!(
+            "nothing to expand on {pages}, the {kind} is already at the edge of the MediaBox: \
+             {numbers}"
+        ),
+        Change::Widen { side, .. } => {
+            let side = match side {
+                Side::Left => "left",
+                Side::Right => "right",
+            };
+            format!(
+                "nothing to widen on the {side} of {pages}, the margin there is no larger than \
+                 on the other side: {numbers}"
+            )
+        }
+    });
 }

@@ -1,4 +1,4 @@
-//! `pdf expand`, on small PDFs made here.
+//! `pdf expand` and `pdf wide`, on small PDFs made here.
 
 mod common;
 
@@ -228,4 +228,53 @@ fn a_broken_page_tree_is_refused() {
     let run = pdf(&dir, "expand", "-e 10 -o out.pdf");
     assert_eq!(run.code, Some(1), "{}", run.err);
     assert!(run.err.contains("page tree is broken"), "{}", run.err);
+}
+
+#[test]
+fn wide_shows_the_other_half() {
+    let dir = TempDir::new().unwrap();
+    let tree = dictionary! { "MediaBox" => rect([0, 0, 600, 800]) };
+    let pages = vec![
+        // The left half, exactly, then with margins.
+        dictionary! { "CropBox" => rect([0, 0, 300, 800]) },
+        dictionary! { "CropBox" => rect([10, 20, 290, 780]) },
+        // The right half has no room on the right.
+        dictionary! { "CropBox" => rect([310, 0, 590, 800]) },
+        // Not wide.
+        dictionary! { "CropBox" => rect([0, 0, 400, 800]) },
+        // Turned, so the height is what the reader sees as the width.
+        dictionary! { "CropBox" => rect([0, 0, 600, 400]), "Rotate" => 90 },
+    ];
+    save(&dir, document(tree, pages));
+
+    let run = pdf(&dir, "wide", "-o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("Widened 3 pages (001-002, 005)"),
+        "{}",
+        run.err
+    );
+    assert!(run.err.contains("on the right of 1 page"), "{}", run.err);
+    let found: Vec<Vec<f32>> = boxes(&dir.path().join("out.pdf"), b"CropBox")
+        .into_iter()
+        .map(Option::unwrap)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            [0.0, 0.0, 600.0, 800.0],
+            [10.0, 20.0, 590.0, 780.0],
+            [310.0, 0.0, 590.0, 800.0],
+            [0.0, 0.0, 400.0, 800.0],
+            [0.0, 0.0, 600.0, 800.0],
+        ]
+    );
+
+    let run = pdf(&dir, "wide", "--side left -fc 2.5 -o same.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("found no wide pages"), "{}", run.err);
+    assert_eq!(
+        fs::read(dir.path().join("same.pdf")).unwrap(),
+        fs::read(dir.path().join("in.pdf")).unwrap()
+    );
 }

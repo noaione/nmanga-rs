@@ -60,11 +60,21 @@ impl BoxKind {
     }
 }
 
+/// A side of the page as the reader sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 /// What to do with the box of a page.
 #[derive(Debug, Clone, Copy)]
 pub enum Change {
     /// Points to add at the top, right, bottom and left that the reader sees.
     Expand([f64; 4]),
+    /// On pages that are `factor` times wider than their box, give the side the margin of the
+    /// other side.
+    Widen { side: Side, factor: f64 },
 }
 
 /// The pages a change was meant for, counted from 1.
@@ -190,6 +200,36 @@ impl PdfFile {
                         continue;
                     }
                     grown
+                }
+                Change::Widen { side, factor } => {
+                    let width = |[x0, y0, x1, y1]: Rect| {
+                        if turns.is_multiple_of(2) {
+                            x1 - x0
+                        } else {
+                            y1 - y0
+                        }
+                    };
+                    // Halves of a page can be off by the last digit.
+                    if width(media) + 0.001 < width(shown) * factor {
+                        continue;
+                    }
+                    let seen = match side {
+                        Side::Right => 1,
+                        Side::Left => 3,
+                    };
+                    let side = (seen + 4 - turns) % 4;
+                    // How far a side is from the same side of the MediaBox. `3 - side` is where
+                    // the top, right, bottom or left is in a `Rect`.
+                    let margin = |side: usize| (media[3 - side] - shown[3 - side]).abs();
+                    let kept = margin((side + 2) % 4);
+                    // Never inwards, which would cut into the page.
+                    if kept + 0.001 >= margin(side) {
+                        outcome.stuck.push(number);
+                        continue;
+                    }
+                    let mut wide = shown;
+                    wide[3 - side] = media[3 - side] + if side < 2 { -kept } else { kept };
+                    wide.map(round)
                 }
             };
 
