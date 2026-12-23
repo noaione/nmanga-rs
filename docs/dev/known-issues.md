@@ -17,16 +17,24 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 - Running `releases` twice on a folder loses the volume, because the new names are not read back.
 - A chapter given as a single page takes every later page. Only `manualsplit` warns about it.
+- `jxlify` with effort 9 can write a page a little differently each time if it does more than one page
+  at once. Six copies of one page gave six files, within 2% in size and with the same quality. With
+  `-t 1` or effort 7 they were the same. Efforts 8 and 10 were not tried.
 - `autosplit --publisher` cannot read pages that were released with `-pt none`.
 
 ## limits
 
 - Names over about 225 bytes cannot be tagged. That comes from `prasasti-gambar`.
+- PNG cannot hold CMYK, Lab or XYZ, so an image in one of them cannot be rescaled or chopped.
+- The binary needs dav1d on the machine it runs on. A release has to link it statically.
 - Ctrl+C during a rename leaves some files renamed. Nothing is overwritten.
 - See the RAR part of [port-plan.md](port-plan.md) for the archives that cannot be read.
 
 ## code to simplify
 
+- `zune-jpeg` is in `Cargo.toml` only to turn on its `scaled` feature. gambaran `17aa4ab` calls
+  `scaled_dimensions` without asking for it, so it does not compile alone. gambaran `026f69e` fixes that.
+  Remove the line here when lukisan uses that commit.
 - `experimentals.png_tag` in the config is read by nothing, here and in Python. PNG files are always
   tagged.
 - `dir_of` is in both `export.rs` and `rename.rs`, and written out again in `chapters.rs` and
@@ -36,6 +44,7 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 ## not tested
 
-- Linux and Windows. CI has not run yet.
+- Linux and Windows. CI has not run yet, and neither has its step that installs dav1d, nasm
+  and clang.
 - The questions of `releases`, `manualsplit` and `config` have no automatic tests.
 - RAR files made by real programs.

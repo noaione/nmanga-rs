@@ -6,8 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-The first part of the port of `nao-manga-rls`: names, archives and chapters. Image processing is
-not here yet.
+The first two parts of the port of `nao-manga-rls`: names, archives and chapters, then converting and
+optimizing images. Levels, spreads and machine learning are not here yet.
 
 ### Added
 
@@ -15,6 +15,10 @@ not here yet.
   `autosplit`, `manualsplit`, `merge`, `calc`, `config`, `install-completion` and `version`, with the
   names and options of the Python version.
 - `tag`, `rawtag` and `strip`. They also take `.tif` files.
+- `jpegify`, `jxlify`, `optimize`, `rescale`, `rescale2`, `forcegray`, `imops chop` and `mixmatch`, and
+  `--optimize` of `releases` and `releasesch`.
+- `lookup` with `imagesize`, `nongray`, `broken-images`, `jpeg-quality`, `webp-quality` and
+  `avif-quality`.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 
@@ -41,10 +45,23 @@ These are the differences from the Python version.
 - `shiftname` and `autosplit` sort numbers naturally, so `2` comes before `10`.
 - `1.05` is read as `1.5`, while `1.10` stays `1.10` and comes after `1.9`.
 - The archive title of a release without a volume has no number, instead of its first chapter.
-- `--optimize` of `releases` and `releasesch` stops with a message, as the optimizers are not ported.
+- An image that cannot be converted no longer stops the others. The command fails at the end.
+- Two images that would become one file, such as `a.jpg` and `a.png`, are refused before anything is
+  written.
+- With `--recursive`, a folder is left out if it is the output folder.
+- `jpegify` keeps 16-bit gray images gray, and `rescale2` uses the gray kernel for them.
+- `optimize --level` above 3 makes slightly smaller PNG files, because the compression of that level is
+  used. Below 2 it is faster and the files are larger.
+- `mixmatch` pairs images by name, so a page that is missing in one folder does not matter.
+- `lookup nongray` does not count 16-bit gray as color. Without `-f` it skips files that exist.
+- `forcegray` makes a `backup` folder only when it works in place. It leaves gray PNG files alone then,
+  and never replaces an older backup.
 
 ### Fixed
 
+- `jxlify`, `rescale`, `rescale2` and `imops chop` take WebP and AVIF files.
+- `rescale` no longer makes some images a pixel too small.
+- `lookup nongray -f` refuses to move images to the folder they are in, which deleted them.
 - `packcomment` saves the comment.
 - `-hq` of `releases` and `releasesch` works. It is the same as `-mq HQ`, and still deprecated.
 - `shiftname --spreads-aware` gives a spread the right numbers when no page has its height.

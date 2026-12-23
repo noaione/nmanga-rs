@@ -46,15 +46,15 @@ These are what make a GUI possible later.
 These are git dependencies, because none of them are used from crates.io here.
 
 `lukisan` pins `gambaran-dasar` to one commit. `gambaran` must come from that same commit, or
-the two disagree on what an image is and nothing encodes. Checked on 2026-12-23: gambaran
-`8fd839f` with lukisan `ebfd910` does not compile together, and gambaran `cc2570a` does.
+the two disagree on what an image is and nothing encodes. On 2026-12-23 that is gambaran `17aa4ab`
+and lukisan `d480296`.
 
 Start with these:
 
 ```toml
 [workspace.dependencies]
-gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "cc2570a0ac41df85e885b33539fd69f857f8148b" }
-lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "ebfd910" }
+gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "17aa4ab7d4e586be6aea9f16e0d86223be636706" }
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "d480296" }
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
 mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 mangaspreads = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
@@ -71,9 +71,9 @@ repository does not have to be split.
 
 ### what was tried
 
-On a Mac, a small program did this, once with the revisions above and once with local
-checkouts and that `[patch]`: encode a PNG with lukisan, decode it with gambaran, find the
-black peak and level it with `mangafilters`, encode and optimize it again, and read its tags
+On a Mac, a small program did this, once with gambaran `cc2570a` and lukisan `ebfd910`, and once
+with local checkouts and that `[patch]`: encode a PNG with lukisan, decode it with gambaran, find
+the black peak and level it with `mangafilters`, encode and optimize it again, and read its tags
 with `prasasti-gambar`. It also linked `mangaspreads`, `mangacolor` and `unsize`.
 
 Two results matter for releases:
@@ -107,6 +107,16 @@ Open and save, then `jpegify`, `jxlify`, `optimize`, `rescale`, `rescale2`, `for
 
 Compare against the Python version on the same pages. Lossless output must have equal pixels.
 For JPEG and JXL, compare the bytes first, since both versions use the same encoder.
+
+Done on 2026-12-23 with 16 small pages of every kind: gray, 16-bit, alpha, palette, with a profile,
+and JPEG, JXL, WebP and AVIF. What Python can do had the same bytes, except for:
+
+- 16-bit gray, which stays gray here on purpose.
+- `jxlify`, where `jixel` 0.5.17 differs from the 0.5.16 in lukisan 0.0.8. With 0.5.16 lossless files
+  were the same. Effort 9 was only the same with one page at a time, tried on two pages, because it
+  varies in both versions.
+- `optimize -ax`, because the Python binding of lukisan always uses compression 11. With 11 the files
+  were the same.
 
 ### 3. levels and detection
 

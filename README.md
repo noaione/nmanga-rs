@@ -4,12 +4,20 @@ A command line tool that helps with archiving manga: naming pages, packing relea
 volumes into chapters. It is a port of [nao-manga-rls](https://github.com/noaione/nao-manga-rls),
 which is written in Python.
 
-The port is not finished. Everything about names and archives works. Image processing, such as
-`autolevel2` and `optimize`, is not here yet.
+The port is not finished. Names, archives, converting and optimizing work. Levels, posterizing,
+spreads and everything with machine learning are not here yet.
 
 ## install
 
-There are no builds to download yet. With Rust 1.95 or newer, run this in a copy of the repository:
+There are no builds to download yet. You need Rust 1.95 or newer, a C++ compiler, CMake, pkg-config
+and [dav1d](https://code.videolan.org/videolan/dav1d), which is needed to run it too. An x86 machine
+also needs nasm. On a Mac with the Xcode tools:
+
+```sh
+brew install cmake dav1d pkg-config
+```
+
+Then run this in a copy of the repository:
 
 ```sh
 cargo install --path crates/nmanga --locked
@@ -33,6 +41,13 @@ uses, so an existing one keeps working.
 | `shiftname` | Number the images of a folder again. |
 | `tag`, `rawtag` | Write a title and your email into the images of a folder. |
 | `strip` | Remove all metadata from the images of a folder. |
+| `jpegify`, `jxlify` | Convert the images of a folder to JPEG or JPEG XL. |
+| `optimize` | Make PNG and JPEG files smaller without changing a pixel. |
+| `rescale`, `rescale2` | Resize images, `rescale2` with another kernel for gray pages. |
+| `forcegray` | Convert images to gray PNG. |
+| `imops chop` | Cut pixels off the sides of images. |
+| `mixmatch` | Take the smaller file of each pair from two folders. |
+| `lookup` | Find sizes, broken images, images in color, or the quality of JPEG, WebP and AVIF files. |
 | `timewizard` | Set the date of the images in a folder, or of an archive. |
 | `pack`, `packepub` | Pack a folder into a CBZ, CB7 or EPUB. |
 | `packcomment` | Change the comment of an archive. |
@@ -57,6 +72,12 @@ See what a rename would do, without changing anything:
 
 ```sh
 nmanga shiftname ./pages -t "Some Series" -vol 1 --dry-run
+```
+
+Convert the pages of every volume in a folder to JPEG XL:
+
+```sh
+nmanga jxlify ./volumes --recursive -o ./volumes-jxl -d 1.0
 ```
 
 Split every volume in a folder into chapters:
