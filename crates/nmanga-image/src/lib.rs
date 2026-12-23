@@ -4,4 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod codec;
+pub mod optimize;
+pub mod quality;
+pub mod resize;
 pub mod tag;

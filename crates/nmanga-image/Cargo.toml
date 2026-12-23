@@ -7,12 +7,15 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 keywords.workspace = true
-description = "Image handling for nmanga. Only tagging so far."
+description = "Image handling for nmanga"
 
 [dependencies]
+gambaran.workspace = true
 jiff.workspace = true
+lukisan.workspace = true
 prasasti-gambar.workspace = true
 thiserror.workspace = true
+zune-jpeg.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

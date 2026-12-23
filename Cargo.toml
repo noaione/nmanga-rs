@@ -16,7 +16,8 @@ rust-version = "1.95.0"
 keywords = ["image", "manga-processing"]
 
 [workspace.dependencies]
-# Every codec here is Rust, so the core needs no C compiler. Check `cargo tree` after a change.
+# Every codec of the core is Rust, so it needs no C compiler. Check `cargo tree` after a change.
+# `nmanga-image` does need one, with CMake and dav1d.
 anstream = "1.0.1"
 anstyle = "1.0.15"
 bzip2 = "0.6.1"
@@ -27,10 +28,13 @@ color-eyre = { version = "0.6.5", default-features = false, features = ["track-c
 console = "0.16.8"
 encoding_rs = "0.8.35"
 flate2 = "1.1.9"
+# Reads images. The commit is the one lukisan is built against, or the two do not fit together.
+gambaran = { git = "https://github.com/noaione/gambaran-python.git", rev = "17aa4ab7d4e586be6aea9f16e0d86223be636706" }
 imagesize = { version = "0.15.0", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "jxl", "png", "tiff", "webp"] }
 indicatif = "0.18.6"
 inquire = { version = "0.9.5", default-features = false, features = ["crossterm"] }
 jiff = "1.1.1"
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "d480296" }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 nmanga-core = { path = "crates/nmanga-core" }
 nmanga-image = { path = "crates/nmanga-image" }
@@ -48,6 +52,9 @@ tempfile = "3.27.0"
 thiserror = "2.0.23"
 unicode-normalization = "0.1"
 zip = { version = "9.10.1", default-features = false, features = ["bzip2", "deflate-flate2-zlib-rs", "jiff-1", "lzma"] }
+# Not used here. gambaran needs its `scaled` feature but does not ask for it, and features add up.
+# The commit has to be the one gambaran uses. Remove this once gambaran turns the feature on.
+zune-jpeg = { git = "https://github.com/etemesi254/zune-image.git", rev = "1a8c3fa8acd460b48a95b028e9b4f0f519750e14", default-features = false, features = ["scaled"] }
 
 [profile.release]
 opt-level = 3
@@ -57,3 +64,7 @@ debug = "limited"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The codecs take many times longer without this, and clang can break a debug build of libaom.
+[profile.dev.package."*"]
+opt-level = 2

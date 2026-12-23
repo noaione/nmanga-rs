@@ -1,0 +1,195 @@
+//! Change the size of an image, from `resizer.py`.
+
+use crate::codec::{Image, ImageError};
+
+/// The names of the kernels, as gambaran knows them.
+pub const KERNELS: [&str; 60] = [
+    "bilinear",
+    "nearest",
+    "cubic",
+    "mitchell-netravalli",
+    "catmull-rom",
+    "hermite",
+    "bspline",
+    "hann",
+    "bicubic",
+    "hamming",
+    "hanning",
+    "ewa-hanning",
+    "blackman",
+    "ewa-blackman",
+    "welch",
+    "quadric",
+    "ewa-quadric",
+    "gaussian",
+    "sphinx",
+    "bartlett",
+    "robidoux",
+    "ewa-robidoux",
+    "robidoux-sharp",
+    "ewa-robidoux-sharp",
+    "spline16",
+    "spline36",
+    "spline64",
+    "kaiser",
+    "bartlett-hann",
+    "box",
+    "bohman",
+    "lanczos2",
+    "lanczos3",
+    "lanczos4",
+    "lanczos5",
+    "lanczos6",
+    "lanczos2-jinc",
+    "lanczos3-jinc",
+    "lanczos4-jinc",
+    "lanczos5-jinc",
+    "lanczos6-jinc",
+    "ewa-lanczos3",
+    "ginseng",
+    "ewa-ginseng",
+    "ewa-lanczos-sharp",
+    "ewa-lanczos4-sharpest",
+    "ewa-lanczos-soft",
+    "haasn-soft",
+    "lagrange2",
+    "lagrange3",
+    "ewa-mitchell-netravalli",
+    "ewa-catmull-rom",
+    "area",
+    "sinc",
+    "sincfast",
+    "jinc",
+    "parzen",
+    "cosine",
+    "lanczossharp",
+    "mks2021",
+];
+
+/// How to find the new size. The sides are never less than 1 pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResizeTarget {
+    /// This size, even if the shape changes.
+    Exact { width: u32, height: u32 },
+    /// This width, with the height that keeps the shape.
+    Width(u32),
+    /// This height, with the width that keeps the shape.
+    Height(u32),
+    /// The largest size that fits and keeps the shape.
+    Fit { width: u32, height: u32 },
+    /// Both sides times this.
+    Multiply(f64),
+}
+
+impl ResizeTarget {
+    /// The new size of an image that is `width` by `height` now. Parts of a pixel are cut off.
+    pub fn size(self, (width, height): (u32, u32)) -> (u32, u32) {
+        // Whole numbers, because 49 * (1 / 49) is less than 1 in floating point.
+        let scale = |side: u32, to: u32, from: u32| {
+            let scaled = u64::from(side) * u64::from(to) / u64::from(from.max(1));
+            u32::try_from(scaled).unwrap_or(u32::MAX)
+        };
+        let (width, height) = match self {
+            Self::Exact { width, height } => (width, height),
+            Self::Width(to) => (to, scale(height, to, width)),
+            Self::Height(to) => (scale(width, to, height), to),
+            Self::Fit {
+                width: most_width,
+                height: most_height,
+            } => {
+                let high = scale(height, most_width, width);
+                if high <= most_height {
+                    (most_width, high)
+                } else {
+                    (scale(width, most_height, height), most_height)
+                }
+            }
+            Self::Multiply(factor) => {
+                // What is this close to a whole number is only a rounding error away from it.
+                let side = |side: u32| (f64::from(side) * factor + 1e-6) as u32;
+                (side(width), side(height))
+            }
+        };
+        (width.max(1), height.max(1))
+    }
+}
+
+/// Resize with one of [`KERNELS`]. A gray image that only gets smaller is averaged as light.
+pub fn resize(image: &Image, target: ResizeTarget, kernel: &str) -> Result<Image, ImageError> {
+    let (width, height) = image.size();
+    let to = target.size((width, height));
+    let smaller = to.0 <= width && to.1 <= height && to != (width, height);
+    let linear = image.mode() == "L" && smaller;
+    let options = image.resize_options(kernel, linear)?;
+    Ok(image.resize(to, options)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use lukisan::png::PngFormat;
+
+    use super::*;
+    use crate::codec::open_bytes;
+    use crate::codec::tests::page;
+
+    #[test]
+    fn new_sizes() {
+        let fit = |width, height| ResizeTarget::Fit { width, height };
+        let exact = ResizeTarget::Exact {
+            width: 8,
+            height: 5,
+        };
+        for (target, from, to) in [
+            (exact, (16, 12), (8, 5)),
+            (ResizeTarget::Width(8), (16, 12), (8, 6)),
+            (ResizeTarget::Height(6), (16, 12), (8, 6)),
+            (fit(8, 20), (16, 12), (8, 6)),
+            (fit(20, 6), (16, 12), (8, 6)),
+            (fit(32, 32), (16, 12), (32, 24)),
+            (ResizeTarget::Multiply(0.5), (16, 12), (8, 6)),
+            // Each of these loses a pixel in floating point.
+            (fit(1, 49), (49, 49), (1, 1)),
+            (ResizeTarget::Height(1), (49, 49), (1, 1)),
+            (ResizeTarget::Multiply(1.15), (100, 200), (115, 230)),
+            // Never nothing.
+            (ResizeTarget::Width(1), (1000, 2), (1, 1)),
+            (ResizeTarget::Multiply(0.01), (5, 5), (1, 1)),
+        ] {
+            assert_eq!(target.size(from), to, "{target:?} {from:?}");
+        }
+    }
+
+    #[test]
+    fn every_kernel_works() {
+        let data = page(PngFormat::Gray, (16, 12), |x, y, _| (x * 9 + y) as u8);
+        let gray = open_bytes(data).unwrap();
+        for kernel in KERNELS {
+            let small = resize(&gray, ResizeTarget::Width(8), kernel).unwrap();
+            assert_eq!((small.mode(), small.size()), ("L", (8, 6)), "{kernel}");
+        }
+        assert!(resize(&gray, ResizeTarget::Width(8), "cubic-b-spline").is_err());
+    }
+
+    #[test]
+    fn smaller_gray_is_averaged_as_light() {
+        // Black and white stripes, which become one gray.
+        let stripes = |x: usize, _: usize, _: usize| if x.is_multiple_of(2) { 0 } else { 255 };
+        let shade = |format, target| {
+            let image = open_bytes(page(format, (16, 12), stripes)).unwrap();
+            let image = resize(&image, target, "area").unwrap();
+            image.tobytes().unwrap()[0]
+        };
+        let half = ResizeTarget::Exact {
+            width: 8,
+            height: 12,
+        };
+        assert!(shade(PngFormat::Gray, half) > 180);
+        assert!((126..=129).contains(&shade(PngFormat::Rgb, half)));
+        // Not when a side grows.
+        let taller = ResizeTarget::Exact {
+            width: 8,
+            height: 24,
+        };
+        assert!((126..=129).contains(&shade(PngFormat::Gray, taller)));
+    }
+}
