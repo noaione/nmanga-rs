@@ -46,6 +46,9 @@ jobs:
 
       - name: cache rust dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          # The codecs take most of the time, and they are good even if a test fails.
+          cache-on-failure: true
 
       - name: check the formatting
         run: cargo fmt --all -- --check
@@ -54,7 +57,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: run the tests
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
   oldest-rust:
     name: cargo check (oldest supported rust)
@@ -73,6 +76,9 @@ jobs:
 
       - name: cache rust dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          # The codecs take most of the time, and they are good even if a test fails.
+          cache-on-failure: true
 
       - name: check that it builds
         run: cargo check --locked --workspace --all-targets
