@@ -1,0 +1,82 @@
+//! One module per command. A new one is a module, a variant of [`Command`] and an arm in
+//! [`Command::run`].
+
+use std::time::{Duration, Instant};
+
+use clap::Subcommand;
+
+use crate::console;
+use crate::settings::SETTINGS;
+
+pub mod calc;
+pub mod version;
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Calculate image and book measurements
+    #[command(subcommand, arg_required_else_help = true)]
+    Calc(calc::Calc),
+    /// Show nmanga version information
+    Version,
+}
+
+impl Command {
+    pub fn run(self) -> anyhow::Result<()> {
+        // As in the Python version, so that no command quietly works with the wrong defaults.
+        if let Some(error) = &SETTINGS.error {
+            anyhow::bail!("{error}");
+        }
+        if let Some(path) = nmanga_core::config::default_path() {
+            console::debug(&format!("Using the config at {}", path.display()));
+        }
+        match self {
+            Self::Calc(command) => command.run(),
+            Self::Version => version::run(),
+        }
+    }
+}
+
+/// `check_config_first` in the Python version.
+pub fn warn_if_first_time() {
+    if SETTINGS.config.is_first_time {
+        console::warn("first time setup not complete, please run `nmanga config`");
+    }
+}
+
+/// `time_program` in the Python version: says how long a command that worked has taken.
+pub fn timed(command: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let start = Instant::now();
+    command()?;
+    console::done(&format!("Done in {}", elapsed(start.elapsed())));
+    Ok(())
+}
+
+/// `6.2s`, or `1h2m3s` from a minute on.
+fn elapsed(time: Duration) -> String {
+    let seconds = time.as_secs();
+    if seconds < 60 {
+        return format!("{:.1}s", time.as_secs_f64());
+    }
+    [
+        (seconds / 86400, "d"),
+        (seconds / 3600 % 24, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ]
+    .iter()
+    .filter(|(amount, _)| *amount > 0)
+    .map(|(amount, unit)| format!("{amount}{unit}"))
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_time() {
+        assert_eq!(elapsed(Duration::from_millis(6249)), "6.2s");
+        assert_eq!(elapsed(Duration::from_secs(60)), "1m");
+        assert_eq!(elapsed(Duration::from_secs(90_061)), "1d1h1m1s");
+    }
+}

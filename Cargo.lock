@@ -690,6 +690,7 @@ dependencies = [
  "indicatif",
  "inquire",
  "nmanga-core",
+ "tempfile",
  "thiserror",
 ]
 
