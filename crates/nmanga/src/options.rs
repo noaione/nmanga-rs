@@ -322,7 +322,6 @@ pub struct OutputModeArg {
         short,
         long,
         value_parser = one_of([
-            ("raw", ExportFormat::Folder),
             ("cbz", ExportFormat::Cbz),
             ("cb7", ExportFormat::Cb7),
             ("epub", ExportFormat::Epub),

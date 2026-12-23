@@ -119,10 +119,6 @@ fn packed(what: &str, target: &Path, replaced: bool) {
 impl Pack {
     pub fn run(self) -> color_eyre::Result<()> {
         let mode = self.mode.mode;
-        ensure!(
-            mode != ExportFormat::Folder,
-            UsageError("`pack` makes archives, use cbz, cb7 or epub as the mode".into())
-        );
         let defaults = defaults();
         let volume = format_volume_text(
             self.volume.volume,
