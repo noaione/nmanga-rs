@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Map, Serializer, Value, ser::PrettyFormatter};
 
+use crate::naming::MANGA_PUBLICATION_TYPES;
+
 /// The `defaults` section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Defaults {
@@ -104,6 +106,8 @@ pub fn default_path() -> Option<PathBuf> {
     };
     Some(folder.join("nmanga").join("config.json"))
 }
+
+const PUBLICATION_TYPE: &str = "one of the choices of `--publication-type`";
 
 /// A key and what it should have been.
 type Mismatch = (String, &'static str);
@@ -216,6 +220,30 @@ impl Config {
             ("hq_threshold", &mut defaults.hq_threshold),
         ] {
             read(found, key, field, "a whole number", number)?;
+        }
+
+        // Checked here, or an option would be blamed for its default.
+        let publication = |name: &str| MANGA_PUBLICATION_TYPES.iter().any(|kind| kind.name == name);
+        for (key, fine, expected) in [
+            (
+                "bracket_type",
+                ["round", "square", "curly"].contains(&&*defaults.bracket_type),
+                "round, square or curly",
+            ),
+            (
+                "release_publication_type",
+                publication(&defaults.release_publication_type),
+                PUBLICATION_TYPE,
+            ),
+            (
+                "release_chapter_publication_type",
+                publication(&defaults.release_chapter_publication_type),
+                PUBLICATION_TYPE,
+            ),
+        ] {
+            if !fine {
+                return Err((format!("defaults.{key}"), expected));
+            }
         }
 
         let mut experimentals = Experimentals::default();
@@ -429,6 +457,14 @@ mod tests {
             (
                 r#"{"defaults": {"bracket_type": 1}}"#,
                 "defaults.bracket_type",
+            ),
+            (
+                r#"{"defaults": {"bracket_type": "wide"}}"#,
+                "defaults.bracket_type",
+            ),
+            (
+                r#"{"defaults": {"release_publication_type": "print"}}"#,
+                "defaults.release_publication_type",
             ),
             (
                 r#"{"defaults": {"ripper_credit": null}}"#,
