@@ -315,3 +315,118 @@ fn merge_images_changes_nothing_when_it_refuses() {
     unpacked(&new, &[("x/a.webp", png())]);
     refused("more than one image could replace");
 }
+
+/// A book with one page for each of `pages`, a name and the image it shows.
+fn comic(path: &Path, pages: &[(&str, Vec<u8>)], modified: &str) {
+    let spine: Vec<String> = pages
+        .iter()
+        .map(|(name, _)| format!("{name}.xhtml"))
+        .collect();
+    let spine: Vec<&str> = spine.iter().map(String::as_str).collect();
+    let mut files = vec![
+        ("META-INF/container.xml".to_owned(), CONTAINER.into()),
+        (
+            "OEBPS/content.opf".to_owned(),
+            package(&spine, &[], modified),
+        ),
+    ];
+    for (name, image) in pages {
+        let body = format!("<img src=\"{name}.png\"/>");
+        files.push((format!("OEBPS/{name}.xhtml"), xhtml(&body)));
+        if !image.is_empty() {
+            files.push((format!("OEBPS/{name}.png"), image.clone()));
+        }
+    }
+    let files: Vec<(&str, Vec<u8>)> = files
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.clone()))
+        .collect();
+    book(path, &files);
+}
+
+#[test]
+fn diff() {
+    let home = TempDir::new().unwrap();
+    let (old, new) = (home.path().join("old.epub"), home.path().join("new.epub"));
+    let run = |options: &str| on(&home, "epub", &[Path::new("diff"), &old, &new], options);
+    let mut longer = png();
+    longer.extend(b"more bytes, same pixels");
+    let pages = [("一", white(3)), ("二", png()), ("三", white(5))];
+
+    comic(&old, &pages, "monday");
+    comic(&new, &pages, "friday");
+    let same = run("");
+    assert_eq!(same.code, Some(0), "{}{}", same.out, same.err);
+    assert!(
+        same.out.contains("3 pages and 2 other files are identical"),
+        "{}",
+        same.out
+    );
+    let strict = run("--strict-metadata -C 0");
+    assert_eq!(strict.code, Some(1), "{}", strict.err);
+    assert!(
+        strict.out.contains("-    <dc:date>monday</dc:date>"),
+        "{}",
+        strict.out
+    );
+    // It is an answer, not an error.
+    assert!(!strict.err.contains("error"), "{}", strict.err);
+    assert!(!strict.err.contains(".rs:"), "{}", strict.err);
+
+    // A page in the middle does not move the others.
+    let mut inserted = pages.to_vec();
+    inserted.insert(1, ("新", white(7)));
+    comic(&new, &inserted, "friday");
+    let added = run("");
+    assert_eq!(added.code, Some(1), "{}", added.err);
+    // The page and the package document, which lists it.
+    for expected in ["   2  added", "3 pages and 1 other file", "Found 2 changes"] {
+        assert!(added.out.contains(expected), "{}", added.out);
+    }
+
+    // Books whose pages are all named and written alike, except for their numbers. One page is
+    // new, and another one is changed.
+    let numbered = |path: &Path, sizes: &[u32]| {
+        let names: Vec<String> = (1..=sizes.len()).map(|n| format!("p{n:03}")).collect();
+        let names = names.iter().map(String::as_str);
+        let pages: Vec<_> = names.zip(sizes.iter().map(|&size| white(size))).collect();
+        comic(path, &pages, "monday");
+    };
+    numbered(&old, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    numbered(&new, &[1, 2, 20, 3, 4, 5, 6, 30, 8]);
+    let moved = run("");
+    for expected in ["   3  added", "   8  modified", "5 pages only moved"] {
+        assert!(moved.out.contains(expected), "{}", moved.out);
+    }
+    assert!(moved.out.contains("Found 3 changes"), "{}", moved.out);
+
+    comic(&old, &pages, "monday");
+    let changed = [("一", white(4)), ("二", longer), ("三", white(6))];
+    comic(&new, &changed, "friday");
+    let changed = run("");
+    for expected in [
+        "image-modified",
+        "(resized)",
+        "re-encoded",
+        "% of the pixels",
+    ] {
+        assert!(changed.out.contains(expected), "{}", changed.out);
+    }
+
+    // What neither has is said, and is no difference.
+    let lost = [("一", white(3)), ("二", Vec::new())];
+    comic(&old, &lost, "monday");
+    comic(&new, &lost, "monday");
+    let lost = run("");
+    assert_eq!(lost.code, Some(0), "{}", lost.err);
+    assert!(
+        lost.out.contains("image is missing in both books"),
+        "{}",
+        lost.out
+    );
+
+    fs::write(&new, "not a zip").unwrap();
+    let broken = run("");
+    assert_eq!(broken.code, Some(1), "{}", broken.err);
+    assert!(broken.err.contains("cannot open"), "{}", broken.err);
+}

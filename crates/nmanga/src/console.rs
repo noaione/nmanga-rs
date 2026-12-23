@@ -84,6 +84,12 @@ pub fn table(title: &str, headers: &[&str], rows: &[Vec<Cell>]) {
     print(|| Box::new(anstream::stdout()), &text);
 }
 
+/// A part of a result that is styled already, on stdout. Anything in it from outside has to be
+/// sanitized first.
+pub(crate) fn result(text: &str) {
+    print(|| Box::new(anstream::stdout()), text);
+}
+
 /// Something was done.
 pub fn done(text: &str) {
     message(AnsiColor::Green, "", text);

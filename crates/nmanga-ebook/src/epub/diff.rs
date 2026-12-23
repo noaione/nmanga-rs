@@ -1,0 +1,531 @@
+//! What differs between two EPUBs, from `epub_diff.py`.
+
+use std::collections::BTreeSet;
+use std::ops::{ControlFlow, Range};
+use std::path::Path;
+
+use nmanga_image::codec;
+use similar::TextDiff;
+
+use super::{Book, EpubError, Node, Shown, decode, get, read_page, resolve, scan};
+
+/// Files that are compared as text, and ones that never are. Others are text if they read as it.
+const TEXT: [&str; 11] = [
+    "css", "htm", "html", "js", "json", "ncx", "opf", "svg", "txt", "xhtml", "xml",
+];
+const BINARY: [&str; 30] = [
+    "7z", "aac", "avi", "avif", "bin", "bmp", "eot", "flac", "gif", "gz", "jpeg", "jpg", "jxl",
+    "m4a", "mkv", "mp3", "mp4", "ogg", "otf", "png", "rar", "tif", "tiff", "ttf", "wav", "webm",
+    "webp", "woff", "woff2", "zip",
+];
+const IMAGES: [&str; 10] = [
+    "avif", "bmp", "gif", "jpeg", "jpg", "jxl", "png", "tif", "tiff", "webp",
+];
+
+/// For text files whose bytes differ, and not their lines.
+const SAME_LINES: &str = "only line endings, BOM or encoding differ";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Identical,
+    /// The same page further on or back, with its numbers changed to match.
+    Moved,
+    Modified,
+    ImageModified,
+    /// Other bytes, and the same pixels.
+    Reencoded,
+    Added,
+    Removed,
+    /// Both name it, and neither has it.
+    Missing,
+}
+
+impl Status {
+    pub fn is_change(self) -> bool {
+        !matches!(self, Self::Identical | Self::Moved | Self::Missing)
+    }
+}
+
+/// A page, or two that belong together.
+#[derive(Debug)]
+pub struct PageDiff {
+    /// From 0, in the new book, or in the old one for a removed page.
+    pub position: usize,
+    pub status: Status,
+    pub name: String,
+    pub image: Option<String>,
+    pub detail: String,
+    /// The lines of a unified diff of the page.
+    pub diff: Vec<String>,
+}
+
+/// A file that is neither a page nor the image of one.
+#[derive(Debug)]
+pub struct FileDiff {
+    pub name: String,
+    pub status: Status,
+    pub old_size: Option<usize>,
+    pub new_size: Option<usize>,
+    pub detail: String,
+    pub diff: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct BookDiff {
+    pub pages: Vec<PageDiff>,
+    pub files: Vec<FileDiff>,
+}
+
+impl BookDiff {
+    /// How many pages and files differ.
+    pub fn changes(&self) -> usize {
+        let pages = self.pages.iter().filter(|page| page.status.is_change());
+        let files = self.files.iter().filter(|file| file.status.is_change());
+        pages.count() + files.count()
+    }
+}
+
+/// A page of one book, as much as it takes to find its partner.
+struct Page {
+    name: String,
+    image: Option<String>,
+    page_stamp: Option<(u64, u32)>,
+    image_stamp: Option<(u64, u32)>,
+}
+
+fn pages(book: &mut Book) -> Result<Vec<Page>, EpubError> {
+    let spine = std::mem::take(&mut book.package.spine);
+    let mut pages = Vec::new();
+    for entry in spine {
+        let name = entry.unwrap_or_else(|name| name);
+        // A page that cannot be parsed is still compared by its bytes.
+        let image = book.read(&name)?.and_then(|data| {
+            let shown = read_page(&data).ok()?.shown;
+            shown.into_iter().find_map(|shown| match shown {
+                Shown::Image(link) => resolve(&name, &link, |name| book.has(name)),
+                Shown::Placeholder => None,
+            })
+        });
+        pages.push(Page {
+            page_stamp: book.stamp(&name),
+            image_stamp: image.as_deref().and_then(|image| book.stamp(image)),
+            name,
+            image,
+        });
+    }
+    Ok(pages)
+}
+
+/// The pages that belong together, in the order of both books. What has no partner is alone.
+///
+/// Pages with the same content or the same image are lined up first, as many of both as there can
+/// be. Between two of them, the rest is paired in order.
+fn line_up(old: &[Page], new: &[Page]) -> Vec<(Option<usize>, Option<usize>)> {
+    // The image counts for more: without its number, the XHTML of a comic is often the same on
+    // every page, so it would match the pages at the same place instead of the moved ones.
+    let score = |i: usize, j: usize| {
+        let same = |a: Option<(u64, u32)>, b| u32::from(a.is_some() && a == b);
+        same(old[i].page_stamp, new[j].page_stamp)
+            + 3 * same(old[i].image_stamp, new[j].image_stamp)
+    };
+    let (n, m) = (old.len(), new.len());
+    let mut best = vec![vec![0; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let matched = match score(i, j) {
+                0 => 0,
+                score => best[i + 1][j + 1] + score,
+            };
+            best[i][j] = matched.max(best[i + 1][j]).max(best[i][j + 1]);
+        }
+    }
+
+    let mut pairs = Vec::new();
+    let pair_up = |pairs: &mut Vec<_>, mut old: Range<usize>, mut new: Range<usize>| loop {
+        match (old.next(), new.next()) {
+            (None, None) => break,
+            pair => pairs.push(pair),
+        }
+    };
+    let (mut i, mut j, mut from) = (0, 0, (0, 0));
+    while i < n && j < m {
+        let score = score(i, j);
+        if score > 0 && best[i][j] == best[i + 1][j + 1] + score {
+            pair_up(&mut pairs, from.0..i, from.1..j);
+            pairs.push((Some(i), Some(j)));
+            (i, j) = (i + 1, j + 1);
+            from = (i, j);
+        } else if best[i][j] == best[i + 1][j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pair_up(&mut pairs, from.0..n, from.1..m);
+    pairs
+}
+
+/// Compares two EPUBs. Volatile metadata of the package documents is left out unless `strict`.
+///
+/// `progress` gets the number of pages and files done and the total, and can stop the work.
+pub fn diff(
+    old_path: &Path,
+    new_path: &Path,
+    strict: bool,
+    context: usize,
+    mut progress: impl FnMut(usize, usize) -> ControlFlow<()>,
+) -> Result<BookDiff, EpubError> {
+    let mut old = Book::open(old_path)?;
+    let mut new = Book::open(new_path)?;
+    let old_pages = pages(&mut old)?;
+    let new_pages = pages(&mut new)?;
+    let pairs = line_up(&old_pages, &new_pages);
+
+    // Pages and their images are not listed again as files.
+    let used: BTreeSet<&str> = old_pages
+        .iter()
+        .chain(&new_pages)
+        .flat_map(|page| [Some(page.name.as_str()), page.image.as_deref()])
+        .flatten()
+        .collect();
+    let mut names: BTreeSet<String> = old.names().into_iter().chain(new.names()).collect();
+    for book in [&old, &new] {
+        names.extend(book.package.manifest.iter().map(|item| item.path.clone()));
+    }
+    names.retain(|name| !used.contains(name.as_str()));
+
+    let total = pairs.len() + names.len();
+    let mut done = 0;
+    let mut step = || {
+        done += 1;
+        match progress(done, total) {
+            ControlFlow::Break(()) => Err(EpubError::Cancelled),
+            ControlFlow::Continue(()) => Ok(()),
+        }
+    };
+
+    let mut pages = Vec::new();
+    for pair in pairs {
+        pages.push(match pair {
+            (Some(i), Some(j)) => diff_page(
+                (&mut old, &old_pages[i]),
+                (&mut new, &new_pages[j]),
+                (i, j),
+                context,
+            )?,
+            (Some(i), None) => alone(&old, &old_pages[i], i, Status::Removed),
+            (None, Some(j)) => alone(&new, &new_pages[j], j, Status::Added),
+            (None, None) => continue,
+        });
+        step()?;
+    }
+
+    let mut files = Vec::new();
+    for name in names {
+        files.push(diff_file(&mut old, &mut new, name, strict, context)?);
+        step()?;
+    }
+    Ok(BookDiff { pages, files })
+}
+
+fn alone(book: &Book, page: &Page, position: usize, status: Status) -> PageDiff {
+    let detail = match &page.image {
+        _ if !book.has(&page.name) => "page is missing",
+        Some(image) if !book.has(image) => "image is missing",
+        _ => "",
+    };
+    PageDiff {
+        position,
+        status,
+        name: page.name.clone(),
+        image: page.image.clone(),
+        detail: detail.into(),
+        diff: Vec::new(),
+    }
+}
+
+/// Says which of the two books does not have something.
+fn missing(what: &str, old: bool, new: bool) -> Option<String> {
+    let books = match (old, new) {
+        (true, true) => "both books",
+        (true, false) => "the old book",
+        (false, true) => "the new book",
+        (false, false) => return None,
+    };
+    Some(format!("{what} is missing in {books}"))
+}
+
+fn diff_page(
+    (old, old_page): (&mut Book, &Page),
+    (new, new_page): (&mut Book, &Page),
+    (old_position, position): (usize, usize),
+    context: usize,
+) -> Result<PageDiff, EpubError> {
+    let before = old.read(&old_page.name)?;
+    let after = new.read(&new_page.name)?;
+    let read = |book: &mut Book, page: &Page| match &page.image {
+        Some(image) => book.read(image),
+        None => Ok(None),
+    };
+    let old_image = read(old, old_page)?;
+    let new_image = read(new, new_page)?;
+
+    let gone = missing("page", before.is_none(), after.is_none());
+    let image_gone = missing(
+        "image",
+        old_page.image.is_some() && old_image.is_none(),
+        new_page.image.is_some() && new_image.is_none(),
+    );
+    let same_page = before == after;
+    let same_image = old_image == new_image;
+    let moved = position as i128 - old_position as i128;
+    let only_moved = same_image
+        && old_image.is_some()
+        && matches!((&before, &after), (Some(a), Some(b)) if numbers_moved(a, b, moved));
+    let mut diff = Vec::new();
+    if let (Some(before), Some(after)) = (&before, &after)
+        && !same_page
+        && !only_moved
+    {
+        diff = text_diff(&old_page.name, &new_page.name, before, after, context);
+    }
+
+    let mut status = if before.is_none() && after.is_none() {
+        Status::Missing
+    } else if !same_page && only_moved {
+        Status::Moved
+    } else if !same_page {
+        Status::Modified
+    } else if !same_image {
+        Status::ImageModified
+    } else if image_gone.is_some() {
+        Status::Missing
+    } else {
+        Status::Identical
+    };
+    let mut detail: Vec<String> = gone.into_iter().collect();
+    if status == Status::Modified && before.is_some() && after.is_some() && diff.is_empty() {
+        detail.push(SAME_LINES.into());
+    }
+    if let Some(image_gone) = image_gone {
+        detail.push(image_gone);
+    } else if !same_image {
+        match (old_image, new_image) {
+            (Some(old), Some(new)) => {
+                let (difference, same_pixels) = compare(old, new);
+                if same_pixels && status == Status::ImageModified {
+                    status = Status::Reencoded;
+                }
+                detail.push(difference);
+            }
+            (None, _) => detail.push("image added".into()),
+            (_, None) => detail.push("image removed".into()),
+        }
+    }
+
+    Ok(PageDiff {
+        position,
+        status,
+        name: new_page.name.clone(),
+        image: new_page.image.clone().or_else(|| old_page.image.clone()),
+        detail: detail.join("; "),
+        diff,
+    })
+}
+
+/// Whether two pages differ only in numbers, such as `Page #7` and `p007.png`, and each of those
+/// by as much as the page has moved.
+fn numbers_moved(old: &[u8], new: &[u8], by: i128) -> bool {
+    let (Some(old), Some(new)) = (decode(old), decode(new)) else {
+        return false;
+    };
+    let parts = |text: &str| -> Vec<String> {
+        let same_kind = |a: &u8, b: &u8| a.is_ascii_digit() == b.is_ascii_digit();
+        text.as_bytes()
+            .chunk_by(same_kind)
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect()
+    };
+    let (old, new) = (parts(&old.text), parts(&new.text));
+    let number = |part: &str| part.parse::<u64>().ok().map(i128::from);
+    by != 0
+        && old.len() == new.len()
+        && old.iter().zip(&new).all(|(a, b)| {
+            a == b || matches!((number(a), number(b)), (Some(a), Some(b)) if b - a == by)
+        })
+}
+
+/// How two images differ, and whether they look the same.
+fn compare(old: Vec<u8>, new: Vec<u8>) -> (String, bool) {
+    let sizes = (old.len(), new.len());
+    match codec::compare_pixels(old, new) {
+        Ok(found) if found.percent == 0.0 && !found.resized => ("same pixels".into(), true),
+        Ok(found) => {
+            let resized = if found.resized { " (resized)" } else { "" };
+            let detail = format!(
+                "{:.2}% of the pixels differ{resized}, mean Δ {:.2}",
+                found.percent, found.mean
+            );
+            (detail, false)
+        }
+        Err(_) => (
+            format!("image differs ({} -> {} bytes)", sizes.0, sizes.1),
+            false,
+        ),
+    }
+}
+
+fn diff_file(
+    old: &mut Book,
+    new: &mut Book,
+    name: String,
+    strict: bool,
+    context: usize,
+) -> Result<FileDiff, EpubError> {
+    let before = old.read(&name)?;
+    let after = new.read(&name)?;
+    let (old_size, new_size) = (before.as_ref().map(Vec::len), after.as_ref().map(Vec::len));
+    let mut detail = String::new();
+    let mut diff = Vec::new();
+    let status = match (before, after) {
+        (None, None) => {
+            detail = missing("file", true, true).unwrap_or_default();
+            Status::Missing
+        }
+        (None, _) => Status::Added,
+        (_, None) => Status::Removed,
+        (Some(mut before), Some(mut after)) => {
+            if !strict {
+                for (book, data) in [(&*old, &mut before), (&*new, &mut after)] {
+                    if name == book.package_path {
+                        normalize(data);
+                    }
+                }
+            }
+            let extension = name.rsplit(['.', '/']).next().unwrap_or_default();
+            let extension = extension.to_ascii_lowercase();
+            let extension = extension.as_str();
+            let text = !BINARY.contains(&extension)
+                && [&before, &after].iter().all(|data| {
+                    decode(data)
+                        .is_some_and(|text| TEXT.contains(&extension) || !text.text.contains('\0'))
+                });
+            if before == after {
+                Status::Identical
+            } else if text {
+                diff = text_diff(&name, &name, &before, &after, context);
+                if diff.is_empty() {
+                    detail = SAME_LINES.into();
+                }
+                Status::Modified
+            } else if IMAGES.contains(&extension) {
+                let (difference, same_pixels) = compare(before, after);
+                detail = difference;
+                if same_pixels {
+                    Status::Reencoded
+                } else {
+                    Status::Modified
+                }
+            } else {
+                detail = "binary content differs".into();
+                Status::Modified
+            }
+        }
+    };
+    Ok(FileDiff {
+        name,
+        status,
+        old_size,
+        new_size,
+        detail,
+        diff,
+    })
+}
+
+/// Takes what changes with every build out of a package document: `dc:identifier`, `dc:date` and
+/// `dcterms:modified`. The rest of the file stays as it is written.
+fn normalize(data: &mut Vec<u8>) {
+    let Some(file) = decode(data) else {
+        return;
+    };
+    let text = &file.text;
+    let mut cuts: Vec<Range<usize>> = Vec::new();
+    // Where the element that is being cut starts, and how deep it is.
+    let mut open = None;
+    let scanned = scan(text, |around, node| match node {
+        Node::Element {
+            name,
+            attributes,
+            tag,
+            empty,
+        } if around.last() == Some(&"metadata") => {
+            let volatile = matches!(name, "identifier" | "date")
+                || name == "meta"
+                    && get(attributes, "property").as_deref() == Some("dcterms:modified");
+            if volatile && empty {
+                cuts.push(tag);
+            } else if volatile {
+                open = Some((tag.start, around.len()));
+            }
+        }
+        Node::End { tag, .. } => {
+            if let Some((start, depth)) = open
+                && around.len() == depth
+            {
+                cuts.push(start..tag.end);
+                open = None;
+            }
+        }
+        _ => {}
+    });
+    if scanned.is_err() {
+        return;
+    }
+
+    let mut kept = String::new();
+    let mut from = 0;
+    for cut in cuts {
+        let (mut start, mut end) = (cut.start, cut.end);
+        // An element that has its line to itself takes the line with it.
+        let before = text[..start].trim_end_matches([' ', '\t']);
+        let after = text[end..].trim_start_matches([' ', '\t', '\r']);
+        if before.ends_with('\n') && after.starts_with('\n') {
+            start = before.len();
+            end = text.len() - after.len() + 1;
+        }
+        kept.push_str(&text[from..start]);
+        from = end;
+    }
+    kept.push_str(&text[from..]);
+    *data = file.encode(&kept);
+}
+
+/// The unified diff of two text files, without regard to their line endings. Nothing is given if
+/// their lines are the same, or if one is not text.
+fn text_diff(
+    old_name: &str,
+    new_name: &str,
+    old: &[u8],
+    new: &[u8],
+    context: usize,
+) -> Vec<String> {
+    let lines = |data| {
+        let text = decode(data)?.text;
+        Some(
+            text.lines()
+                .flat_map(|line| [line, "\n"])
+                .collect::<String>(),
+        )
+    };
+    let (Some(old), Some(new)) = (lines(old), lines(new)) else {
+        return Vec::new();
+    };
+    TextDiff::from_lines(&old, &new)
+        .unified_diff()
+        .context_radius(context)
+        .header(&format!("old/{old_name}"), &format!("new/{new_name}"))
+        .to_string()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}

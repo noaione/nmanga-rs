@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use color_eyre::config::{HookBuilder, Theme};
 use color_eyre::eyre::{self, EyreHandler, Report};
 
+use crate::commands::epub::Differences;
 use crate::{UsageError, console};
 
 /// The handler of `color-eyre`, which does not give out the location it keeps.
@@ -54,6 +55,9 @@ pub fn install() -> eyre::Result<()> {
 pub fn show(error: &Report) -> ExitCode {
     if error.is::<console::Interrupted>() {
         return ExitCode::from(130);
+    }
+    if error.is::<Differences>() {
+        return ExitCode::FAILURE;
     }
     if error.is::<UsageError>() {
         console::error(&error.to_string());

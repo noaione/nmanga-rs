@@ -3,7 +3,7 @@
 //! [`resolve`], [`rootfile`] and [`read_package`] only work on text, so that they serve a zip and
 //! an unpacked folder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::ops::Range;
@@ -15,6 +15,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use zip::ZipArchive;
 
+pub mod diff;
 pub mod extract;
 pub mod merge;
 
@@ -446,6 +447,17 @@ impl Book {
 
     pub(crate) fn has(&self, name: &str) -> bool {
         self.files.contains_key(name)
+    }
+
+    /// The names of all files.
+    pub(crate) fn names(&self) -> HashSet<String> {
+        self.files.keys().cloned().collect()
+    }
+
+    /// The size and checksum of a file, which the zip knows without unpacking it.
+    pub(crate) fn stamp(&mut self, name: &str) -> Option<(u64, u32)> {
+        let entry = self.zip.by_index_raw(*self.files.get(name)?).ok()?;
+        Some((entry.size(), entry.crc32()))
     }
 
     /// A file of the EPUB, or `None` if it has none of that name.

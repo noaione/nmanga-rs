@@ -151,6 +151,61 @@ pub fn rgb8(image: &Image) -> Result<(Vec<u8>, (u32, u32)), ImageError> {
     Ok((image.tobytes()?, image.size()))
 }
 
+/// How much two images differ.
+#[derive(Debug, Clone, Copy)]
+pub struct PixelDifference {
+    /// The percentage of pixels with a channel that differs.
+    pub percent: f64,
+    /// The average difference of a channel, from 0 to 255.
+    pub mean: f64,
+    /// Whether their sizes differ, so that they were made as small as the smaller one.
+    pub resized: bool,
+}
+
+/// Compare the pixels of two images, as `compare_image_pixels` in the Python version does. Alpha
+/// is compared too if one of them has it.
+pub fn compare_pixels(old: Vec<u8>, new: Vec<u8>) -> Result<PixelDifference, ImageError> {
+    let (old, new) = (open_bytes(old)?, open_bytes(new)?);
+    let alpha = old.has_alpha() || new.has_alpha();
+    let size = (old.width().min(new.width()), old.height().min(new.height()));
+    let resized = old.size() != new.size();
+    let pixels = |image: &Image| {
+        let target = Target {
+            space: Some(Space::Rgb),
+            alpha: Some(alpha),
+            depth: Some(8),
+            sample: Some(SampleType::Integer),
+            ..Target::default()
+        };
+        let image = image.convert(target)?;
+        let image = if image.size() == size {
+            image
+        } else {
+            let (width, height) = size;
+            resize(&image, ResizeTarget::Exact { width, height }, "lanczos3")?
+        };
+        Ok::<_, ImageError>(image.tobytes()?)
+    };
+    let channels = if alpha { 4 } else { 3 };
+    let (old, new) = (pixels(&old)?, pixels(&new)?);
+    let (mut differing, mut total) = (0u64, 0u64);
+    for (a, b) in old.chunks_exact(channels).zip(new.chunks_exact(channels)) {
+        let sum: u64 = a
+            .iter()
+            .zip(b)
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        differing += u64::from(sum > 0);
+        total += sum;
+    }
+    let count = (old.len() / channels).max(1) as f64;
+    Ok(PixelDifference {
+        percent: differing as f64 / count * 100.0,
+        mean: total as f64 / (count * channels as f64),
+        resized,
+    })
+}
+
 /// The page that 8-bit RGB `pixels` of `width` by `height` make in place of `source`. A gray page
 /// stays gray, alpha comes back at the new size, and a color profile that still fits is kept.
 pub fn from_rgb8(

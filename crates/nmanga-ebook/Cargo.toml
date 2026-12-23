@@ -15,5 +15,6 @@ lopdf.workspace = true
 nmanga-core.workspace = true
 nmanga-image.workspace = true
 quick-xml.workspace = true
+similar.workspace = true
 thiserror.workspace = true
 zip.workspace = true
