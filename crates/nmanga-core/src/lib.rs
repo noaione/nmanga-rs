@@ -11,4 +11,5 @@ pub mod config;
 pub mod export;
 pub mod naming;
 pub mod number;
+pub mod release;
 pub mod rename;

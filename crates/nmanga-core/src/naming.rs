@@ -484,6 +484,16 @@ pub fn unsecure_filename(name: &str) -> String {
         .collect()
 }
 
+/// A release name made safe to use as a file name, without its extension. Tags keep the text.
+///
+/// Outside Windows only `/` and NUL cannot be in a name, so everything else stays as written.
+pub fn release_filename(name: &str) -> String {
+    if cfg!(windows) {
+        return secure_filename(name);
+    }
+    name.replace('\0', "").replace('/', "／")
+}
+
 /// Removes one trailing `]`.
 pub fn clean_title(title: &str) -> &str {
     title.strip_suffix(']').unwrap_or(title)
@@ -1022,6 +1032,16 @@ mod tests {
         if !cfg!(windows) {
             assert_eq!(unsecure_filename("test： test"), "test: test");
         }
+    }
+
+    #[test]
+    fn release_file_names() {
+        let expected = if cfg!(windows) {
+            "a／b： 1？"
+        } else {
+            "a／b: #1?"
+        };
+        assert_eq!(release_filename("a/b: #1?\0"), expected);
     }
 
     #[test]
