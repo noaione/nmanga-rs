@@ -4,11 +4,13 @@ use std::io::Cursor;
 use std::path::Path;
 
 use gambaran::OpenOptions;
+use gambaran::Samples;
 use gambaran::convert::{Space, Target};
 use gambaran::core::decoder::Source;
 use gambaran::core::error::ImgSeqError;
 use gambaran::core::pixel::SampleType;
 use gambaran::core::raster::Picture;
+use gambaran::edit::{self, ChannelSelector};
 use lukisan::gambaran::GambaranImage;
 use lukisan::jpegli::{JpegOptions, quality_to_distance};
 use lukisan::jxl::{JxlOptions, Speed};
@@ -16,6 +18,9 @@ use lukisan::png::PngOptions;
 use prasasti_gambar::{Edit, EditPlan, Group, TagSelector, Value, WriteOptions, rewrite};
 
 pub use gambaran::Image;
+
+use crate::deblur::to_srgb;
+use crate::resize::{ResizeTarget, resize};
 
 /// About 2.7 gigapixels.
 const MAX_PIXELS: u64 = 8 * ((1 << 30) / 3);
@@ -127,6 +132,65 @@ pub fn to_gray(image: &Image) -> Result<Image, ImageError> {
         sample: Some(SampleType::Integer),
         ..Target::default()
     })?)
+}
+
+/// The pixels of a page as 8-bit RGB with its width and height, which is what a model takes. Alpha
+/// is left out, see [`from_rgb8`].
+pub fn rgb8(image: &Image) -> Result<(Vec<u8>, (u32, u32)), ImageError> {
+    let managed = match image.layout().space {
+        Space::Lab | Space::Xyz => true,
+        Space::Cmyk => image.icc_profile().is_some(),
+        _ => false,
+    };
+    let image = if managed {
+        eight_bits(&to_srgb(image)?, false)?
+    } else {
+        eight_bits(image, false)?
+    };
+    Ok((image.tobytes()?, image.size()))
+}
+
+/// The page that 8-bit RGB `pixels` of `width` by `height` make in place of `source`. A gray page
+/// stays gray, alpha comes back at the new size, and a color profile that still fits is kept.
+pub fn from_rgb8(
+    mut pixels: Vec<u8>,
+    (width, height): (u32, u32),
+    source: &Image,
+) -> Result<Image, ImageError> {
+    let palette = source.layout().space == Space::Palette;
+    let gray = is_stored_gray(source) || (palette && looks_gray(source)?);
+    let threads = source.threads();
+    let image = |pixels, channels| {
+        let shape = vec![height as usize, width as usize, channels];
+        edit::from_samples(Samples::U8(pixels), shape, None, None, None, None, threads)
+            .map_err(|error| ImageError::Edit(error.to_string()))
+    };
+    let mut channels = 3;
+    if gray {
+        pixels = eight_bits(&image(pixels, channels)?, true)?.tobytes()?;
+        channels = 1;
+    }
+    if source.has_alpha() {
+        let alpha = source
+            .channel(ChannelSelector::Name("A".into()))
+            .map_err(|error| ImageError::Edit(error.to_string()))?;
+        let size = ResizeTarget::Exact { width, height };
+        let alpha = resize(&eight_bits(&alpha, true)?, size, "bicubic")?.tobytes()?;
+        pixels = pixels
+            .chunks_exact(channels)
+            .zip(alpha)
+            .flat_map(|(colors, alpha)| colors.iter().copied().chain([alpha]))
+            .collect();
+        channels += 1;
+    }
+    let made = image(pixels, channels)?;
+    // A profile for other pixels, such as CMYK ones, is refused.
+    if let Ok(Some(profile)) = source.profile()
+        && let Ok(with) = made.with_profile(Some(&profile))
+    {
+        return Ok(with);
+    }
+    Ok(made)
 }
 
 /// Convert to 8 bits of gray or RGB, without alpha.
@@ -364,6 +428,7 @@ fn with_metadata<'a>(
 pub(crate) mod tests {
     use std::io::Cursor as Bytes;
 
+    use gambaran::Profile;
     use lukisan::png::PngFormat;
     use prasasti_gambar::{ReadOptions, read};
 
@@ -526,6 +591,95 @@ pub(crate) mod tests {
         assert_eq!(pixels(&chopped)[..6], [11, 20, 29, 38, 47, 56]);
         for (left, top, right, bottom) in [(5, 0, 5, 0), (0, 8, 0, 0), (u32::MAX, 0, 1, 0)] {
             assert!(chop(&gray, left, top, right, bottom).is_err());
+        }
+    }
+
+    /// What a model that repeats each pixel twice makes of a page.
+    fn doubled(source: &Image) -> Image {
+        let (rgb, (width, height)) = rgb8(source).unwrap();
+        let mut output = Vec::new();
+        for row in rgb.chunks_exact(width as usize * 3) {
+            let wide: Vec<u8> = row
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [*p; 2])
+                .flatten()
+                .collect();
+            output.extend(wide.repeat(2));
+        }
+        from_rgb8(output, (width * 2, height * 2), source).unwrap()
+    }
+
+    #[test]
+    fn a_model_page_keeps_its_mode() {
+        let flat = |_, _, channel| [40, 90, 200, 77][channel];
+        for (format, mode) in [
+            (PngFormat::Gray, "L"),
+            (PngFormat::GrayAlpha, "LA"),
+            (PngFormat::Rgb, "RGB"),
+            (PngFormat::Rgba, "RGBA"),
+        ] {
+            let image = open_bytes(page(format, (4, 3), flat)).unwrap();
+            let made = doubled(&image);
+            assert_eq!((made.mode(), made.size()), (mode, (8, 6)));
+            assert_eq!(
+                pixels(&made),
+                pixels(&image)[..format.channels()].repeat(48)
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_page_has_eight_bits_and_no_palette() {
+        let options = PngOptions::new(PngFormat::Gray).with_bit_depth(16);
+        // Only the high bytes say how bright these are.
+        let data = lukisan::encode_png([0x1200u16, 0xfe00].as_slice(), 2, 1, &options).unwrap();
+        let made = doubled(&open_bytes(data).unwrap());
+        assert_eq!((made.mode(), made.bit_depth()), ("L", 8));
+        assert_eq!(pixels(&made)[..4], [0x12, 0x12, 0xfd, 0xfd]);
+
+        for (colors, transparency, mode) in [
+            ([10, 10, 10, 200, 200, 200], None, "L"),
+            ([10, 10, 10, 200, 200, 200], Some(vec![0, 255]), "LA"),
+            ([255, 0, 0, 0, 255, 0], None, "RGB"),
+            ([255, 0, 0, 0, 255, 0], Some(vec![0, 255]), "RGBA"),
+        ] {
+            let options = PngOptions {
+                format: PngFormat::Indexed,
+                bit_depth: 1,
+                palette: Some(colors.to_vec()),
+                transparency,
+                ..PngOptions::default()
+            };
+            let data = lukisan::encode_png([0u8, 1].as_slice(), 2, 1, &options).unwrap();
+            assert_eq!(doubled(&open_bytes(data).unwrap()).mode(), mode);
+        }
+    }
+
+    #[test]
+    fn a_model_page_keeps_a_profile_that_still_fits() {
+        let image = open_bytes(page(PngFormat::Rgb, (4, 3), color)).unwrap();
+        let srgb = Profile::builtin("srgb").unwrap();
+        let tagged = image.with_profile(Some(&srgb)).unwrap();
+        let made = doubled(&tagged);
+        assert_eq!(made.icc_profile(), tagged.icc_profile());
+        let written = open_bytes(encode_png(&made).unwrap()).unwrap();
+        assert_eq!(written.icc_profile(), tagged.icc_profile());
+
+        // Lab and CMYK are not what PNG holds, so their pages and profiles are gone.
+        let lab = Profile::builtin("lab").unwrap();
+        let lab = image.icc_transform(&lab, None, Default::default()).unwrap();
+        let cmyk = image
+            .convert(Target {
+                space: Some(Space::Cmyk),
+                ..Target::default()
+            })
+            .unwrap();
+        for image in [lab, cmyk] {
+            let made = doubled(&image);
+            assert_eq!(made.mode(), "RGB");
+            assert!(made.icc_profile().is_none());
         }
     }
 

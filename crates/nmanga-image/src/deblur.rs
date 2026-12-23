@@ -14,7 +14,7 @@ fn failed(error: impl std::fmt::Display) -> ImageError {
     ImageError::Edit(error.to_string())
 }
 
-fn to_srgb(image: &Image) -> Result<Image, ImageError> {
+pub(crate) fn to_srgb(image: &Image) -> Result<Image, ImageError> {
     // Lab means the same without a profile, but has to be named.
     let lab = image.layout().space == Space::Lab && image.icc_profile().is_none();
     let input = lab.then(|| Profile::builtin("lab")).transpose();

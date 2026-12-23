@@ -8,7 +8,7 @@ use std::thread::available_parallelism;
 
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Subcommand};
-use color_eyre::eyre::{WrapErr, bail, ensure};
+use color_eyre::eyre::{Report, WrapErr, bail, ensure};
 use nmanga_core::export::write_bytes;
 use nmanga_core::rename::rename_no_replace;
 use nmanga_core::times::set_file_times;
@@ -758,24 +758,32 @@ pub(super) fn change_or_copy<T: Sync>(
 }
 
 /// Turns the images of a folder into files of another folder.
-struct Conversion<'a> {
-    folder: &'a Path,
+pub(super) struct Conversion<'a> {
+    pub folder: &'a Path,
     /// Whether to do each folder in `folder` instead, into a folder of the same name.
-    recursive: bool,
-    output: &'a Path,
-    force: bool,
-    threads: u32,
-    extension: &'static str,
+    pub recursive: bool,
+    pub output: &'a Path,
+    pub force: bool,
+    pub threads: u32,
+    pub extension: &'static str,
     /// Such as `Chopping`, `Chopped` and `chop`.
-    words: (&'static str, &'static str, &'static str),
+    pub words: (&'static str, &'static str, &'static str),
 }
+
+/// A folder, where its new files go, and each image with its new file.
+type Plan = (PathBuf, PathBuf, Vec<(PathBuf, PathBuf)>);
 
 impl Conversion<'_> {
     /// `convert` gets an image and how many threads it may use, and gives the new file.
-    fn run(
+    fn run<E: Into<Report>>(
         &self,
-        convert: impl Fn(&Path, usize) -> Result<Vec<u8>, ImageError> + Sync,
+        convert: impl Fn(&Path, usize) -> Result<Vec<u8>, E> + Sync,
     ) -> color_eyre::Result<()> {
+        self.run_plans(self.plans()?, convert)
+    }
+
+    /// What there is to do, without changing anything.
+    pub(super) fn plans(&self) -> color_eyre::Result<Vec<Plan>> {
         let mut plans = Vec::new();
         for folder in folders(self.folder, self.recursive, Some(self.output))? {
             let output = match folder.file_name().filter(|_| self.recursive) {
@@ -787,7 +795,14 @@ impl Conversion<'_> {
                 plans.push((folder, output, planned));
             }
         }
+        Ok(plans)
+    }
 
+    pub(super) fn run_plans<E: Into<Report>>(
+        &self,
+        plans: Vec<Plan>,
+        convert: impl Fn(&Path, usize) -> Result<Vec<u8>, E> + Sync,
+    ) -> color_eyre::Result<()> {
         let (label, done, verb) = self.words;
         let mut result = Ok(());
         for (folder, output, mut planned) in plans {
@@ -807,7 +822,7 @@ impl Conversion<'_> {
             let cores = available_parallelism().map_or(1, |cores| cores.get());
             let share = (cores / at_once).max(1);
             let results = jobs::run(label, &planned, self.threads, |(from, to)| {
-                write_bytes(to, &convert(from, share)?)
+                write_bytes(to, &convert(from, share).map_err(Into::into)?)
                     .wrap_err_with(|| format!("cannot write {}", to.display()))
             });
             // The other folders are still done.

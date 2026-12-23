@@ -17,6 +17,7 @@ hip = ["pemulih-gambar-rt/hip"]
 vulkan = ["pemulih-gambar-rt/vulkan"]
 
 [dependencies]
+nmanga-image.workspace = true
 pemulih-gambar-rt.workspace = true
 pemulih-gambar-common.workspace = true
 pemulih-gambar-export.workspace = true

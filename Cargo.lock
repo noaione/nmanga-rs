@@ -1913,6 +1913,7 @@ name = "nmanga-infer"
 version = "0.0.1-dev"
 dependencies = [
  "nmanga-core",
+ "nmanga-image",
  "pemulih-gambar-common",
  "pemulih-gambar-export",
  "pemulih-gambar-rt",

@@ -9,6 +9,7 @@ use nmanga_infer::backends;
 use crate::console::{self, Cell};
 use crate::options::existing_folder;
 
+mod infer;
 mod packages;
 
 #[derive(Debug, Subcommand)]
@@ -19,6 +20,8 @@ pub enum Pgrt {
     Peek(packages::Peek),
     /// Pack checkpoints into `.ummodel` packages, next to them or in the output folder
     ToUmmodel(packages::ToUmmodel),
+    /// Denoise or upscale images by running a `.ummodel` package over them
+    Infer(infer::Infer),
 }
 
 /// Where to look for GPU libraries.
@@ -41,6 +44,10 @@ impl Pgrt {
             Self::Backends(command) => command.run(),
             Self::Peek(command) => command.run(),
             Self::ToUmmodel(command) => command.run(),
+            Self::Infer(command) => {
+                super::warn_if_first_time();
+                command.run()
+            }
         }
     }
 }
