@@ -14,6 +14,7 @@ license = "MPL-2.0"
 repository = "https://github.com/noaione/nmanga-rs"
 rust-version = "1.95.0"
 keywords = ["image", "manga-processing"]
+publish = false
 
 [workspace.dependencies]
 ## This workspace
@@ -99,9 +100,11 @@ thiserror = "2.0.23"
 
 [profile.release]
 opt-level = 3
-lto = true
+lto = false
 codegen-units = 1
 debug = "limited"
+panic = "unwind"
+strip = "symbols"
 
 [profile.dev]
 debug = "line-tables-only"
@@ -109,3 +112,4 @@ debug = "line-tables-only"
 # The codecs take many times longer without this, and clang can break a debug build of libaom.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
