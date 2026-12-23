@@ -30,6 +30,23 @@ runs:
       with:
         arch: x64
 
+    # vcpkg builds dav1d from source, which takes minutes. It checks what is in its cache against the
+    # compiler and the version of dav1d, so an old one does no harm. Only a new image changes those.
+    - name: find the version of the runner image
+      id: image
+      if: runner.os == 'Windows'
+      shell: bash
+      run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    - name: restore what vcpkg has built
+      id: vcpkg
+      if: runner.os == 'Windows'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~\AppData\Local\vcpkg\archives
+        key: vcpkg-${{ runner.os }}-${{ steps.image.outputs.version }}
+        restore-keys: vcpkg-${{ runner.os }}-
+
     - name: install dav1d with vcpkg
       if: runner.os == 'Windows'
       shell: pwsh
@@ -39,3 +56,11 @@ runs:
         # The crate that binds dav1d looks for it with pkg-config.
         "PKG_CONFIG=$vcpkg\installed\x64-windows\tools\pkgconf\pkgconf.exe" >> $env:GITHUB_ENV
         "PKG_CONFIG_PATH=$vcpkg\installed\x64-windows-static-md\lib\pkgconfig" >> $env:GITHUB_ENV
+
+    # Not at the end of the job, so that a failed test does not lose it.
+    - name: save what vcpkg has built
+      if: runner.os == 'Windows' && steps.vcpkg.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~\AppData\Local\vcpkg\archives
+        key: ${{ steps.vcpkg.outputs.cache-primary-key }}
