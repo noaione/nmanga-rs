@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{on, work};
+use common::{checkpoint, on, work};
 use tempfile::TempDir;
 
 #[test]
@@ -68,4 +68,24 @@ fn refused_before_the_gpu() {
         assert!(broken.err.contains("cannot use"), "{}", broken.err);
     }
     assert!(!output.exists());
+}
+
+#[test]
+fn a_finished_folder_needs_no_gpu() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["in/v01/p001.png", "out/v01/p001.png"]);
+    let path = |name: &str| work.path().join(name);
+    fs::write(path("model.safetensors"), checkpoint()).unwrap();
+    let paths = [Path::new("to-ummodel"), &path("model.safetensors")];
+    let packed = on(&home, "pgrt", &paths, "");
+    assert_eq!(packed.code, Some(0), "{}", packed.err);
+
+    let (input, output, model) = (path("in"), path("out"), path("model.ummodel"));
+    let flags = ["infer", "-o", "-m"].map(Path::new);
+    let paths = [flags[0], &input, flags[1], &output, flags[2], &model];
+    let done = on(&home, "pgrt", &paths, "-r");
+    assert_eq!(done.code, Some(0), "{}", done.err);
+    let expected = "Skipped 1 image that exist already in v01, `-f` replaces them: p001.png";
+    assert!(done.err.contains(expected), "{}", done.err);
+    assert!(!done.err.contains("Opened"), "{}", done.err);
 }

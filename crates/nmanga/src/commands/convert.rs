@@ -782,7 +782,7 @@ impl Conversion<'_> {
         self.run_plans(self.plans()?, convert)
     }
 
-    /// What there is to do, without changing anything.
+    /// What there is to do, without what exists already unless `force` is set. Nothing is changed.
     pub(super) fn plans(&self) -> color_eyre::Result<Vec<Plan>> {
         let mut plans = Vec::new();
         for folder in folders(self.folder, self.recursive, Some(self.output))? {
@@ -790,7 +790,19 @@ impl Conversion<'_> {
                 Some(name) => self.output.join(name),
                 None => self.output.to_path_buf(),
             };
-            let planned = plan(&images_in(&folder)?, &output, self.extension)?;
+            let mut planned = plan(&images_in(&folder)?, &output, self.extension)?;
+            if !self.force {
+                let existing: Vec<_> = planned
+                    .extract_if(.., |(_, to)| to.exists())
+                    .map(|(_, to)| to)
+                    .collect();
+                let place = if self.recursive {
+                    format!(" in {}", console::file_name(&output))
+                } else {
+                    String::new()
+                };
+                warn_existing(&existing, &format!("{place}, `-f` replaces them"));
+            }
             if !planned.is_empty() {
                 plans.push((folder, output, planned));
             }
@@ -805,19 +817,12 @@ impl Conversion<'_> {
     ) -> color_eyre::Result<()> {
         let (label, done, verb) = self.words;
         let mut result = Ok(());
-        for (folder, output, mut planned) in plans {
+        for (folder, output, planned) in plans {
             if self.recursive {
                 console::info(&format!("Processing {}", console::file_name(&folder)));
             }
             fs::create_dir_all(&output)
                 .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
-            if !self.force {
-                let existing: Vec<_> = planned
-                    .extract_if(.., |(_, to)| to.exists())
-                    .map(|(_, to)| to)
-                    .collect();
-                warn_existing(&existing, ", `-f` replaces them");
-            }
             let at_once = planned.len().min(self.threads as usize).max(1);
             let cores = available_parallelism().map_or(1, |cores| cores.get());
             let share = (cores / at_once).max(1);

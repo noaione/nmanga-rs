@@ -219,12 +219,6 @@ impl Infer {
                 family.name()
             ))
         );
-        ensure!(
-            !backends::get_providers().is_empty(),
-            "this build of nmanga has no GPU backend\n\
-             It needs to be built with the `vulkan`, `cuda` or `hip` feature."
-        );
-
         let mut conversion = Conversion {
             folder: &self.folder.path,
             recursive: self.recursive.recursive,
@@ -238,6 +232,11 @@ impl Infer {
         if plans.is_empty() {
             return Ok(());
         }
+        ensure!(
+            !backends::get_providers().is_empty(),
+            "this build of nmanga has no GPU backend\n\
+             It needs to be built with the `vulkan`, `cuda` or `hip` feature."
+        );
         let session = self.open(model, family)?;
         if session.scale > 1 {
             conversion.words = ("Upscaling", "Upscaled", "upscale");
