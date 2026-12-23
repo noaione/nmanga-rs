@@ -23,6 +23,9 @@ The split follows what is expensive to build. `nmanga-core` compiles fast and ne
 compiler. `nmanga-image` builds jpegli, libaom and libwebp, so it needs cmake and a C and C++
 compiler. `nmanga-infer` brings in the GPU backends.
 
+`nmanga-image` started in phase 1 with tagging only, because `releases` tags its pages by default.
+Tagging is all Rust, so nothing needs a C compiler yet, except the build of `renamore` on Windows.
+
 ## rules for the libraries
 
 These are what make a GUI possible later.
@@ -94,6 +97,8 @@ splitting. Commands: `releases`, `releasesch`, `shiftname`, `pack`, `packepub`,
 Do the number type and the rename planner first, because most of the rest uses them. Set up
 CI for Linux, macOS and Windows here, while builds are still quick.
 
+`--optimize` of `releases` and `releasesch` stops with a message until phase 2.
+
 ### 2. images
 
 Open and save, then `jpegify`, `jxlify`, `optimize`, `rescale`, `rescale2`, `forcegray`,
@@ -133,7 +138,30 @@ libraries and nothing from the command line.
 
 ## decisions
 
-As of 2026-12-23. RAR is still a proposal. The rest is settled.
+As of 2026-12-23.
+
+### names and numbers
+
+- `1.05` is read as `1.5`, and `1.10` stays `1.10`. `1.9` sorts before `1.10`.
+- A split chapter such as `2.1` is written `002.1`, and an extra one such as `2.5` is `002x1`.
+  Python gives some of them the same name.
+- `p` right after a letter is not a page number, so `mangap001` is not read.
+- Names of releases stay as written on Linux and macOS, except for `/`. On Windows, characters that
+  cannot be in a file name are replaced. Tags always keep the text as it was given.
+
+### archives
+
+- Folders, zips and plain tars are read directly. Rar, 7z and compressed tars are unpacked once,
+  into memory up to 512 MB and into a temporary file past that.
+- File names in a zip are read as UTF-8, then Shift-JIS, then code page 437. There is no port of
+  `ftfy`.
+- An archive with two files of the same name is refused, because one of them would be lost.
+- Outputs are written under a temporary name and renamed when they are complete.
+
+### errors
+
+The libraries have `thiserror` types that keep their cause. The command line uses `color-eyre`. See
+[console-output.md](console-output.md).
 
 ### short flags
 
@@ -167,7 +195,7 @@ finds and hides images on a page still has to be ported.
 
 ### RAR
 
-Use `rar-reader` (BSD-2-Clause), for reading only. It is safe Rust with no dependencies, ported
+We use `rar-reader` (BSD-2-Clause), for reading only. It is safe Rust with no dependencies, ported
 from the RAR readers in libarchive. It states that no UnRAR code was used.
 
 It cannot read these, and says so in its errors:
@@ -199,6 +227,4 @@ in a folder with the old name, `umzi-native`.
 
 ## open questions
 
-- **Broken archive names.** Python repairs them with `ftfy`. Decide whether to look for a
-  port, or only decode Shift-JIS names from zip files.
-- The two at the end of [orchestra-design.md](orchestra-design.md).
+The two at the end of [orchestra-design.md](orchestra-design.md).

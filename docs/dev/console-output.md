@@ -83,6 +83,3 @@ are grouped by `GROUPS` in `commands/mod.rs`, with the groups of the Python vers
 - `color-eyre` (MIT or Apache-2.0) for errors and crashes.
 - `indicatif` (MIT) for the progress line.
 - `inquire` (MIT) for questions.
-
-The messages above come from a small test program using `anstream`, `anstyle` and `indicatif`, not
-from `nmanga`.
