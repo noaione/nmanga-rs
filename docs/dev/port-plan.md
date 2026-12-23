@@ -157,6 +157,9 @@ As of 2026-12-23.
 - File names in a zip are read as UTF-8, then Shift-JIS, then code page 437. There is no port of
   `ftfy`.
 - An archive with two files of the same name is refused, because one of them would be lost.
+- `merge` keeps the page order of its archives, and `manualsplit` sorts by page number. Where the names
+  sort differently without their folders, every page gets a number in front. `autosplit` needs none,
+  because the names it accepts sort by page.
 - `merge` and the split commands write under a temporary name and rename the file when it is
   complete. They skip or read files by name, so half a file must never have the final name.
 - `pack` and `packepub` write under the final name. An old file gets a random suffix such as

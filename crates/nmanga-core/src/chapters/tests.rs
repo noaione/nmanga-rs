@@ -765,6 +765,71 @@ fn merge_numbers_every_page_when_the_order_would_change() {
 }
 
 #[test]
+fn merge_numbers_every_page_when_folders_matter() {
+    for (pages, expected) in [
+        // The names sort in another order, or are the same.
+        (
+            ["c1/z.png", "c2/a.png"],
+            ["001-z.png", "002-a.png", "003-zz.png"],
+        ),
+        (
+            ["c1/1.png", "c2/1.png"],
+            ["001-1.png", "002-1.png", "003-zz.png"],
+        ),
+        // These are fine without their folders.
+        (["c1/a.png", "c2/z.png"], ["a.png", "z.png", "zz.png"]),
+        (["c/B.png", "c/a.png"], ["B.png", "a.png", "zz.png"]),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let sources = [
+            cbz(&dir, "1.cbz", &pages),
+            cbz(&dir, "2.cbz", &["x/zz.png"]),
+        ];
+        let report = merge_archives(&sources, None, &mut ()).unwrap();
+        let merged = entries(&report.output);
+        let read: Vec<_> = merged.iter().map(|(name, _)| name).collect();
+        assert_eq!(read, expected);
+        assert_eq!(report.renamed, expected[0].starts_with("001"));
+        let data: Vec<_> = merged.iter().map(|(_, data)| data).collect();
+        assert_eq!(data, [pages[0], pages[1], "x/zz.png"]);
+    }
+}
+
+#[test]
+fn split_keeps_the_page_order_without_folders() {
+    let dir = TempDir::new().unwrap();
+    let chapters = [chapter("1", "", &[1, 2]), chapter("2", "", &[3, 4])];
+    let run = |pages: &[&str]| {
+        let source = cbz(&dir, "T.cbz", pages);
+        let rules = PageRules::default();
+        let out = dir.path().join("out");
+        split_chapters(&source, &out, &chapters, None, &rules, true, &mut ())
+    };
+
+    let mixed = [
+        "a/Main - p001.png",
+        "b/Extra - p002.png",
+        // By number these are in order, whatever their folders say.
+        "b/p003.png",
+        "a/p004.png",
+    ];
+    let report = run(&mixed).unwrap();
+    assert_eq!(report.numbered, ["001"]);
+    assert_eq!(
+        entries(&report.created[0]),
+        [
+            ("001-Main - p001.png".into(), mixed[0].into()),
+            ("002-Extra - p002.png".into(), mixed[1].into()),
+        ]
+    );
+    assert_eq!(names(&report.created[1]), ["p003.png", "p004.png"]);
+
+    // Every folder starts at 1, so the ranges do not say which one is meant.
+    let error = run(&["a/1.png", "b/1.png", "b/2.png"]).unwrap_err();
+    assert!(matches!(error, ChapterError::SamePageName { .. }));
+}
+
+#[test]
 fn split_chapters_keep_their_title() {
     let dir = TempDir::new().unwrap();
     let title = "Don’t ❤ “Me” #1";
@@ -863,8 +928,8 @@ fn merge_refuses_bad_input() {
     ));
     let empty = cbz(&dir, "empty.cbz", &["ComicInfo.xml"]);
     assert!(matches!(fail(empty), ChapterError::NoImages(_)));
-    let nested = cbz(&dir, "nested.cbz", &["a/002.png", "b/002.png"]);
-    assert!(matches!(fail(nested), ChapterError::SamePageName { .. }));
+    let same = cbz(&dir, "same.cbz", &["a/002.png", "a/002.PNG"]);
+    assert!(matches!(fail(same), ChapterError::SamePageName { .. }));
 
     let two = [good.clone(), cbz(&dir, "c2.cbz", &["002.png"])];
     let sub = dir.path().join("sub");

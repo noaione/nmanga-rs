@@ -31,7 +31,9 @@ These are the differences from the Python version.
 - `merge` does not overwrite a file that is not one of its inputs, and deletes the originals only
   after the result is written.
 - `merge` puts the number of the archive in front of every page when two pages have the same name, or
-  when the pages would sort in another order than the archives.
+  when the pages would sort in another order than the archives. If an archive has folders that keep its
+  pages apart or in order, every page gets its own number instead.
+- `manualsplit` does the same for a chapter with pages from several folders.
 - `autosplit` also takes zip, rar, 7z and tar files in a folder, not only CBZ, CBR and CB7.
 - Splitting keeps chapter titles as they are in the page names.
 - "Done in" does not count the time spent on answering questions.

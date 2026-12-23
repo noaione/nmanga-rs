@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use regex::Regex;
 
@@ -354,6 +354,30 @@ pub fn validate_source_coverage(chapters: &[ChapterRange], pages: &[SourcePage])
     }
 }
 
+/// Whether the images come from more than one folder of their archive. Only the last part of a name is
+/// kept, so what kept those apart and in order is lost.
+fn mixes_folders<'a>(images: impl IntoIterator<Item = &'a Image>) -> bool {
+    let mut folders = images
+        .into_iter()
+        .map(|image| image.name.strip_suffix(&image.file_name));
+    let first = folders.next();
+    folders.any(|folder| Some(folder) != first)
+}
+
+/// Whether readers, which sort by name, show the images in this order.
+fn sorts_in_order<'a>(images: impl IntoIterator<Item = &'a Image>) -> bool {
+    images
+        .into_iter()
+        .map(|image| fold(&image.file_name))
+        .is_sorted_by(|a, b| natural_cmp(a, b).is_lt())
+}
+
+/// Puts the position of a page, out of `total`, in front of its name.
+fn number_page(image: &mut Image, position: usize, total: usize) {
+    let width = total.to_string().len().max(3);
+    image.file_name = format!("{position:0width$}-{}", image.file_name);
+}
+
 /// The name of a chapter archive without its extension, such as `01-02.005 - Title`.
 ///
 /// The volume of the chapter wins over `volume`. The result is not safe as a file name.
@@ -384,6 +408,9 @@ pub struct SplitReport {
     /// The images that were written.
     pub pages_assigned: usize,
     pub pages_total: usize,
+    /// The chapters whose pages got a number in front, because they come from several folders and
+    /// their names sort in another order than their pages.
+    pub numbered: Vec<String>,
 }
 
 /// Split a folder or archive into chapter CBZs by page ranges.
@@ -403,26 +430,47 @@ pub fn split_chapters(
         return Err(ChapterError::NoChapters);
     }
     let mut source = Source::open(path)?;
-    let images = source.images();
+    let mut images = source.images().to_vec();
     let pages = source_pages(path, &images, rules)?;
 
-    let mut planned: Vec<(String, Vec<&Image>)> = chapters
-        .iter()
-        .map(|chapter| (build_chapter_archive_name(chapter, volume), Vec::new()))
-        .collect();
+    let mut assigned = vec![Vec::new(); chapters.len()];
     let mut report = SplitReport {
         pages_total: pages.len(),
         ..SplitReport::default()
     };
     for page in pages {
         match chapters.iter().position(|c| owns(c, page.page.first)) {
-            Some(chapter) => planned[chapter].1.push(&images[page.index]),
+            Some(chapter) => assigned[chapter].push(page),
             None => {
                 observer.page_unassigned(page.page.first, &page.file_name);
                 report.unassigned.push(page);
             }
         }
     }
+    let names = chapters
+        .iter()
+        .map(|chapter| build_chapter_archive_name(chapter, volume));
+    for (name, pages) in names.clone().zip(&mut assigned) {
+        if !mixes_folders(pages.iter().map(|page| &images[page.index])) {
+            continue;
+        }
+        pages.sort_by_key(|page| page.page.first);
+        // Two pages of one name stay as they are and are refused below, as the ranges were most
+        // likely meant for one of the folders.
+        let distinct: HashSet<String> = pages.iter().map(|page| fold(&page.file_name)).collect();
+        if distinct.len() == pages.len()
+            && !sorts_in_order(pages.iter().map(|page| &images[page.index]))
+        {
+            for (position, page) in (1..).zip(&*pages) {
+                number_page(&mut images[page.index], position, pages.len());
+            }
+            report.numbered.push(name);
+        }
+    }
+    let planned: Vec<(String, Vec<&Image>)> = names
+        .zip(&assigned)
+        .map(|(name, pages)| (name, pages.iter().map(|page| &images[page.index]).collect()))
+        .collect();
     write_chapters(
         &mut source,
         path,
@@ -567,6 +615,9 @@ fn write_chapters(
         report.pages_assigned += pages.len();
         report.created.push(target);
     }
+    report
+        .numbered
+        .retain(|name| !report.skipped.contains(name));
     Ok(report)
 }
 
@@ -681,8 +732,8 @@ pub fn find_volumes(
 pub struct MergeReport {
     pub output: PathBuf,
     pub pages: usize,
-    /// Names clashed or would sort in another order, so every page got the number of its archive in
-    /// front.
+    /// Names clashed or would sort in another order, so every page got a number in front: its own if
+    /// an archive has folders that matter, or else the one of its archive.
     pub renamed: bool,
     /// Archives that are still there although they should be gone.
     pub not_deleted: Vec<(PathBuf, io::Error)>,
@@ -716,13 +767,14 @@ pub fn merge_archives(
     let mut ids = Vec::new();
     let mut plan = Vec::new();
     let mut last_name: Option<String> = None;
-    let mut renamed = false;
+    let mut number_archives = false;
+    let mut number_pages = false;
     for path in archives {
         if path.is_dir() {
             return Err(ChapterError::NotAnArchive(path.clone()));
         }
         // Closed again right away, or many archives would run out of file handles.
-        let images = Source::open(path)?.images();
+        let images = Source::open(path)?.images().to_vec();
         if images.is_empty() {
             return Err(ChapterError::NoImages(path.clone()));
         }
@@ -735,10 +787,12 @@ pub fn merge_archives(
         }
         ids.push(id);
 
+        let folders_matter = mixes_folders(&images) && !sorts_in_order(&images);
+        number_pages |= folders_matter;
         let mut names = HashSet::new();
-        for image in images.iter() {
+        for image in &images {
             // A number per archive cannot keep two pages of one archive apart.
-            if !names.insert(fold(&image.file_name)) {
+            if !names.insert(fold(&image.file_name)) && !folders_matter {
                 return Err(ChapterError::SamePageName {
                     path: path.clone(),
                     name: image.file_name.clone(),
@@ -748,7 +802,7 @@ pub fn merge_archives(
         // Readers sort by name, so each archive has to come after the one before it.
         let mut names: Vec<String> = names.into_iter().collect();
         names.sort_by(|a, b| natural_cmp(a, b));
-        renamed |= last_name.is_some_and(|last| natural_cmp(&last, &names[0]).is_ge());
+        number_archives |= last_name.is_some_and(|last| natural_cmp(&last, &names[0]).is_ge());
         last_name = names.pop();
         plan.push((path, images));
     }
@@ -758,7 +812,20 @@ pub fn merge_archives(
     if output.symlink_metadata().is_ok() && !replaced.as_ref().is_some_and(|id| ids.contains(id)) {
         return Err(ChapterError::OutputExists(output));
     }
-    let pages = write_merged(&plan, &output, renamed, observer).map_err(ChapterError::NotMerged)?;
+    let pages = plan.iter().map(|(_, images)| images.len()).sum();
+    let width = plan.len().to_string().len().max(2);
+    let mut position = 0;
+    for (number, (_, images)) in (1..).zip(&mut plan) {
+        for image in images {
+            position += 1;
+            if number_pages {
+                number_page(image, position, pages);
+            } else if number_archives {
+                image.file_name = format!("{number:0width$}-{}", image.file_name);
+            }
+        }
+    }
+    write_merged(&plan, &output, observer).map_err(ChapterError::NotMerged)?;
 
     // The rename has to reach the disk before the deletions do. Not every file system can sync a
     // folder, and the data itself is synced already, so a failure here is let go.
@@ -784,7 +851,7 @@ pub fn merge_archives(
     Ok(MergeReport {
         output,
         pages,
-        renamed,
+        renamed: number_pages || number_archives,
         not_deleted,
     })
 }
@@ -814,35 +881,25 @@ fn cbz_path(path: &Path) -> Result<PathBuf, ChapterError> {
 }
 
 fn write_merged(
-    plan: &[(&PathBuf, Arc<[Image]>)],
+    plan: &[(&PathBuf, Vec<Image>)],
     output: &Path,
-    renamed: bool,
     observer: &mut dyn ChapterObserver,
-) -> Result<usize, Stop> {
-    let width = plan.len().to_string().len().max(2);
+) -> Result<(), Stop> {
     let mut exporter = Exporter::new(output, ExportFormat::Cbz, COMPRESSION_LEVEL, "")?;
-    let mut pages = 0;
-    for (number, (path, images)) in (1..).zip(plan) {
+    for (path, images) in plan {
         observer.archive_started(path);
         // Dropped before the output is renamed, as Windows cannot replace an open file.
         let mut source = Source::open(path)?;
-        for image in images.iter() {
+        for image in images {
             if observer.is_cancelled() {
                 return Err(Stop::Cancelled);
             }
-            let data = source.read(image)?;
-            if renamed {
-                let name = format!("{number:0width$}-{}", image.file_name);
-                exporter.add_bytes(&name, &data)?;
-            } else {
-                exporter.add_bytes(&image.file_name, &data)?;
-            }
-            pages += 1;
+            exporter.add_bytes(&image.file_name, &source.read(image)?)?;
         }
         observer.archive_finished(path);
     }
     exporter.finish()?;
-    Ok(pages)
+    Ok(())
 }
 
 #[cfg(test)]

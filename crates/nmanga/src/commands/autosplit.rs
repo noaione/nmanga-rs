@@ -55,6 +55,12 @@ pub(super) fn summarize(report: &SplitReport, source: &Path, output: &Path) {
             output.display()
         ));
     }
+    if !report.numbered.is_empty() {
+        console::warn(&format!(
+            "the page names would sort in another order without their folders, so every page has a number in front in {}",
+            console::few(report.numbered.iter().cloned())
+        ));
+    }
     if !report.skipped.is_empty() {
         console::warn(&format!(
             "skipped {} that already exist: {}",
