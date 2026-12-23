@@ -628,7 +628,7 @@ mod tests {
 
         options.oneshot = true;
         let plan = plan_volume_release(dir.path(), &release("T"), &options).unwrap();
-        // Without a volume the archive is titled by the chapter of its first page.
+        // The volume is left out, not replaced by the chapter of the first page.
         assert_eq!(plan.archive_title, "T (2023) (Digital) [nao]");
         assert!(!plan.missing_volume && plan.omnibus_ignored);
         assert!(
