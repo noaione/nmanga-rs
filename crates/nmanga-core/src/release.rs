@@ -311,7 +311,8 @@ pub fn plan_volume_release(
             ..release.image_name(chapter.number, comic.page.text)
         };
         moves.push(release.page_move(path, name)?);
-        archive_title.get_or_insert_with(|| release.archive_title(volume, Some(chapter.number)));
+        // Without a volume it has none. A chapter number would only be the one of the first page.
+        archive_title.get_or_insert_with(|| release.archive_title(volume, None));
     }
     let Some(mut archive_title) = archive_title else {
         return Err(ReleaseError::NothingInRanges);
@@ -628,7 +629,7 @@ mod tests {
         options.oneshot = true;
         let plan = plan_volume_release(dir.path(), &release("T"), &options).unwrap();
         // Without a volume the archive is titled by the chapter of its first page.
-        assert_eq!(plan.archive_title, "T 007x1 (2023) (Digital) [nao]");
+        assert_eq!(plan.archive_title, "T (2023) (Digital) [nao]");
         assert!(!plan.missing_volume && plan.omnibus_ignored);
         assert!(
             plan.moves
