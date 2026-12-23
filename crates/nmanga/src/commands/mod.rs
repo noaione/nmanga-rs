@@ -14,6 +14,24 @@ pub mod completion;
 pub mod config;
 pub mod version;
 
+/// How the commands are grouped in the help. A command in none of them is listed last.
+pub const GROUPS: &[(&str, &[&str])] = &[
+    ("Analyze", &["calc"]),
+    (
+        "Release Management",
+        &["releases", "releasesch", "shiftname", "timewizard"],
+    ),
+    ("Packing Utilities", &["pack", "packepub", "packcomment"]),
+    (
+        "Splitting Utilities",
+        &["autosplit", "manualsplit", "merge"],
+    ),
+    (
+        "Configuration",
+        &["config", "install-completion", "version"],
+    ),
+];
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Calculate image and book measurements
@@ -85,6 +103,18 @@ fn elapsed(time: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_command_is_in_a_group() {
+        let root = <crate::Cli as clap::CommandFactory>::command();
+        for command in root.get_subcommands() {
+            let name = command.get_name();
+            assert!(
+                GROUPS.iter().any(|(_, names)| names.contains(&name)),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn elapsed_time() {

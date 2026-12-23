@@ -114,7 +114,7 @@ fn wrong_usage_exits_with_2() {
     let run = run(&home, &["calc", "size", "300", "5x8ft"]);
     assert!(
         run.err
-            .starts_with("● error: invalid value '5x8ft' for '<PAGE_SIZE>': use physical"),
+            .starts_with("● error: `5x8ft` does not work for `<PAGE_SIZE>`\n  use physical"),
         "{}",
         run.err
     );
@@ -125,14 +125,17 @@ fn calc_prints_to_stdout() {
     let home = TempDir::new().unwrap();
     let dpi = run(&home, &["calc", "dpi", "2400x3300", "5.83x8.27in"]);
     assert_eq!(dpi.code, Some(0));
-    assert_eq!(dpi.out, "Horizontal DPI: 411.66\nVertical DPI:   399.03\n");
+    assert_eq!(
+        dpi.out,
+        "● Horizontal DPI: 411.66\n  Vertical DPI:   399.03\n"
+    );
     assert_eq!(dpi.err, "");
 
     let size = run(&home, &["calc", "size", "300", "5.83x8.27in"]);
-    assert_eq!(size.out, "Image size: 1749x2481 px\n");
+    assert_eq!(size.out, "● Image size: 1749x2481 px\n");
 
     let verbose = run(&home, &["-v", "calc", "size", "1", "1x1in"]);
-    assert_eq!(verbose.out, "Image size: 1x1 px\n");
+    assert_eq!(verbose.out, "● Image size: 1x1 px\n");
     assert!(verbose.err.contains("config.json"), "{}", verbose.err);
 }
 
@@ -141,8 +144,8 @@ fn version_command() {
     let home = TempDir::new().unwrap();
     let run = run(&home, &["version"]);
     assert_eq!(run.code, Some(0));
-    assert!(run.out.starts_with("nmanga version: "), "{}", run.out);
-    assert!(run.out.contains("\nPlatform: "));
+    assert!(run.out.starts_with("● nmanga version: "), "{}", run.out);
+    assert!(run.out.contains("\n  Platform: "));
 }
 
 #[test]

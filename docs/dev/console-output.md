@@ -17,12 +17,14 @@ A coloured dot, then what happened. No `[INFO]`, no timestamps and no logger nam
 | dot | meaning |
 | --- | --- |
 | green | done |
+| blue | information, and results such as those of `calc` |
 | cyan | working |
 | gray | skipped |
 | yellow | warning |
 | red | error |
 
-- Warnings and errors also say so in words, so they still read without colour.
+- Every message has a dot. Nothing is printed bare.
+- Warnings and errors also say so in words, in bold, so they still read without colour.
 - Say what happened to the pages. Leave out settings and thread counts.
 - Many warnings of one kind become one line with a count.
 
@@ -53,12 +55,25 @@ Causes the message does not name follow it, then the line of code that gave up:
 
 - Commands wrap every failing call with what they were doing and to which file. Errors in the core
   are types that keep their cause.
-- A mistake in how a command was called exits with 2 and shows no line of code.
 - `RUST_BACKTRACE=1` shows the full report of `color-eyre`, with a backtrace.
+
+A mistake in how a command was called exits with 2. It names the options the way the help does, and
+shows no line of code:
+
+```text
+● error: `nmanga calc size` also needs this:
+    <PAGE_SIZE>  Physical width x height followed by in, cm, or mm, for example 5.83x8.27in
+  Run `nmanga calc size --help` to see how it is used.
+```
+
+## help
+
+`clap` can put options under headings, but not commands. We draw the help ourselves, so the commands
+are grouped by `GROUPS` in `commands/mod.rs`, with the groups of the Python version.
 
 ## output streams
 
-- Results, such as the table from `lookup imagesize`, go to stdout. Messages go to stderr.
+- Results, such as the table from `lookup imagesize`, go to stdout with the blue dot. Other messages go to stderr.
 - Colour is turned off when the output is not a terminal, or when `NO_COLOR` is set.
 - Questions are only asked in a terminal. Anywhere else, a missing answer is an error.
 

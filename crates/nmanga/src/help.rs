@@ -1,13 +1,13 @@
 //! Help with the multi-letter flags in it, which `clap` cannot draw from hidden aliases.
 
-use anstyle::{AnsiColor, Style};
+use anstyle::Style;
 use clap::{Arg, Command};
 use console::measure_text_width;
 
-use crate::console::sanitize;
+use crate::commands::GROUPS;
+use crate::console::{NAME, sanitize};
 
 const HEADING: Style = Style::new().bold().underline();
-const NAME: Style = AnsiColor::Cyan.on_default().bold();
 
 /// The widest the column of names gets. A longer name puts its help on the next line.
 const MAX_NAMES: usize = 34;
@@ -92,7 +92,7 @@ fn render(command: &mut Command, width: usize) -> String {
     out
 }
 
-/// Arguments, commands, options, then the options under each heading.
+/// Arguments, commands by group, options, then the options under each heading.
 fn sections(command: &Command) -> Vec<Section> {
     let arguments = Section {
         heading: "Arguments".to_owned(),
@@ -102,17 +102,31 @@ fn sections(command: &Command) -> Vec<Section> {
             .map(|arg| (positional_name(arg), description(arg)))
             .collect(),
     };
-    let commands = Section {
-        heading: "Commands".to_owned(),
-        rows: command
-            .get_subcommands()
-            .filter(|sub| !sub.is_hide_set())
-            .map(|sub| {
-                let about = sub.get_about().map(ToString::to_string);
-                (sub.get_name().to_owned(), about.unwrap_or_default())
-            })
-            .collect(),
+    // Only the commands of `nmanga` itself are in groups.
+    let groups = if command.get_name() == env!("CARGO_PKG_NAME") {
+        GROUPS
+    } else {
+        &[]
     };
+    let mut rest: Vec<&Command> = command
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set())
+        .collect();
+    let mut commands = Vec::new();
+    for (heading, names) in groups {
+        let rows = names.iter().filter_map(|name| {
+            let at = rest.iter().position(|sub| sub.get_name() == *name)?;
+            Some(command_row(rest.remove(at)))
+        });
+        commands.push(Section {
+            heading: (*heading).to_owned(),
+            rows: rows.collect(),
+        });
+    }
+    commands.push(Section {
+        heading: "Commands".to_owned(),
+        rows: rest.into_iter().map(command_row).collect(),
+    });
     let mut options = vec![Section {
         heading: "Options".to_owned(),
         rows: Vec::new(),
@@ -134,11 +148,16 @@ fn sections(command: &Command) -> Vec<Section> {
             }),
         }
     }
-    [arguments, commands]
-        .into_iter()
+    std::iter::once(arguments)
+        .chain(commands)
         .chain(options)
         .filter(|section| !section.rows.is_empty())
         .collect()
+}
+
+fn command_row(command: &Command) -> (String, String) {
+    let about = command.get_about().map(ToString::to_string);
+    (command.get_name().to_owned(), about.unwrap_or_default())
 }
 
 fn value_names(arg: &Arg) -> Vec<String> {
@@ -161,6 +180,21 @@ fn positional_name(arg: &Arg) -> String {
     } else {
         format!("[{name}]{dots}")
     }
+}
+
+/// Such as `<FOLDER_PATH>` or `-vol, --volume <VOLUME>`.
+pub fn argument_name(arg: &Arg) -> String {
+    if arg.is_positional() {
+        positional_name(arg)
+    } else {
+        option_name(arg)
+    }
+}
+
+/// The help text alone.
+pub fn summary(arg: &Arg) -> String {
+    let help = arg.get_help().or_else(|| arg.get_long_help());
+    help.map(ToString::to_string).unwrap_or_default()
 }
 
 /// Such as `-vol, --volume <VOLUME>`.
@@ -187,10 +221,8 @@ fn option_name(arg: &Arg) -> String {
 
 /// The help text, then the default, the choices and whether it is required.
 fn description(arg: &Arg) -> String {
-    let mut parts = Vec::new();
-    if let Some(help) = arg.get_help().or_else(|| arg.get_long_help()) {
-        parts.push(help.to_string());
-    }
+    let mut parts = vec![summary(arg)];
+    parts.retain(|part| !part.is_empty());
     if arg.get_action().takes_values() {
         let defaults = arg
             .get_default_values()

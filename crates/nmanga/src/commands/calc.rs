@@ -139,12 +139,14 @@ impl Calc {
                 page_size,
             } => {
                 let dpi = dots_per_inch(resolution, page_size);
-                console::out(&format!("Horizontal DPI: {:.2}", dpi.width));
-                console::out(&format!("Vertical DPI:   {:.2}", dpi.height));
+                console::info(&format!(
+                    "Horizontal DPI: {:.2}\nVertical DPI:   {:.2}",
+                    dpi.width, dpi.height
+                ));
             }
             Self::Size { dpi, page_size } => {
                 let pixels = pixel_size(dpi, page_size);
-                console::out(&format!(
+                console::info(&format!(
                     "Image size: {:.0}x{:.0} px",
                     pixels.width, pixels.height
                 ));

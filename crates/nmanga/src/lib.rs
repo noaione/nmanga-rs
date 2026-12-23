@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -17,6 +18,7 @@ pub mod options;
 pub mod report;
 pub mod settings;
 pub mod shortflags;
+pub mod usage;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -64,14 +66,14 @@ pub fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let command = help::install(Cli::command(), help::terminal_width());
+    let mut command = help::install(Cli::command(), help::terminal_width());
     let args = shortflags::rewrite(&command, std::env::args_os().collect());
     let parsed = command
-        .try_get_matches_from(args)
+        .try_get_matches_from_mut(&args)
         .and_then(|matches| Cli::from_arg_matches(&matches));
     let cli = match parsed {
         Ok(cli) => cli,
-        Err(error) => return report_clap(&error),
+        Err(error) => return report_clap(&command, &args, &error),
     };
 
     console::set_verbose(cli.verbose);
@@ -81,7 +83,7 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn report_clap(error: &clap::Error) -> ExitCode {
+fn report_clap(command: &clap::Command, args: &[OsString], error: &clap::Error) -> ExitCode {
     if matches!(
         error.kind(),
         ErrorKind::DisplayHelp
@@ -90,9 +92,7 @@ fn report_clap(error: &clap::Error) -> ExitCode {
     ) {
         let _ = error.print();
     } else {
-        // Without clap's colours, which also removes any that came in with an argument.
-        let text = error.render().to_string();
-        console::error(text.strip_prefix("error: ").unwrap_or(&text).trim_end());
+        usage::show(command, args, error);
     }
     ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(1))
 }

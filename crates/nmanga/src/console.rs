@@ -1,16 +1,20 @@
 //! Messages, the progress line and questions, as described in `docs/dev/console-output.md`.
 //!
-//! Results go to stdout through [`out`]. Everything else goes to stderr. Every text is passed
+//! Results go to stdout through [`info`]. Everything else goes to stderr. Every text is passed
 //! through [`sanitize`], because file names end up in them.
 
-use std::io::{IsTerminal, Write, stderr, stdin, stdout};
+use std::io::{IsTerminal, Write, stderr, stdin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anstyle::{AnsiColor, Style};
+use console::measure_text_width;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use inquire::validator::Validation;
 use inquire::{Confirm, InquireError, Select, Text};
+
+/// How options and commands are written.
+pub const NAME: Style = AnsiColor::Cyan.on_default().bold();
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 /// The progress line, so messages can be printed above it.
@@ -38,6 +42,12 @@ fn bar() -> MutexGuard<'static, Option<ProgressBar>> {
 fn format(color: AnsiColor, word: &str, text: &str) -> String {
     let dot = Style::new().fg_color(Some(color.into()));
     let text = sanitize(text).replace('\n', "\n  ");
+    let word = if word.is_empty() {
+        String::new()
+    } else {
+        let bold = dot.bold();
+        format!("{bold}{word}:{bold:#} ")
+    };
     format!("{dot}●{dot:#} {word}{text}")
         .lines()
         .map(str::trim_end)
@@ -45,16 +55,30 @@ fn format(color: AnsiColor, word: &str, text: &str) -> String {
         .join("\n")
 }
 
-fn message(color: AnsiColor, word: &str, text: &str) {
-    let line = format(color, word, text);
+/// Prints above the progress line, if there is one.
+fn print(to: impl FnOnce() -> Box<dyn Write>, text: &str) {
     let print = || {
-        // A closed stderr is no reason to stop working.
-        let _ = writeln!(anstream::stderr(), "{line}");
+        // A closed output is no reason to stop working.
+        let _ = writeln!(to(), "{text}");
     };
     match &*bar() {
         Some(bar) => bar.suspend(print),
         None => print(),
     }
+}
+
+fn to_stderr() -> Box<dyn Write> {
+    Box::new(anstream::stderr())
+}
+
+fn message(color: AnsiColor, word: &str, text: &str) {
+    print(to_stderr, &format(color, word, text));
+}
+
+/// What was asked for, or what is about to happen. This is the only one on stdout.
+pub fn info(text: &str) {
+    let text = format(AnsiColor::Blue, "", text);
+    print(|| Box::new(anstream::stdout()), &text);
 }
 
 /// Something was done.
@@ -68,12 +92,29 @@ pub fn skipped(text: &str) {
 }
 
 pub fn warn(text: &str) {
-    message(AnsiColor::Yellow, "warning: ", text);
+    message(AnsiColor::Yellow, "warning", text);
 }
 
 /// What is wrong on the first line, then where, whether anything changed and what to do.
 pub fn error(text: &str) {
-    message(AnsiColor::Red, "error: ", text);
+    message(AnsiColor::Red, "error", text);
+}
+
+/// Names with an explanation each, below a message.
+pub fn rows(rows: &[(String, String)]) {
+    let width = rows.iter().map(|(name, _)| measure_text_width(name)).max();
+    let width = width.unwrap_or(0);
+    for (name, text) in rows {
+        let gap = " ".repeat(width - measure_text_width(name));
+        let line = format!("{NAME}{}{NAME:#}{gap}  {}", sanitize(name), sanitize(text));
+        print(to_stderr, &format!("    {}", line.trim_end()));
+    }
+}
+
+/// What to do next, below a message.
+pub fn hint(text: &str) {
+    let dim = Style::new().dimmed();
+    print(to_stderr, &format!("  {dim}{}{dim:#}", sanitize(text)));
 }
 
 /// The warning for an option that will be removed.
@@ -92,12 +133,6 @@ pub fn debug(text: &str) {
     if VERBOSE.load(Ordering::Relaxed) {
         message(AnsiColor::BrightBlack, "", text);
     }
-}
-
-/// A line of results, on stdout.
-pub fn out(text: &str) {
-    // Not `println!`, which panics when the pipe is closed.
-    let _ = writeln!(stdout(), "{}", sanitize(text));
 }
 
 /// The progress line. It goes away when dropped, and is not drawn outside a terminal.
@@ -213,7 +248,7 @@ mod tests {
 
     #[test]
     fn extra_lines_are_indented() {
-        let text = format(AnsiColor::Red, "error: ", "two pages\nfirst: a\n\n● Done");
+        let text = format(AnsiColor::Red, "error", "two pages\nfirst: a\n\n● Done");
         assert_eq!(
             anstream::adapter::strip_str(&text).to_string(),
             "● error: two pages\n  first: a\n\n  ● Done"
