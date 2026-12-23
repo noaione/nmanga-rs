@@ -107,8 +107,9 @@ From `common.py`, `utils.py`, `constants.py`, `formatter.py`.
 
 Two things change:
 
-- Numbers are split through a float today, so chapter `1.10` becomes `1.1`. Use a type
-  that keeps the whole and decimal parts as written.
+- Numbers are split through a float today, so chapter `1.10` becomes `1.1`. `Number` keeps the
+  whole and decimal parts as two integers instead. `1.10` stays `1.10` and sorts after `1.9`,
+  and `1.05` is the same as `1.5`.
 - The formatters read the global config for the special chapter tag and the `c` prefix.
   Pass those in, so a GUI and the tests do not need a config file.
 
