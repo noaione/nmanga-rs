@@ -24,7 +24,7 @@ pub enum NumberError {
     InvalidRange(String),
     #[error("page range {0:?} ends before it starts")]
     ReversedRange(String),
-    #[error("page range {0:?} takes the chapter over {MAX_PAGES} pages")]
+    #[error("page range {0:?} goes over {MAX_PAGES} pages")]
     TooManyPages(String),
 }
 
@@ -237,6 +237,53 @@ pub fn parse_ch_ranges(data: &str) -> Result<(Vec<u32>, bool), NumberError> {
     Ok((pages, open_ended))
 }
 
+/// Pages picked by number, or all odd or even ones, such as `odd,10-12`. Pages count from 1.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageSelection {
+    pages: BTreeSet<u32>,
+    odd: bool,
+    even: bool,
+}
+
+impl FromStr for PageSelection {
+    type Err = NumberError;
+
+    fn from_str(data: &str) -> Result<Self, Self::Err> {
+        let mut selection = Self::default();
+        let mut pages = Vec::new();
+        for part in data.split(',').map(str::trim) {
+            if part.eq_ignore_ascii_case("odd") {
+                selection.odd = true;
+            } else if part.eq_ignore_ascii_case("even") {
+                selection.even = true;
+            } else {
+                parse_ch_segment(part, &mut pages)?;
+            }
+        }
+        if pages.contains(&0) {
+            return Err(NumberError::InvalidPage("0".to_owned()));
+        }
+        selection.pages.extend(pages);
+        Ok(selection)
+    }
+}
+
+impl PageSelection {
+    /// The picked pages of a book with `total` pages, in order.
+    pub fn within(&self, total: u32) -> Vec<u32> {
+        let picked = |page: &u32| {
+            let marked = if page % 2 == 1 { self.odd } else { self.even };
+            marked || self.pages.contains(page)
+        };
+        (1..=total).filter(picked).collect()
+    }
+
+    /// The pages picked by number that a book with `total` pages does not have.
+    pub fn beyond(&self, total: u32) -> impl Iterator<Item = u32> + '_ {
+        self.pages.iter().copied().filter(move |page| *page > total)
+    }
+}
+
 /// Turns `[3, 4, 5, 9]` into `003-005, 009`. Entries past `limit` are only counted.
 pub fn format_page_numbers(numbers: impl IntoIterator<Item = u32>, limit: Option<usize>) -> String {
     let numbers: BTreeSet<u32> = numbers.into_iter().collect();
@@ -360,6 +407,19 @@ mod tests {
         assert_eq!(error("-3"), InvalidRange("-3".into()));
         assert_eq!(error("1-2-3"), InvalidRange("1-2-3".into()));
         assert_eq!(error("4294967296"), InvalidPage("4294967296".into()));
+    }
+
+    #[test]
+    fn page_selections() {
+        let pick = |data: &str| data.parse::<PageSelection>().unwrap().within(7);
+        assert_eq!(pick("odd"), [1, 3, 5, 7]);
+        assert_eq!(pick("EVEN, 5-6"), [2, 4, 5, 6]);
+        assert_eq!(pick("3,1,3,6-99"), [1, 3, 6, 7]);
+        let past: PageSelection = "2,8-9".parse().unwrap();
+        assert_eq!(past.beyond(7).collect::<Vec<_>>(), [8, 9]);
+        for data in ["", "0", "0-2", "3-1", "1,", "-1", "all"] {
+            assert!(data.parse::<PageSelection>().is_err(), "{data:?}");
+        }
     }
 
     #[test]

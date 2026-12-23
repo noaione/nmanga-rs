@@ -437,9 +437,14 @@ fn persist(temp: NamedTempFile, path: &Path) -> io::Result<()> {
 /// Write a file so that it is either complete or as it was. One that is replaced keeps its
 /// permissions, and a link stays a link.
 pub fn write_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
+    write_with(path, |file| file.write_all(data))
+}
+
+/// [`write_bytes`] for data that is made while it is written.
+pub fn write_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut temp = temp_in(dir_of(&target))?;
-    temp.write_all(data)?;
+    write(temp.as_file_mut())?;
     if let Ok(metadata) = fs::metadata(&target) {
         temp.as_file().set_permissions(metadata.permissions())?;
     }

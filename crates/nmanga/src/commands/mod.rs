@@ -23,6 +23,7 @@ pub mod manualsplit;
 pub mod merge;
 pub mod optimize;
 pub mod pack;
+pub mod pdf;
 #[cfg(feature = "pgrt")]
 pub mod pgrt;
 pub mod posterize;
@@ -147,6 +148,9 @@ pub enum Command {
     Packcomment(pack::Packcomment),
     /// Pack a release to an epub archive.
     Packepub(pack::Packepub),
+    /// PDF operation toolsets
+    #[command(subcommand, arg_required_else_help = true)]
+    Pdf(pdf::Pdf),
     /// Reduce images to gray with a fixed number of shades
     Posterize(posterize::Posterize),
     /// Tag images with a title and an email of your choice
@@ -277,6 +281,7 @@ impl Command {
             Self::Spreads(command) => timed(|| command.run()),
             #[cfg(feature = "pgrt")]
             Self::Pgrt(command) => timed(|| command.run()),
+            Self::Pdf(command) => timed(|| command.run()),
             Self::Timewizard(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }

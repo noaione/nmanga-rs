@@ -84,6 +84,10 @@ bzip2 = "0.6.1"
 flate2 = "1.1.9"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 
+## Ebooks
+# MIT. The defaults are dates and threads, which editing page boxes needs none of.
+lopdf = { version = "0.48.0", default-features = false }
+
 ## Files
 # Renames that never replace a file, on Windows and on the others
 renamore = "0.3.2"

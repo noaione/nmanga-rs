@@ -28,6 +28,7 @@ indicatif.workspace = true
 inquire.workspace = true
 jiff.workspace = true
 nmanga-core.workspace = true
+nmanga-ebook.workspace = true
 nmanga-image.workspace = true
 nmanga-infer = { workspace = true, optional = true }
 serde.workspace = true
@@ -36,5 +37,6 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+lopdf.workspace = true
 pemulih-gambar-common.workspace = true
 zip.workspace = true

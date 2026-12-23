@@ -1,0 +1,198 @@
+//! `pdf expand`, from `cli/pdf_stuff.py`.
+
+use std::fs;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand};
+use color_eyre::eyre::{WrapErr, ensure};
+use nmanga_core::export::write_with;
+use nmanga_core::number::{PageSelection, format_page_numbers};
+use nmanga_ebook::pdf::{BoxKind, Change, Outcome, PdfFile};
+
+use super::plural;
+use crate::options::{ArchiveArg, ForceArg, one_of, output_file};
+use crate::{UsageError, console};
+
+#[derive(Debug, Subcommand)]
+pub enum Pdf {
+    /// Expand a PDF page bounding box by a fixed amount and write a new PDF
+    Expand(Expand),
+}
+
+#[derive(Debug, Args)]
+pub struct Expand {
+    #[command(flatten)]
+    files: Files,
+    /// Amount to expand the box by, in PDF points (72pt = 1 inch). Accepts 1 to 4 numbers as a
+    /// CSS-like shorthand: `10` (all sides), `10/20` (top/bottom, left/right), `10/20/30` (top,
+    /// left/right, bottom), or `10/20/30/40` (top, right, bottom, left)
+    #[arg(
+        short,
+        long,
+        value_name = "TOP/RIGHT/BOTTOM/LEFT",
+        value_parser = shorthand,
+        allow_hyphen_values = true,
+        help_heading = "Expansion Options"
+    )]
+    expand: [f64; 4],
+    #[command(flatten)]
+    input: Input,
+}
+
+#[derive(Debug, Args)]
+struct Files {
+    #[command(flatten)]
+    archive: ArchiveArg,
+    /// The file to save the results
+    #[arg(
+        short,
+        long,
+        value_name = "FILE",
+        value_parser = output_file(),
+        help_heading = "Output Options"
+    )]
+    output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct Input {
+    /// Pages to change, e.g. `1`, `1,3`, `2-5`, `odd`, `even`, `odd,10-12` (default: all pages)
+    #[arg(
+        short,
+        long,
+        value_name = "1-5,10,odd,even,...",
+        help_heading = "Input Options"
+    )]
+    pages: Option<PageSelection>,
+    /// Which PDF box to change
+    #[arg(
+        short = 'b',
+        long = "box",
+        value_parser = one_of([
+            ("crop", BoxKind::Crop),
+            ("media", BoxKind::Media),
+            ("bleed", BoxKind::Bleed),
+            ("trim", BoxKind::Trim),
+            ("art", BoxKind::Art),
+        ]),
+        default_value = "crop",
+        help_heading = "Input Options"
+    )]
+    kind: BoxKind,
+    #[command(flatten)]
+    force: ForceArg,
+}
+
+/// The top, right, bottom and left, given as in CSS.
+fn shorthand(text: &str) -> Result<[f64; 4], &'static str> {
+    let numbers = text
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().ok().filter(|number: &f64| number.is_finite()))
+        .collect::<Option<Vec<f64>>>();
+    match numbers.as_deref() {
+        Some(&[all]) => Ok([all; 4]),
+        Some(&[vertical, horizontal]) => Ok([vertical, horizontal, vertical, horizontal]),
+        Some(&[top, horizontal, bottom]) => Ok([top, horizontal, bottom, horizontal]),
+        Some(&[top, right, bottom, left]) => Ok([top, right, bottom, left]),
+        _ => Err("expected 1 to 4 numbers, such as 10 or 10/20"),
+    }
+}
+
+impl Pdf {
+    pub fn run(self) -> color_eyre::Result<()> {
+        match self {
+            Self::Expand(command) => {
+                let change = Change::Expand(command.expand);
+                run(command.files, command.input, change)
+            }
+        }
+    }
+}
+
+fn run(files: Files, input: Input, change: Change) -> color_eyre::Result<()> {
+    let (path, output) = (&files.archive.path, &files.output);
+    let is_pdf = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        let message = format!("{} is not a .pdf file", path.display());
+        return Err(UsageError(message).into());
+    }
+    if output.exists() && !input.force.force {
+        let message = format!(
+            "{} already exists, use --force to overwrite it",
+            output.display()
+        );
+        return Err(UsageError(message).into());
+    }
+
+    let cannot = || format!("cannot use {}, nothing was written", path.display());
+    let data = fs::read(path).wrap_err_with(cannot)?;
+    let mut document = PdfFile::open(data).wrap_err_with(cannot)?;
+
+    let total = document.page_count();
+    let pages = match &input.pages {
+        Some(selection) => {
+            let beyond = format_page_numbers(selection.beyond(total), Some(8));
+            if !beyond.is_empty() {
+                console::warn(&format!(
+                    "there are only {}, so these are left out: {beyond}",
+                    plural(total as usize, "page")
+                ));
+            }
+            selection.within(total)
+        }
+        None => (1..=total).collect(),
+    };
+    ensure!(
+        !pages.is_empty(),
+        "none of the pages to change are in {}, which has {}\nNothing was written.",
+        path.display(),
+        plural(total as usize, "page")
+    );
+
+    let outcome = document
+        .change(&pages, input.kind, change)
+        .wrap_err_with(cannot)?;
+    if !outcome.changed.is_empty() && document.is_signed() {
+        console::warn("this PDF has a signature field, a signature does not cover the change");
+    }
+    report_stuck(&outcome, input.kind);
+
+    let save = || format!("cannot save {}", output.display());
+    if let Some(folder) = output
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        fs::create_dir_all(folder).wrap_err_with(save)?;
+    }
+    write_with(output, |file| {
+        let mut out = BufWriter::new(&mut *file);
+        document.write(&mut out)?;
+        out.flush()?;
+        drop(out);
+        // This may be the only copy, replacing itself.
+        file.sync_all()
+    })
+    .wrap_err_with(save)?;
+
+    let changed = plural(outcome.changed.len(), "page");
+    let saved = format!("saved to {}", output.display());
+    console::done(&format!("Expanded {changed}, {saved}"));
+    Ok(())
+}
+
+fn report_stuck(outcome: &Outcome, kind: BoxKind) {
+    let stuck = &outcome.stuck;
+    if stuck.is_empty() {
+        return;
+    }
+    let pages = plural(stuck.len(), "page");
+    let numbers = format_page_numbers(stuck.iter().copied(), Some(8));
+    let kind = kind.name();
+    console::warn(&format!(
+        "nothing to expand on {pages}, the {kind} is already at the edge of the MediaBox: {numbers}"
+    ));
+}
