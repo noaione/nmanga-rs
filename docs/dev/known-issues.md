@@ -41,7 +41,7 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 ## not tested
 
-- Linux and Windows. CI has not run yet, and neither has its step that installs dav1d, nasm
-  and clang.
+- The tests of `nmanga-core` and `nmanga-image` on Windows. The run of 2026-12-23 stopped before them, at a
+  test that expected another form of a path. Linux and macOS pass.
 - The questions of `releases`, `manualsplit` and `config` have no automatic tests.
 - RAR files made by real programs.
