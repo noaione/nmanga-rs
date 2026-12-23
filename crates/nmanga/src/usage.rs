@@ -64,10 +64,13 @@ fn explain<'a>(command: &'a Command, error: &Error) -> (String, Vec<&'a Arg>) {
     let text = match error.kind() {
         ErrorKind::MissingRequiredArgument => {
             let texts = get(ContextKind::InvalidArg);
-            let missing: Vec<&Arg> = texts
+            let mut missing: Vec<&Arg> = texts
                 .iter()
                 .filter_map(|text| find(command, text))
                 .collect();
+            // The arguments come first. The options are told about once those are there.
+            let arguments = missing.iter().any(|arg| arg.is_positional());
+            missing.retain(|arg| arg.is_positional() == arguments);
             let text = match missing[..] {
                 [arg] if arg.is_positional() => format!("Missing argument {}.", name(arg)),
                 [arg] => format!("Missing option {}.", name(arg)),
@@ -79,7 +82,10 @@ fn explain<'a>(command: &'a Command, error: &Error) -> (String, Vec<&'a Arg>) {
                         .collect();
                     format!("Missing one of {}.", choices.join(", "))
                 }
-                _ => format!("Missing {} required parameters:", missing.len()),
+                _ => {
+                    let what = if arguments { "arguments" } else { "options" };
+                    format!("Missing {} required {what}:", missing.len())
+                }
             };
             return (text, missing);
         }
@@ -198,6 +204,7 @@ mod tests {
             Command::new("pack")
                 .arg(Arg::new("path").value_name("FOLDER_PATH").required(true))
                 .arg(option("title").short('t').required(true))
+                .arg(option("year").required(true))
                 .arg(
                     option("volume")
                         .alias("vol")
@@ -215,8 +222,9 @@ mod tests {
     #[test]
     fn mistakes_are_explained() {
         for (line, expected) in [
-            ("nmanga pack", "Missing 2 required parameters:"),
-            ("nmanga pack x", "Missing option '-t' / '--title'."),
+            ("nmanga pack", "Missing argument 'FOLDER_PATH'."),
+            ("nmanga pack x", "Missing 2 required options:"),
+            ("nmanga pack x --year 1", "Missing option '-t' / '--title'."),
             ("nmanga pack -t a", "Missing argument 'FOLDER_PATH'."),
             (
                 "nmanga pak",

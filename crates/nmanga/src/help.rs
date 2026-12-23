@@ -102,9 +102,12 @@ pub fn usage(command: &Command) -> String {
     parts.join(" ")
 }
 
-/// The rows of the help for `args`, for messages.
+/// The rows of the help for `args`, for messages. That they are required is not marked.
 pub fn explain(args: &[&Arg], width: usize) -> String {
-    let rows: Vec<Row> = args.iter().map(|arg| argument_row(arg)).collect();
+    let rows: Vec<Row> = args
+        .iter()
+        .map(|arg| argument_row(&(*arg).clone().required(false)))
+        .collect();
     table(&rows, width)
 }
 
