@@ -7,7 +7,7 @@ use clap::Args;
 use color_eyre::eyre::{OptionExt, WrapErr, ensure};
 use nmanga_core::archive::Source;
 use nmanga_core::export::{ExportFormat, Exporter, pack_epub_folder};
-use nmanga_core::naming::{ArchiveName, format_archive_filename, secure_filename};
+use nmanga_core::naming::{ArchiveName, format_archive_filename, release_filename};
 use nmanga_core::number::format_volume_text;
 
 use super::plural;
@@ -101,7 +101,7 @@ fn current_year() -> u32 {
 /// Where the output goes: next to the folder.
 fn beside(folder: &Path, name: &str, extension: impl std::fmt::Display) -> PathBuf {
     let parent = folder.parent().unwrap_or(folder);
-    parent.join(format!("{}.{extension}", secure_filename(name)))
+    parent.join(format!("{}.{extension}", release_filename(name)))
 }
 
 fn packed(what: &str, target: &Path, replaced: bool) {
@@ -161,6 +161,11 @@ impl Pack {
         if mode == ExportFormat::Cb7 && !email.is_empty() {
             console::warn("a cb7 cannot hold a comment, so the email was left out");
         }
+        console::info(&format!(
+            "Packing {} from {}",
+            plural(images.len(), "page"),
+            folder.display()
+        ));
         let progress = console::progress("Packing", images.len() as u64);
         for image in images.iter() {
             let path = image.path.as_deref().ok_or_eyre("a page has no file")?;
@@ -194,6 +199,7 @@ impl Packepub {
         let folder = &self.folder.path;
         let target = beside(folder, &name, ExportFormat::Epub);
         let replaced = target.exists();
+        console::info(&format!("Packing {}", folder.display()));
         let mut progress = None;
         let done = pack_epub_folder(
             folder,

@@ -47,6 +47,10 @@ impl Timewizard {
             path.display()
         );
 
+        console::info(&format!(
+            "Setting the time of {} to {timestamp}",
+            plural(files.len(), "file")
+        ));
         let progress = console::progress("Setting times", files.len() as u64);
         let mut failed = 0;
         for file in &files {
@@ -65,7 +69,7 @@ impl Timewizard {
                 files.len() - failed
             );
         }
-        console::done(&format!("Set the time of {total} to {timestamp}"));
+        console::done(&format!("Set the time of {total}"));
         Ok(())
     }
 }

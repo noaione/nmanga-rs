@@ -322,7 +322,14 @@ fn pack_names() {
             "-t T -vol 1 -r 2 -ex Omnibus -br square -pt scan -c me",
             "T v01 (2024) (Omnibus) (c2c) [me] (v2).cbz",
         ),
-        ("-t A/B: -vol 1", "A／B： v01 (2024) (Digital) (nao).cbz"),
+        (
+            "-t A/B: -vol 1",
+            if cfg!(windows) {
+                "A／B： v01 (2024) (Digital) (nao).cbz"
+            } else {
+                "A／B: v01 (2024) (Digital) (nao).cbz"
+            },
+        ),
     ] {
         let run = on(&home, "pack", &folder, &format!("{options} -y 2024"));
         assert_eq!(run.code, Some(0), "{options}: {}", run.err);
