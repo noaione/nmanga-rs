@@ -38,8 +38,8 @@ thinner bar: the count, the speed, the time so far and the time left.
 
 - Jobs on several threads go through `jobs::run`, which draws that line. A long job can add its own
   line below it with `console::progress`.
-- A finished line stays while others run. All go away with the last one, and a message says what was
-  done.
+- A finished line stays below the messages while others run. Once the last one is done, all of them
+  stay in the output.
 - Without a known total, the count is `47/?` and a piece of the bar moves.
 - A narrow terminal gets fewer columns, not a shorter bar.
 - Messages are printed above the lines, from any thread.

@@ -6,9 +6,10 @@
 //! ⠼ Looking      ───────━━━━───────────────────   92/?   9.6 it/s 0:00:09
 //! ```
 //!
-//! A finished line stays while others are running. All of them go away with the last one, because
-//! a message then says what was done.
+//! A finished line stays below the messages while others are running. With the last one, all of them
+//! become normal output.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -29,8 +30,15 @@ static LINES: Mutex<Lines> = Mutex::new(Lines {
 static LABEL_WIDTH: AtomicUsize = AtomicUsize::new(0);
 
 struct Lines {
-    bars: Vec<ProgressBar>,
+    bars: Vec<Line>,
     running: usize,
+}
+
+#[derive(Clone)]
+struct Line {
+    label: Arc<str>,
+    bar: ProgressBar,
+    end: Arc<End>,
 }
 
 /// How a line ended, and how long it took.
@@ -43,10 +51,7 @@ enum Outcome {
 }
 
 /// A progress line, which ends when this is dropped. It is not drawn outside a terminal.
-pub struct Progress {
-    bar: ProgressBar,
-    end: Arc<End>,
-}
+pub struct Progress(Line);
 
 /// Lets `print` write above the lines.
 pub(crate) fn suspend(print: impl FnOnce()) {
@@ -55,28 +60,23 @@ pub(crate) fn suspend(print: impl FnOnce()) {
 
 /// Starts a progress line below those that are there. `total` is `None` when it is not known.
 pub fn start(label: &str, total: Option<u64>) -> Progress {
-    let label = sanitize(label).replace('\n', " ");
+    let label: Arc<str> = sanitize(label).replace('\n', " ").into();
     let end = Arc::new(End::new());
     let width = measure_text_width(&label);
     let row = {
-        let end = end.clone();
+        let (label, end) = (label.clone(), end.clone());
         move |state: &ProgressState, out: &mut dyn std::fmt::Write| {
-            let ended = end.get();
             let row = Row {
                 label: &label,
                 label_width: LABEL_WIDTH.load(Ordering::Relaxed),
                 position: state.pos(),
                 total: state.len(),
                 speed: state.per_sec(),
-                elapsed: ended.map_or_else(|| state.elapsed(), |(_, elapsed)| *elapsed),
+                elapsed: state.elapsed(),
                 remaining: state.eta(),
-                outcome: ended.map(|(outcome, _)| *outcome),
+                outcome: None,
             };
-            let mut text = row.draw(usize::from(Term::stderr().size().1));
-            if !console::colors_enabled_stderr() {
-                text = anstream::adapter::strip_str(&text).to_string();
-            }
-            let _ = out.write_str(&text);
+            let _ = out.write_str(&row.ended(&end).show());
         }
     };
     let style = ProgressStyle::with_template("{row}")
@@ -89,41 +89,43 @@ pub fn start(label: &str, total: Option<u64>) -> Progress {
     let bar = BARS.add(bar);
     if LABEL_WIDTH.fetch_max(width, Ordering::Relaxed) < width {
         // The others have to line up with this one.
-        lines.bars.iter().for_each(ProgressBar::tick);
+        lines.bars.iter().for_each(|line| line.bar.tick());
     }
     // shortcut: every line stays until the last one ends, limit it when a command starts one for
     // each page.
-    lines.bars.push(bar.clone());
+    let line = Line { label, bar, end };
+    lines.bars.push(line.clone());
     lines.running += 1;
+    let bar = &line.bar;
     bar.tick();
     bar.enable_steady_tick(Duration::from_millis(80));
-    Progress { bar, end }
+    Progress(line)
 }
 
 impl Progress {
     pub fn inc(&self) {
-        self.bar.inc(1);
+        self.0.bar.inc(1);
         if self.is_complete() {
             self.finish(Outcome::Complete);
         }
     }
 
     fn is_complete(&self) -> bool {
-        self.bar
-            .length()
-            .is_some_and(|total| self.bar.position() >= total)
+        let bar = &self.0.bar;
+        bar.length().is_some_and(|total| bar.position() >= total)
     }
 
     fn finish(&self, outcome: Outcome) {
-        if self.end.set((outcome, self.bar.elapsed())).is_ok() {
-            self.bar.abandon();
+        let Line { bar, end, .. } = &self.0;
+        if end.set((outcome, bar.elapsed())).is_ok() {
+            bar.abandon();
         }
     }
 }
 
 impl Drop for Progress {
     fn drop(&mut self) {
-        let complete = self.is_complete() || self.bar.length().is_none();
+        let complete = self.is_complete() || self.0.bar.length().is_none();
         self.finish(if complete {
             Outcome::Complete
         } else {
@@ -132,11 +134,29 @@ impl Drop for Progress {
         let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
         lines.running -= 1;
         if lines.running == 0 {
-            for bar in lines.bars.drain(..) {
+            let mut text = String::new();
+            for Line { label, bar, end } in lines.bars.drain(..) {
+                let row = Row {
+                    label: &label,
+                    label_width: LABEL_WIDTH.load(Ordering::Relaxed),
+                    position: bar.position(),
+                    total: bar.length(),
+                    speed: 0.0,
+                    elapsed: Duration::ZERO,
+                    remaining: Duration::ZERO,
+                    outcome: None,
+                };
+                text.push_str(row.ended(&end).show().trim_end());
+                text.push('\n');
                 bar.finish_and_clear();
                 BARS.remove(&bar);
             }
             LABEL_WIDTH.store(0, Ordering::Relaxed);
+            if Term::stderr().is_term() {
+                suspend(|| {
+                    let _ = std::io::stderr().write_all(text.as_bytes());
+                });
+            }
         }
     }
 }
@@ -154,6 +174,26 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
+    /// With the time and the speed it had when it ended, if it did.
+    fn ended(mut self, end: &End) -> Self {
+        if let Some((outcome, elapsed)) = end.get() {
+            self.outcome = Some(*outcome);
+            self.elapsed = *elapsed;
+            self.speed = self.position as f64 / elapsed.as_secs_f64().max(0.001);
+            self.remaining = Duration::ZERO;
+        }
+        self
+    }
+
+    fn show(&self) -> String {
+        let text = self.draw(usize::from(Term::stderr().size().1));
+        if console::colors_enabled_stderr() {
+            text
+        } else {
+            anstream::adapter::strip_str(&text).to_string()
+        }
+    }
+
     fn draw(&self, width: usize) -> String {
         /// The shortest bar. Columns after it are left out to keep it.
         const MIN_BAR: usize = 10;
