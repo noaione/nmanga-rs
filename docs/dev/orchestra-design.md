@@ -108,7 +108,9 @@ An output can feed several nodes. If the same page then reaches a join twice, it
 | `pack` | `save_archive` |
 | `pause`, `interrupt` | `confirm` |
 
-`split` has two outputs, `yes` and `no`. Three or more groups are made with two splits.
+`split` asks one question about each page, and has an output for each answer. "Is it a colour
+page?" sends colour pages out of `yes` and the others out of `no`. For three groups, such as
+cover, colour and gray, put a second split on the `no` output of the first.
 
 ## three kinds of work
 
@@ -142,6 +144,21 @@ Volume facts are still useful for a full release, but they become data and not t
 around everything. They live in a separate book file: title, publisher, volumes, chapters,
 spreads and colour pages.
 
+```json
+{
+  "title": "Some Manga",
+  "publisher": "Some Publisher",
+  "volumes": [
+    {
+      "number": 1,
+      "folder": "v01",
+      "spreads": [[4, 5]],
+      "chapters": [{ "number": 1, "start": 0 }, { "number": 2, "start": 59 }]
+    }
+  ]
+}
+```
+
 `rename`, `tag`, `join_spreads` and `save_archive` can read from a book. A workflow that uses
 none of it never asks for one. Given a book, the runner does the whole graph once for each
 volume.
@@ -165,5 +182,6 @@ volume.
 
 ## open questions
 
-- Is a book file the right place for volume facts, or should each value be a workflow input?
-- Should a split have only two outputs, or one for each group?
+- Is a book file the right place for volume facts? The other way is to pass each one with
+  `--set`, which gets long once there are chapters and spreads.
+- Is one question per split enough, or should a split be able to have any number of outputs?

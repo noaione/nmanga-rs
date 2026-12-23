@@ -2,7 +2,8 @@
 
 How `nao-manga-rls` moves to this repository. What gets ported is in
 [port-inventory.md](port-inventory.md). The new orchestrator is in
-[orchestra-design.md](orchestra-design.md).
+[orchestra-design.md](orchestra-design.md), and the command line is in
+[cli-design.md](cli-design.md).
 
 ## crates
 
@@ -132,8 +133,7 @@ libraries and nothing from the command line.
 
 ## decisions
 
-As of 2026-12-23. PDF, the optional `epub render` and the runtime name are settled. Short flags
-and RAR are proposals that were tried out, waiting for the maintainer.
+As of 2026-12-23. RAR is still a proposal. The rest is settled.
 
 ### short flags
 
@@ -160,25 +160,30 @@ finds and hides images on a page still has to be ported.
 
 ### RAR
 
-Use `rars` (Apache-2.0, pure Rust), for reading only.
+Use `rar-reader` (BSD-2-Clause), for reading only. It is safe Rust with no dependencies, ported
+from the RAR readers in libarchive. It states that no UnRAR code was used.
 
-The `unrar` crate builds the UnRAR source. Its licence allows use in any program that handles
-RAR files, but not to recreate the RAR compression algorithm, and that text has to ship with
-the program. A limit on use means it is not an open source licence. It also needs a C++
-compiler.
+It cannot read these, and says so in its errors:
 
-Both were run on 127 archives from the `rars` tests, without its multi-volume support:
+- Solid RAR 4 archives, after the first file.
+- Compression older than RAR 2.9, and the newest RAR 7 kind.
+- Archives with a password.
 
-- 88 gave the same files.
-- 4 differed, and all of them contain links.
-- 4 were read by `rars` only.
-- 1 archive that is not split was read by `unrar` only.
-- The `unrar` wrapper crashed on 11 in a debug build, mostly split archives.
-- The rest are split, damaged, need a password or use features that `rars` leaves off.
+`rars` (Apache-2.0) reads the first two. Both were run on 127 archives from the tests of
+`rars`:
 
-`rars` only appeared in May 2026, and those are its own test files. Try it on real CBR files
-before relying on it. Its format notes call themselves clean-room, and cite 7-Zip and The
-Unarchiver.
+- 59 gave the same files, and no archive gave different files.
+- 38 were read by `rars` only. 15 of them use old compression and 5 are solid RAR 4.
+- 12 were read by `rar-reader` only. All are split archives, where `rars` needs another call
+  that was not tried.
+- 18 were read by neither.
+
+That set is made of odd cases on purpose, so try real CBR files too. Keep the crate behind the
+archive reader. If solid archives turn out to be common, `rars` can take its place.
+
+The `unrar` crate is out. It builds the UnRAR source, whose licence allows handling RAR files
+but not recreating the RAR compression algorithm. A limit on use means it is not an open
+source licence. The wrapper also crashed on 11 of the 127 in a debug build.
 
 ### the inference runtime
 
@@ -188,5 +193,5 @@ in a folder with the old name, `umzi-native`.
 ## open questions
 
 - **Broken archive names.** Python repairs them with `ftfy`. Decide whether to look for a
-  port, or only decode Shift-JIS names from zip files. `rars` can decode old Asian names.
+  port, or only decode Shift-JIS names from zip files.
 - The two at the end of [orchestra-design.md](orchestra-design.md).

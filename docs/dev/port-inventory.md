@@ -10,8 +10,9 @@ Verdicts:
 - **later**: possible, but not needed for the first usable release.
 - **drop**: not ported.
 
-The "crate" column is where the code goes in this workspace. The verdicts are proposals
-until the maintainer confirms them.
+Commands are listed by their Python names. Their new names are in
+[cli-design.md](cli-design.md). The "crate" column is where the code goes in this workspace.
+The verdicts are proposals until the maintainer confirms them.
 
 ## commands
 
