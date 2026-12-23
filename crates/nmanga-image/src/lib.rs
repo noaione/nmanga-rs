@@ -7,6 +7,7 @@
 pub mod codec;
 pub mod levels;
 pub mod optimize;
+pub mod posterize;
 pub mod quality;
 pub mod resize;
 pub mod tag;

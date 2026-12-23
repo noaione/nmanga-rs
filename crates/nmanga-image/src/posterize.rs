@@ -1,0 +1,166 @@
+//! Reduce the shades of gray pages, so that they fit in fewer bits, from `autolevel.py`.
+//!
+//! All of it works on 8 bits, as no result has more shades than that.
+
+use gambaran::edit::LutInput;
+use mangafilters::gray_shades::analyze_gray_shades;
+use mangafilters::histogram::Histogram;
+use mangafilters::posterize::{lloyd_max_levels, posterize_lut, posterize_lut_from_levels_u8};
+
+use crate::codec::{Image, ImageError, eight_bits, is_stored_gray};
+
+/// Which shades are left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    /// The same distance between all of them.
+    Even,
+    /// The ones that are closest to those of the page.
+    Lloyd,
+}
+
+/// The shades that more than `threshold` percent of the pixels have, the most common one first.
+pub fn shades(image: &Image, threshold: f64) -> Result<Vec<u8>, ImageError> {
+    let gray = is_stored_gray(image);
+    let image = eight_bits(image, gray)?;
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let data = image.tobytes()?;
+    let histogram = if gray {
+        Histogram::from_plane(&data, width, width, height)
+    } else {
+        Histogram::from_rgb_interleaved(&data, width * 3, width, height)
+    }
+    .ok_or(ImageError::Count)?;
+    Ok(analyze_gray_shades(&histogram, threshold)
+        .iter()
+        .map(|shade| shade.shade as u8)
+        .collect())
+}
+
+/// How many bits so many shades need in a PNG, which has 1, 2, 4 or 8.
+pub fn bits_for(shades: usize) -> u8 {
+    match shades {
+        ..=2 => 1,
+        3..=4 => 2,
+        5..=16 => 4,
+        _ => 8,
+    }
+}
+
+/// Convert to gray with the shades that fit in `bits`, from 1 to 8.
+pub fn by_bits(image: &Image, bits: u8, method: Method) -> Result<Image, ImageError> {
+    let image = eight_bits(image, true)?;
+    let table = match method {
+        Method::Even => posterize_lut(bits)
+            .ok_or_else(|| ImageError::Edit(format!("cannot posterize to {bits} bits")))?,
+        Method::Lloyd => {
+            let (width, height) = (image.width() as usize, image.height() as usize);
+            let histogram = Histogram::from_plane(&image.tobytes()?, width, width, height)
+                .ok_or(ImageError::Count)?;
+            lloyd_max_levels(histogram.counts(), 1 << bits)
+                .and_then(|levels| posterize_lut_from_levels_u8(&levels))
+                .map_err(|error| ImageError::Edit(error.message().to_owned()))?
+        }
+    };
+    image
+        .lut(LutInput::List(table.map(f32::from).to_vec()))
+        .map_err(|error| ImageError::Edit(error.to_string()))
+}
+
+/// Convert to a palette of exactly `shades`, with dithering for what is in between.
+pub fn by_shades(image: &Image, shades: &[u8]) -> Result<Image, ImageError> {
+    let palette = shades.iter().map(|&shade| [shade, shade, shade, 0]);
+    eight_bits(image, true)?
+        .quantize(Some((palette.collect(), 3)), None, Some("floyd-steinberg"))
+        .map_err(|error| ImageError::Edit(error.to_string()))
+}
+
+/// The SSIMULACRA2 score, which is 100 if both look the same. It needs 8x8 pixels.
+pub fn similarity(original: &Image, changed: &Image) -> Result<f64, ImageError> {
+    let [original_data, changed_data] = [original, changed]
+        .map(|image| eight_bits(image, false).and_then(|image| Ok(image.tobytes()?)));
+    let (width, height) = (original.width() as usize, original.height() as usize);
+    lukisan::ssimulacra2(
+        original_data?.as_slice(),
+        changed_data?.as_slice(),
+        width,
+        height,
+    )
+    .map_err(|error| ImageError::Quality(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use lukisan::png::{PngFormat, PngOptions};
+
+    use super::*;
+    use crate::codec::tests::{page, pixels};
+    use crate::codec::{encode_png, open_bytes};
+
+    fn strip(values: &[u8]) -> Image {
+        let sample = |x: usize, _, _| values[x % values.len()];
+        open_bytes(page(PngFormat::Gray, (32, 32), sample)).unwrap()
+    }
+
+    fn distinct(image: &Image) -> BTreeSet<u8> {
+        pixels(&eight_bits(image, true).unwrap())
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn shades_are_sorted_by_share() {
+        assert_eq!(shades(&strip(&[15, 240, 240]), 1.0).unwrap(), [240, 15]);
+        assert_eq!(shades(&strip(&[15, 240, 240, 240]), 30.0).unwrap(), [240]);
+        assert!(shades(&strip(&[15, 240]), 60.0).unwrap().is_empty());
+        let bits = [0, 1, 2, 3, 4, 5, 16, 17, 256].map(bits_for);
+        assert_eq!(bits, [1, 1, 1, 2, 2, 4, 4, 8, 8]);
+    }
+
+    #[test]
+    fn bits_limit_the_shades() {
+        let image = strip(&[0, 60, 130, 255]);
+        let even = by_bits(&image, 1, Method::Even).unwrap();
+        assert_eq!(distinct(&even), BTreeSet::from([0, 255]));
+        assert_eq!(even.mode(), "L");
+        // These are the shades of the page, so nothing changes.
+        let lloyd = by_bits(&image, 2, Method::Lloyd).unwrap();
+        assert_eq!(pixels(&lloyd), pixels(&image));
+        assert!(by_bits(&image, 9, Method::Even).is_err());
+    }
+
+    #[test]
+    fn shades_are_kept_and_dithered() {
+        let posterized = by_shades(&strip(&[102]), &[0, 85, 170, 255]).unwrap();
+        let again = open_bytes(encode_png(&posterized).unwrap()).unwrap();
+        assert_eq!(again.mode(), "P");
+        // Both neighbours are used, not only the closest one.
+        assert_eq!(distinct(&again), BTreeSet::from([85, 170]));
+    }
+
+    #[test]
+    fn deep_pages_become_smaller_ones() {
+        let options = PngOptions::new(PngFormat::Gray).with_bit_depth(16);
+        let samples: Vec<u16> = (0..1024).map(|at| at % 4 * 85 * 257).collect();
+        let data = lukisan::encode_png(samples.as_slice(), 32, 32, &options).unwrap();
+        let image = open_bytes(data).unwrap();
+        let mut found = shades(&image, 0.01).unwrap();
+        found.sort_unstable();
+        assert_eq!(found, [0, 85, 170, 255]);
+        for posterized in [by_shades(&image, &found), by_bits(&image, 2, Method::Lloyd)] {
+            let posterized = posterized.unwrap();
+            assert_eq!(posterized.bit_depth(), 8);
+            assert_eq!(distinct(&posterized), BTreeSet::from([0, 85, 170, 255]));
+        }
+    }
+
+    #[test]
+    fn similarity_falls_with_the_shades() {
+        let ramp: Vec<u8> = (0..32).map(|x| x * 8).collect();
+        let image = strip(&ramp);
+        let score = |bits| similarity(&image, &by_bits(&image, bits, Method::Even).unwrap());
+        assert!(similarity(&image, &image).unwrap() > 99.9);
+        assert!(score(1).unwrap() < score(5).unwrap());
+    }
+}

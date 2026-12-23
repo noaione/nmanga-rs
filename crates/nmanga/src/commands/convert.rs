@@ -582,6 +582,67 @@ pub(super) fn warn_existing(existing: &[PathBuf], hint: &str) {
     }
 }
 
+/// Calls `work` with the folder and `output`, or for each folder in it with one of the same name in
+/// `output`. The others are still done after an error.
+pub(super) fn each_folder(
+    folder: &Path,
+    output: &Path,
+    recursive: bool,
+    work: impl Fn(&Path, &Path) -> color_eyre::Result<()>,
+) -> color_eyre::Result<()> {
+    let mut result = Ok(());
+    for folder in folders(folder, recursive, Some(output))? {
+        let output = match folder.file_name().filter(|_| recursive) {
+            Some(name) => output.join(name),
+            None => output.to_path_buf(),
+        };
+        ensure!(
+            !same_folder(&folder, &output),
+            UsageError("the output folder is the folder the images are in".into())
+        );
+        if recursive {
+            console::info(&format!("Processing {}", console::file_name(&folder)));
+        }
+        fs::create_dir_all(&output)
+            .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
+        result = work(&folder, &output).and(result);
+    }
+    result
+}
+
+/// Writes what `change` makes of each image to its destination. If that is `None`, the image is
+/// copied there under its own name. Those that exist in either form are left out.
+///
+/// The results say whether an image was changed.
+pub(super) fn change_or_copy<T: Sync>(
+    label: &str,
+    mut work: Vec<(PathBuf, PathBuf, T)>,
+    threads: u32,
+    change: impl Fn(&Path, &T) -> Result<Option<Vec<u8>>, ImageError> + Sync,
+) -> Vec<(PathBuf, T, color_eyre::Result<bool>)> {
+    let own_name = |from: &Path, to: &Path| to.with_file_name(from.file_name().unwrap_or_default());
+    let existing: Vec<PathBuf> = work
+        .extract_if(.., |(from, to, _)| {
+            to.exists() || own_name(from, to).exists()
+        })
+        .map(|(_, to, _)| to)
+        .collect();
+    warn_existing(&existing, "");
+    let results = jobs::run(label, &work, threads, |(from, to, extra)| {
+        if let Some(data) = change(from, extra)? {
+            write_bytes(to, &data).wrap_err_with(|| format!("cannot write {}", to.display()))?;
+            return Ok(true);
+        }
+        let to = own_name(from, to);
+        copy(from, &to).wrap_err_with(|| format!("cannot copy to {}", to.display()))?;
+        Ok(false)
+    });
+    work.into_iter()
+        .zip(results)
+        .map(|((from, _, extra), result)| (from, extra, result))
+        .collect()
+}
+
 /// Turns the images of a folder into files of another folder.
 struct Conversion<'a> {
     folder: &'a Path,

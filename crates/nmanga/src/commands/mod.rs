@@ -22,6 +22,7 @@ pub mod manualsplit;
 pub mod merge;
 pub mod optimize;
 pub mod pack;
+pub mod posterize;
 pub mod questions;
 pub mod releases;
 pub mod shiftname;
@@ -41,7 +42,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Auto Processing",
         "Commands for automatically analyzing and processing images",
-        &["autolevel2"],
+        &["autolevel2", "autoposterize"],
     ),
     (
         "Release Management",
@@ -71,6 +72,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
         "Commands for optimizing and converting images",
         &[
             "forcegray",
+            "posterize",
             "rescale",
             "rescale2",
             "jpegify",
@@ -91,6 +93,8 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
 pub enum Command {
     /// Stretch the shades of images so that ink is black and paper is white
     Autolevel2(levels::Autolevel2),
+    /// Reduce the shades of gray pages to the ones that are used, so that fewer bits are enough
+    Autoposterize(posterize::Autoposterize),
     /// Automatically split volumes into chapters using regex
     Autosplit(autosplit::Autosplit),
     /// Calculate image and book measurements
@@ -126,6 +130,8 @@ pub enum Command {
     Packcomment(pack::Packcomment),
     /// Pack a release to an epub archive.
     Packepub(pack::Packepub),
+    /// Reduce images to gray with a fixed number of shades
+    Posterize(posterize::Posterize),
     /// Tag images with a title and an email of your choice
     Rawtag(tag::Rawtag),
     /// Prepare a release of a manga series
@@ -166,6 +172,14 @@ impl Command {
         }
         match self {
             Self::Autolevel2(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Autoposterize(command) => {
+                warn_if_first_time();
+                timed(|| command.run())
+            }
+            Self::Posterize(command) => {
                 warn_if_first_time();
                 timed(|| command.run())
             }
@@ -306,6 +320,22 @@ fn warn_failed(verb: &str, failed: &[Failure]) {
             console::few(failed.iter().map(|(path, _)| console::file_name(path)))
         ));
     }
+}
+
+/// Like [`warn_failed`], and then fails if there were any among the `total`.
+fn check_failed(verb: &str, failed: &[(PathBuf, String)], total: usize) -> color_eyre::Result<()> {
+    let list: Vec<Failure> = failed
+        .iter()
+        .map(|(path, error)| (path.as_path(), error.clone()))
+        .collect();
+    warn_failed(verb, &list);
+    ensure!(
+        failed.is_empty(),
+        "could not {verb} {} of {}",
+        failed.len(),
+        plural(total, "image")
+    );
+    Ok(())
 }
 
 /// `1 page`, `2 pages`.

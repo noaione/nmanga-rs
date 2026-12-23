@@ -39,7 +39,7 @@ workspace. The verdicts are proposals until the maintainer confirms them.
 | command | verdict | crate | note |
 | --- | --- | --- | --- |
 | `autolevel2`, `analyze-peaks` | port | image | `mangafilters` peaks, book peak and levels. The second one is now `lookup peaks`. |
-| `posterize`, `autoposterize`, `analyze-shades` | port | image | `mangafilters` for bits, gambaran `quantize` for exact shades. |
+| `posterize`, `autoposterize`, `analyze-shades` | port | image | `mangafilters` for bits, gambaran `quantize` for exact shades. The last one is now `lookup shades`. |
 | `forcegray` | change | image | Only create `backup/` when working in place. |
 | `rescale`, `rescale2` | port | image | The same code under both, with an optional gray kernel. |
 | `jpegify`, `jxlify` | port | image | `jxlify`: make help and code agree on whether quality or distance wins. |

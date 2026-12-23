@@ -126,8 +126,9 @@ and JPEG, JXL, WebP and AVIF. What Python can do had the same bytes, except for:
 
 ### 3. levels and detection
 
-`autolevel2` and `lookup peaks`, which was `analyze-peaks`, are done. Still to do are `posterize`,
-`autoposterize`, `analyze-shades`, `spreads`, `imops deblur`, `lookup colorama` and `lookup unsize`.
+`autolevel2`, `posterize`, `autoposterize`, `lookup peaks` and `lookup shades` are done. The last two
+were `analyze-peaks` and `analyze-shades`. Still to do are `spreads`, `imops deblur`,
+`lookup colorama` and `lookup unsize`.
 
 This is where the code from the goresan bindings is rebuilt. Test gray, palette, 16-bit and
 colour pages, because those take different paths.
@@ -137,6 +138,10 @@ JPEG. The PNG files are the same byte for byte, with the defaults, with `-nbp`, 
 `-kc --no-white`. JPEG files have the same pixels but no JFIF header, as in `jpegify`. `lookup peaks`
 gave the same JSON for them, and for 24 random pages with 7 sets of options. 16-bit pages differ,
 because the Python version never levels them.
+
+`posterize` with 5 combinations of `-b` and `-m`, `-ssim`, and `autoposterize` with and without `-pm`
+gave the same files on 13 pages, except for a 16-bit page and a page in color. `lookup shades` found
+the same shades.
 
 ### 4. inference
 

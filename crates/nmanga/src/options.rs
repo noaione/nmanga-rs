@@ -90,6 +90,14 @@ pub(crate) fn one_of<T: Clone + Send + Sync + 'static, const N: usize>(
     })
 }
 
+/// A number from 0 to 100.
+pub(crate) fn percentage(text: &str) -> Result<f64, &'static str> {
+    text.parse()
+        .ok()
+        .filter(|percentage| (0.0..=100.0).contains(percentage))
+        .ok_or("not a number from 0 to 100")
+}
+
 fn publication_types() -> impl TypedValueParser<Value = &'static MangaPublication> {
     one_of(
         MANGA_PUBLICATION_TYPES

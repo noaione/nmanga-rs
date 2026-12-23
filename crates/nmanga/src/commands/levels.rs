@@ -1,21 +1,22 @@
 //! `autolevel2` and `lookup peaks`, from `cli/autolevel.py`.
 
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use color_eyre::eyre::{WrapErr, ensure};
+use color_eyre::eyre::WrapErr;
 use nmanga_core::export::write_bytes;
-use nmanga_image::codec;
+use nmanga_image::codec::{self, ImageError};
 use nmanga_image::levels::{self, BookPolicy, Levels, PagePeaks, PeakOptions};
 use serde::Serialize;
 use serde_json::ser::{PrettyFormatter, Serializer};
 
-use super::convert::{copy, plan, same_folder, warn_existing};
-use super::{Failure, folders, images_in, plural, warn_failed};
-use crate::options::{FolderArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of};
-use crate::{UsageError, console, jobs};
+use super::convert::{change_or_copy, each_folder, plan};
+use super::{check_failed, images_in, plural};
+use crate::options::{
+    FolderArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, percentage,
+};
+use crate::{console, jobs};
 
 const PEAKS: &str = "Peak Options";
 
@@ -128,13 +129,6 @@ pub struct Peaks {
     threads: ShortThreadsArg,
 }
 
-fn percentage(text: &str) -> Result<f64, &'static str> {
-    text.parse()
-        .ok()
-        .filter(|percentage| (0.0..=100.0).contains(percentage))
-        .ok_or("not a number from 0 to 100")
-}
-
 impl PeakArgs {
     fn options(&self) -> PeakOptions {
         PeakOptions {
@@ -148,24 +142,12 @@ impl PeakArgs {
 
 impl Autolevel2 {
     pub fn run(self) -> color_eyre::Result<()> {
-        let (output, recursive) = (&self.output.output, self.recursive.recursive);
-        let mut result = Ok(());
-        for folder in folders(&self.folder.path, recursive, Some(output))? {
-            let output = match folder.file_name().filter(|_| recursive) {
-                Some(name) => output.join(name),
-                None => output.clone(),
-            };
-            ensure!(
-                !same_folder(&folder, &output),
-                UsageError("the output folder is the folder the images are in".into())
-            );
-            if recursive {
-                console::info(&format!("Processing {}", console::file_name(&folder)));
-            }
-            // The other folders are still done.
-            result = self.level(&folder, &output).and(result);
-        }
-        result
+        each_folder(
+            &self.folder.path,
+            &self.output.output,
+            self.recursive.recursive,
+            |folder, output| self.level(folder, output),
+        )
     }
 
     fn level(&self, folder: &Path, output: &Path) -> color_eyre::Result<()> {
@@ -178,13 +160,13 @@ impl Autolevel2 {
             Format::Jpg => "jpg",
         };
         let planned = plan(&images, output, extension)?;
-        let options = self.peaks.options();
-        let measured = jobs::run("Analyzing", &planned, self.threads.threads, |(from, _)| {
-            levels::measure(&codec::open(from)?, &options)
+        let (options, threads) = (self.peaks.options(), self.threads.threads);
+        let measured = jobs::run("Analyzing", &images, threads, |image| {
+            levels::measure(&codec::open(image)?, &options)
         });
-        let mut failed: Vec<Failure> = Vec::new();
+        let mut failed = Vec::new();
         let (mut pages, mut peaks) = (Vec::new(), Vec::new());
-        for ((from, to), result) in planned.iter().zip(measured) {
+        for ((from, to), result) in planned.into_iter().zip(measured) {
             match result {
                 Ok(found) => {
                     pages.push((from, to));
@@ -193,30 +175,19 @@ impl Autolevel2 {
                 Err(error) => failed.push((from, error.to_string())),
             }
         }
-
-        fs::create_dir_all(output)
-            .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
-        let mut work: Vec<_> = pages.into_iter().zip(self.resolve(&peaks)).collect();
-        // An image is copied under its own name, so that one counts as well.
-        let existing: Vec<PathBuf> = work
-            .extract_if(.., |((from, to), _)| {
-                to.exists() || output.join(from.file_name().unwrap_or_default()).exists()
-            })
-            .map(|((_, to), _)| to.clone())
+        let work = pages
+            .into_iter()
+            .zip(self.resolve(&peaks))
+            .map(|((from, to), levels)| (from, to, levels))
             .collect();
-        warn_existing(&existing, "");
 
-        let results = jobs::run(
-            "Leveling",
-            &work,
-            self.threads.threads,
-            |((from, to), levels)| self.write(from, to, *levels),
-        );
         let (mut leveled, mut others) = (0, 0);
-        for (((from, _), levels), result) in work.iter().zip(results) {
+        for (from, levels, result) in change_or_copy("Leveling", work, threads, |page, levels| {
+            self.change(page, *levels)
+        }) {
             match result {
-                Ok(()) if levels.is_some() => leveled += 1,
-                Ok(()) => others += 1,
+                Ok(_) if levels.is_some() => leveled += 1,
+                Ok(_) => others += 1,
                 Err(error) => failed.push((from, format!("{error:#}"))),
             }
         }
@@ -231,14 +202,7 @@ impl Autolevel2 {
                 format!("Copied {others} without leveling")
             });
         }
-        warn_failed("level", &failed);
-        ensure!(
-            failed.is_empty(),
-            "could not level {} of {}",
-            failed.len(),
-            plural(planned.len(), "image")
-        );
-        Ok(())
+        check_failed("level", &failed, images.len())
     }
 
     /// The levels of every page, or `None` for one that stays as it is.
@@ -266,23 +230,22 @@ impl Autolevel2 {
         levels
     }
 
-    fn write(&self, from: &Path, to: &Path, levels: Option<Levels>) -> color_eyre::Result<()> {
+    fn change(&self, page: &Path, levels: Option<Levels>) -> Result<Option<Vec<u8>>, ImageError> {
         if levels.is_none() && !self.force_gray {
-            let to = to.with_file_name(from.file_name().unwrap_or_default());
-            return copy(from, &to).wrap_err_with(|| format!("cannot copy to {}", to.display()));
+            return Ok(None);
         }
-        let mut image = codec::open(from)?;
+        let mut image = codec::open(page)?;
         if levels.is_none() || !self.keep_colorspace {
             image = codec::to_gray(&image)?;
         }
         if let Some(levels) = levels {
             image = levels::apply(&image, levels)?;
         }
-        let data = match self.format {
-            Format::Png => codec::encode_png(&image)?,
-            Format::Jpg => codec::encode_jpeg(&image, 98, false)?,
-        };
-        write_bytes(to, &data).wrap_err_with(|| format!("cannot write {}", to.display()))
+        match self.format {
+            Format::Png => codec::encode_png(&image),
+            Format::Jpg => codec::encode_jpeg(&image, 98, false),
+        }
+        .map(Some)
     }
 }
 
@@ -309,7 +272,7 @@ impl Peaks {
         let results = jobs::run("Analyzing", &images, self.threads.threads, |image| {
             let opened = codec::open(image)?;
             let peaks = levels::measure(&opened, &options)?.peaks;
-            Ok::<_, codec::ImageError>(Page {
+            Ok::<_, ImageError>(Page {
                 image: image.clone(),
                 black: levels::black_point(peaks, self.peaks.peak_offset),
                 white: peaks.white,
@@ -318,11 +281,11 @@ impl Peaks {
             })
         });
         let mut pages = Vec::new();
-        let mut failed: Vec<Failure> = Vec::new();
+        let mut failed = Vec::new();
         for (image, result) in images.iter().zip(results) {
             match result {
                 Ok(page) => pages.push(page),
-                Err(error) => failed.push((image, error.to_string())),
+                Err(error) => failed.push((image.clone(), error.to_string())),
             }
         }
 
@@ -338,13 +301,6 @@ impl Peaks {
             plural(pages.len(), "image"),
             path.display()
         ));
-        warn_failed("read", &failed);
-        ensure!(
-            failed.is_empty(),
-            "could not read {} of {}",
-            failed.len(),
-            plural(images.len(), "image")
-        );
-        Ok(())
+        check_failed("read", &failed, images.len())
     }
 }

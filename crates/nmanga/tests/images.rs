@@ -477,3 +477,73 @@ fn lookup_peaks_writes_json_in_the_current_folder() {
     assert!(json.contains(expected), "{json}");
     assert!(json.contains("\"force_gray\": true\n    }\n]"), "{json}");
 }
+
+/// A gray page of 32x32 pixels that repeats `shades`.
+fn shaded(path: &Path, shades: &[u8]) {
+    use nmanga_image::codec;
+    let mut pgm = b"P5 32 32 255\n".to_vec();
+    pgm.extend((0..1024).map(|at| shades[at % 32 % shades.len()]));
+    let image = codec::open_bytes(pgm).unwrap();
+    let data = if path.extension().is_some_and(|extension| extension == "jpg") {
+        codec::encode_jpeg(&image, 90, false)
+    } else {
+        codec::encode_png(&image)
+    };
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, data.unwrap()).unwrap();
+}
+
+#[test]
+fn posterizing_copies_what_it_cannot_improve() {
+    let home = TempDir::new().unwrap();
+    let work = TempDir::new().unwrap();
+    let input = work.path().join("in");
+    let ramp: Vec<u8> = (0..32).map(|x| x * 8).collect();
+    shaded(&input.join("p1.png"), &[0, 90, 255]);
+    shaded(&input.join("p2.jpg"), &ramp);
+    fs::write(input.join("p3.png"), bytes(COLOR)).unwrap();
+    let mode = |path: &Path| nmanga_image::codec::open(path).unwrap().mode();
+
+    let output = work.path().join("auto");
+    let paths = [input.as_path(), Path::new("-o"), output.as_path()];
+    for (options, first) in [("", "P"), ("-pm", "L")] {
+        ok(&on(&home, "autoposterize", &paths, options));
+        // The JPEG keeps its name, and the page in color its color.
+        assert_eq!(names(&output), ["p1.png", "p2.jpg", "p3.png"]);
+        assert_eq!(mode(&output.join("p1.png")), first);
+        for name in ["p2.jpg", "p3.png"] {
+            let [before, after] = [&input, &output].map(|dir| fs::read(dir.join(name)).unwrap());
+            assert_eq!(before, after);
+        }
+        fs::remove_file(output.join("p1.png")).unwrap();
+    }
+    fs::write(output.join("p1.png"), "mine").unwrap();
+    let run = on(&home, "autoposterize", &paths, "");
+    ok(&run);
+    assert!(run.err.contains("Skipped 3 images"), "{}", run.err);
+    assert_eq!(fs::read(output.join("p1.png")).unwrap(), b"mine");
+    // Nothing is common enough, which is no reason to make the page black and white.
+    let output = work.path().join("high");
+    let paths = [&input.join("p1.png"), Path::new("-o"), output.as_path()];
+    assert_eq!(on(&home, "autoposterize", &paths, "").code, Some(2));
+    let paths = [input.as_path(), Path::new("-o"), output.as_path()];
+    let run = on(&home, "autoposterize", &paths, "-pm -th 60");
+    ok(&run);
+    assert!(run.err.contains("● Copied 3 images"), "{}", run.err);
+    assert_eq!(on(&home, "autoposterize", &paths, "-th 0").code, Some(2));
+
+    fs::remove_file(input.join("p3.png")).unwrap();
+    let output = work.path().join("bits");
+    let paths = [input.as_path(), Path::new("-o"), output.as_path()];
+    let run = on(&home, "posterize", &paths, "-b 2 -ssim -smin 95");
+    ok(&run);
+    for text in ["● Posterized 1 image\n", "● Copied 1 image without"] {
+        assert!(run.err.contains(text), "{}", run.err);
+    }
+    assert_eq!(names(&output), ["p1.png", "p2.jpg"]);
+
+    let run = on(&home, "lookup", &[Path::new("shades"), &input], "");
+    ok(&run);
+    let expected = "2 images in in:\n  p1.png: 3 shades in 2 bits\n  p2.jpg: ";
+    assert!(run.out.contains(expected), "{}", run.out);
+}

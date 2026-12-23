@@ -26,6 +26,8 @@ const MAX_PIXELS: u64 = 8 * ((1 << 30) / 3);
 pub enum ImageError {
     #[error("cannot read the image: {0}")]
     Read(String),
+    #[error("cannot count the shades of the image")]
+    Count,
     #[error("cannot change the image: {0}")]
     Edit(String),
     #[error("cannot encode the image: {0}")]
@@ -90,6 +92,7 @@ pub fn is_stored_gray(image: &Image) -> bool {
 
 /// Whether the image shows no colour, by comparing its channels.
 pub fn looks_gray(image: &Image) -> Result<bool, ImageError> {
+    let image = without_yuv(image)?;
     let layout = image.layout();
     let (_, planes, palette) = image.plane_handles()?;
     let raster = match (layout.space, palette) {
@@ -119,6 +122,17 @@ pub fn to_gray(image: &Image) -> Result<Image, ImageError> {
     Ok(image.convert(Target {
         space: Some(Space::Gray),
         alpha: Some(false),
+        sample: Some(SampleType::Integer),
+        ..Target::default()
+    })?)
+}
+
+/// Convert to 8 bits of gray or RGB, without alpha.
+pub(crate) fn eight_bits(image: &Image, gray: bool) -> Result<Image, ImageError> {
+    Ok(image.convert(Target {
+        space: Some(if gray { Space::Gray } else { Space::Rgb }),
+        alpha: Some(false),
+        depth: Some(8),
         sample: Some(SampleType::Integer),
         ..Target::default()
     })?)

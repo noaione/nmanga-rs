@@ -7,7 +7,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 The first parts of the port of `nao-manga-rls`: names, archives and chapters, converting and optimizing
-images, and levels. Posterizing, spreads and machine learning are not here yet.
+images, levels and posterizing. Spreads and machine learning are not here yet.
 
 ### Added
 
@@ -20,6 +20,8 @@ images, and levels. Posterizing, spreads and machine learning are not here yet.
 - `lookup` with `imagesize`, `nongray`, `broken-images`, `jpeg-quality`, `webp-quality` and
   `avif-quality`.
 - `autolevel2`, and `lookup peaks`, which was `analyze-peaks`.
+- `posterize`, `autoposterize`, and `lookup shades`, which was `analyze-shades`. It also takes `-r` and
+  `-t`.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 
@@ -60,6 +62,8 @@ These are the differences from the Python version.
 - `autolevel2` and `lookup peaks` have no `--legacy`, which was for an older peak detection.
 - `autolevel2 -gr -f jpg` writes every image it changes as JPEG, not the gray ones as PNG.
 - `lookup peaks` lists the pages in natural order.
+- `posterize` and `autoposterize` skip files that exist, instead of only some of them.
+- `autoposterize` copies pages in color, which became gray if they had few shades.
 
 ### Fixed
 
@@ -72,6 +76,9 @@ These are the differences from the Python version.
 - `autolevel2 -po` can take the black below 0, which was an error. Without a black it changes nothing.
 - `lookup peaks -po` works. It is added to the black, and the gamma stays that of the page.
 - A black of 128 or more, which needs a high `-ul`, no longer ends in `math domain error`.
+- `posterize` and `autoposterize` copy a page under its own name, not a JPEG as `.png`.
+- `autoposterize` takes 16-bit pages. Both commands write them with 8 bits or fewer.
+- `autoposterize -pm` no longer makes a page black and white if no shade is above the threshold.
 - `packcomment` saves the comment.
 - `-hq` of `releases` and `releasesch` works. It is the same as `-mq HQ`, and still deprecated.
 - `shiftname --spreads-aware` gives a spread the right numbers when no page has its height.

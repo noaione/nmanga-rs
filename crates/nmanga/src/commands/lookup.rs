@@ -10,7 +10,7 @@ use nmanga_image::codec::{self, ImageError};
 use nmanga_image::quality::{self, AvifEncoder, Tune};
 
 use super::convert::{copy, same_folder, warn_existing};
-use super::{Failure, folders, images_in, levels, plural, warn_failed};
+use super::{Failure, folders, images_in, levels, plural, posterize, warn_failed};
 use crate::options::{
     FolderArg, ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
     one_of,
@@ -27,6 +27,8 @@ pub enum Lookup {
     BrokenImages(Images),
     /// Lookup the black and white of each page, and write them to a JSON file
     Peaks(levels::Peaks),
+    /// Lookup how many shades each page has, and how many bits they need
+    Shades(posterize::Shades),
     /// Lookup the JPEG quality for a given folder
     JpegQuality(Images),
     /// Lookup the WebP quality for a given folder
@@ -104,6 +106,7 @@ impl Lookup {
             Self::Nongray(command) => command.run(),
             Self::BrokenImages(images) => images.broken(),
             Self::Peaks(command) => command.run(),
+            Self::Shades(command) => command.run(),
             Self::JpegQuality(images) => images.quality("JPEG", &["jpg", "jpeg"], quality::jpeg),
             Self::WebpQuality(images) => images.quality("WebP", &["webp"], quality::webp),
             Self::AvifQuality(command) => command.images.quality("AVIF", &["avif"], |image| {
@@ -253,6 +256,15 @@ fn split_off(images: &[&PathBuf], output: &Path, force: bool) -> color_eyre::Res
 }
 
 impl Images {
+    fn quality(
+        self,
+        label: &str,
+        extensions: &[&str],
+        estimate: impl Fn(&Path) -> Result<String, ImageError> + Sync,
+    ) -> color_eyre::Result<()> {
+        self.list(Some((label, extensions)), "read the quality of", estimate)
+    }
+
     fn broken(self) -> color_eyre::Result<()> {
         for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
             let images = images_in(&folder)?;
@@ -285,25 +297,28 @@ impl Images {
         Ok(())
     }
 
-    fn quality(
+    /// Prints a line for each image, or only for those with the label and extensions in `kind`.
+    pub(super) fn list(
         self,
-        label: &str,
-        extensions: &[&str],
+        kind: Option<(&str, &[&str])>,
+        verb: &str,
         estimate: impl Fn(&Path) -> Result<String, ImageError> + Sync,
     ) -> color_eyre::Result<()> {
         for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
             let name = console::file_name(&folder);
             let mut images = images_in(&folder)?;
             let any = !images.is_empty();
-            images.retain(|image| {
-                image.extension().is_some_and(|extension| {
-                    extensions
-                        .iter()
-                        .any(|known| extension.eq_ignore_ascii_case(known))
-                })
-            });
+            if let Some((_, extensions)) = kind {
+                images.retain(|image| {
+                    image.extension().is_some_and(|extension| {
+                        extensions
+                            .iter()
+                            .any(|known| extension.eq_ignore_ascii_case(known))
+                    })
+                });
+            }
             if images.is_empty() {
-                if any {
+                if let Some((label, _)) = kind.filter(|_| any) {
                     console::warn(&format!("there are no {label} images in {name}"));
                 }
                 continue;
@@ -311,6 +326,7 @@ impl Images {
             let results = jobs::run("Checking", &images, self.threads.threads, |image| {
                 estimate(image)
             });
+            let noun = kind.map_or("image".into(), |(label, _)| format!("{label} image"));
             let mut lines = Vec::new();
             let mut failed: Vec<Failure> = Vec::new();
             for (image, result) in images.iter().zip(results) {
@@ -320,10 +336,10 @@ impl Images {
                 }
             }
             if !lines.is_empty() {
-                let count = plural(lines.len(), &format!("{label} image"));
+                let count = plural(lines.len(), &noun);
                 console::info(&format!("{count} in {name}:\n{}", lines.join("\n")));
             }
-            warn_failed("read the quality of", &failed);
+            warn_failed(verb, &failed);
         }
         Ok(())
     }

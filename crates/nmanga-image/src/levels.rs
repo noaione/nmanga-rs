@@ -3,7 +3,6 @@
 //! Every shade is from 0 to 255, also for images with more bits.
 
 use gambaran::convert::{Space, Target};
-use gambaran::core::pixel::SampleType;
 use gambaran::edit::{LutInput, Samples};
 use mangafilters::book_peak::{BookOptions, BookPage, consensus};
 use mangafilters::levels::{automatic_gamma, levels_lut, levels_lut_u16, percent_black};
@@ -11,7 +10,7 @@ use mangafilters::{median, peaks};
 
 pub use mangafilters::peaks::{PeakOptions, PeakResult};
 
-use crate::codec::{Image, ImageError, common_samples};
+use crate::codec::{Image, ImageError, common_samples, eight_bits, is_stored_gray};
 
 /// The black of a page has to be between these for the page to be leveled by it.
 const LOWER_LIMIT: u8 = 8;
@@ -44,15 +43,9 @@ pub struct BookPolicy {
 
 /// Find the black and white of a page.
 pub fn measure(image: &Image, options: &PeakOptions) -> Result<PagePeaks, ImageError> {
-    let gray = image.layout().space == Space::Gray;
+    let gray = is_stored_gray(image);
     // With 8 bits for every page, the pages of a book can be compared.
-    let image = image.convert(Target {
-        space: Some(if gray { Space::Gray } else { Space::Rgb }),
-        alpha: Some(false),
-        depth: Some(8),
-        sample: Some(SampleType::Integer),
-        ..Target::default()
-    })?;
+    let image = eight_bits(image, gray)?;
     let (width, height) = (image.width() as usize, image.height() as usize);
     let data = image.tobytes()?;
     let histogram = if gray {
@@ -60,8 +53,7 @@ pub fn measure(image: &Image, options: &PeakOptions) -> Result<PagePeaks, ImageE
     } else {
         median::from_rgb_interleaved(&data, width * 3, width, height)
     };
-    let histogram =
-        histogram.ok_or_else(|| ImageError::Read("cannot count its shades".to_owned()))?;
+    let histogram = histogram.ok_or(ImageError::Count)?;
     let darkest = histogram.counts().iter().position(|&count| count != 0);
     Ok(PagePeaks {
         peaks: peaks::find_local_peak(&histogram, options),
