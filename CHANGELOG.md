@@ -7,7 +7,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 The first parts of the port of `nao-manga-rls`: names, archives and chapters, converting and optimizing
-images, levels and posterizing. Spreads and machine learning are not here yet.
+images, levels, posterizing, sharpening, and finding color pages, spreads and upscaled pages.
 
 ### Added
 
@@ -22,6 +22,10 @@ images, levels and posterizing. Spreads and machine learning are not here yet.
 - `autolevel2`, and `lookup peaks`, which was `analyze-peaks`.
 - `posterize`, `autoposterize`, and `lookup shades`, which was `analyze-shades`. It also takes `-r` and
   `-t`.
+- `spreads detect`, `spreads join` and `spreads split`.
+- `imops deblur`.
+- `lookup colorama`, with a `.mclrpack` model or by comparing the channels.
+- `lookup unsize`. `-t` is how many pages are checked at once.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 
@@ -64,9 +68,28 @@ These are the differences from the Python version.
 - `lookup peaks` lists the pages in natural order.
 - `posterize` and `autoposterize` skip files that exist, instead of only some of them.
 - `autoposterize` copies pages in color, which became gray if they had few shades.
+- `spreads join` and `spreads split` check everything first, and never replace a file. If a page is
+  missing, is in two spreads or has two images, nothing is changed. The pages of a spread have to follow
+  each other.
+- `spreads` with `-f auto` makes JPEG only from JPEG, and PNG from everything else.
+- `spreads split` leaves out names of more than two pages, such as `p001-003`.
+- `spreads detect` uses a newer detector, which can find other spreads than the Python version.
+- `imops deblur --iterations` goes up to 64.
+- `lookup colorama` takes only `.mclrpack` models, and the file says which kind it is. So `-clm` is
+  optional, and `-m`, `-csm`, `-fm` and `--gpu` are gone. Without `-f` it skips files that exist.
+- `lookup colorama --force-gray` moves the originals into `backup`, unless `-f` is given. BMP and TIFF
+  files become `.png` files.
 
 ### Fixed
 
+- `spreads join` pads pages of different height with white in 16-bit and CMYK images, and `-g` keeps the
+  color profile.
+- `imops deblur` takes lossy WebP and AVIF pages in color, and float pages with samples a little past
+  black or white.
+- `lookup colorama -f` refuses to move images to the folder they are in, which deleted them. Gray pages
+  with 16 bits or in lossy WebP are not in color.
+- `lookup colorama --force-gray` also works with a model.
+- An unreadable page no longer stops `lookup colorama`, `lookup unsize` and `spreads detect`.
 - `jxlify`, `rescale`, `rescale2` and `imops chop` take WebP and AVIF files.
 - `rescale` no longer makes some images a pixel too small.
 - `lookup nongray -f` refuses to move images to the folder they are in, which deleted them.

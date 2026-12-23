@@ -4,8 +4,8 @@ A command line tool that helps with archiving manga: naming pages, packing relea
 volumes into chapters. It is a port of [nao-manga-rls](https://github.com/noaione/nao-manga-rls),
 which is written in Python.
 
-The port is not finished. Names, archives, converting, optimizing, levels and posterizing work.
-Spreads and everything with machine learning are not here yet.
+The port is not finished. Everything for names, archives, single images and spreads works. Upscaling
+and the like with machine learning, PDF files, taking an EPUB apart and `orchestra` are not here yet.
 
 ## install
 
@@ -49,8 +49,10 @@ uses, so an existing one keeps working.
 | `autoposterize` | Do that only as far as each page allows, for smaller files. |
 | `forcegray` | Convert images to gray PNG. |
 | `imops chop` | Cut pixels off the sides of images. |
+| `imops deblur` | Sharpen soft pages. |
+| `spreads` | Find two-page spreads, join their pages into one image, or split them again. |
 | `mixmatch` | Take the smaller file of each pair from two folders. |
-| `lookup` | Find sizes, broken images, images in color, the black and white or the shades of pages, or the quality of JPEG, WebP and AVIF files. |
+| `lookup` | Find sizes, broken images, images in color, the black and white or the shades of pages, the size a page had before it was upscaled, or the quality of JPEG, WebP and AVIF files. |
 | `timewizard` | Set the date of the images in a folder, or of an archive. |
 | `pack`, `packepub` | Pack a folder into a CBZ, CB7 or EPUB. |
 | `packcomment` | Change the comment of an archive. |
