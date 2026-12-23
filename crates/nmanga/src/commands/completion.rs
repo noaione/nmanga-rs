@@ -131,7 +131,11 @@ pub fn install() -> color_eyre::Result<()> {
                 _ => (".zshrc", "zsh_source"),
             };
             let line = format!("eval \"$({VARIABLE}={source} nmanga)\"");
-            add_line(&home()?.join(file), VARIABLE, &line)?;
+            // zsh reads its files from here instead, if it is set.
+            let folder = std::env::var_os("ZDOTDIR")
+                .filter(|folder| shell == Shell::Zsh && !folder.is_empty());
+            let folder = folder.map_or_else(home, |folder| Ok(folder.into()))?;
+            add_line(&folder.join(file), VARIABLE, &line)?;
         }
         Shell::Fish => {
             let file = home()?.join(".config/fish/completions/nmanga.fish");

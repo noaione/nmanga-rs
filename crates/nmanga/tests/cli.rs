@@ -224,6 +224,14 @@ fn completion_is_installed_once() {
         "alias a=b\neval \"$(_NMANGA_COMPLETE=zsh_source nmanga)\"\n"
     );
 
+    // Where zsh looks when this is set.
+    let elsewhere = TempDir::new().unwrap();
+    let mut zsh = command(&home, &["install-completion"]);
+    zsh.env("SHELL", "/bin/zsh")
+        .env("ZDOTDIR", elsewhere.path());
+    assert_eq!(finish(zsh).code, Some(0));
+    assert!(elsewhere.path().join(".zshrc").exists());
+
     let mut fish = command(&home, &["install-completion"]);
     fish.env("SHELL", "/usr/bin/fish");
     assert_eq!(finish(fish).code, Some(0));
@@ -389,7 +397,12 @@ fn pack_refuses() {
     let work = work(&["book/p1.png", "empty/notes.txt"]);
     let book = work.path().join("book");
     for (path, options, code, message) in [
-        (&book, "-t T -vol 1 -m raw", 2, "use cbz, cb7 or epub"),
+        (
+            &book,
+            "-t T -vol 1 -m raw",
+            2,
+            "is not one of 'cbz', 'cb7', 'epub'",
+        ),
         (&book, "-t T", 2, "-vol or a chapter"),
         (&book, "-vol 1", 2, "--title"),
         (&book.join("p1.png"), "-t T -vol 1", 2, "not a folder"),
