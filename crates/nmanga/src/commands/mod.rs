@@ -56,6 +56,11 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
         &["pgrt"],
     ),
     (
+        "Archive Processing",
+        "Commands for processing EPUB and PDF files",
+        &["epub", "pdf"],
+    ),
+    (
         "Release Management",
         "Commands for managing manga releases and archives",
         &[

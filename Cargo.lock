@@ -1893,6 +1893,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmanga-ebook"
+version = "0.0.1-dev"
+
+[[package]]
 name = "nmanga-image"
 version = "0.0.1-dev"
 dependencies = [
