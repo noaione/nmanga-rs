@@ -10,8 +10,17 @@ keywords.workspace = true
 description = "Names, archives, renaming and chapters for nmanga, without any image code."
 
 [dependencies]
+bzip2.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+lzma-rust2.workspace = true
+rar-reader.workspace = true
 regex.workspace = true
+sevenz-rust2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+zip.workspace = true
 
 # renamore covers all three systems, but its Linux build falls back to a rename that can replace
 # files, without saying so, when a C compiler is missing.
@@ -22,4 +31,6 @@ rustix.workspace = true
 renamore.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+# The tests write the archives they read.
+lzma-rust2 = { workspace = true, features = ["encoder"] }
+sevenz-rust2 = { workspace = true, features = ["compress"] }
