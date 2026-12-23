@@ -137,13 +137,20 @@ As of 2026-12-23. RAR is still a proposal. The rest is settled.
 
 ### short flags
 
-`clap` stays, and flags such as `-vol` and `-pub` keep working. Each one is a visible alias of
-its long name, so `--vol` works as well. Before parsing, an argument like `-vol` becomes
-`--vol` if the current command has that alias. Tried with `-vol 1`, `-vol=1`, a negative
-number as a value, and `-- -vol`.
+`clap` stays, and flags such as `-vol` and `-pub` keep working. It has no multi-letter short
+flags of its own, so two small pieces go around it:
 
-Two limits: help lists the alias as `--vol`, and an alias wins over a group of one-letter
-flags spelled the same way.
+- Each one is a hidden alias of its long name. Before parsing, `-vol` becomes `--vol` if the
+  current command has that alias. Tried with `-vol 1`, `-vol=1`, a negative number as a value,
+  and `-- -vol`.
+- The options part of the help is drawn by us, so it reads `-vol, --volume <VOLUME>`. It has to
+  include defaults, choices and the `-h` row, which the trial did not.
+
+An alias wins over a group of one-letter flags spelled the same way.
+
+Other parsers were tried. `bpaf` accepts `-vol 1`, but not `-vol=1`, and each flag has to be
+declared twice. `getopts` accepts both, but has no subcommands. `pico-args` and `argparse`
+refuse such names.
 
 ### PDF
 
