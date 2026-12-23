@@ -1,0 +1,39 @@
+# agents
+
+## project
+
+`nmanga` is a Rust binary to help manage and process manga archival process.
+
+- it's a port of `nao-manga-rls` a.k.a `nmanga` in Python.
+
+## rules i was given
+
+these are direct instructions from the maintainer. follow them literally.
+
+- **commit as you go, never push.** commit your own work without asking, one
+  topic per commit, but leave pushing to the maintainer.
+- **no conventional commits.** the subject is `stuff: changed thing` or
+  `stuff/specific: changed thing`, lowercase words, no type prefixes like `feat:`.
+  no body unless the change needs an explanation.
+- **no co-author.** no need for that, just commit as usual.
+- **format with the project tools.** `cargo fmt --all` for Rust
+- **licences.** this project is MPL-2.0, try to avoid code that might be GPL-licensed.
+
+## rust conventions
+
+- no `unsafe` outside the small bindings that read buffers.
+- fix clippy findings instead of allowing them. `cargo clippy -- -D warnings` must stay
+  clean on linux, macos and windows.
+- must run formatting before committing. `cargo fmt --all` must stay clean on linux, macos and windows.
+
+## docs
+
+- `README.md` is for users, `docs/` holds the guides.
+- verify code from the docs by running it.
+- update `CHANGELOG.md` for anything a user can see.
+- writing style: lowercase headings, direct sentences, list items end with a full
+  stop or nothing, and comments explain why.
+
+## pitfalls
+
+not yet!

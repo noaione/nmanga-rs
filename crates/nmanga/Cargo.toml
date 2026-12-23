@@ -1,0 +1,12 @@
+[package]
+name = "nmanga"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+description = "Tooling to help manage manga archival process and management tools."
+
+[dependencies]

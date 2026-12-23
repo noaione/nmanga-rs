@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nmanga",
+]
+
+[workspace.package]
+version = "0.0.1-dev"
+edition = "2024"
+authors = ["noaione <noaione@n4o.xyz>", "serik.at collective <intra@serik.at>"]
+license = "MPL-2.0"
+repository = "https://github.com/noaione/nmanga-rs"
+rust-version = "1.95.0"
+keywords = ["image", "manga-processing"]
+
+[workspace.dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = "limited"
+
+[profile.dev]
+debug = "line-tables-only"
