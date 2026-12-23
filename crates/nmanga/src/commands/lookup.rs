@@ -196,14 +196,18 @@ impl Nongray {
                 Some(name) => output.join(name),
                 None => output.clone(),
             };
-            ensure!(
-                !same_folder(&folder, &output),
-                UsageError("the output folder is the folder the images are in".into())
-            );
             let images = images_in(&folder)?;
             if images.is_empty() {
                 continue;
             }
+            // Made first, as only then is `new/..` seen for the folder it is. Moving an image onto
+            // itself would delete it.
+            fs::create_dir_all(&output)
+                .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
+            ensure!(
+                !same_folder(&folder, &output),
+                UsageError("the output folder is the folder the images are in".into())
+            );
             let results = jobs::run("Checking", &images, self.threads.threads, |image| {
                 codec::open(image).map(|image| codec::is_stored_gray(&image))
             });
@@ -232,12 +236,11 @@ impl Nongray {
 
 /// Copies `images` to `output`. With `force` they are moved, over what is there.
 fn split_off(images: &[&PathBuf], output: &Path, force: bool) -> color_eyre::Result<()> {
-    fs::create_dir_all(output)
-        .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
     let mut existing = Vec::new();
     for image in images {
         let target = output.join(image.file_name().unwrap_or_default());
-        if target.exists() && !force {
+        // A link is never written through, as it may lead back to the image that is moved.
+        if target.is_symlink() || (target.exists() && !force) {
             existing.push(target);
             continue;
         }
