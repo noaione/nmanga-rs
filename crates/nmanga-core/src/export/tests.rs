@@ -6,12 +6,12 @@ use zip::ZipArchive;
 
 use super::*;
 
-/// The header of a PNG, which is all that reading a size needs.
+/// A PNG up to its pixels, which is all that reading a size needs.
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     data.extend(width.to_be_bytes());
     data.extend(height.to_be_bytes());
-    data.extend([8, 0, 0, 0, 0, 0, 0, 0, 0]);
+    data.extend(b"\x08\0\0\0\0\0\0\0\0\0\0\0\0IDAT");
     data
 }
 
@@ -361,6 +361,74 @@ fn decode(link: &str) -> String {
         bytes.extend(&part.as_bytes()[2..]);
     }
     String::from_utf8(bytes).unwrap()
+}
+
+/// The names all end in `.png`, because the content decides.
+#[test]
+fn an_epub_declares_what_a_page_is() {
+    let pages = [
+        (
+            "image/gif",
+            concat!(
+                "47494638396104000400910000ff000000ff000000ffffff002c000000000400040000020d044371",
+                "0cc5111447301cc15005003b",
+            ),
+        ),
+        (
+            "image/webp",
+            concat!(
+                "524946463e000000574542505650382032000000d001009d012a1000100000c01225a00274ba01f8",
+                "0003b000fef1dc8ffd8cdfa337e8cdfd803ffd5db7d6c1fd5db7fd594000",
+            ),
+        ),
+        (
+            "image/jxl",
+            "ff0a0840b0120800100064004b188b1542816d6bfc026200909999b7db00062febf3eb4102",
+        ),
+        (
+            "image/avif",
+            concat!(
+                "00000020667479706176696600000000617669666d6966316d6961664d413141000000eb6d657461",
+                "000000000000002168646c7200000000000000007069637400000000000000000000000000000000",
+                "0e7069746d0000000000010000001e696c6f63000000004400000100010000000100000113000000",
+                "1b0000002869696e660000000000010000001a696e6665020000000001000061763031436f6c6f72",
+                "000000006a697072700000004b6970636f0000001469737065000000000000000400000003000000",
+                "107069786900000000030808080000000c617631438120000000000013636f6c726e636c78000100",
+                "0d0006800000001769706d61000000000000000100010401028304000000236d64617412000a0838",
+                "04798404341a40320d1000008bd641f1aed46b17bfe4",
+            ),
+        ),
+    ];
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("x.epub");
+    let mut out = exporter(&dir, "x.epub", ExportFormat::Epub);
+    for (at, (_, hex)) in pages.iter().enumerate() {
+        let data: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect();
+        out.add_bytes(&format!("p{at}.png"), &data).unwrap();
+    }
+    // A farbfeld image, which gambaran reads but no book can show.
+    let error = out
+        .add_bytes("p9.png", b"farbfeld\0\0\0\x01\0\0\0\x01\0\0\0\0\0\0\0\0")
+        .unwrap_err();
+    assert!(matches!(error, ExportError::ImageSize(_)));
+    out.finish().unwrap();
+
+    let entries = read_back(&path, ExportFormat::Epub);
+    let (_, package) = entries
+        .iter()
+        .find(|(name, _)| name == "OEBPS/content.opf")
+        .unwrap();
+    let package = String::from_utf8_lossy(package);
+    for (at, (media_type, _)) in pages.iter().enumerate() {
+        let item = package
+            .lines()
+            .find(|line| line.contains(&format!("p{at}.png")))
+            .unwrap();
+        assert!(item.contains(media_type), "{item}");
+    }
 }
 
 #[test]

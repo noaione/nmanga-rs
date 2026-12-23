@@ -3,7 +3,8 @@
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Seek};
 
-use imagesize::{Compression, ImageType};
+use gambaran_kerangka::core::identify::Format;
+use gambaran_kerangka::decoder::probe_bytes;
 use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -79,13 +80,15 @@ impl Epub {
         name: &str,
         image: &mut (impl BufRead + Seek),
     ) -> Result<(), PageError> {
-        let kind = imagesize::reader_type(&mut *image).map_err(|_| PageError::Size)?;
-        let size = kind.reader_size(image).map_err(|_| PageError::Size)?;
-        let (width, height) = (size.width, size.height);
+        let mut data = Vec::new();
+        image.read_to_end(&mut data).map_err(|_| PageError::Size)?;
+        let info = probe_bytes(data, None, false, false).map_err(|_| PageError::Size)?;
+        let kind = info.route.and_then(media_type).ok_or(PageError::Size)?;
+        let (width, height) = (info.width as usize, info.height as usize);
         if width == 0 || height == 0 {
             return Err(PageError::Size);
         }
-        self.write_page(name, media_type(kind), width, height, image)
+        self.write_page(name, kind, width, height, image)
             .map_err(PageError::Write)
     }
 
@@ -305,18 +308,19 @@ fn encode_link(name: &str) -> String {
     link
 }
 
-/// Taken from the content, because the declared type has to match it.
-fn media_type(kind: ImageType) -> &'static str {
-    match kind {
-        ImageType::Bmp => "image/bmp",
-        ImageType::Gif => "image/gif",
-        ImageType::Heif(Compression::Av1) => "image/avif",
-        ImageType::Heif(_) => "image/heif",
-        ImageType::Jpeg => "image/jpeg",
-        ImageType::Jxl => "image/jxl",
-        ImageType::Png => "image/png",
-        ImageType::Tiff => "image/tiff",
-        ImageType::Webp => "image/webp",
-        _ => "application/octet-stream",
-    }
+/// Taken from the content, because the declared type has to match it. Nothing for a format that has no
+/// place in a book.
+fn media_type(format: Format) -> Option<&'static str> {
+    Some(match format {
+        Format::Avif => "image/avif",
+        Format::Bmp => "image/bmp",
+        Format::Gif => "image/gif",
+        Format::Heif => "image/heif",
+        Format::Jpeg => "image/jpeg",
+        Format::Jxl => "image/jxl",
+        Format::Png => "image/png",
+        Format::Tiff => "image/tiff",
+        Format::Webp => "image/webp",
+        _ => return None,
+    })
 }

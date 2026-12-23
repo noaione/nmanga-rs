@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use imagesize::ImageSize;
+use gambaran_kerangka::core::error::ImgSeqError;
 
 use crate::archive::{ArchiveError, Source};
 use crate::chapters::find_chapter_for_page;
@@ -39,11 +39,7 @@ pub enum ReleaseError {
         expected: &'static str,
     },
     #[error("cannot read the size of {}: {error}", path.display())]
-    ImageSize {
-        path: PathBuf,
-        #[source]
-        error: imagesize::ImageError,
-    },
+    ImageSize { path: PathBuf, error: String },
     #[error("no page is in any of the chapter ranges")]
     NothingInRanges,
 }
@@ -91,10 +87,27 @@ pub fn determine_quality_suffix(
 }
 
 fn image_size(path: &Path) -> Result<ImageSize, ReleaseError> {
-    imagesize::size(path).map_err(|error| ReleaseError::ImageSize {
-        path: path.to_path_buf(),
-        error,
-    })
+    // As stored, without the rotation that a page may ask for.
+    match gambaran_kerangka::probe(path, false, false) {
+        Ok(info) => Ok(ImageSize {
+            width: info.width as usize,
+            height: info.height as usize,
+        }),
+        Err(error) => Err(ReleaseError::ImageSize {
+            path: path.to_path_buf(),
+            // Its own text names the path again.
+            error: match error {
+                ImgSeqError::Image { message, .. } => message,
+                error => error.to_string(),
+            },
+        }),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ImageSize {
+    width: usize,
+    height: usize,
 }
 
 struct Page {
@@ -459,12 +472,12 @@ mod tests {
     use crate::naming::MANGA_PUBLICATION_TYPES;
     use crate::rename::{RenameError, apply_rename_order};
 
-    /// The start of a PNG, which holds its size, followed by a marker to tell pages apart.
+    /// A PNG up to its pixels, which is all that reading a size needs, followed by a marker to tell pages apart.
     fn png(width: u32, height: u32, marker: &str) -> Vec<u8> {
         let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         data.extend(width.to_be_bytes());
         data.extend(height.to_be_bytes());
-        data.extend(b"\x08\x02\0\0\0\0\0\0\0");
+        data.extend(b"\x08\x02\0\0\0\0\0\0\0\0\0\0\0IDAT");
         data.extend(marker.as_bytes());
         data
     }
@@ -490,7 +503,7 @@ mod tests {
             .map(|entry| {
                 let entry = entry.unwrap();
                 let data = fs::read(entry.path()).unwrap();
-                let marker = String::from_utf8_lossy(&data[33.min(data.len())..]).into_owned();
+                let marker = String::from_utf8_lossy(&data[41.min(data.len())..]).into_owned();
                 (entry.file_name().into_string().unwrap(), marker)
             })
             .collect();

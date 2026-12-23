@@ -13,12 +13,12 @@ use nmanga_core::number::ChapterRange;
 use nmanga_core::release::{Quality, QualityMapping, Release, VolumeRelease};
 use tempfile::TempDir;
 
-/// The start of a PNG, which holds its size. It cannot be tagged.
+/// A PNG up to its pixels, so it has a size. It cannot be tagged.
 fn header(height: u32) -> Vec<u8> {
     let mut data = png()[..16].to_vec();
     data.extend(100_u32.to_be_bytes());
     data.extend(height.to_be_bytes());
-    data.extend(b"\x08\0\0\0\0\0\0\0\0");
+    data.extend(b"\x08\0\0\0\0\0\0\0\0\0\0\0\0IDAT");
     data
 }
 
@@ -130,7 +130,11 @@ fn releasesch_quality_and_tag_options() {
 fn a_page_that_cannot_be_tagged_is_still_renamed() {
     let home = TempDir::new().unwrap();
     let work = work(&["p000.png"]);
-    fs::write(work.path().join("p001.gif"), b"GIF89a\x02\0\x02\0\0\0\0").unwrap();
+    fs::write(
+        work.path().join("p001.gif"),
+        b"GIF89a\x02\0\x02\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x02\0\x02\0\0\x02\x02\x84Q\0;",
+    )
+    .unwrap();
     fs::write(work.path().join("p002.png"), header(2)).unwrap();
     let run = on(&home, "releasesch", &[work.path()], "-t T -pub P -ch 5");
     assert_eq!(run.code, Some(0), "{}", run.err);

@@ -266,7 +266,8 @@ fn the_startup_line_gets_a_script() {
 }
 
 /// The header of a PNG, which is all that packing needs.
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x14\0\0\0\x1e\x08\0\0\0\0\0\0\0\0";
+const PNG: &[u8] =
+    b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x14\0\0\0\x1e\x08\0\0\0\0\0\0\0\0\0\0\0\0IDAT";
 
 /// A temporary folder with `files` in it.
 fn work(files: &[&str]) -> TempDir {

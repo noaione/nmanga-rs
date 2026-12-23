@@ -19,9 +19,9 @@ How `nao-manga-rls` moves to this repository. What gets ported is in
 
 Create a crate when its phase starts, not before.
 
-The split follows what is expensive to build. `nmanga-core` compiles fast and needs no C
-compiler. `nmanga-image` builds jpegli, libaom and libwebp, so it needs cmake and a C and C++
-compiler. `nmanga-infer` brings in the GPU backends.
+The split follows what is expensive to build. `nmanga-core` needs no C compiler, only dav1d, because
+it reads page sizes with gambaran. `nmanga-image` builds jpegli, libaom and libwebp, so it needs cmake
+and a C and C++ compiler. `nmanga-infer` brings in the GPU backends.
 
 `nmanga-image` started in phase 1 with tagging only, because `releases` tags its pages by default.
 Tagging is all Rust, so nothing needs a C compiler yet, except the build of `renamore` on Windows.

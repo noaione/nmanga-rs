@@ -37,6 +37,8 @@ inquire = { version = "0.9.5", default-features = false, features = ["crossterm"
 # Reading and editing. No `rev`, like in lukisan, or Cargo builds two that do not fit together.
 # `Cargo.lock` holds the commit, and `cargo update gambaran-dasar --precise <commit>` moves it.
 gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
+# Page sizes and formats, without decoding
+gambaran-kerangka = { git = "https://github.com/noaione/gambaran-python.git" }
 
 # Encoding and optimizing
 lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "2283f77" }
@@ -44,7 +46,8 @@ lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "2283f7
 # Tags
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
 
-## Archives; every codec here is Rust, so the core needs no C compiler. Check `cargo tree` after a change
+## Archives; every codec here is Rust, so the core needs dav1d but no C compiler. Check `cargo tree`
+## after a change
 # Containers
 rar-reader = "0.1.0"
 sevenz-rust2 = { version = "0.30.0", default-features = false, features = [
@@ -65,18 +68,6 @@ zip = { version = "9.10.1", default-features = false, features = [
 bzip2 = "0.6.1"
 flate2 = "1.1.9"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
-
-# Page sizes, without decoding
-imagesize = { version = "0.15.0", default-features = false, features = [
-    "bmp",
-    "gif",
-    "heif",
-    "jpeg",
-    "jxl",
-    "png",
-    "tiff",
-    "webp",
-] }
 
 ## Files
 # Renames that never replace a file, on Windows and on the others
