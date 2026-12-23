@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
@@ -54,6 +55,11 @@ impl std::error::Error for UsageError {}
 
 /// Parses the arguments of this process and runs the command.
 pub fn run() -> ExitCode {
+    if let Some(script) = commands::completion::script_from_env() {
+        let _ = std::io::stdout().write_all(&script);
+        return ExitCode::SUCCESS;
+    }
+
     let command = help::install(Cli::command(), help::terminal_width());
     let args = shortflags::rewrite(&command, std::env::args_os().collect());
     let parsed = command

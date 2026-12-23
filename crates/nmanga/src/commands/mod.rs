@@ -9,6 +9,7 @@ use crate::console;
 use crate::settings::SETTINGS;
 
 pub mod calc;
+pub mod completion;
 pub mod config;
 pub mod version;
 
@@ -19,6 +20,8 @@ pub enum Command {
     Calc(calc::Calc),
     /// Configure nmanga CLI
     Config,
+    /// Install shell completion for the current user shell
+    InstallCompletion,
     /// Show nmanga version information
     Version,
 }
@@ -38,6 +41,7 @@ impl Command {
         match self {
             Self::Calc(command) => command.run(),
             Self::Config => config::run(),
+            Self::InstallCompletion => completion::install(),
             Self::Version => version::run(),
         }
     }

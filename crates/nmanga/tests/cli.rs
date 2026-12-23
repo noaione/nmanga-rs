@@ -176,3 +176,54 @@ fn a_broken_config() {
     assert!(config.err.contains("in a terminal"), "{}", config.err);
     assert_eq!(fs::read_to_string(path).unwrap(), broken);
 }
+
+#[test]
+fn completion_is_installed_once() {
+    let home = TempDir::new().unwrap();
+    let install = || {
+        let mut command = command(&home, &["install-completion"]);
+        command.env("SHELL", "/bin/zsh");
+        finish(command)
+    };
+    let rc = home.path().join(".zshrc");
+    fs::write(&rc, "alias a=b").unwrap();
+    for _ in 0..2 {
+        assert_eq!(install().code, Some(0));
+    }
+    assert_eq!(
+        fs::read_to_string(&rc).unwrap(),
+        "alias a=b\neval \"$(_NMANGA_COMPLETE=zsh_source nmanga)\"\n"
+    );
+
+    let mut fish = command(&home, &["install-completion"]);
+    fish.env("SHELL", "/usr/bin/fish");
+    assert_eq!(finish(fish).code, Some(0));
+    let file = home.path().join(".config/fish/completions/nmanga.fish");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        "_NMANGA_COMPLETE=fish_source nmanga | source\n"
+    );
+
+    let unknown = run(&home, &["install-completion"]);
+    assert_eq!(unknown.code, Some(1));
+    assert!(unknown.err.contains("Nothing was changed"));
+}
+
+#[test]
+fn the_startup_line_gets_a_script() {
+    let home = TempDir::new().unwrap();
+    for (shell, expected) in [
+        ("bash", "complete -F _nmanga"),
+        ("zsh", "#compdef nmanga"),
+        ("fish", "complete -c nmanga"),
+        ("pwsh", "Register-ArgumentCompleter"),
+    ] {
+        let mut command = command(&home, &[]);
+        command.env("_NMANGA_COMPLETE", format!("{shell}_source"));
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{shell}");
+        let script = String::from_utf8(output.stdout).unwrap();
+        assert!(script.contains(expected), "{shell}");
+        assert!(script.contains("install-completion"), "{shell}");
+    }
+}
