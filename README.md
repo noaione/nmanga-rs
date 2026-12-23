@@ -31,7 +31,7 @@ uses, so an existing one keeps working.
 | --- | --- |
 | `releases`, `releasesch` | Rename and tag the pages of a volume or of a chapter. |
 | `shiftname` | Number the images of a folder again. |
-| `timewizard` | Set the time of files, also inside an archive. |
+| `timewizard` | Set the date of the images in a folder, or of an archive. |
 | `pack`, `packepub` | Pack a folder into a CBZ, CB7 or EPUB. |
 | `packcomment` | Change the comment of an archive. |
 | `autosplit` | Split volumes into chapters by the names of the pages. |

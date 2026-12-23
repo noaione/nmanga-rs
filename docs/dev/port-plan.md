@@ -3,7 +3,7 @@
 How `nao-manga-rls` moves to this repository. What gets ported is in
 [port-inventory.md](port-inventory.md). The new orchestrator is in
 [orchestra-design.md](orchestra-design.md), and what the commands print is in
-[console-output.md](console-output.md).
+[console-output.md](console-output.md). Bugs and limits are in [known-issues.md](known-issues.md).
 
 ## crates
 
