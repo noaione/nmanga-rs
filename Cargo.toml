@@ -19,16 +19,19 @@ keywords = ["image", "manga-processing"]
 bzip2 = "0.6.1"
 encoding_rs = "0.8.35"
 flate2 = "1.1.9"
+imagesize = { version = "0.15.0", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "jxl", "png", "tiff", "webp"] }
+jiff = "1.1.1"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 rar-reader = "0.1.0"
 regex = "1.13.1"
 renamore = "0.3.2"
+roxmltree = "0.21.3"
 rustix = { version = "1.1.7", features = ["fs"] }
-sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["bzip2", "compress", "deflate", "ppmd"] }
 tar = { version = "0.4.47", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.23"
-zip = { version = "9.10.1", default-features = false, features = ["bzip2", "deflate-flate2", "lzma"] }
+zip = { version = "9.10.1", default-features = false, features = ["bzip2", "deflate-flate2-zlib-rs", "jiff-1", "lzma"] }
 
 [profile.release]
 opt-level = 3

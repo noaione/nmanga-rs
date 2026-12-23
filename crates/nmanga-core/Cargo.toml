@@ -13,6 +13,8 @@ description = "Names, archives, renaming and chapters for nmanga, without any im
 bzip2.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
+imagesize.workspace = true
+jiff.workspace = true
 lzma-rust2.workspace = true
 rar-reader.workspace = true
 regex.workspace = true
@@ -33,4 +35,4 @@ renamore.workspace = true
 [dev-dependencies]
 # The tests write the archives they read.
 lzma-rust2 = { workspace = true, features = ["encoder"] }
-sevenz-rust2 = { workspace = true, features = ["compress"] }
+roxmltree.workspace = true

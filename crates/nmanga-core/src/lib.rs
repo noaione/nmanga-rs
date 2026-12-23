@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod export;
 pub mod naming;
 pub mod number;
 pub mod rename;
