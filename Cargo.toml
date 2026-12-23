@@ -16,43 +16,86 @@ rust-version = "1.95.0"
 keywords = ["image", "manga-processing"]
 
 [workspace.dependencies]
-# Every codec of the core is Rust, so it needs no C compiler. Check `cargo tree` after a change.
-# `nmanga-image` does need one, with CMake and dav1d.
-anstream = "1.0.1"
-anstyle = "1.0.15"
-bzip2 = "0.6.1"
-clap = { version = "4.6.10", features = ["derive"] }
-clap_complete = "4.6.12"
-# Without tracing, which nothing here uses.
-color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }
-console = "0.16.8"
-encoding_rs = "0.8.35"
-flate2 = "1.1.9"
-# Reads images. No `rev`, like in lukisan, or Cargo builds two that do not fit together. `Cargo.lock`
-# holds the commit, and `cargo update gambaran-dasar --precise <commit>` moves it.
-gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
-imagesize = { version = "0.15.0", default-features = false, features = ["bmp", "gif", "heif", "jpeg", "jxl", "png", "tiff", "webp"] }
-indicatif = "0.18.6"
-inquire = { version = "0.9.5", default-features = false, features = ["crossterm"] }
-jiff = "1.1.1"
-lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "2283f77" }
-lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
+## This workspace
 nmanga-core = { path = "crates/nmanga-core" }
 nmanga-image = { path = "crates/nmanga-image" }
+
+## Command line
+# Arguments
+clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
+
+# Colours, progress and questions
+anstream = "1.0.1"
+anstyle = "1.0.15"
+console = "0.16.8"
+indicatif = "0.18.6"
+inquire = { version = "0.9.5", default-features = false, features = ["crossterm"] }
+
+## Images; these need a C++ compiler, CMake and dav1d
+# Reading and editing. No `rev`, like in lukisan, or Cargo builds two that do not fit together.
+# `Cargo.lock` holds the commit, and `cargo update gambaran-dasar --precise <commit>` moves it.
+gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
+
+# Encoding and optimizing
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "2283f77" }
+
+# Tags
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
+
+## Archives; every codec here is Rust, so the core needs no C compiler. Check `cargo tree` after a change
+# Containers
 rar-reader = "0.1.0"
-regex = "1.13.1"
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = [
+    "bzip2",
+    "compress",
+    "deflate",
+    "ppmd",
+] }
+tar = { version = "0.4.47", default-features = false }
+zip = { version = "9.10.1", default-features = false, features = [
+    "bzip2",
+    "deflate-flate2-zlib-rs",
+    "jiff-1",
+    "lzma",
+] }
+
+# Compressed tar files
+bzip2 = "0.6.1"
+flate2 = "1.1.9"
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
+
+# Page sizes without decoding, to find spreads and for EPUB
+imagesize = { version = "0.15.0", default-features = false, features = [
+    "bmp",
+    "gif",
+    "heif",
+    "jpeg",
+    "jxl",
+    "png",
+    "tiff",
+    "webp",
+] }
+
+## Files
+# Renames that never replace a file, on Windows and on the others
 renamore = "0.3.2"
-roxmltree = "0.21.3"
 rustix = { version = "1.1.7", features = ["fs"] }
+tempfile = "3.27.0"
+
+## Text, time and serialization
+encoding_rs = "0.8.35"
+jiff = "1.1.1"
+regex = "1.13.1"
+roxmltree = "0.21.3"
 serde = "1.0.230"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
-sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["bzip2", "compress", "deflate", "ppmd"] }
-tar = { version = "0.4.47", default-features = false }
-tempfile = "3.27.0"
-thiserror = "2.0.23"
 unicode-normalization = "0.1"
-zip = { version = "9.10.1", default-features = false, features = ["bzip2", "deflate-flate2-zlib-rs", "jiff-1", "lzma"] }
+
+## Error handling
+# Without tracing, which nothing here uses
+color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }
+thiserror = "2.0.23"
 
 [profile.release]
 opt-level = 3
