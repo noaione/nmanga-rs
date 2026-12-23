@@ -10,7 +10,10 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 - `merge` and the split commands drop the folders inside an archive, which can change the page order.
   Merging an archive with `c1/z.png` and `c2/a.png` gives `z.png` and `a.png`, and readers show `a.png` first.
   A fix has to number the pages, or put the folder in their names.
-- Ctrl+C while packing leaves a hidden `.nmanga-*.tmp` file next to the output. It is never read as a page.
+- Ctrl+C during `merge` or a split leaves a hidden `.nmanga-*.tmp` file next to the output. It is never
+  read as a page.
+- Ctrl+C during `pack` or `packepub` leaves half an archive under the final name. An old file is then
+  still there as `.old-` with 8 random characters, and has to be renamed back by hand.
 - Completion does not offer flags such as `-vol`, and does offer the hidden `simulate-progress`.
 
 ## the same as in Python, but surprising

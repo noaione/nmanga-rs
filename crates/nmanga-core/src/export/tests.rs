@@ -83,7 +83,7 @@ fn every_format_holds_the_images() {
             let mut out = Exporter::new(&path, format, level, "Title").unwrap();
             out.add_bytes("some/where\\p001.png", &png(10, 30)).unwrap();
             out.add_file("p002.png", &source).unwrap();
-            assert_eq!(out.finish().unwrap(), path);
+            assert_eq!(out.finish().unwrap().path, path);
 
             let entries = read_back(&path, format);
             let prefix = if format == ExportFormat::Epub {
@@ -123,7 +123,7 @@ fn archives_keep_the_dates_of_files() {
         let mut out = exporter(&dir, "out.cbz", ExportFormat::Cbz);
         out.add_file("p001.png", &source).unwrap();
         out.add_bytes("p002.png", &png(1, 1)).unwrap();
-        let mut zip = ZipArchive::new(File::open(out.finish().unwrap()).unwrap()).unwrap();
+        let mut zip = ZipArchive::new(File::open(out.finish().unwrap().path).unwrap()).unwrap();
         let modified = zip.by_index(0).unwrap().last_modified().unwrap();
         assert_eq!(modified.year(), year);
         if year == 2020 {
@@ -133,7 +133,7 @@ fn archives_keep_the_dates_of_files() {
 
         let mut out = exporter(&dir, "out.cb7", ExportFormat::Cb7);
         out.add_file("p001.png", &source).unwrap();
-        let reader = ArchiveReader::open(out.finish().unwrap(), Password::empty()).unwrap();
+        let reader = ArchiveReader::open(out.finish().unwrap().path, Password::empty()).unwrap();
         let entry = &reader.archive().files[0];
         assert!(entry.has_last_modified_date);
         assert_eq!(SystemTime::from(entry.last_modified_date), time);
@@ -147,7 +147,7 @@ fn comments_go_in_zip_archives() {
         let mut out = exporter(&dir, &format!("out.{format}"), format);
         out.set_comment("mail@example.com").unwrap();
         out.add_bytes("p001.png", &png(10, 30)).unwrap();
-        let path = out.finish().unwrap();
+        let path = out.finish().unwrap().path;
 
         if matches!(format, ExportFormat::Cbz | ExportFormat::Epub) {
             let zip = ZipArchive::new(File::open(path).unwrap()).unwrap();
@@ -167,7 +167,7 @@ fn a_name_used_twice_is_an_error() {
         let error = out.add_bytes("b/p001.PNG", &png(11, 30)).unwrap_err();
         assert!(matches!(error, ExportError::DuplicateName { .. }));
         assert!(error.to_string().contains("p001.PNG"), "{error}");
-        let path = out.finish().unwrap();
+        let path = out.finish().unwrap().path;
 
         let entries = read_back(&path, format);
         let pages = entries.iter().filter(|(_, data)| data.starts_with(b"\x89"));
@@ -195,11 +195,61 @@ fn dropping_leaves_nothing_and_keeps_an_existing_file() {
 
         let mut out = exporter(&dir, &name, format);
         out.add_bytes("p001.png", &png(10, 30)).unwrap();
-        let path = out.finish().unwrap();
+        let path = out.finish().unwrap().path;
         assert!(!read_back(&path, format).is_empty());
         assert_eq!(listing(dir.path()), [name]);
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn in_place_keeps_the_old_file_until_the_end() {
+    let dir = TempDir::new().unwrap();
+    for format in [ExportFormat::Cbz, ExportFormat::Cb7, ExportFormat::Epub] {
+        let name = format!("out.{format}");
+        let path = dir.path().join(&name);
+        let start = || {
+            let mut out = Exporter::in_place(&path, format, 5, "Title").unwrap();
+            out.add_bytes("p001.png", &png(10, 30)).unwrap();
+            out
+        };
+
+        // Without an old file, nothing is left after a failure.
+        let out = start();
+        assert_eq!(listing(dir.path()), std::slice::from_ref(&name));
+        drop(out);
+        assert!(listing(dir.path()).is_empty(), "{format}");
+
+        fs::write(&path, b"old").unwrap();
+        let out = start();
+        let [new, old] = &listing(dir.path())[..] else {
+            panic!("{format}");
+        };
+        assert_eq!(*new, name);
+        assert!(old.starts_with(&format!("{name}.old-")), "{old}");
+        assert_eq!(fs::read(dir.path().join(old)).unwrap(), b"old");
+        drop(out);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(listing(dir.path()), std::slice::from_ref(&name));
+
+        let written = start().finish().unwrap();
+        assert!(written.not_deleted.is_none());
+        assert!(!read_back(&path, format).is_empty());
+        assert_eq!(listing(dir.path()), [name]);
+        fs::remove_file(path).unwrap();
+    }
+
+    let taken = dir.path().join("folder.cbz");
+    fs::create_dir(&taken).unwrap();
+    assert!(Exporter::in_place(&taken, ExportFormat::Cbz, 5, "").is_err());
+    assert_eq!(listing(dir.path()), ["folder.cbz"]);
+
+    // A file that cannot be deleted is reported. A folder stands in for one here.
+    let old = OldFile {
+        path: dir.path().join("out.cbz"),
+        aside: Some(taken.clone()),
+    };
+    assert_eq!(old.delete().unwrap().0, taken);
 }
 
 #[test]
@@ -232,7 +282,7 @@ fn files_have_the_usual_permissions() {
     for format in ExportFormat::ALL {
         let mut out = exporter(&dir, &format!("out.{format}"), format);
         out.add_bytes("p001.png", &png(10, 30)).unwrap();
-        let mut path = out.finish().unwrap();
+        let mut path = out.finish().unwrap().path;
         if format == ExportFormat::Folder {
             path.push("p001.png");
         }

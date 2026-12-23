@@ -1,7 +1,8 @@
 //! Writing pages to a folder, CBZ, CB7 or EPUB.
 //!
-//! Nothing appears under its final name until it is complete. It is written to a temporary file
-//! in the same folder first, then renamed.
+//! [`Exporter::new`] writes to a temporary file in the same folder and renames it when it is
+//! complete, so a file with the final name is never half written. [`Exporter::in_place`] writes
+//! under the final name right away, and keeps the file it replaces until it is done.
 
 mod epub;
 mod unpacked;
@@ -10,6 +11,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, BufRead, BufReader, Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -17,7 +19,7 @@ use std::time::SystemTime;
 
 use sevenz_rust2::encoder_options::Lzma2Options;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -117,6 +119,16 @@ pub struct Exporter {
     names: HashSet<String>,
     broken: bool,
     output: Output,
+    /// After `output`, so that a half written file is gone before the old one returns.
+    old: Option<OldFile>,
+}
+
+/// What [`Exporter::finish`] wrote.
+#[derive(Debug)]
+pub struct Written {
+    pub path: PathBuf,
+    /// The file that was replaced, under the name it has now, if it could not be deleted.
+    pub not_deleted: Option<(PathBuf, io::Error)>,
 }
 
 enum Output {
@@ -136,7 +148,29 @@ impl Exporter {
         level: u8,
         title: &str,
     ) -> Result<Self, ExportError> {
-        let path = path.into();
+        Self::open(path.into(), format, level, title, false)
+    }
+
+    /// Like [`Exporter::new`], but an archive is written under its final name from the start.
+    ///
+    /// A file that has the name gets a random suffix. It is deleted once the new one is complete,
+    /// and gets its name back if there is an error or the exporter is dropped.
+    pub fn in_place(
+        path: impl Into<PathBuf>,
+        format: ExportFormat,
+        level: u8,
+        title: &str,
+    ) -> Result<Self, ExportError> {
+        Self::open(path.into(), format, level, title, true)
+    }
+
+    fn open(
+        path: PathBuf,
+        format: ExportFormat,
+        level: u8,
+        title: &str,
+        in_place: bool,
+    ) -> Result<Self, ExportError> {
         if level > 9 {
             return Err(ExportError::Level(level));
         }
@@ -153,7 +187,15 @@ impl Exporter {
             error,
         };
         fs::create_dir_all(dir).map_err(failed)?;
-        let temp = || temp_in(dir).map_err(failed);
+        let mut old = None;
+        let mut temp = || {
+            if in_place {
+                old = Some(OldFile::set_aside(&path).map_err(failed)?);
+                create_in_place(&path).map_err(failed)
+            } else {
+                temp_in(dir).map_err(failed)
+            }
+        };
 
         let output = match format {
             ExportFormat::Folder => Output::Folder,
@@ -175,6 +217,7 @@ impl Exporter {
             names: HashSet::new(),
             broken: false,
             output,
+            old,
         })
     }
 
@@ -273,8 +316,8 @@ impl Exporter {
             })
     }
 
-    /// Complete the output, replacing any file of that name, and give back its path.
-    pub fn finish(self) -> Result<PathBuf, ExportError> {
+    /// Complete the output, replacing any file of that name.
+    pub fn finish(self) -> Result<Written, ExportError> {
         let path = self.path;
         if self.broken {
             return Err(ExportError::Broken(path));
@@ -284,14 +327,20 @@ impl Exporter {
             error,
         };
         let temp = match self.output {
-            Output::Folder => return Ok(path),
+            Output::Folder => {
+                return Ok(Written {
+                    path,
+                    not_deleted: None,
+                });
+            }
             Output::Cbz(zip) => zip.finish().map_err(|error| failed(error.into()))?,
             Output::Cb7(writer) => writer.finish().map_err(failed)?,
             Output::Epub(epub) if epub.is_empty() => return Err(ExportError::NoPages(path)),
             Output::Epub(epub) => epub.finish().map_err(failed)?,
         };
         persist(temp, &path).map_err(failed)?;
-        Ok(path)
+        let not_deleted = self.old.and_then(OldFile::delete);
+        Ok(Written { path, not_deleted })
     }
 }
 
@@ -320,7 +369,64 @@ fn temp_in(dir: &Path) -> io::Result<NamedTempFile> {
     builder.prefix(".nmanga-").suffix(".tmp").tempfile_in(dir)
 }
 
-/// Puts a complete temporary file under its final name, replacing what is there.
+/// A new file at `path` that is deleted again unless it goes through [`persist`].
+fn create_in_place(path: &Path) -> io::Result<NamedTempFile> {
+    let file = File::create_new(path)?;
+    Ok(NamedTempFile::from_parts(
+        file,
+        TempPath::try_from_path(path)?,
+    ))
+}
+
+/// The file that had the name of an output, moved aside while the new one is written. Dropping
+/// this moves it back.
+struct OldFile {
+    path: PathBuf,
+    /// Its name for now, if there was a file.
+    aside: Option<PathBuf>,
+}
+
+impl OldFile {
+    fn set_aside(path: &Path) -> io::Result<Self> {
+        let aside = match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+            Ok(_) => {
+                // The standard library has no other source of random numbers.
+                let random = RandomState::new().build_hasher().finish() as u32;
+                let mut aside = path.as_os_str().to_owned();
+                // At the end, so that nothing takes it for another volume.
+                aside.push(format!(".old-{random:08x}"));
+                fs::rename(path, &aside)?;
+                Some(aside.into())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            path: path.to_path_buf(),
+            aside,
+        })
+    }
+
+    /// Gives back the file and the error if it is still there.
+    fn delete(mut self) -> Option<(PathBuf, io::Error)> {
+        let aside = self.aside.take()?;
+        let error = fs::remove_file(&aside).err()?;
+        Some((aside, error))
+    }
+}
+
+impl Drop for OldFile {
+    fn drop(&mut self) {
+        if let Some(aside) = self.aside.take() {
+            // If this fails, the file is still there under its other name.
+            let _ = fs::rename(aside, &self.path);
+        }
+    }
+}
+
+/// Puts a complete file under its final name, replacing what is there. One that was written in
+/// place is renamed to itself, which only keeps it from being deleted.
 fn persist(temp: NamedTempFile, path: &Path) -> io::Result<()> {
     // Callers delete their sources after this, so the data has to be on disk first.
     temp.as_file().sync_all()?;

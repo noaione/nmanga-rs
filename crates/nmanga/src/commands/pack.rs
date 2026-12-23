@@ -104,7 +104,12 @@ fn beside(folder: &Path, name: &str, extension: impl std::fmt::Display) -> PathB
     parent.join(format!("{}.{extension}", release_filename(name)))
 }
 
-fn packed(what: &str, target: &Path, replaced: bool) {
+fn packed(
+    what: &str,
+    target: &Path,
+    replaced: bool,
+    not_deleted: Option<(PathBuf, std::io::Error)>,
+) {
     let replaced = if replaced {
         ", replacing the old file"
     } else {
@@ -114,6 +119,12 @@ fn packed(what: &str, target: &Path, replaced: bool) {
         "Packed {what} into {}{replaced}",
         target.display()
     ));
+    if let Some((old, error)) = not_deleted {
+        console::warn(&format!(
+            "could not delete the old file, which is now {}: {error}",
+            old.display()
+        ));
+    }
 }
 
 impl Pack {
@@ -151,7 +162,7 @@ impl Pack {
         let replaced = target.exists();
         let level = self.compression.compression_level;
         let mut exporter =
-            Exporter::new(&target, mode, level, &self.title.title).wrap_err_with(failed)?;
+            Exporter::in_place(&target, mode, level, &self.title.title).wrap_err_with(failed)?;
         let email = &self.email.email;
         exporter.set_comment(email).wrap_err_with(failed)?;
         if mode == ExportFormat::Cb7 && !email.is_empty() {
@@ -170,10 +181,15 @@ impl Pack {
                 .wrap_err_with(failed)?;
             progress.inc();
         }
-        exporter.finish().wrap_err_with(failed)?;
+        let written = exporter.finish().wrap_err_with(failed)?;
         drop(progress);
 
-        packed(&plural(images.len(), "page"), &target, replaced);
+        packed(
+            &plural(images.len(), "page"),
+            &target,
+            replaced,
+            written.not_deleted,
+        );
         Ok(())
     }
 }
@@ -218,7 +234,12 @@ impl Packepub {
                 first.display()
             ));
         }
-        packed(&plural(done.files, "file"), &target, replaced);
+        packed(
+            &plural(done.files, "file"),
+            &target,
+            replaced,
+            done.not_deleted,
+        );
         Ok(())
     }
 }

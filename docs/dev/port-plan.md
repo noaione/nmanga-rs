@@ -38,7 +38,8 @@ These are what make a GUI possible later.
 - Each library has its own `thiserror` error type.
 - Work runs on plain threads. The process pool and the log queue in Python only exist
   because of the interpreter lock.
-- Never write over a file directly. Write a temporary file next to it, then rename.
+- Never write over a file directly. Write a temporary file next to it, then rename. `pack` and
+  `packepub` rename the old file instead, see the decisions below.
 
 ## image crates
 
@@ -156,7 +157,10 @@ As of 2026-12-23.
 - File names in a zip are read as UTF-8, then Shift-JIS, then code page 437. There is no port of
   `ftfy`.
 - An archive with two files of the same name is refused, because one of them would be lost.
-- Outputs are written under a temporary name and renamed when they are complete.
+- `merge` and the split commands write under a temporary name and rename the file when it is
+  complete. They skip or read files by name, so half a file must never have the final name.
+- `pack` and `packepub` write under the final name. An old file gets a random suffix such as
+  `.old-1a2b3c4d`, is deleted when the new one is complete, and gets its name back after an error.
 
 ### errors
 
