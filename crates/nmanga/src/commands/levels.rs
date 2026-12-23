@@ -112,9 +112,6 @@ pub struct Autolevel2 {
         value_parser = one_of([("png", Format::Png), ("jpg", Format::Jpg)])
     )]
     format: Format,
-    /// The same as `--no-book-peak-fallback`
-    #[arg(long, hide = true)]
-    legacy: bool,
     #[command(flatten)]
     recursive: RecursiveArg,
     #[command(flatten)]
@@ -151,9 +148,6 @@ impl PeakArgs {
 
 impl Autolevel2 {
     pub fn run(self) -> color_eyre::Result<()> {
-        if self.legacy {
-            console::deprecated("--legacy", "`-nbp`");
-        }
         let (output, recursive) = (&self.output.output, self.recursive.recursive);
         let mut result = Ok(());
         for folder in folders(&self.folder.path, recursive, Some(output))? {
@@ -250,7 +244,7 @@ impl Autolevel2 {
     /// The levels of every page, or `None` for one that stays as it is.
     fn resolve(&self, pages: &[PagePeaks]) -> Vec<Option<Levels>> {
         let offset = self.peaks.peak_offset;
-        if self.no_book_peak_fallback || self.legacy {
+        if self.no_book_peak_fallback {
             return pages
                 .iter()
                 .map(|page| Levels::new(page.peaks, offset))

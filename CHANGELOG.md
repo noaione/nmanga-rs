@@ -57,7 +57,7 @@ These are the differences from the Python version.
 - `lookup nongray` does not count 16-bit gray as color. Without `-f` it skips files that exist.
 - `forcegray` makes a `backup` folder only when it works in place. It leaves gray PNG files alone then,
   and never replaces an older backup.
-- `autolevel2 --legacy` is the same as `-nbp`, and deprecated. `lookup peaks` does not have it.
+- `autolevel2` and `lookup peaks` have no `--legacy`, which was for an older peak detection.
 - `autolevel2 -gr -f jpg` writes every image it changes as JPEG, not the gray ones as PNG.
 - `lookup peaks` lists the pages in natural order.
 

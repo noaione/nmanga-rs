@@ -447,7 +447,7 @@ fn autolevel2_levels_and_copies() {
 
     let other = work.path().join("jpg");
     let paths = [input.as_path(), Path::new("-o"), other.as_path()];
-    ok(&on(&home, "autolevel2", &paths, "-gr -f jpg --legacy"));
+    ok(&on(&home, "autolevel2", &paths, "-gr -f jpg"));
     assert_eq!(names(&other), ["blank.jpg", "p10.jpg", "p2.jpg"]);
 
     let paths = [input.as_path(), Path::new("-o"), input.as_path()];
