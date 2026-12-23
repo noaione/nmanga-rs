@@ -26,6 +26,7 @@ images, levels, posterizing, sharpening, and finding color pages, spreads and up
 - `imops deblur`.
 - `lookup colorama`, with a `.mclrpack` model or by comparing the channels.
 - `lookup unsize`. `-t` is how many pages are checked at once.
+- `pgrt backends`, `pgrt peek` and `pgrt to-ummodel`, only in builds with inference.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 

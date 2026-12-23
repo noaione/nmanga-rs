@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anstyle::AnsiColor;
 use clap::Args;
 use clap::builder::PossibleValuesParser;
 use color_eyre::eyre::{WrapErr, bail, ensure};
@@ -11,6 +12,7 @@ use nmanga_core::archive::natural_cmp;
 use nmanga_infer::package::{self, CHECKPOINT_EXTENSIONS, ModelFamily, PackageModelInfo};
 
 use crate::commands::plural;
+use crate::console::Cell;
 use crate::options::{OutputFolderArg, existing_path};
 use crate::{UsageError, console};
 
@@ -56,17 +58,19 @@ fn files_in(folder: &Path, extensions: &[&str]) -> color_eyre::Result<Vec<PathBu
 }
 
 fn show(info: &PackageModelInfo) {
-    let facts = package::facts(info);
-    let width = facts
-        .iter()
-        .map(|(label, _)| label.len())
-        .max()
-        .unwrap_or(0);
-    let lines: Vec<String> = facts
-        .iter()
-        .map(|(label, value)| format!("{label:width$}  {value}"))
+    let rows: Vec<Vec<Cell>> = package::facts(info)
+        .into_iter()
+        .map(|(label, value)| {
+            let value = match label {
+                "state" if info.supported() => Cell::new(AnsiColor::Green.on_default(), value),
+                "state" | "problem" => Cell::new(AnsiColor::Yellow.on_default(), value),
+                _ => value.into(),
+            };
+            vec![label.into(), value]
+        })
         .collect();
-    console::info(&lines.join("\n"));
+    let title = format!("{}:", info.path.display());
+    console::table(&title, &["field", "value"], &rows);
 }
 
 impl Peek {

@@ -48,7 +48,7 @@ pub fn export(
     read(output)
 }
 
-/// What `info` says, as pairs of a label and a value.
+/// What `info` says about the package, as pairs of a label and a value.
 pub fn facts(info: &PackageModelInfo) -> Vec<(&'static str, String)> {
     let family = match info.family_name {
         Some(name) => name.into(),
@@ -60,7 +60,6 @@ pub fn facts(info: &PackageModelInfo) -> Vec<(&'static str, String)> {
         "unsupported"
     };
     let mut facts = vec![
-        ("package", info.path.display().to_string()),
         ("family", family),
         ("schema", info.schema.to_string()),
         ("state", state.into()),
@@ -332,7 +331,6 @@ mod tests {
         assert_eq!(
             lines(&info(ModelFamily::GateRV3, Some(payload))),
             [
-                "package: page.ummodel",
                 "family: gaterv3",
                 "schema: 1",
                 "state: supported",
@@ -545,7 +543,7 @@ mod tests {
             // The header is checked above. GateRV2 can be without a checkpoint.
             let end = if family == ModelFamily::GateRV2 { 1 } else { 2 };
             assert_eq!(
-                found[7..found.len() - end].join("|"),
+                found[6..found.len() - end].join("|"),
                 expected,
                 "{family:?}"
             );
@@ -559,10 +557,10 @@ mod tests {
         package.family_name = None;
         package.problems = vec!["Kernel family 99 is not supported by this build".into()];
         let found = lines(&package);
-        assert_eq!(found[1], "family: unknown, number 99");
-        assert_eq!(found[3], "state: unsupported");
+        assert_eq!(found[0], "family: unknown, number 99");
+        assert_eq!(found[2], "state: unsupported");
         assert_eq!(
-            found[7..],
+            found[6..],
             ["problem: Kernel family 99 is not supported by this build"]
         );
     }
