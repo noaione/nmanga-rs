@@ -188,17 +188,17 @@ pub fn text(
 ) -> color_eyre::Result<String> {
     let question = ready(question)?;
     let default = sanitize(default);
-    answer(
-        Text::new(&question)
-            .with_default(&default)
-            .with_validator(move |input: &str| {
-                Ok(match check(input) {
-                    Ok(()) => Validation::Valid,
-                    Err(problem) => Validation::Invalid(problem.into()),
-                })
-            })
-            .prompt(),
-    )
+    let mut prompt = Text::new(&question).with_validator(move |input: &str| {
+        Ok(match check(input) {
+            Ok(()) => Validation::Valid,
+            Err(problem) => Validation::Invalid(problem.into()),
+        })
+    });
+    // An empty default would let Enter past the check.
+    if !default.is_empty() {
+        prompt = prompt.with_default(&default);
+    }
+    answer(prompt.prompt())
 }
 
 /// Asks yes or no.
