@@ -14,6 +14,8 @@ pub enum NumberError {
     InvalidNumber(String),
     #[error("omnibus {0:?} names the same volume twice")]
     SameVolume(String),
+    #[error("omnibus {0:?} ends before it starts")]
+    ReversedVolume(String),
     #[error("chapter range {0:?} has an empty page or range")]
     EmptyPart(String),
     #[error("invalid page number {0:?}")]
@@ -101,6 +103,9 @@ impl FromStr for Volume {
         if first == second {
             return Err(NumberError::SameVolume(data.to_owned()));
         }
+        if second < first {
+            return Err(NumberError::ReversedVolume(data.to_owned()));
+        }
         Ok(Self::Omnibus(first, second))
     }
 }
@@ -156,20 +161,12 @@ pub struct ChapterRange {
 }
 
 impl ChapterRange {
-    /// `001-020`, `021-end`, or the runs of hand picked pages. Empty without pages.
+    /// `001-020`, `021-end`, `005`, or the runs of hand picked pages. Empty without pages.
     pub fn page_label(&self) -> String {
         if let (true, Some(first)) = (self.is_single, self.pages.first()) {
             return format!("{first:03}-end");
         }
-        let pages: BTreeSet<u32> = self.pages.iter().copied().collect();
-        let (Some(&low), Some(&high)) = (pages.first(), pages.last()) else {
-            return String::new();
-        };
-        if (high - low) as usize == pages.len() - 1 {
-            format!("{low:03}-{high:03}")
-        } else {
-            format_page_numbers(pages, None)
-        }
+        format_page_numbers(self.pages.iter().copied(), None)
     }
 
     /// The chapter number as used in page names, such as `001x1`.
@@ -443,7 +440,15 @@ mod tests {
         assert_eq!(volume("v01-02"), Ok(Volume::Omnibus(n("1"), n("2"))));
         assert_eq!(volume(" V 1.5 "), Ok(Volume::Single(n("1.5"))));
         // Kept as written, not sorted.
-        assert_eq!(volume("2 - 1"), Ok(Volume::Omnibus(n("2"), n("1"))));
+        assert_eq!(volume("1 - 2"), Ok(Volume::Omnibus(n("1"), n("2"))));
+        assert_eq!(
+            volume("2-1"),
+            Err(NumberError::ReversedVolume("2-1".into()))
+        );
+        assert_eq!(
+            volume("1.10-1.9"),
+            Err(NumberError::ReversedVolume("1.10-1.9".into()))
+        );
         assert!(volume("1.1-1.10").is_ok());
         assert_eq!(volume("1-01"), Err(NumberError::SameVolume("1-01".into())));
         assert_eq!(
@@ -463,7 +468,7 @@ mod tests {
         assert_eq!(label((0..52).collect(), false), "000-051");
         assert_eq!(label(vec![1, 5, 6, 7], false), "001, 005-007");
         assert_eq!(label(vec![7, 1, 5, 6, 5], false), "001, 005-007");
-        assert_eq!(label(vec![5], false), "005-005");
+        assert_eq!(label(vec![5], false), "005");
         assert_eq!(label(vec![0, u32::MAX], false), "000, 4294967295");
         assert_eq!(label(vec![], false), "");
         assert_eq!(label(vec![], true), "");

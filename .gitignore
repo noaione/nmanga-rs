@@ -84,3 +84,6 @@ dataset/
 # Bench outputs (encoded files, decoded images, raw result rows); run from bench/
 /out/
 /results/
+
+# slop
+.claude
