@@ -10,6 +10,8 @@ use std::thread::available_parallelism;
 
 use clap::Args;
 use clap::builder::{PathBufValueParser, PossibleValuesParser, TypedValueParser};
+use nmanga_core::export::ExportFormat;
+use nmanga_core::naming::{BracketType, MANGA_PUBLICATION_TYPES, MangaPublication};
 use nmanga_core::number::{Number, Volume};
 
 use crate::settings::defaults;
@@ -19,53 +21,6 @@ const ARCHIVE: &str = "Archive Options";
 const PERFORMANCE: &str = "Performance Options";
 const OUTPUT: &str = "Output Options";
 const INPUT: &str = "Input Options";
-
-/// Name, tag in image names, tag in archive names, and what it is.
-pub const PUBLICATION_TYPES: [(&str, &str, &str, &str); 8] = [
-    (
-        "digital",
-        "dig",
-        "Digital",
-        "Digital manga release from Amazon, etc.",
-    ),
-    (
-        "magazine",
-        "mag",
-        "c2c",
-        "Magazine release, can be used for scanlation batch.",
-    ),
-    (
-        "scan",
-        "c2c",
-        "c2c",
-        "Scanned manga release, physical turned to digital.",
-    ),
-    (
-        "web",
-        "web",
-        "Digital",
-        "Webcomic release, from many kind of website that are not using volume format.",
-    ),
-    (
-        "digital-raw",
-        "raw-d",
-        "Digital",
-        "Digital raw release, from Amazon.co.jp, etc.",
-    ),
-    (
-        "magazine-raw",
-        "raw-m",
-        "c2c",
-        "Magazine raw release, can be used for scanlation batch.",
-    ),
-    ("mix", "mix", "Digital", "Mixed release format"),
-    (
-        "none",
-        "",
-        "Digital",
-        "No publication type used in image filename, Digital in archive filename",
-    ),
-];
 
 /// Four threads are left free on a machine with more than eight, half of them on a smaller one.
 pub fn default_threads() -> u32 {
@@ -123,8 +78,22 @@ fn output_file() -> impl TypedValueParser<Value = PathBuf> {
     })
 }
 
-fn publication_types() -> PossibleValuesParser {
-    PossibleValuesParser::new(PUBLICATION_TYPES.map(|(name, ..)| name))
+/// Takes one of the words in `choices`, and gives what it stands for.
+fn one_of<T: Clone + Send + Sync + 'static, const N: usize>(
+    choices: [(&'static str, T); N],
+) -> impl TypedValueParser<Value = T> {
+    PossibleValuesParser::new(choices.each_ref().map(|(word, _)| *word)).try_map(move |picked| {
+        let found = choices.iter().find(|(word, _)| *word == picked);
+        found.map(|(_, value)| value.clone()).ok_or("unknown value")
+    })
+}
+
+fn publication_types() -> impl TypedValueParser<Value = &'static MangaPublication> {
+    one_of(
+        MANGA_PUBLICATION_TYPES
+            .each_ref()
+            .map(|kind| (kind.name, kind)),
+    )
 }
 
 #[derive(Debug, Args)]
@@ -234,7 +203,7 @@ pub struct PublicationTypeArg {
         default_value = defaults().release_publication_type.as_str(),
         help_heading = RELEASE
     )]
-    pub publication_type: String,
+    pub publication_type: &'static MangaPublication,
 }
 
 // `PublicationTypeArg` with the default for chapter releases.
@@ -249,7 +218,7 @@ pub struct ChapterPublicationTypeArg {
         default_value = defaults().release_chapter_publication_type.as_str(),
         help_heading = RELEASE
     )]
-    pub publication_type: String,
+    pub publication_type: &'static MangaPublication,
 }
 
 #[derive(Debug, Args)]
@@ -259,11 +228,15 @@ pub struct BracketTypeArg {
         long,
         alias = "br",
         value_name = "BRACKET_TYPE",
-        value_parser = PossibleValuesParser::new(["square", "round", "curly"]),
+        value_parser = one_of([
+            ("square", BracketType::Square),
+            ("round", BracketType::Round),
+            ("curly", BracketType::Curly),
+        ]),
         default_value = defaults().bracket_type.as_str(),
         help_heading = RELEASE
     )]
-    pub bracket_type: String,
+    pub bracket_type: BracketType,
 }
 
 #[derive(Debug, Args)]
@@ -352,11 +325,16 @@ pub struct OutputModeArg {
         short,
         long,
         value_name = "MODE",
-        value_parser = PossibleValuesParser::new(["raw", "cbz", "cb7", "epub"]),
+        value_parser = one_of([
+            ("raw", ExportFormat::Folder),
+            ("cbz", ExportFormat::Cbz),
+            ("cb7", ExportFormat::Cb7),
+            ("epub", ExportFormat::Epub),
+        ]),
         default_value = "cbz",
         help_heading = ARCHIVE
     )]
-    pub mode: String,
+    pub mode: ExportFormat,
 }
 
 #[derive(Debug, Args)]
@@ -473,8 +451,9 @@ mod tests {
         assert_eq!(all.publisher.publisher, "P");
         assert_eq!(all.volume.volume, Some("1-2".parse().unwrap()));
         assert_eq!(all.chapter.chapter, Some("3.5".parse().unwrap()));
-        assert_eq!(all.publication_type.publication_type, "web");
-        assert_eq!(all.bracket_type.bracket_type, "curly");
+        assert_eq!(all.publication_type.publication_type.name, "web");
+        assert_eq!(all.bracket_type.bracket_type, BracketType::Curly);
+        assert_eq!(all.mode.mode, ExportFormat::Cb7);
         assert_eq!(all.extra_meta.extra_meta.as_deref(), Some("-x-"));
         assert!(all.oneshot.is_oneshot);
         assert_eq!(all.threads.threads, 3);

@@ -5,9 +5,9 @@ use std::fs;
 
 use anyhow::Context;
 use nmanga_core::config::{self, Config, Defaults};
+use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 
 use crate::console::{self, select, text};
-use crate::options::PUBLICATION_TYPES;
 use crate::settings::SETTINGS;
 
 pub fn run() -> anyhow::Result<()> {
@@ -168,15 +168,21 @@ fn capitalize(name: &str) -> String {
 }
 
 fn publication_type(command: &str, current: &mut String) -> anyhow::Result<()> {
-    let choices = PUBLICATION_TYPES.map(|(name, image, archive, about)| {
-        format!("{}: {about} ('{image}'/'{archive}')", capitalize(name))
+    let choices = MANGA_PUBLICATION_TYPES.map(|kind| {
+        format!(
+            "{}: {} ('{}'/'{}')",
+            capitalize(kind.name),
+            kind.description,
+            kind.image,
+            kind.archive
+        )
     });
-    let start = PUBLICATION_TYPES
+    let start = MANGA_PUBLICATION_TYPES
         .iter()
-        .position(|(name, ..)| name == current);
+        .position(|kind| kind.name == current);
     let question = format!("Select default publication type for {command} [current: {current}]");
     let picked = select(&question, &choices, start.unwrap_or(0))?;
-    *current = PUBLICATION_TYPES[picked].0.to_owned();
+    *current = MANGA_PUBLICATION_TYPES[picked].name.to_owned();
     Ok(())
 }
 
