@@ -75,7 +75,7 @@ fn help_and_version() {
         let run = run(&home, args);
         assert_eq!(run.code, Some(0), "{args:?}");
         assert!(run.out.contains("Usage: nmanga"), "{args:?}");
-        assert!(run.out.contains("-h, --help"), "{args:?}");
+        assert!(run.out.contains("-h,--help"), "{args:?}");
         assert_eq!(run.err, "");
     }
     for flag in ["--version", "-V"] {
@@ -114,7 +114,7 @@ fn wrong_usage_exits_with_2() {
     let run = run(&home, &["calc", "size", "300", "5x8ft"]);
     assert!(
         run.err
-            .starts_with("● error: `5x8ft` does not work for `<PAGE_SIZE>`\n  use physical"),
+            .contains("\n● error: Invalid value for 'PAGE_SIZE': '5x8ft', use physical width"),
         "{}",
         run.err
     );

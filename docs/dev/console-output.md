@@ -57,19 +57,22 @@ Causes the message does not name follow it, then the line of code that gave up:
   are types that keep their cause.
 - `RUST_BACKTRACE=1` shows the full report of `color-eyre`, with a backtrace.
 
-A mistake in how a command was called exits with 2. It names the options the way the help does, and
-shows no line of code:
+A mistake in how a command was called exits with 2. It is told like in the Python version, and shows
+no line of code:
 
 ```text
-● error: `nmanga calc size` also needs this:
-    <PAGE_SIZE>  Physical width x height followed by in, cm, or mm, for example 5.83x8.27in
-  Run `nmanga calc size --help` to see how it is used.
+ Usage: nmanga pack [OPTIONS] FOLDER_PATH
+
+ Try 'nmanga pack -h' for help
+
+● error: Missing option '-t' / '--title'.
 ```
 
 ## help
 
-`clap` can put options under headings, but not commands. We draw the help ourselves, so the commands
-are grouped by `GROUPS` in `commands/mod.rs`, with the groups of the Python version.
+The help has the layout, the colours and the command groups of the Python version. `clap` cannot
+draw that, so `help.rs` does. The commands are grouped by `GROUPS` in `commands/mod.rs`. The value
+name of an option is its type, such as `TEXT` or `INTEGER`.
 
 ## output streams
 

@@ -1,16 +1,25 @@
-//! Help with the multi-letter flags in it, which `clap` cannot draw from hidden aliases.
+//! Help drawn like the one of the Python version, which `clap` cannot do.
+//!
+//! It also shows the multi-letter flags, which `clap` only knows as hidden aliases.
 
-use anstyle::Style;
+use anstyle::{AnsiColor, Style};
 use clap::{Arg, Command};
 use console::measure_text_width;
 
 use crate::commands::GROUPS;
-use crate::console::{NAME, sanitize};
+use crate::console::sanitize;
 
-const HEADING: Style = Style::new().bold().underline();
-
-/// The widest the column of names gets. A longer name puts its help on the next line.
-const MAX_NAMES: usize = 34;
+const LABEL: Style = AnsiColor::Yellow.on_default().bold();
+const PLACEHOLDER: Style = AnsiColor::Magenta.on_default().bold();
+const SHORT: Style = AnsiColor::Green.on_default().bold().italic();
+pub const LONG: Style = AnsiColor::Cyan.on_default().bold();
+const VALUE: Style = AnsiColor::Yellow.on_default().bold();
+const SEPARATOR: Style = AnsiColor::Yellow.on_default().bold().dimmed();
+const ABOUT_GROUP: Style = AnsiColor::Yellow.on_default().italic();
+const REQUIRED: Style = AnsiColor::Red.on_default();
+const BOLD: Style = Style::new().bold();
+const DIM: Style = Style::new().dimmed();
+const PLAIN: Style = Style::new();
 
 /// `COLUMNS`, or the width of the terminal, or 80.
 pub fn terminal_width() -> usize {
@@ -43,65 +52,255 @@ fn replace(command: Command, built: &mut Command, width: usize) -> Command {
     })
 }
 
-struct Section {
-    heading: String,
-    /// A name and what it does.
-    rows: Vec<(String, String)>,
+fn render(command: &Command, width: usize) -> String {
+    let mut out = format!(" {}\n", usage(command));
+    if let Some(about) = command.get_long_about().or_else(|| command.get_about()) {
+        out.push('\n');
+        for line in lay_out(&words(PLAIN, &about.to_string()), width - 1) {
+            out.push_str(&format!(" {}\n", line.text));
+        }
+    }
+    for section in sections(command) {
+        let rule = "═".repeat(width.saturating_sub(section.heading.chars().count() + 5));
+        out.push_str(&format!(
+            "\n {DIM}═{DIM:#} {BOLD}{}{BOLD:#} {DIM}{rule}{DIM:#}\n",
+            section.heading
+        ));
+        for line in lay_out(&words(ABOUT_GROUP, section.about), width - 1) {
+            out.push_str(&format!(" {}\n", line.text));
+        }
+        out.push_str(&table(&section.rows, width));
+    }
+    out
 }
 
-fn render(command: &mut Command, width: usize) -> String {
+/// Such as `Usage: nmanga pack [OPTIONS] FOLDER_PATH`.
+pub fn usage(command: &Command) -> String {
+    let name = command.get_bin_name().unwrap_or(command.get_name());
+    let placeholder = |text: &str| format!("{PLACEHOLDER}{text}{PLACEHOLDER:#}");
+    let mut parts = vec![
+        format!("{LABEL}Usage:{LABEL:#}"),
+        format!("{BOLD}{name}{BOLD:#}"),
+        format!("[{}]", placeholder("OPTIONS")),
+    ];
+    for arg in command.get_positionals().filter(|arg| !arg.is_hide_set()) {
+        let name = placeholder(&value_name(arg));
+        let dots = if takes_many(arg) { "..." } else { "" };
+        parts.push(if arg.is_required_set() {
+            format!("{name}{dots}")
+        } else {
+            format!("[{name}]{dots}")
+        });
+    }
+    if command.has_subcommands() {
+        parts.push(placeholder("COMMAND"));
+        parts.push(format!("[{}]...", placeholder("ARGS")));
+    }
+    parts.join(" ")
+}
+
+/// The rows of the help for `args`, for messages.
+pub fn explain(args: &[&Arg], width: usize) -> String {
+    let rows: Vec<Row> = args.iter().map(|arg| argument_row(arg)).collect();
+    table(&rows, width)
+}
+
+/// The spellings of an argument, such as `-vol` and `--volume`, or `FOLDER_PATH`.
+pub fn spellings(arg: &Arg) -> Vec<(Style, String)> {
+    if arg.is_positional() {
+        return vec![(LONG, value_name(arg))];
+    }
+    let aliases = arg.get_all_aliases().unwrap_or_default();
+    aliases
+        .iter()
+        .map(|alias| (SHORT, format!("-{alias}")))
+        .chain(arg.get_short().map(|short| (SHORT, format!("-{short}"))))
+        .chain(arg.get_long().map(|long| (LONG, format!("--{long}"))))
+        .collect()
+}
+
+/// What goes between a piece of text and the one before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Join {
+    /// A space, or a new line where the space would be.
+    Space,
+    /// Nothing, or a new line.
+    Break,
+    /// Nothing, ever.
+    Glue,
+}
+
+struct Piece {
+    style: Style,
+    text: String,
+    join: Join,
+}
+
+impl Piece {
+    fn new(style: Style, text: impl Into<String>, join: Join) -> Self {
+        let text = text.into();
+        Self { style, text, join }
+    }
+}
+
+struct Line {
+    text: String,
+    width: usize,
+}
+
+fn words(style: Style, text: &str) -> Vec<Piece> {
+    let words = text.split_whitespace();
+    words
+        .map(|word| Piece::new(style, word, Join::Space))
+        .collect()
+}
+
+/// Breaks pieces into lines. One that is wider than `width` stays whole.
+fn lay_out(pieces: &[Piece], width: usize) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    for (at, piece) in pieces.iter().enumerate() {
+        // Whatever is glued to this one has to fit as well.
+        let glued = pieces[at + 1..]
+            .iter()
+            .take_while(|next| next.join == Join::Glue);
+        let needed: usize = std::iter::once(piece)
+            .chain(glued)
+            .map(|piece| measure_text_width(&piece.text))
+            .sum();
+        let space = usize::from(piece.join == Join::Space);
+        let style = piece.style;
+        let text = format!("{style}{}{style:#}", piece.text);
+        let length = measure_text_width(&piece.text);
+        match lines.last_mut() {
+            Some(line) if piece.join == Join::Glue || line.width + space + needed <= width => {
+                line.text.push_str(&" ".repeat(space));
+                line.text.push_str(&text);
+                line.width += space + length;
+            }
+            _ => lines.push(Line {
+                text,
+                width: length,
+            }),
+        }
+    }
+    lines
+}
+
+struct Row {
+    required: bool,
+    name: Vec<Piece>,
+    value: Vec<Piece>,
+    help: Vec<Piece>,
+}
+
+struct Section {
+    heading: String,
+    about: &'static str,
+    rows: Vec<Row>,
+}
+
+/// Columns for what is required, the name, the value and the help. Each table has its own widths.
+fn table(rows: &[Row], width: usize) -> String {
+    /// The narrowest the help gets. Below that it goes under the name.
+    const MIN_HELP: usize = 24;
+    /// Between two columns.
+    const GAP: usize = 2;
+
+    let widest = |cells: &[Vec<Line>]| {
+        let widths = cells.iter().flatten().map(|line| line.width);
+        widths.max().unwrap_or(0)
+    };
+    let marker = if rows.iter().any(|row| row.required) {
+        1 + GAP
+    } else {
+        0
+    };
+    let names: Vec<Vec<Line>> = rows
+        .iter()
+        .map(|row| lay_out(&row.name, usize::MAX))
+        .collect();
+    let name_width = widest(&names);
+    let room = width.saturating_sub(1 + marker + name_width + GAP);
+    // The value may take half of what is left, as the help needs the space more.
+    let values: Vec<Vec<Line>> = rows
+        .iter()
+        .map(|row| lay_out(&row.value, (room / 2).max(12)))
+        .collect();
+    let value_width = match widest(&values) {
+        0 => 0,
+        widest => widest + GAP,
+    };
+    let help_width = room.saturating_sub(value_width);
+    let below = help_width < MIN_HELP;
+    let help_width = if below { width - 8 } else { help_width };
+
     let mut out = String::new();
-    if let Some(about) = command.get_long_about().or_else(|| command.get_about()) {
-        for line in wrap(&about.to_string(), width) {
-            out.push_str(&line);
+    let cell = |lines: &[Line], at: usize, width: usize| {
+        let (text, used) = match lines.get(at) {
+            Some(line) => (line.text.as_str(), line.width),
+            None => ("", 0),
+        };
+        format!("{text}{}", " ".repeat(width.saturating_sub(used)))
+    };
+    for ((row, name), value) in rows.iter().zip(&names).zip(&values) {
+        let help = lay_out(&row.help, help_width);
+        let beside = if below { &[] } else { &help[..] };
+        for at in 0..value.len().max(beside.len()).max(1) {
+            let mark = match (marker, at) {
+                (0, _) => String::new(),
+                (_, 0) if row.required => format!("{REQUIRED}#{REQUIRED:#}  "),
+                _ => " ".repeat(marker),
+            };
+            let line = format!(
+                " {mark}{}{}{}",
+                cell(name, at, name_width + GAP),
+                cell(value, at, value_width),
+                cell(beside, at, 0)
+            );
+            out.push_str(line.trim_end());
             out.push('\n');
         }
-        out.push('\n');
-    }
-    out.push_str(&command.render_usage().ansi().to_string());
-    out.push('\n');
-
-    let sections = sections(command);
-    let names = sections
-        .iter()
-        .flat_map(|section| &section.rows)
-        .map(|(name, _)| measure_text_width(name))
-        .filter(|&length| length <= MAX_NAMES.min(width / 2))
-        .max()
-        .unwrap_or(0);
-    // Two spaces on each side of the names.
-    let indent = names + 4;
-    for Section { heading, rows } in sections {
-        out.push_str(&format!("\n{HEADING}{heading}:{HEADING:#}\n"));
-        for (name, help) in rows {
-            let length = measure_text_width(&name);
-            out.push_str(&format!("  {NAME}{name}{NAME:#}"));
-            let mut column = length + 2;
-            for line in wrap(&help, width.saturating_sub(indent)) {
-                if column + 2 > indent {
-                    out.push('\n');
-                    column = 0;
-                }
-                out.push_str(&" ".repeat(indent - column));
-                out.push_str(&line);
-                column = indent + measure_text_width(&line);
+        if below {
+            for line in &help {
+                out.push_str(&format!("       {}\n", line.text));
             }
-            out.push('\n');
         }
     }
     out
 }
 
-/// Arguments, commands by group, options, then the options under each heading.
+/// The options under each heading, the arguments, the other options, then the commands by group.
 fn sections(command: &Command) -> Vec<Section> {
-    let arguments = Section {
-        heading: "Arguments".to_owned(),
-        rows: command
-            .get_positionals()
-            .filter(|arg| !arg.is_hide_set())
-            .map(|arg| (positional_name(arg), description(arg)))
-            .collect(),
+    let section = |heading: &str, about, rows| Section {
+        heading: heading.to_owned(),
+        about,
+        rows,
     };
+    let mut headed: Vec<Section> = Vec::new();
+    let mut plain = Vec::new();
+    for arg in command.get_arguments() {
+        if arg.is_positional() || arg.is_hide_set() {
+            continue;
+        }
+        let row = argument_row(arg);
+        let Some(heading) = arg.get_help_heading() else {
+            plain.push(row);
+            continue;
+        };
+        match headed.iter_mut().find(|other| other.heading == heading) {
+            Some(section) => section.rows.push(row),
+            None => headed.push(section(heading, "", vec![row])),
+        }
+    }
+    let arguments = command
+        .get_positionals()
+        .filter(|arg| !arg.is_hide_set())
+        .map(argument_row)
+        .collect();
+    let mut all = headed;
+    all.push(section("Arguments", "", arguments));
+    all.push(section("Options", "", plain));
+
     // Only the commands of `nmanga` itself are in groups.
     let groups = if command.get_name() == env!("CARGO_PKG_NAME") {
         GROUPS
@@ -112,58 +311,53 @@ fn sections(command: &Command) -> Vec<Section> {
         .get_subcommands()
         .filter(|sub| !sub.is_hide_set())
         .collect();
-    let mut commands = Vec::new();
-    for (heading, names) in groups {
+    for (heading, about, names) in groups {
         let rows = names.iter().filter_map(|name| {
             let at = rest.iter().position(|sub| sub.get_name() == *name)?;
             Some(command_row(rest.remove(at)))
         });
-        commands.push(Section {
-            heading: (*heading).to_owned(),
-            rows: rows.collect(),
-        });
+        all.push(section(heading, about, rows.collect()));
     }
-    commands.push(Section {
-        heading: "Commands".to_owned(),
-        rows: rest.into_iter().map(command_row).collect(),
-    });
-    let mut options = vec![Section {
-        heading: "Options".to_owned(),
-        rows: Vec::new(),
-    }];
-    for arg in command.get_arguments() {
-        if arg.is_positional() || arg.is_hide_set() {
-            continue;
-        }
-        let heading = arg.get_help_heading().unwrap_or("Options");
-        let row = (option_name(arg), description(arg));
-        match options
-            .iter_mut()
-            .find(|section| section.heading == heading)
-        {
-            Some(section) => section.rows.push(row),
-            None => options.push(Section {
-                heading: heading.to_owned(),
-                rows: vec![row],
-            }),
-        }
-    }
-    std::iter::once(arguments)
-        .chain(commands)
-        .chain(options)
-        .filter(|section| !section.rows.is_empty())
-        .collect()
+    let rest = rest.into_iter().map(command_row).collect();
+    all.push(section("Commands", "", rest));
+    all.retain(|section| !section.rows.is_empty());
+    all
 }
 
-fn command_row(command: &Command) -> (String, String) {
+fn command_row(command: &Command) -> Row {
     let about = command.get_about().map(ToString::to_string);
-    (command.get_name().to_owned(), about.unwrap_or_default())
+    Row {
+        required: false,
+        name: vec![Piece::new(LONG, command.get_name(), Join::Space)],
+        value: Vec::new(),
+        help: words(PLAIN, &about.unwrap_or_default()),
+    }
 }
 
-fn value_names(arg: &Arg) -> Vec<String> {
+fn argument_row(arg: &Arg) -> Row {
+    let mut name = Vec::new();
+    for (style, text) in spellings(arg) {
+        if !name.is_empty() {
+            name.push(Piece::new(PLAIN, ",", Join::Glue));
+        }
+        name.push(Piece::new(style, text, Join::Glue));
+    }
+    Row {
+        required: arg.is_required_set(),
+        name,
+        value: if arg.is_positional() {
+            Vec::new()
+        } else {
+            value(arg)
+        },
+        help: description(arg),
+    }
+}
+
+fn value_name(arg: &Arg) -> String {
     match arg.get_value_names() {
-        Some(names) => names.iter().map(ToString::to_string).collect(),
-        None => vec![arg.get_id().as_str().to_uppercase()],
+        Some(names) => names.join(" "),
+        None => arg.get_id().as_str().to_uppercase(),
     }
 }
 
@@ -172,103 +366,67 @@ fn takes_many(arg: &Arg) -> bool {
         .is_some_and(|range| range.max_values() > 1)
 }
 
-fn positional_name(arg: &Arg) -> String {
-    let name = value_names(arg).join(" ");
-    let dots = if takes_many(arg) { "..." } else { "" };
-    if arg.is_required_set() {
-        format!("<{name}>{dots}")
-    } else {
-        format!("[{name}]{dots}")
+/// What an option takes: its choices as `[cbz|cb7]`, or the name of its value.
+fn value(arg: &Arg) -> Vec<Piece> {
+    if !arg.get_action().takes_values() {
+        return Vec::new();
     }
-}
-
-/// Such as `<FOLDER_PATH>` or `-vol, --volume <VOLUME>`.
-pub fn argument_name(arg: &Arg) -> String {
-    if arg.is_positional() {
-        positional_name(arg)
-    } else {
-        option_name(arg)
-    }
-}
-
-/// The help text alone.
-pub fn summary(arg: &Arg) -> String {
-    let help = arg.get_help().or_else(|| arg.get_long_help());
-    help.map(ToString::to_string).unwrap_or_default()
-}
-
-/// Such as `-vol, --volume <VOLUME>`.
-fn option_name(arg: &Arg) -> String {
-    let aliases = arg.get_all_aliases().unwrap_or_default();
-    let short = arg.get_short().map(|short| format!("-{short}"));
-    let mut name = aliases
+    let choices: Vec<String> = arg
+        .get_possible_values()
         .iter()
-        .map(|alias| format!("-{alias}"))
-        .chain(short)
-        .chain(arg.get_long().map(|long| format!("--{long}")))
+        .filter(|value| !value.is_hide_set())
+        .map(|value| value.get_name().to_owned())
+        .collect();
+    let has_choices = !choices.is_empty() && !arg.is_hide_possible_values_set();
+    let text = if has_choices {
+        choices.join("|")
+    } else {
+        value_name(arg)
+    };
+
+    let mut pieces = Vec::new();
+    if has_choices {
+        pieces.push(Piece::new(SEPARATOR, "[", Join::Break));
+    }
+    for (at, part) in text.split('|').enumerate() {
+        if at > 0 {
+            pieces.push(Piece::new(SEPARATOR, "|", Join::Glue));
+        }
+        let join = if at == 0 { Join::Glue } else { Join::Break };
+        pieces.push(Piece::new(VALUE, part, join));
+    }
+    if has_choices {
+        pieces.push(Piece::new(SEPARATOR, "]", Join::Glue));
+    }
+    if takes_many(arg) {
+        pieces.push(Piece::new(PLAIN, "...", Join::Glue));
+    }
+    pieces
+}
+
+/// The help text, then the default or that it is required.
+fn description(arg: &Arg) -> Vec<Piece> {
+    let help = arg.get_help().or_else(|| arg.get_long_help());
+    let help = match arg.get_id().as_str() {
+        // `clap` adds this one itself.
+        "help" => "Show this message and exit".to_owned(),
+        _ => help.map(ToString::to_string).unwrap_or_default(),
+    };
+    let mut pieces = words(PLAIN, &help);
+    let defaults = arg
+        .get_default_values()
+        .iter()
+        .map(|value| value.to_string_lossy())
         .collect::<Vec<_>>()
-        .join(", ");
-    if arg.get_action().takes_values() {
-        for value in value_names(arg) {
-            name.push_str(&format!(" <{value}>"));
-        }
-        if takes_many(arg) {
-            name.push_str("...");
-        }
+        .join(" ");
+    if arg.get_action().takes_values() && !defaults.is_empty() && !arg.is_hide_default_value_set() {
+        // A default can come from the config file.
+        pieces.extend(words(DIM, &format!("(Default: {})", sanitize(&defaults))));
     }
-    name
-}
-
-/// The help text, then the default, the choices and whether it is required.
-fn description(arg: &Arg) -> String {
-    let mut parts = vec![summary(arg)];
-    parts.retain(|part| !part.is_empty());
-    if arg.get_action().takes_values() {
-        let defaults = arg
-            .get_default_values()
-            .iter()
-            .map(|value| value.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !defaults.is_empty() && !arg.is_hide_default_value_set() {
-            // A default can come from the config file.
-            let defaults = sanitize(&defaults).replace('\n', " ");
-            parts.push(format!("[default: {defaults}]"));
-        }
-        let choices: Vec<String> = arg
-            .get_possible_values()
-            .iter()
-            .filter(|value| !value.is_hide_set())
-            .map(|value| value.get_name().to_owned())
-            .collect();
-        if !choices.is_empty() && !arg.is_hide_possible_values_set() {
-            parts.push(format!("[possible values: {}]", choices.join(", ")));
-        }
+    if arg.is_required_set() {
+        pieces.push(Piece::new(REQUIRED.dimmed(), "(Required)", Join::Space));
     }
-    if arg.is_required_set() && !arg.is_positional() {
-        parts.push("[required]".to_owned());
-    }
-    parts.join(" ")
-}
-
-/// Breaks `text` at spaces. A word longer than `width` stays whole.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            if !line.is_empty() {
-                if measure_text_width(&line) + 1 + measure_text_width(word) > width {
-                    lines.push(std::mem::take(&mut line));
-                } else {
-                    line.push(' ');
-                }
-            }
-            line.push_str(word);
-        }
-        lines.push(line);
-    }
-    lines
+    pieces
 }
 
 #[cfg(test)]
@@ -279,10 +437,9 @@ mod tests {
     use super::*;
 
     fn command() -> Command {
+        let option = |name: &'static str| Arg::new(name).long(name).value_name("TEXT");
         Command::new("pack")
-            .about(
-                "Pack a release to an archive. This sentence is long enough to need a second line.",
-            )
+            .about("Pack a release to an archive. Long enough to need another line in the help.")
             .disable_help_subcommand(true)
             .arg(
                 Arg::new("path")
@@ -290,34 +447,24 @@ mod tests {
                     .help("The folder with the pages")
                     .required(true),
             )
+            .arg(Arg::new("rest").value_name("REST").num_args(1..))
             .arg(
-                Arg::new("rest")
-                    .value_name("REST")
-                    .help("More of them")
-                    .num_args(1..),
-            )
-            .arg(
-                Arg::new("volume")
-                    .long("volume")
+                option("volume")
                     .alias("vol")
-                    .value_name("VOLUME")
+                    .value_name("INTEGER|RANGE (e.g. 1-2)")
                     .help("The volume of the series release, supports omnibus range like `1-2`")
                     .help_heading("Release Options"),
             )
             .arg(
-                Arg::new("title")
+                option("title")
                     .short('t')
-                    .long("title")
-                    .value_name("TITLE")
                     .help("The title of the series")
                     .required(true)
                     .help_heading("Release Options"),
             )
             .arg(
-                Arg::new("mode")
+                option("mode")
                     .short('m')
-                    .long("mode")
-                    .value_name("MODE")
                     .help("The output mode")
                     .value_parser(PossibleValuesParser::new(["cbz", "cb7"]))
                     .default_value("cbz"),
@@ -329,43 +476,33 @@ mod tests {
                     .action(ArgAction::SetTrue)
                     .help("Overwrite {files}"),
             )
-            .arg(
-                Arg::new("long")
-                    .long("a-very-long-option-name-indeed")
-                    .alias("avl")
-                    .value_name("SOMETHING")
-                    .help("Its help goes below"),
-            )
-            .arg(Arg::new("secret").long("secret").hide(true))
+            .arg(option("secret").hide(true))
             .subcommand(Command::new("check").about("Check it"))
     }
 
-    const EXPECTED: &str = "\
-Pack a release to an archive. This sentence is long enough
-to need a second line.
+    const EXPECTED: &str = " Usage: pack [OPTIONS] FOLDER_PATH [REST]... COMMAND [ARGS]...
 
-Usage: pack [OPTIONS] --title <TITLE> <FOLDER_PATH> [REST]... [COMMAND]
+ Pack a release to an archive. Long enough to need another line in the
+ help.
 
-Arguments:
-  <FOLDER_PATH>            The folder with the pages
-  [REST]...                More of them
+ ═ Release Options ══════════════════════════════════════════════════
+    -vol,--volume  INTEGER|RANGE (e.g. 1-2)  The volume of the series
+                                             release, supports omnibus
+                                             range like `1-2`
+ #  -t,--title     TEXT                      The title of the series
+                                             (Required)
 
-Commands:
-  check                    Check it
+ ═ Arguments ════════════════════════════════════════════════════════
+ #  FOLDER_PATH  The folder with the pages (Required)
+    REST
 
-Options:
-  -m, --mode <MODE>        The output mode [default: cbz]
-                           [possible values: cbz, cb7]
-  -f, --force              Overwrite {files}
-  -avl, --a-very-long-option-name-indeed <SOMETHING>
-                           Its help goes below
-  -h, --help               Print help
+ ═ Options ══════════════════════════════════════════════════════════
+ -m,--mode   [cbz|cb7]  The output mode (Default: cbz)
+ -f,--force             Overwrite {files}
+ -h,--help              Show this message and exit
 
-Release Options:
-  -vol, --volume <VOLUME>  The volume of the series release,
-                           supports omnibus range like `1-2`
-  -t, --title <TITLE>      The title of the series
-                           [required]
+ ═ Commands ═════════════════════════════════════════════════════════
+ check  Check it
 ";
 
     fn help(command: Command, path: &[&str], width: usize) -> String {
@@ -378,18 +515,44 @@ Release Options:
     }
 
     #[test]
-    fn everything_at_60_columns() {
-        assert_eq!(help(command(), &[], 60), EXPECTED);
+    fn everything_at_70_columns() {
+        assert_eq!(help(command(), &[], 70), EXPECTED);
+    }
+
+    #[test]
+    fn choices_wrap_and_help_goes_below_when_narrow() {
+        let text = help(command(), &[], 40);
+        // The usage line is never broken, so that it can be copied.
+        assert!(
+            text.lines()
+                .skip(1)
+                .all(|line| measure_text_width(line) <= 44),
+            "{text}"
+        );
+        assert!(
+            text.contains("TEXT\n       The title of the series"),
+            "{text}"
+        );
+
+        let choices = ["digital", "magazine", "digital-raw", "none"];
+        let arg = Arg::new("type")
+            .long("type")
+            .value_parser(PossibleValuesParser::new(choices));
+        let lines: Vec<String> = lay_out(&value(&arg), 18)
+            .into_iter()
+            .map(|line| anstream::adapter::strip_str(&line.text).to_string())
+            .collect();
+        assert_eq!(lines, ["[digital|magazine|", "digital-raw|none]"]);
     }
 
     #[test]
     fn nested_subcommands_show_their_full_name() {
-        let command = Command::new("nmanga")
+        let command = Command::new("tool")
             .subcommand(Command::new("calc").subcommand(Command::new("dpi").about("Work it out")));
-        let text = help(command, &["calc", "dpi"], 80);
-        assert_eq!(
-            text,
-            "Work it out\n\nUsage: nmanga calc dpi\n\nOptions:\n  -h, --help  Print help\n"
+        let text = help(command, &["calc", "dpi"], 40);
+        assert!(
+            text.starts_with(" Usage: tool calc dpi [OPTIONS]\n\n Work it out\n\n ═ Options ═"),
+            "{text}"
         );
     }
 }

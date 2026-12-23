@@ -120,7 +120,7 @@ pub struct TitleArg {
     #[arg(
         short,
         long,
-        value_name = "TITLE",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         help_heading = RELEASE
     )]
@@ -133,7 +133,7 @@ pub struct OptionalTitleArg {
     #[arg(
         short,
         long,
-        value_name = "TITLE",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         help_heading = RELEASE
     )]
@@ -146,7 +146,7 @@ pub struct PublisherArg {
     #[arg(
         long,
         alias = "pub",
-        value_name = "PUBLISHER",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         help_heading = RELEASE
     )]
@@ -159,7 +159,7 @@ pub struct VolumeArg {
     #[arg(
         long,
         alias = "vol",
-        value_name = "VOLUME",
+        value_name = "INTEGER|FLOAT|RANGE (e.g. 1-2)",
         allow_negative_numbers = true,
         help_heading = RELEASE
     )]
@@ -172,7 +172,7 @@ pub struct ChapterArg {
     #[arg(
         long,
         alias = "ch",
-        value_name = "CHAPTER",
+        value_name = "INT_OR_FLOAT",
         allow_negative_numbers = true,
         help_heading = RELEASE
     )]
@@ -185,7 +185,7 @@ pub struct YearArg {
     #[arg(
         short,
         long,
-        value_name = "YEAR",
+        value_name = "INTEGER",
         allow_negative_numbers = true,
         help_heading = RELEASE
     )]
@@ -198,7 +198,6 @@ pub struct PublicationTypeArg {
     #[arg(
         long,
         alias = "pt",
-        value_name = "PUBLICATION_TYPE",
         value_parser = publication_types(),
         default_value = defaults().release_publication_type.as_str(),
         help_heading = RELEASE
@@ -213,7 +212,6 @@ pub struct ChapterPublicationTypeArg {
     #[arg(
         long,
         alias = "pt",
-        value_name = "PUBLICATION_TYPE",
         value_parser = publication_types(),
         default_value = defaults().release_chapter_publication_type.as_str(),
         help_heading = RELEASE
@@ -227,7 +225,6 @@ pub struct BracketTypeArg {
     #[arg(
         long,
         alias = "br",
-        value_name = "BRACKET_TYPE",
         value_parser = one_of([
             ("square", BracketType::Square),
             ("round", BracketType::Round),
@@ -245,7 +242,7 @@ pub struct CreditArg {
     #[arg(
         short,
         long,
-        value_name = "CREDIT",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         default_value = defaults().ripper_credit.as_str(),
         help_heading = RELEASE
@@ -259,7 +256,7 @@ pub struct EmailArg {
     #[arg(
         short,
         long,
-        value_name = "EMAIL",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         default_value = defaults().ripper_email.as_str(),
         help_heading = RELEASE
@@ -273,7 +270,7 @@ pub struct RevisionArg {
     #[arg(
         short,
         long,
-        value_name = "REVISION",
+        value_name = "INTEGER RANGE x>=1",
         value_parser = clap::value_parser!(u32).range(1..),
         allow_negative_numbers = true,
         default_value_t = 1,
@@ -288,7 +285,7 @@ pub struct ExtraMetaArg {
     #[arg(
         long,
         alias = "ex",
-        value_name = "EXTRA_META",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         help_heading = RELEASE
     )]
@@ -309,7 +306,7 @@ pub struct ThreadsArg {
     #[arg(
         long,
         alias = "th",
-        value_name = "THREADS",
+        value_name = "INTEGER RANGE x>=1",
         value_parser = clap::value_parser!(u32).range(1..),
         allow_negative_numbers = true,
         default_value_t = default_threads(),
@@ -324,7 +321,6 @@ pub struct OutputModeArg {
     #[arg(
         short,
         long,
-        value_name = "MODE",
         value_parser = one_of([
             ("raw", ExportFormat::Folder),
             ("cbz", ExportFormat::Cbz),
@@ -343,7 +339,7 @@ pub struct CompressionArg {
     #[arg(
         long,
         alias = "cl",
-        value_name = "LEVEL",
+        value_name = "INTEGER RANGE 0<=x<=9",
         value_parser = clap::value_parser!(u8).range(0..=9),
         allow_negative_numbers = true,
         default_value_t = 7,
@@ -365,7 +361,7 @@ pub struct OutputFolderArg {
     #[arg(
         short,
         long,
-        value_name = "OUTPUT",
+        value_name = "PATH",
         value_parser = output_folder(),
         help_heading = OUTPUT
     )]
@@ -378,7 +374,7 @@ pub struct OutputFileArg {
     #[arg(
         short,
         long,
-        value_name = "OUTPUT",
+        value_name = "PATH",
         value_parser = output_file(),
         help_heading = OUTPUT
     )]

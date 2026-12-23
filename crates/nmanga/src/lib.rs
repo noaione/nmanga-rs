@@ -32,13 +32,13 @@ pub mod usage;
     args_override_self = true
 )]
 pub struct Cli {
+    /// Show the version and exit
+    #[arg(short = 'V', long, action = clap::ArgAction::Version)]
+    version: Option<bool>,
+
     /// Enable debug/verbose mode
     #[arg(short, long)]
     pub verbose: bool,
-
-    /// Show the version
-    #[arg(short = 'V', long, action = clap::ArgAction::Version)]
-    version: Option<bool>,
 
     #[command(subcommand)]
     pub command: commands::Command,
@@ -79,7 +79,12 @@ pub fn run() -> ExitCode {
     console::set_verbose(cli.verbose);
     match cli.command.run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => report::show(&error),
+        Err(error) => {
+            if error.is::<UsageError>() {
+                usage::header(&command, &args);
+            }
+            report::show(&error)
+        }
     }
 }
 

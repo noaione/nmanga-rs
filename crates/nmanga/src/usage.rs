@@ -1,123 +1,141 @@
-//! What is shown when a command is called the wrong way.
-//!
-//! The text of `clap` names options by their long name only, and explains none of them.
+//! What is shown when a command is called the wrong way: how it is used, where its help is, and
+//! what was wrong, in the words of the Python version.
 
 use std::error::Error as _;
 use std::ffi::OsString;
 
+use anstyle::Style;
 use clap::error::{ContextKind, ContextValue, Error, ErrorKind};
 use clap::{Arg, Command};
 
-use crate::console;
-use crate::help::{argument_name, summary};
+use crate::console::{self, sanitize};
+use crate::help;
 
 /// Explains `error`, which came from parsing `args` with `command`.
 pub fn show(command: &Command, args: &[OsString], error: &Error) {
-    let (command, name) = called(command, args);
-    let (text, rows) = explain(command, &name, error);
-    console::error(&text);
-    console::rows(&rows);
-    console::hint(&format!("Run `{name} --help` to see how it is used."));
+    header(command, args);
+    let (text, missing) = explain(called(command, args), error);
+    console::styled_error(&text);
+    // One is named in the message itself.
+    if missing.len() > 1 {
+        let rows = help::explain(&missing, help::terminal_width());
+        console::styled(rows.trim_end());
+    }
 }
 
-/// The subcommand that was called, and its full name.
-fn called<'a>(root: &'a Command, args: &[OsString]) -> (&'a Command, String) {
-    let mut command = root;
-    let mut name = root.get_name().to_owned();
+/// How the command in `args` is used, and where its help is.
+pub fn header(command: &Command, args: &[OsString]) {
+    let command = called(command, args);
+    let name = command.get_bin_name().unwrap_or(command.get_name());
+    let dim = Style::new().dimmed();
+    let quoted = help::LONG.dimmed();
+    console::styled(&format!(
+        " {}\n\n {dim}Try{dim:#} {quoted}'{name} -h'{quoted:#} {dim}for help{dim:#}\n",
+        help::usage(command)
+    ));
+}
+
+/// The subcommand that was called.
+fn called<'a>(root: &'a Command, args: &[OsString]) -> &'a Command {
     // No command that has subcommands takes values before them.
     let words = args.iter().skip(1).filter_map(|arg| arg.to_str());
+    let mut command = root;
     for word in words.filter(|word| !word.starts_with('-')) {
-        let Some(found) = command.find_subcommand(word) else {
-            break;
-        };
-        command = found;
-        name = format!("{name} {}", found.get_name());
+        match command.find_subcommand(word) {
+            Some(found) => command = found,
+            None => break,
+        }
     }
-    (command, name)
+    command
 }
 
-/// A name and what it does.
-type Row = (String, String);
-
-fn explain(command: &Command, name: &str, error: &Error) -> (String, Vec<Row>) {
+/// The message, styled, and the arguments that are missing.
+fn explain<'a>(command: &'a Command, error: &Error) -> (String, Vec<&'a Arg>) {
     let get = |kind| strings(error.get(kind));
     let first = |kind| get(kind).into_iter().next().unwrap_or_default();
-    // Such as `--volume <VOLUME>`, or the names of the choices.
-    let argument = first(ContextKind::InvalidArg);
-    let known = find(command, &argument);
-    let shown = known.map_or_else(|| argument.clone(), argument_name);
-    let row = |arg: &Arg| (argument_name(arg), summary(arg));
+    // Such as `--volume <VOLUME>`, or what was typed when there is no such option.
+    let typed = first(ContextKind::InvalidArg);
+    let shown = |text: &str| match find(command, text) {
+        Some(arg) => name(arg),
+        None => quote(help::LONG, text),
+    };
+    let value = || sanitize(&first(ContextKind::InvalidValue));
 
-    match error.kind() {
+    let text = match error.kind() {
         ErrorKind::MissingRequiredArgument => {
-            let missing = get(ContextKind::InvalidArg);
-            let what = if missing.len() == 1 { "this" } else { "these" };
-            let rows = missing
-                .into_iter()
-                .map(|text| find(command, &text).map_or((text, String::new()), row))
+            let texts = get(ContextKind::InvalidArg);
+            let missing: Vec<&Arg> = texts
+                .iter()
+                .filter_map(|text| find(command, text))
                 .collect();
-            (format!("`{name}` also needs {what}:"), rows)
+            let text = match missing[..] {
+                [arg] if arg.is_positional() => format!("Missing argument {}.", name(arg)),
+                [arg] => format!("Missing option {}.", name(arg)),
+                // A choice between options, which `clap` writes as `<--comment|--remove>`.
+                [] => {
+                    let choices = texts.iter().flat_map(|text| text.split('|'));
+                    let choices: Vec<String> = choices
+                        .map(|text| shown(text.trim_matches(['<', '>'])))
+                        .collect();
+                    format!("Missing one of {}.", choices.join(", "))
+                }
+                _ => format!("Missing {} required parameters:", missing.len()),
+            };
+            return (text, missing);
         }
         ErrorKind::InvalidValue if first(ContextKind::InvalidValue).is_empty() => {
-            (format!("`{shown}` needs a value"), choices(error))
+            format!("Option {} requires an argument.", shown(&typed))
         }
-        ErrorKind::InvalidValue => {
-            let value = first(ContextKind::InvalidValue);
-            let near = did_you_mean(get(ContextKind::SuggestedValue));
-            let text = format!("`{value}` is not a choice for `{shown}`{near}");
-            (text, choices(error))
-        }
+        ErrorKind::InvalidValue => format!(
+            "Invalid value for {}: '{}' is not one of '{}'.",
+            shown(&typed),
+            value(),
+            get(ContextKind::ValidValue).join("', '")
+        ),
         ErrorKind::ValueValidation => {
-            let value = first(ContextKind::InvalidValue);
-            let reason = error
-                .source()
-                .map_or(String::new(), |reason| format!("\n{reason}"));
-            (
-                format!("`{value}` does not work for `{shown}`{reason}"),
-                Vec::new(),
+            let reason = error.source().map(ToString::to_string);
+            format!(
+                "Invalid value for {}: '{}', {}",
+                shown(&typed),
+                value(),
+                sanitize(&reason.unwrap_or_default())
             )
+        }
+        ErrorKind::UnknownArgument if typed.starts_with('-') => {
+            let near = get(ContextKind::SuggestedArg);
+            let near = near.iter().map(|text| match find(command, text) {
+                Some(arg) => help::spellings(arg),
+                None => vec![(help::LONG, text.clone())],
+            });
+            let near: Vec<String> = near
+                .flatten()
+                .map(|(style, text)| quote(style, &text))
+                .collect();
+            let typed = quote(help::LONG, &typed);
+            format!("No such option {typed}.{}", did_you_mean(&near))
         }
         ErrorKind::UnknownArgument => {
-            let near = get(ContextKind::SuggestedArg)
-                .iter()
-                .map(|text| find(command, text).map_or_else(|| text.clone(), argument_name))
-                .collect();
-            let kind = if argument.starts_with('-') {
-                "has no option"
-            } else {
-                "does not take"
-            };
-            let near = did_you_mean(near);
-            (format!("`{name}` {kind} `{argument}`{near}"), Vec::new())
+            format!("Got unexpected extra argument ({})", sanitize(&typed))
         }
         ErrorKind::InvalidSubcommand => {
-            let word = first(ContextKind::InvalidSubcommand);
-            let near = did_you_mean(get(ContextKind::SuggestedSubcommand));
-            (
-                format!("`{name}` has no command `{word}`{near}"),
-                Vec::new(),
-            )
+            let near = get(ContextKind::SuggestedSubcommand);
+            let near: Vec<String> = near.iter().map(|word| quote(help::LONG, word)).collect();
+            let word = sanitize(&first(ContextKind::InvalidSubcommand));
+            format!("No such command '{word}'.{}", did_you_mean(&near))
         }
         ErrorKind::ArgumentConflict => {
             let others = get(ContextKind::PriorArg);
-            let others: Vec<String> = others
-                .into_iter()
-                .map(|text| find(command, &text).map_or(text, argument_name))
-                .collect();
-            let text = if others.is_empty() {
-                format!("`{shown}` cannot be used here")
-            } else {
-                format!("`{shown}` cannot be used with `{}`", others.join("`, `"))
-            };
-            (text, Vec::new())
+            let others: Vec<String> = others.iter().map(|text| shown(text)).collect();
+            let others = others.join(", ");
+            format!("{} cannot be used together with {others}.", shown(&typed))
         }
         _ => {
             let text = error.render().to_string();
             let text = text.strip_prefix("error: ").unwrap_or(&text);
-            let text = text.split("\n\n").next().unwrap_or(text);
-            (text.trim_end().to_owned(), Vec::new())
+            sanitize(text.split("\n\n").next().unwrap_or(text))
         }
-    }
+    };
+    (text, Vec::new())
 }
 
 fn strings(value: Option<&ContextValue>) -> Vec<String> {
@@ -128,19 +146,23 @@ fn strings(value: Option<&ContextValue>) -> Vec<String> {
     }
 }
 
-fn choices(error: &Error) -> Vec<Row> {
-    let choices = strings(error.get(ContextKind::ValidValue));
-    if choices.is_empty() {
-        return Vec::new();
-    }
-    vec![("choices".to_owned(), choices.join(", "))]
+fn quote(style: Style, text: &str) -> String {
+    format!("'{style}{}{style:#}'", sanitize(text))
 }
 
-fn did_you_mean(near: Vec<String>) -> String {
-    if near.is_empty() {
-        return String::new();
+/// Such as `'-vol' / '--volume'`.
+fn name(arg: &Arg) -> String {
+    let names = help::spellings(arg);
+    let names = names.iter().map(|(style, text)| quote(*style, text));
+    names.collect::<Vec<_>>().join(" / ")
+}
+
+fn did_you_mean(near: &[String]) -> String {
+    match near {
+        [] => String::new(),
+        [one] => format!(" (Did you mean {one}?)"),
+        _ => format!(" (Did you mean one of: {}?)", near.join(", ")),
     }
-    format!(", did you mean `{}`?", near.join("` or `"))
 }
 
 /// The argument `clap` writes as `text`: `--volume <VOLUME>`, `--volume` or `<FOLDER_PATH>`.
@@ -148,8 +170,8 @@ fn find<'a>(command: &'a Command, text: &str) -> Option<&'a Arg> {
     let word = text.split([' ', '=']).next().unwrap_or(text);
     command.get_arguments().find(|arg| {
         if arg.is_positional() {
-            let name = |text: &str| text.trim_matches(['<', '>', '[', ']', '.']).to_owned();
-            name(&argument_name(arg)) == name(text)
+            let shown = text.trim_matches(['<', '>', '[', ']', '.']);
+            help::spellings(arg).iter().any(|(_, name)| name == shown)
         } else {
             let long = arg
                 .get_long()
@@ -169,7 +191,7 @@ mod tests {
     use super::*;
 
     fn command() -> Command {
-        let option = |name: &'static str| Arg::new(name).long(name).help(format!("The {name}"));
+        let option = |name: &'static str| Arg::new(name).long(name).value_name("TEXT");
         Command::new("nmanga").subcommand(
             Command::new("pack")
                 .arg(Arg::new("path").value_name("FOLDER_PATH").required(true))
@@ -188,55 +210,47 @@ mod tests {
         )
     }
 
-    fn explained(line: &str) -> (String, Vec<Row>) {
-        let args: Vec<OsString> = line.split(' ').map(Into::into).collect();
-        let mut root = command();
-        let error = root.try_get_matches_from_mut(&args).unwrap_err();
-        let (command, name) = called(&root, &args);
-        explain(command, &name, &error)
-    }
-
     #[test]
-    fn missing_arguments_are_listed_with_their_help() {
-        let (text, rows) = explained("nmanga pack");
-        assert_eq!(text, "`nmanga pack` also needs these:");
-        let mut names: Vec<&str> = rows.iter().map(|(name, _)| &**name).collect();
-        names.sort_unstable();
-        assert_eq!(names, ["-t, --title <TITLE>", "<FOLDER_PATH>"]);
-        assert!(rows.iter().any(|(_, help)| help == "The title"));
-
-        let (text, rows) = explained("nmanga pack x");
-        assert_eq!(text, "`nmanga pack` also needs this:");
-        assert_eq!(rows.len(), 1);
-    }
-
-    #[test]
-    fn one_line_for_everything_else() {
+    fn mistakes_are_explained() {
         for (line, expected) in [
+            ("nmanga pack", "Missing 2 required parameters:"),
+            ("nmanga pack x", "Missing option '-t' / '--title'."),
+            ("nmanga pack -t a", "Missing argument 'FOLDER_PATH'."),
             (
                 "nmanga pak",
-                "`nmanga` has no command `pak`, did you mean `pack`?",
+                "No such command 'pak'. (Did you mean 'pack'?)",
             ),
             (
                 "nmanga pack x -t a --volum 1",
-                "`nmanga pack` has no option `--volum`, did you mean `-vol, --volume <VOLUME>`?",
+                "No such option '--volum'. (Did you mean one of: '-vol', '--volume'?)",
             ),
-            ("nmanga pack x -t a y", "`nmanga pack` does not take `y`"),
-            ("nmanga pack x -t", "`-t, --title <TITLE>` needs a value"),
+            ("nmanga pack x -t a y", "Got unexpected extra argument (y)"),
+            (
+                "nmanga pack x -t",
+                "Option '-t' / '--title' requires an argument.",
+            ),
             (
                 "nmanga pack x -t a --mode zip",
-                "`zip` is not a choice for `--mode <MODE>`",
+                "Invalid value for '--mode': 'zip' is not one of 'cbz', 'cb7'.",
             ),
             (
                 "nmanga pack x -t a --volume b",
-                "`b` does not work for `-vol, --volume <VOLUME>`\ninvalid digit found in string",
+                "Invalid value for '-vol' / '--volume': 'b', invalid digit found in string",
             ),
             (
                 "nmanga pack x -t a --force --mode cbz",
-                "`--force` cannot be used with `--mode <MODE>`",
+                "'--force' cannot be used together with '--mode'.",
             ),
         ] {
-            assert_eq!(explained(line).0, expected, "{line}");
+            let args: Vec<OsString> = line.split(' ').map(Into::into).collect();
+            let mut root = command();
+            let error = root.try_get_matches_from_mut(&args).unwrap_err();
+            let (text, missing) = explain(called(&root, &args), &error);
+            let text = anstream::adapter::strip_str(&text).to_string();
+            assert_eq!(text, expected, "{line}");
+            let count = usize::from(text.starts_with("Missing"));
+            let count = if text.ends_with(':') { 2 } else { count };
+            assert_eq!(missing.len(), count, "{line}");
         }
     }
 }

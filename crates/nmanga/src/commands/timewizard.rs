@@ -16,7 +16,7 @@ pub struct Timewizard {
     #[command(flatten)]
     path: PathOrArchiveArg,
     /// The timestamp to set the file to, in seconds since 1970
-    #[arg(short, long, value_name = "TIMESTAMP", allow_negative_numbers = true)]
+    #[arg(short, long, value_name = "INTEGER", allow_negative_numbers = true)]
     timestamp: i64,
 }
 

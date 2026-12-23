@@ -171,8 +171,7 @@ flags of its own, so two small pieces go around it:
 - Each one is a hidden alias of its long name. Before parsing, `-vol` becomes `--vol` if the
   current command has that alias. Tried with `-vol 1`, `-vol=1`, a negative number as a value,
   and `-- -vol`.
-- The options part of the help is drawn by us, so it reads `-vol, --volume <VOLUME>`. It has to
-  include defaults, choices and the `-h` row, which the trial did not.
+- The options part of the help is drawn by us, with the layout of the Python version.
 
 An alias wins over a group of one-letter flags spelled the same way.
 

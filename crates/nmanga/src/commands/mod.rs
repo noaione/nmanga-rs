@@ -16,20 +16,32 @@ pub mod pack;
 pub mod timewizard;
 pub mod version;
 
-/// How the commands are grouped in the help. A command in none of them is listed last.
-pub const GROUPS: &[(&str, &[&str])] = &[
-    ("Analyze", &["calc"]),
+/// How the commands are grouped in the help: the group, what it is for, and its commands. A command
+/// in none of them is listed last.
+pub const GROUPS: &[(&str, &str, &[&str])] = &[
+    (
+        "Analyze",
+        "Commands for analyzing and processing images",
+        &["calc"],
+    ),
     (
         "Release Management",
+        "Commands for managing manga releases and archives",
         &["releases", "releasesch", "shiftname", "timewizard"],
     ),
-    ("Packing Utilities", &["pack", "packepub", "packcomment"]),
+    (
+        "Packing Utilities",
+        "Commands for packing and managing manga archives",
+        &["pack", "packepub", "packcomment"],
+    ),
     (
         "Splitting Utilities",
+        "Commands for splitting manga releases",
         &["autosplit", "manualsplit", "merge"],
     ),
     (
         "Configuration",
+        "Commands for configuring nmanga",
         &["config", "install-completion", "version"],
     ),
 ];
@@ -136,7 +148,7 @@ mod tests {
         for command in root.get_subcommands() {
             let name = command.get_name();
             assert!(
-                GROUPS.iter().any(|(_, names)| names.contains(&name)),
+                GROUPS.iter().any(|(_, _, names)| names.contains(&name)),
                 "{name}"
             );
         }

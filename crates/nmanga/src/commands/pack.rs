@@ -58,7 +58,7 @@ pub struct Packepub {
     #[arg(
         short,
         long,
-        value_name = "SOURCE",
+        value_name = "TEXT",
         allow_hyphen_values = true,
         help_heading = "Release Options"
     )]
@@ -84,7 +84,7 @@ pub struct Packcomment {
 #[group(required = true, multiple = false)]
 struct CommentChange {
     /// The comment for this file
-    #[arg(short, long, value_name = "COMMENT", allow_hyphen_values = true)]
+    #[arg(short, long, value_name = "TEXT", allow_hyphen_values = true)]
     comment: Option<String>,
     /// Remove the comment from the archive
     #[arg(long)]

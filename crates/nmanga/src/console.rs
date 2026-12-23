@@ -8,13 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anstyle::{AnsiColor, Style};
-use console::measure_text_width;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use inquire::validator::Validation;
 use inquire::{Confirm, InquireError, Select, Text};
-
-/// How options and commands are written.
-pub const NAME: Style = AnsiColor::Cyan.on_default().bold();
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 /// The progress line, so messages can be printed above it.
@@ -100,21 +96,18 @@ pub fn error(text: &str) {
     message(AnsiColor::Red, "error", text);
 }
 
-/// Names with an explanation each, below a message.
-pub fn rows(rows: &[(String, String)]) {
-    let width = rows.iter().map(|(name, _)| measure_text_width(name)).max();
-    let width = width.unwrap_or(0);
-    for (name, text) in rows {
-        let gap = " ".repeat(width - measure_text_width(name));
-        let line = format!("{NAME}{}{NAME:#}{gap}  {}", sanitize(name), sanitize(text));
-        print(to_stderr, &format!("    {}", line.trim_end()));
-    }
+/// Text that is styled already, on stderr. Anything in it from outside has to be sanitized first.
+pub(crate) fn styled(text: &str) {
+    print(to_stderr, text);
 }
 
-/// What to do next, below a message.
-pub fn hint(text: &str) {
-    let dim = Style::new().dimmed();
-    print(to_stderr, &format!("  {dim}{}{dim:#}", sanitize(text)));
+/// [`error`] for text that is styled already.
+pub(crate) fn styled_error(text: &str) {
+    let text = text.replace('\n', "\n  ");
+    print(
+        to_stderr,
+        &format!("{} {text}", format(AnsiColor::Red, "error", "")),
+    );
 }
 
 /// The warning for an option that will be removed.
