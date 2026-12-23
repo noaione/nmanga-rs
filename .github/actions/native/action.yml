@@ -1,0 +1,41 @@
+name: native dependencies
+description: What the image codecs are built with. dav1d, nasm and clang, and on Windows MSVC.
+runs:
+  using: composite
+  steps:
+    - name: install the packages
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y clang cmake libdav1d-dev nasm pkg-config
+
+    - name: install the packages
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install dav1d
+
+    - name: install nasm and clang
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        choco install nasm ninja --no-progress -y
+        echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+        if [ ! -x '/c/Program Files/LLVM/bin/clang-cl.exe' ]; then
+          choco install llvm --no-progress -y
+        fi
+        echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+
+    - name: set up msvc
+      if: runner.os == 'Windows'
+      uses: TheMrMilchmann/setup-msvc-dev@v4
+      with:
+        arch: x64
+
+    - name: install dav1d with vcpkg
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+        & "$vcpkg\vcpkg.exe" install dav1d:x64-windows-static-md pkgconf:x64-windows
+        # The crate that binds dav1d looks for it with pkg-config.
+        "PKG_CONFIG=$vcpkg\installed\x64-windows\tools\pkgconf\pkgconf.exe" >> $env:GITHUB_ENV
+        "PKG_CONFIG_PATH=$vcpkg\installed\x64-windows-static-md\lib\pkgconfig" >> $env:GITHUB_ENV

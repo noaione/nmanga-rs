@@ -41,6 +41,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: install the native dependencies
+        uses: ./.github/actions/native
+
       - name: cache rust dependencies
         uses: Swatinem/rust-cache@v2
 
@@ -64,6 +67,9 @@ jobs:
       # The same version as `rust-version` in Cargo.toml.
       - name: set up rust
         uses: dtolnay/rust-toolchain@1.95.0
+
+      - name: install the native dependencies
+        uses: ./.github/actions/native
 
       - name: cache rust dependencies
         uses: Swatinem/rust-cache@v2
