@@ -247,7 +247,7 @@ impl Nongray {
             );
             let results = jobs::run("Checking", &images, self.threads.threads, |image| {
                 in_color(image)
-            });
+            })?;
             let mut found = Vec::new();
             let mut failed: Vec<Failure> = Vec::new();
             for (image, color) in images.iter().zip(results) {
@@ -329,7 +329,7 @@ impl Images {
             let results = jobs::run("Checking", &images, self.threads.threads, |image| {
                 codec::open(image)?.load()?;
                 Ok::<_, ImageError>(())
-            });
+            })?;
             let broken: Vec<String> = images
                 .iter()
                 .zip(results)
@@ -382,7 +382,7 @@ impl Images {
             }
             let results = jobs::run("Checking", &images, self.threads.threads, |image| {
                 estimate(image)
-            });
+            })?;
             let noun = kind.map_or("image".into(), |(label, _)| format!("{label} image"));
             let mut rows: Vec<Vec<Cell>> = Vec::new();
             let mut failed: Vec<Failure> = Vec::new();

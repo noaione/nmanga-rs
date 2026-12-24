@@ -3,10 +3,10 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use lukisan::png::{PngFormat, PngOptions};
 use nmanga_core::archive::Source;
+use nmanga_core::cancel::CancelToken;
 use nmanga_core::config::Defaults;
 use nmanga_core::naming::release_filename;
 use nmanga_orchestra::{LoadError, Observer, Options, RunError, Saved, Setup, load, run};
@@ -97,19 +97,24 @@ impl<'a> Flow<'a> {
     }
 
     #[track_caller]
-    fn run_with(&self, observer: &dyn Observer) -> Result<Vec<Saved>, RunError> {
+    fn run_with(
+        &self,
+        observer: &dyn Observer,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Saved>, RunError> {
         let workflow = self.load().unwrap_or_else(|error| panic!("{error}"));
         let options = Options {
             threads: self.threads,
             force: self.force,
             cache_dir: None,
+            cancel: cancel.clone(),
         };
         run(&workflow, &options, observer)
     }
 
     #[track_caller]
     fn run(&self) -> Result<Vec<Saved>, RunError> {
-        self.run_with(&())
+        self.run_with(&(), &CancelToken::default())
     }
 }
 
@@ -119,7 +124,7 @@ struct Watch {
     told: Mutex<Vec<String>>,
     answers: Mutex<Vec<bool>>,
     cancel_in: usize,
-    cancelled: AtomicBool,
+    cancel: CancelToken,
     volume: Mutex<usize>,
 }
 
@@ -134,10 +139,6 @@ impl Watch {
 }
 
 impl Observer for Watch {
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
     fn volume_started(&self, volume: &str, at: usize, _: usize) {
         *self.volume.lock().unwrap() = at;
         self.tell(format!("start {volume}"));
@@ -145,7 +146,7 @@ impl Observer for Watch {
 
     fn page_done(&self) {
         if self.cancel_in != 0 && *self.volume.lock().unwrap() == self.cancel_in {
-            self.cancelled.store(true, Ordering::SeqCst);
+            self.cancel.cancel();
         }
     }
 
@@ -382,7 +383,7 @@ fn names_follow_the_book() {
         book: Some(book.into()),
         ..Flow::new(&dir, Value::Null, release())
     };
-    flow.run_with(&watch).unwrap();
+    flow.run_with(&watch, &watch.cancel).unwrap();
     let out = dir.path().join("out");
     let expect = |folder: &str, expected: &[&str]| {
         let mut expected: Vec<String> =
@@ -436,7 +437,7 @@ fn spreads_are_joined_and_then_named_and_sorted_by_color() {
     });
     let watch = Watch::default();
     Flow::new(&dir, book(json!([[2, 1]])), nodes.clone())
-        .run_with(&watch)
+        .run_with(&watch, &watch.cancel)
         .unwrap();
     let color = dir.path().join("color/v01");
     let joined = "T - c001 (v01) - p001-002 [dig] [P] [nao] {LQ}.jpg";
@@ -548,14 +549,14 @@ fn cancelling_in_a_volume_keeps_those_before_it() {
         ..Watch::default()
     };
     let flow = Flow::new(&dir, book, release());
-    let error = flow.run_with(&watch).unwrap_err();
+    let error = flow.run_with(&watch, &watch.cancel).unwrap_err();
     let RunError::Volume {
         saved, left, error, ..
     } = error
     else {
         panic!("{error}");
     };
-    assert!(matches!(*error, RunError::Cancelled), "{error}");
+    assert!(matches!(*error, RunError::Cancelled(_)), "{error}");
     assert_eq!(
         (saved, left),
         (vec!["volume 1".into()], vec!["volume 3".into()])
@@ -580,7 +581,10 @@ fn confirm_waits_for_an_answer_for_each_volume() {
         ..Watch::default()
     };
     let flow = Flow::new(&dir, book, nodes);
-    let text = flow.run_with(&watch).unwrap_err().to_string();
+    let text = flow
+        .run_with(&watch, &watch.cancel)
+        .unwrap_err()
+        .to_string();
     assert!(text.contains("`ask`: stopped, the answer was no"), "{text}");
     assert_eq!(names(&dir.path().join("out")), ["v01"]);
     assert_eq!(names(&dir.path().join("out/v01")), ["p000.png", "p001.png"]);
@@ -725,7 +729,7 @@ fn spreads_are_detected() {
     });
     let watch = Watch::default();
     Flow::new(&dir, Value::Null, nodes)
-        .run_with(&watch)
+        .run_with(&watch, &watch.cancel)
         .unwrap();
     let told = watch.told();
     assert!(told.contains("detected the spreads 1-2"), "{told}");

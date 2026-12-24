@@ -85,7 +85,7 @@ impl Unsize {
             let image = codec::open(path)?;
             let detection = detect(&image, self.method, self.range as usize, self.threshold)?;
             Ok::<_, codec::ImageError>((image.size(), detection))
-        });
+        })?;
 
         let mut read = 0;
         let mut rows: Vec<Vec<Cell>> = Vec::new();

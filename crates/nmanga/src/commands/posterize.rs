@@ -173,7 +173,7 @@ fn posterize(
         .collect();
     let (mut posterized, mut copied) = (0, 0);
     let mut failed = Vec::new();
-    for (from, (), result) in change_or_copy("Posterizing", work, threads, |page, ()| change(page))
+    for (from, (), result) in change_or_copy("Posterizing", work, threads, |page, ()| change(page))?
     {
         match result {
             Ok(true) => posterized += 1,

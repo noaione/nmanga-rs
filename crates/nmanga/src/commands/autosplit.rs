@@ -3,10 +3,12 @@
 use std::path::Path;
 
 use clap::Args;
+use color_eyre::Report;
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::archive::is_archive;
 use nmanga_core::chapters::{
-    ChapterObserver, SplitReport, check_split_by_names, find_volumes, split_by_names,
+    ChapterError, ChapterObserver, SplitOptions, SplitReport, Stop, check_split_by_names,
+    find_volumes, split_by_names,
 };
 
 use super::plural;
@@ -41,6 +43,22 @@ impl ChapterObserver for Created {
     fn chapter_finished(&mut self, _chapter: &str, path: &Path) {
         console::done(&format!("Created {}", console::file_name(path)));
     }
+}
+
+/// What to end with if Ctrl+C is why a split did not finish. `earlier` chapters of other volumes are
+/// written.
+pub(super) fn split_stopped(error: &ChapterError, earlier: usize) -> Option<Report> {
+    let ChapterError::Stopped {
+        cause: Stop::Cancelled(_),
+        written,
+    } = error
+    else {
+        return None;
+    };
+    Some(console::stopped(&match earlier + written.len() {
+        0 => "no chapter was written".to_owned(),
+        count => format!("{} written before are kept", plural(count, "chapter")),
+    }))
 }
 
 /// What a split did, once it has worked.
@@ -89,6 +107,10 @@ impl Autosplit {
                 .wrap_err_with(|| format!("cannot split {}", source.display()))?;
         }
 
+        let options = SplitOptions {
+            overwrite: false,
+            cancel: console::watch_ctrl_c()?,
+        };
         let mut written = 0;
         for volume in &volumes {
             let source = &volume.path;
@@ -110,10 +132,17 @@ impl Autosplit {
                 &volume.output_dir,
                 title,
                 publisher,
-                false,
+                &options,
                 &mut Created,
-            )
-            .wrap_err_with(|| match written {
+            );
+            if let Some(stopped) = report
+                .as_ref()
+                .err()
+                .and_then(|e| split_stopped(e, written))
+            {
+                return Err(stopped);
+            }
+            let report = report.wrap_err_with(|| match written {
                 0 => format!("cannot split {}", source.display()),
                 _ => format!(
                     "cannot split {}, {} of earlier volumes are written and kept",

@@ -5,7 +5,6 @@
 
 use std::fmt::Write;
 use std::fs;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +14,7 @@ use base64::prelude::BASE64_STANDARD;
 use chromey_cdp::cdp::browser_protocol::dom::Rgba;
 use chromey_cdp::cdp::browser_protocol::{emulation, page};
 use chromey_cdp::cdp::js_protocol::runtime;
+use nmanga_core::cancel::CancelToken;
 use nmanga_core::export::write_bytes;
 use nmanga_image::codec::{self, Image};
 use nmanga_image::levels::{self, Levels, PeakOptions};
@@ -104,12 +104,13 @@ pub struct Rendered {
 /// number is that of the page in the spine, also when one fails.
 ///
 /// The browser is only started for a book that has a page to draw. `progress` gets the number of
-/// pages done and the total, and can stop the work.
+/// pages done and the total.
 pub fn render(
     book: &Path,
     output: &Path,
     options: &RenderOptions,
-    mut progress: impl FnMut(usize, usize) -> ControlFlow<()>,
+    cancel: &CancelToken,
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<Rendered, EpubError> {
     let root = book.canonicalize().map_err(|error| EpubError::Open {
         path: book.to_path_buf(),
@@ -211,9 +212,8 @@ pub fn render(
                 error,
             })?;
         }
-        if progress(number + 1, pages.len()).is_break() {
-            return Err(EpubError::Cancelled);
-        }
+        progress(number + 1, pages.len());
+        cancel.check()?;
     }
     Ok(done)
 }
@@ -723,7 +723,7 @@ mod tests {
             levels: None,
             force: false,
         };
-        let done = render(&root, &out, &options, |_, _| ControlFlow::Continue(())).unwrap();
+        let done = render(&root, &out, &options, &CancelToken::default(), |_, _| ()).unwrap();
         assert_eq!(done.failed, []);
         assert_eq!((done.rendered, done.blank.len()), (3, 1));
         for (number, size, black) in [

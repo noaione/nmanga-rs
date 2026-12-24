@@ -19,6 +19,7 @@ use std::thread::available_parallelism;
 use std::time::SystemTime;
 
 use nmanga_core::archive::{ArchiveError, Source};
+use nmanga_core::cancel::{CancelToken, Cancelled};
 use nmanga_core::export::ExportError;
 use nmanga_core::naming::{
     ImageName, PageName, format_daiz_like_filename, parse_comic_name, parse_page_name,
@@ -40,14 +41,9 @@ use crate::graph::{Workflow, runs};
 use crate::nodes::{Autolevel, Node, Select, format_of};
 use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 
-/// What a run tells its caller, and how the caller cancels it. Every method is optional, can be
-/// called from any thread, and `()` does nothing at all.
+/// What a run tells its caller. Every method is optional, can be called from any thread, and `()`
+/// does nothing at all.
 pub trait Observer: Sync {
-    /// Asked before every step of a page. A run can no longer be cancelled once its pages are
-    /// being moved into the targets.
-    fn is_cancelled(&self) -> bool {
-        false
-    }
     /// A volume of a book starts, the `at`th of `of`. What follows is about it, until the next.
     fn volume_started(&self, _volume: &str, _at: usize, _of: usize) {}
     /// A round starts, with so many pages. `label` says what it does.
@@ -75,6 +71,9 @@ pub struct Options {
     pub force: bool,
     /// Where `infer` keeps GPU plans and shaders, for the nodes that do not say.
     pub cache_dir: Option<PathBuf>,
+    /// Asked before every step of a page. A run can no longer be cancelled once its pages are
+    /// being moved into the targets.
+    pub cancel: CancelToken,
 }
 
 /// Why a run did not happen, or did not finish. Nothing has been saved then, except for
@@ -135,7 +134,7 @@ pub enum RunError {
         kept: Vec<PathBuf>,
     },
     #[error("cancelled")]
-    Cancelled,
+    Cancelled(#[from] Cancelled),
     /// An archive that could not be packed.
     #[error(transparent)]
     Export(#[from] ExportError),
@@ -354,6 +353,7 @@ fn unpack(
     (at, node): (usize, &str),
     archive: &Path,
     stash: &Path,
+    cancel: &CancelToken,
     observer: &dyn Observer,
 ) -> Result<Vec<Page>, RunError> {
     let mut source = Source::open(archive)?;
@@ -366,9 +366,7 @@ fn unpack(
     let time = fs::metadata(archive).and_then(|metadata| metadata.modified());
     let time = time.unwrap_or_else(|_| SystemTime::now());
     let pages = images.iter().enumerate().map(|(place, image)| {
-        if observer.is_cancelled() {
-            return Err(RunError::Cancelled);
-        }
+        cancel.check()?;
         let shown = archive.join(&image.name);
         let failed = |error: Box<dyn Error + Send + Sync>| RunError::Page {
             node: node.to_owned(),
@@ -506,7 +504,13 @@ fn run_volume(
             unreachable!("refused before the run without a book")
         };
         if archive {
-            let loaded = unpack((at, &step.name), folder, stash.path(), observer)?;
+            let loaded = unpack(
+                (at, &step.name),
+                folder,
+                stash.path(),
+                &options.cancel,
+                observer,
+            )?;
             most = most.max(loaded.len());
             pages.extend(loaded.into_iter().map(|page| Job::Emit(page, at)));
             continue;
@@ -618,15 +622,15 @@ impl Runner<'_> {
             self.round(label, jobs)?;
         }
 
-        if self.observer.is_cancelled() {
-            return Err(RunError::Cancelled);
-        }
+        self.options.cancel.check()?;
         for (step, kept) in self.workflow.steps.iter().zip(&self.unchanged) {
             let mut kept = std::mem::take(&mut *lock(kept));
             kept.sort();
             self.tell_unchanged(&step.name, &step.node, &kept);
         }
-        let saved = self.staging.commit(self.email, self.observer)?;
+        let saved = self
+            .staging
+            .commit(self.email, &self.options.cancel, self.observer)?;
         for (at, counts) in self.counts.iter().enumerate() {
             let counts: Vec<usize> = counts.iter().map(|n| n.load(Ordering::Relaxed)).collect();
             self.observer.node_finished(at, &counts);
@@ -683,7 +687,7 @@ impl Runner<'_> {
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
-                    while !self.observer.is_cancelled() && lock(&failed).is_none() {
+                    while !self.options.cancel.is_cancelled() && lock(&failed).is_none() {
                         let Some((index, job)) = lock(&queue).next() else {
                             break;
                         };
@@ -705,9 +709,7 @@ impl Runner<'_> {
                 });
             }
         });
-        if self.observer.is_cancelled() {
-            return Err(RunError::Cancelled);
-        }
+        self.options.cancel.check()?;
         let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
         failed.map_or(Ok(()), |(_, error)| Err(error))
     }
@@ -727,9 +729,7 @@ impl Runner<'_> {
 
     /// A page arrives at a node.
     fn enter(&self, at: usize, mut page: Page) -> Result<(), RunError> {
-        if self.observer.is_cancelled() {
-            return Err(RunError::Cancelled);
-        }
+        self.options.cancel.check()?;
         let step = &self.workflow.steps[at];
         let output = match &step.node {
             Node::Join => {
@@ -986,16 +986,14 @@ impl Runner<'_> {
                 detect, reverse, ..
             } => self.pairs(at, *detect, *reverse, waiting),
             Node::Confirm(text) => {
-                if self.observer.is_cancelled() {
-                    return Err(RunError::Cancelled);
-                }
+                self.options.cancel.check()?;
                 let reason = match self.observer.confirm(&step.name, text) {
                     Ok(true) => {
                         let pages = waiting.into_iter();
                         return Ok(pages.map(|waiting| Job::Emit(waiting.page, at)).collect());
                     }
                     // Ctrl+C while the question was asked is not an answer.
-                    Ok(false) if self.observer.is_cancelled() => return Err(RunError::Cancelled),
+                    Ok(false) if self.options.cancel.is_cancelled() => return Err(Cancelled.into()),
                     Ok(false) => "the answer was no".into(),
                     Err(reason) => reason,
                 };

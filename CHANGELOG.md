@@ -50,6 +50,8 @@ These are the differences from the Python version.
 - `releases`, `releasesch` and `shiftname` check every new name first. If two files would get the same
   name, or a name is taken, nothing is renamed.
 - Files are written next to their destination first, so a failure does not leave half a file.
+- Ctrl+C lets the pages that were started finish, removes temporary files and says what was done. A
+  rename is always finished. Pressing it again stops at once.
 - Completion offers flags such as `-vol`.
 - `config` has no choice for tagging PNG files. Nothing read it, and they are always tagged.
 - `pack` and `packepub` rename an old file of the same name, such as to `T v01.cbz.old-1a2b3c4d`, and

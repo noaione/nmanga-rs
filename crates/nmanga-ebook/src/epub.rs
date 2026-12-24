@@ -56,7 +56,7 @@ pub enum EpubError {
         error: io::Error,
     },
     #[error("cancelled")]
-    Cancelled,
+    Cancelled(#[from] nmanga_core::cancel::Cancelled),
     #[error(transparent)]
     Merge(#[from] merge::MergeError),
     #[cfg(feature = "epub-render")]

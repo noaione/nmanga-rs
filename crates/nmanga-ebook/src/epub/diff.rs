@@ -1,9 +1,10 @@
 //! What differs between two EPUBs, from `epub_diff.py`.
 
 use std::collections::BTreeSet;
-use std::ops::{ControlFlow, Range};
+use std::ops::Range;
 use std::path::Path;
 
+use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec;
 use similar::TextDiff;
 
@@ -167,13 +168,14 @@ fn line_up(old: &[Page], new: &[Page]) -> Vec<(Option<usize>, Option<usize>)> {
 
 /// Compares two EPUBs. Volatile metadata of the package documents is left out unless `strict`.
 ///
-/// `progress` gets the number of pages and files done and the total, and can stop the work.
+/// `progress` gets the number of pages and files done and the total.
 pub fn diff(
     old_path: &Path,
     new_path: &Path,
     strict: bool,
     context: usize,
-    mut progress: impl FnMut(usize, usize) -> ControlFlow<()>,
+    cancel: &CancelToken,
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<BookDiff, EpubError> {
     let mut old = Book::open(old_path)?;
     let mut new = Book::open(new_path)?;
@@ -198,10 +200,8 @@ pub fn diff(
     let mut done = 0;
     let mut step = || {
         done += 1;
-        match progress(done, total) {
-            ControlFlow::Break(()) => Err(EpubError::Cancelled),
-            ControlFlow::Continue(()) => Ok(()),
-        }
+        progress(done, total);
+        cancel.check()
     };
 
     let mut pages = Vec::new();

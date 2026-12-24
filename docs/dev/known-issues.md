@@ -7,10 +7,7 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 ## bugs
 
-- Ctrl+C during `merge` or a split leaves a hidden `.nmanga-*.tmp` file next to the output. It is never
-  read as a page.
-- Ctrl+C during `pack` or `packepub` leaves half an archive under the final name. An old file is then
-  still there as `.old-` with 8 random characters, and has to be renamed back by hand.
+None known.
 
 ## the same as in Python, but surprising
 
@@ -26,7 +23,8 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 - Names over about 225 bytes cannot be tagged. That comes from `prasasti-gambar`.
 - PNG cannot hold CMYK, Lab or XYZ, so an image in one of them cannot be rescaled or chopped.
 - The binary needs dav1d on the machine it runs on. A release has to link it statically.
-- Ctrl+C during a rename leaves some files renamed. Nothing is overwritten.
+- A second Ctrl+C stops at once, and can leave a hidden `.nmanga-*.tmp` file, half an archive or some
+  files renamed. An old archive is then still there as `.old-` with 8 random characters.
 - See the RAR part of [port-plan.md](port-plan.md) for the archives that cannot be read.
 
 ## code to simplify

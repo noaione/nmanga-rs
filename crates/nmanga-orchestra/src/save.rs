@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use nmanga_core::archive::natural_cmp;
+use nmanga_core::cancel::CancelToken;
 use nmanga_core::export::{ExportFormat, Exporter};
 use nmanga_core::naming::release_filename;
 use nmanga_core::rename::fold;
@@ -252,10 +253,11 @@ impl Staging {
     pub(crate) fn commit(
         self,
         comment: &str,
+        cancel: &CancelToken,
         observer: &dyn Observer,
     ) -> Result<Vec<Saved>, RunError> {
         for target in &self.targets {
-            target.pack(comment, observer)?;
+            target.pack(comment, cancel, observer)?;
         }
         let mut done = Vec::new();
         self.move_in(&mut done).map_err(|error| {
@@ -360,7 +362,12 @@ impl Target {
     }
 
     /// Packs the pages of an archive into the temporary folder, in the order that `pack` takes.
-    fn pack(&self, comment: &str, observer: &dyn Observer) -> Result<(), RunError> {
+    fn pack(
+        &self,
+        comment: &str,
+        cancel: &CancelToken,
+        observer: &dyn Observer,
+    ) -> Result<(), RunError> {
         let Some((file, archive)) = &self.archive else {
             return Ok(());
         };
@@ -374,9 +381,7 @@ impl Target {
         exporter.set_comment(comment)?;
         observer.round_started("Packing", names.len());
         for name in names.iter() {
-            if observer.is_cancelled() {
-                return Err(RunError::Cancelled);
-            }
+            cancel.check()?;
             exporter.add_file(&name.to_string_lossy(), &self.staged().join(name))?;
             observer.page_done();
         }
@@ -431,7 +436,7 @@ mod tests {
         // A folder has this name, which is found after the other pages were moved.
         page(1, "p002.png");
         assert!(matches!(
-            staging.commit("", &()),
+            staging.commit("", &CancelToken::default(), &()),
             Err(RunError::Write { .. })
         ));
         assert_eq!(fs::read(first.join("p001.png")).unwrap(), b"old");

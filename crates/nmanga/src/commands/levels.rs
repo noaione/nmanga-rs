@@ -163,7 +163,7 @@ impl Autolevel2 {
         let (options, threads) = (self.peaks.options(), self.threads.threads);
         let measured = jobs::run("Analyzing", &images, threads, |image| {
             levels::measure(&codec::open(image)?, &options)
-        });
+        })?;
         let mut failed = Vec::new();
         let (mut pages, mut peaks) = (Vec::new(), Vec::new());
         for ((from, to), result) in planned.into_iter().zip(measured) {
@@ -184,7 +184,7 @@ impl Autolevel2 {
         let (mut leveled, mut others) = (0, 0);
         for (from, levels, result) in change_or_copy("Leveling", work, threads, |page, levels| {
             self.change(page, *levels)
-        }) {
+        })? {
             match result {
                 Ok(_) if levels.is_some() => leveled += 1,
                 Ok(_) => others += 1,
@@ -266,7 +266,7 @@ impl Peaks {
                 gamma: levels::gamma(peaks),
                 force_gray: !codec::is_stored_gray(&opened) || opened.has_alpha(),
             })
-        });
+        })?;
         let mut pages = Vec::new();
         let mut failed = Vec::new();
         for (image, result) in images.iter().zip(results) {

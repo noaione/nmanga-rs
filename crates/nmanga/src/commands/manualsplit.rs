@@ -6,11 +6,11 @@ use clap::Args;
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::archive::Source;
 use nmanga_core::chapters::{
-    PageRules, collect_source_pages, split_chapters, validate_source_coverage,
+    PageRules, SplitOptions, collect_source_pages, split_chapters, validate_source_coverage,
 };
 use nmanga_core::number::{ChapterRange, Volume, format_page_numbers, format_volume_text};
 
-use super::autosplit::{Created, summarize};
+use super::autosplit::{Created, split_stopped, summarize};
 use super::{plural, questions};
 use crate::console;
 use crate::options::{ForceArg, OutputFolderArg, PathOrArchiveArg, VolumeArg};
@@ -161,10 +161,20 @@ pub fn split(
         chapters,
         volume,
         rules,
-        overwrite,
+        &SplitOptions {
+            overwrite,
+            cancel: console::watch_ctrl_c()?,
+        },
         &mut Created,
-    )
-    .wrap_err_with(|| cannot_split(path))?;
+    );
+    if let Some(stopped) = report
+        .as_ref()
+        .err()
+        .and_then(|error| split_stopped(error, 0))
+    {
+        return Err(stopped);
+    }
+    let report = report.wrap_err_with(|| cannot_split(path))?;
     summarize(&report, path, output);
     Ok(())
 }

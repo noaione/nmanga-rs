@@ -1,9 +1,5 @@
 //! `epub render`, from `cli/epub_stuff.py`.
 
-use std::ops::ControlFlow;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use clap::Args;
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_ebook::epub::render::{MAX_SIDE, RenderOptions, render};
@@ -11,7 +7,7 @@ use nmanga_image::levels::PeakOptions;
 
 use super::epub::step;
 use super::plural;
-use crate::console::{self, Interrupted, Progress};
+use crate::console::{self, Progress};
 use crate::options::{FolderArg, ForceArg, RequiredOutputFolderArg, percentage};
 
 const SIDE: &str = "INTEGER RANGE 1<=x<=16384";
@@ -100,23 +96,13 @@ impl Render {
             force: self.force.force,
         };
         // Without this, Ctrl+C would leave the browser and its profile behind.
-        let stop = Arc::new(AtomicBool::new(false));
-        let handler = Arc::clone(&stop);
-        ctrlc::set_handler(move || handler.store(true, Ordering::Relaxed))
-            .wrap_err("cannot watch for Ctrl+C")?;
+        let cancel = console::watch_ctrl_c()?;
 
         let mut bar: Option<Progress> = None;
-        let found = render(book, output, &options, |_, total| {
-            let _ = step("Rendering", &mut bar, total);
-            match stop.load(Ordering::Relaxed) {
-                true => ControlFlow::Break(()),
-                false => ControlFlow::Continue(()),
-            }
+        let found = render(book, output, &options, &cancel, |_, total| {
+            step("Rendering", &mut bar, total);
         });
         drop(bar);
-        if stop.load(Ordering::Relaxed) {
-            return Err(Interrupted.into());
-        }
         let found = found.wrap_err_with(|| format!("cannot render {}", book.display()))?;
 
         let made: Vec<String> = [

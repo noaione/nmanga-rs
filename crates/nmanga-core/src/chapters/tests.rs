@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::io::{Read, Write};
 
 use tempfile::TempDir;
@@ -121,27 +120,30 @@ fn file_names(paths: &[PathBuf]) -> Vec<String> {
 #[derive(Default)]
 struct Recorder {
     events: Vec<String>,
-    /// Cancel once this many pages were allowed.
-    pages_allowed: Option<Cell<usize>>,
 }
 
-impl Recorder {
-    fn cancel_after(checks: usize) -> Self {
-        Self {
-            pages_allowed: Some(Cell::new(checks)),
-            ..Self::default()
+fn overwrite(overwrite: bool) -> SplitOptions {
+    SplitOptions {
+        overwrite,
+        ..SplitOptions::default()
+    }
+}
+
+/// Cancels once the chapter or archive of this name starts.
+struct CancelAt(&'static str, CancelToken);
+
+impl ChapterObserver for CancelAt {
+    fn chapter_started(&mut self, chapter: &str) {
+        self.archive_started(Path::new(chapter));
+    }
+    fn archive_started(&mut self, path: &Path) {
+        if path.ends_with(self.0) {
+            self.1.cancel();
         }
     }
 }
 
 impl ChapterObserver for Recorder {
-    fn is_cancelled(&self) -> bool {
-        self.pages_allowed.as_ref().is_some_and(|left| {
-            let now = left.get();
-            left.set(now.saturating_sub(1));
-            now == 0
-        })
-    }
     fn chapter_started(&mut self, chapter: &str) {
         self.events.push(format!("start {chapter}"));
     }
@@ -438,7 +440,15 @@ fn split(
     observer: &mut Recorder,
 ) -> Result<SplitReport, ChapterError> {
     let rules = PageRules::default();
-    split_chapters(path, out, chapters, None, &rules, false, observer)
+    split_chapters(
+        path,
+        out,
+        chapters,
+        None,
+        &rules,
+        &overwrite(false),
+        observer,
+    )
 }
 
 #[test]
@@ -514,7 +524,7 @@ fn split_names_files_by_volume() {
         &chapters,
         Some(volume("4")),
         &PageRules::default(),
-        false,
+        &overwrite(false),
         &mut (),
     )
     .unwrap();
@@ -542,7 +552,16 @@ fn split_skips_or_overwrites_existing_chapters() {
     assert_eq!(observer.events, ["skip 001 - Intro"]);
 
     let rules = PageRules::default();
-    let report = split_chapters(&source, &out, &chapters, None, &rules, true, &mut ()).unwrap();
+    let report = split_chapters(
+        &source,
+        &out,
+        &chapters,
+        None,
+        &rules,
+        &overwrite(true),
+        &mut (),
+    )
+    .unwrap();
     assert!(report.skipped.is_empty());
     assert_eq!(names(&existing), ["001.png", "002.png"]);
 }
@@ -588,8 +607,16 @@ fn split_never_replaces_its_source() {
     let source = cbz(&dir, "001.cbz", &["001.png", "002.png"]);
     let chapters = [chapter("1", "", &[1])];
     let rules = PageRules::default();
-    let error =
-        split_chapters(&source, dir.path(), &chapters, None, &rules, true, &mut ()).unwrap_err();
+    let error = split_chapters(
+        &source,
+        dir.path(),
+        &chapters,
+        None,
+        &rules,
+        &overwrite(true),
+        &mut (),
+    )
+    .unwrap_err();
     assert!(matches!(error, ChapterError::ReplacesSource(_)), "{error}");
     assert_eq!(names(&source), ["001.png", "002.png"]);
 }
@@ -621,13 +648,27 @@ fn split_can_be_cancelled() {
     let dir = TempDir::new().unwrap();
     let source = folder(&dir, "source", &["001.png", "002.png", "003.png"]);
     let chapters = [chapter("1", "", &[1]), chapter("2", "", &[2, 3])];
-    // One check before each page: stop inside the second chapter.
     let out = dir.path().join("out");
-    let error = split(&source, &out, &chapters, &mut Recorder::cancel_after(2)).unwrap_err();
+    let cancel = CancelToken::default();
+    let mut observer = CancelAt("002", cancel.clone());
+    let rules = PageRules::default();
+    let error = split_chapters(
+        &source,
+        &out,
+        &chapters,
+        None,
+        &rules,
+        &SplitOptions {
+            overwrite: false,
+            cancel: cancel.clone(),
+        },
+        &mut observer,
+    )
+    .unwrap_err();
     let ChapterError::Stopped { cause, written } = error else {
         panic!("{error}");
     };
-    assert!(matches!(cause, Stop::Cancelled));
+    assert!(matches!(cause, Stop::Cancelled(_)));
     assert_eq!(file_names(&written), ["001.cbz"]);
     assert_eq!(listing(&out), ["001.cbz"]);
 }
@@ -645,7 +686,15 @@ fn split_by_the_names_of_pages() {
         ],
     );
     let out = dir.path().join("v01");
-    let report = split_by_names(&source, &out, "Real", Some("Pub"), false, &mut ()).unwrap();
+    let report = split_by_names(
+        &source,
+        &out,
+        "Real",
+        Some("Pub"),
+        &overwrite(false),
+        &mut (),
+    )
+    .unwrap();
     assert_eq!(
         file_names(&report.created),
         ["01.001 - Start.cbz", "01.001.5 - Extra 1.cbz"]
@@ -653,7 +702,15 @@ fn split_by_the_names_of_pages() {
     assert_eq!((report.pages_total, report.pages_assigned), (3, 3));
     assert_eq!(names(&report.created[0]).len(), 2);
 
-    let report = split_by_names(&source, &out, "Real", Some("Pub"), false, &mut ()).unwrap();
+    let report = split_by_names(
+        &source,
+        &out,
+        "Real",
+        Some("Pub"),
+        &overwrite(false),
+        &mut (),
+    )
+    .unwrap();
     assert_eq!(report.skipped.len(), 2);
 }
 
@@ -662,7 +719,8 @@ fn split_by_names_writes_nothing_for_an_unknown_page() {
     let dir = TempDir::new().unwrap();
     let source = folder(&dir, "v01", &["Real - c001 - p001.png", "zz credits.png"]);
     let out = dir.path().join("out");
-    let error = split_by_names(&source, &out, "Real", None, false, &mut ()).unwrap_err();
+    let error =
+        split_by_names(&source, &out, "Real", None, &overwrite(false), &mut ()).unwrap_err();
     assert!(error.to_string().contains("zz credits.png"), "{error}");
     assert!(!out.exists());
 }
@@ -725,7 +783,13 @@ fn merge_replaces_the_first_archive() {
     let dir = TempDir::new().unwrap();
     let first = cbz(&dir, "c1.cbz", &["x/001.png", "x/y/002-003.png"]);
     let second = cbz(&dir, "c2.cbz", &["004.png"]);
-    let report = merge_archives(&[first.clone(), second], None, &mut ()).unwrap();
+    let report = merge_archives(
+        &[first.clone(), second],
+        None,
+        &CancelToken::default(),
+        &mut (),
+    )
+    .unwrap();
 
     assert_eq!(report.output, first);
     assert_eq!((report.pages, report.renamed), (3, false));
@@ -746,7 +810,13 @@ fn merge_numbers_every_page_when_names_clash() {
     let dir = TempDir::new().unwrap();
     let first = cbz(&dir, "c1.cbz", &["001.png", "002.png"]);
     let second = cbz(&dir, "c2.cbz", &["001.PNG", "003.png"]);
-    let report = merge_archives(&[first.clone(), second], None, &mut ()).unwrap();
+    let report = merge_archives(
+        &[first.clone(), second],
+        None,
+        &CancelToken::default(),
+        &mut (),
+    )
+    .unwrap();
     assert!(report.renamed);
     assert_eq!(
         names(&first),
@@ -763,7 +833,7 @@ fn merge_numbers_every_page_when_the_order_would_change() {
     ] {
         let dir = TempDir::new().unwrap();
         let sources = [cbz(&dir, "1.cbz", &[first]), cbz(&dir, "2.cbz", &[second])];
-        let report = merge_archives(&sources, None, &mut ()).unwrap();
+        let report = merge_archives(&sources, None, &CancelToken::default(), &mut ()).unwrap();
         assert_eq!(report.renamed, renamed, "{first} {second}");
         let mut sorted = names(&report.output);
         sorted.sort_by(|a, b| natural_cmp(&a.to_lowercase(), &b.to_lowercase()));
@@ -792,7 +862,7 @@ fn merge_numbers_every_page_when_folders_matter() {
             cbz(&dir, "1.cbz", &pages),
             cbz(&dir, "2.cbz", &["x/zz.png"]),
         ];
-        let report = merge_archives(&sources, None, &mut ()).unwrap();
+        let report = merge_archives(&sources, None, &CancelToken::default(), &mut ()).unwrap();
         let merged = entries(&report.output);
         let read: Vec<_> = merged.iter().map(|(name, _)| name).collect();
         assert_eq!(read, expected);
@@ -810,7 +880,15 @@ fn split_keeps_the_page_order_without_folders() {
         let source = cbz(&dir, "T.cbz", pages);
         let rules = PageRules::default();
         let out = dir.path().join("out");
-        split_chapters(&source, &out, &chapters, None, &rules, true, &mut ())
+        split_chapters(
+            &source,
+            &out,
+            &chapters,
+            None,
+            &rules,
+            &overwrite(true),
+            &mut (),
+        )
     };
 
     let mixed = [
@@ -843,7 +921,7 @@ fn split_chapters_keep_their_title() {
     let page = format!("T - c001 (v01) - p001 [dig] [{title}] [P] [nao].png");
     let source = cbz(&dir, "T v01.cbz", &[&page]);
     let out = dir.path().join("v01");
-    let report = split_by_names(&source, &out, "T", Some("P"), false, &mut ()).unwrap();
+    let report = split_by_names(&source, &out, "T", Some("P"), &overwrite(false), &mut ()).unwrap();
     let expected = format!("{}.cbz", release_filename(&format!("01.001 - {title}")));
     assert_eq!(file_names(&report.created), [expected]);
 }
@@ -859,20 +937,22 @@ fn merge_output_can_be_elsewhere_or_a_source() {
     };
 
     let out = dir.path().join("some/dir/Title v01.5");
-    let report = merge_archives(&sources(), Some(&out), &mut ()).unwrap();
+    let report = merge_archives(&sources(), Some(&out), &CancelToken::default(), &mut ()).unwrap();
     assert_eq!(report.output, dir.path().join("some/dir/Title v01.5.cbz"));
     assert_eq!(names(&report.output), ["001.png", "002.png"]);
     assert_eq!(listing(dir.path()), ["some"]);
 
     let second = dir.path().join("c2.cbz");
-    let report = merge_archives(&sources(), Some(&second), &mut ()).unwrap();
+    let report =
+        merge_archives(&sources(), Some(&second), &CancelToken::default(), &mut ()).unwrap();
     assert_eq!(report.output, second);
     assert_eq!(names(&second), ["001.png", "002.png"]);
     assert_eq!(listing(dir.path()), ["c2.cbz", "some"]);
 
     // The same file as `c2.cbz` where the file system ignores case.
     let shouted = dir.path().join("C2.cbz");
-    let report = merge_archives(&sources(), Some(&shouted), &mut ()).unwrap();
+    let report =
+        merge_archives(&sources(), Some(&shouted), &CancelToken::default(), &mut ()).unwrap();
     assert_eq!(names(&report.output), ["001.png", "002.png"]);
 }
 
@@ -884,7 +964,8 @@ fn merge_never_replaces_another_file() {
         cbz(&dir, "b.cbz", &["001.png"]),
         cbz(&dir, "c.cbz", &["002.png"]),
     ];
-    let error = merge_archives(&sources, Some(&other), &mut ()).unwrap_err();
+    let error =
+        merge_archives(&sources, Some(&other), &CancelToken::default(), &mut ()).unwrap_err();
     assert!(matches!(error, ChapterError::OutputExists(path) if path == other));
     assert_eq!(listing(dir.path()), ["a.cbz", "b.cbz", "c.cbz"]);
     assert_eq!(names(&other), ["009.png"]);
@@ -901,7 +982,13 @@ fn merge_output_is_named_like_a_zip() {
     ] {
         let first = cbz(&dir, name, &["001.png"]);
         let second = cbz(&dir, "c.cbz", &["002.png"]);
-        let report = merge_archives(&[first.clone(), second], None, &mut ()).unwrap();
+        let report = merge_archives(
+            &[first.clone(), second],
+            None,
+            &CancelToken::default(),
+            &mut (),
+        )
+        .unwrap();
         assert_eq!(report.output, dir.path().join(output));
         assert_eq!(listing(dir.path()), [output]);
         fs::remove_file(report.output).unwrap();
@@ -914,7 +1001,13 @@ fn merge_refuses_bad_input() {
     let good = cbz(&dir, "c1.cbz", &["001.png"]);
     let fail = |other: PathBuf| {
         let before = listing(dir.path());
-        let error = merge_archives(&[good.clone(), other], None, &mut ()).unwrap_err();
+        let error = merge_archives(
+            &[good.clone(), other],
+            None,
+            &CancelToken::default(),
+            &mut (),
+        )
+        .unwrap_err();
         assert_eq!(listing(dir.path()), before, "{error}");
         assert_eq!(names(&good), ["001.png"]);
         error
@@ -941,11 +1034,11 @@ fn merge_refuses_bad_input() {
     let two = [good.clone(), cbz(&dir, "c2.cbz", &["002.png"])];
     let sub = dir.path().join("sub");
     assert!(matches!(
-        merge_archives(&two, Some(&sub), &mut ()),
+        merge_archives(&two, Some(&sub), &CancelToken::default(), &mut ()),
         Err(ChapterError::OutputIsFolder(_))
     ));
     assert!(matches!(
-        merge_archives(&two[..1], None, &mut ()),
+        merge_archives(&two[..1], None, &CancelToken::default(), &mut ()),
         Err(ChapterError::TooFewArchives)
     ));
 }
@@ -963,15 +1056,16 @@ fn merge_keeps_every_source_after_a_failure_or_cancel() {
     };
 
     let before = untouched();
-    let mut observer = Recorder::cancel_after(2);
-    let error = merge_archives(&both, None, &mut observer).unwrap_err();
-    assert!(matches!(error, ChapterError::NotMerged(Stop::Cancelled)));
+    let cancel = CancelToken::default();
+    let mut observer = CancelAt("c2.cbz", cancel.clone());
+    let error = merge_archives(&both, None, &cancel, &mut observer).unwrap_err();
+    assert!(matches!(error, ChapterError::NotMerged(Stop::Cancelled(_))));
     assert_eq!(untouched(), before);
 
     damage(&second, "003.png");
     let before = untouched();
     for output in [None, Some(out.as_path())] {
-        let error = merge_archives(&both, output, &mut ()).unwrap_err();
+        let error = merge_archives(&both, output, &CancelToken::default(), &mut ()).unwrap_err();
         assert!(error.to_string().contains("003.png"), "{error}");
         assert_eq!(untouched(), before);
     }
@@ -989,7 +1083,12 @@ fn merge_reports_an_archive_it_cannot_delete() {
     let mode = |mode| fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).unwrap();
 
     mode(0o500);
-    let report = merge_archives(&[first.clone(), locked.clone()], None, &mut ());
+    let report = merge_archives(
+        &[first.clone(), locked.clone()],
+        None,
+        &CancelToken::default(),
+        &mut (),
+    );
     mode(0o700);
     // Root can delete it all the same.
     if let [(path, _)] = &report.unwrap().not_deleted[..] {

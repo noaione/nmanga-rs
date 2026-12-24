@@ -14,6 +14,7 @@ use regex::Regex;
 use crate::archive::{
     ARCHIVE_EXTENSIONS, ArchiveError, Image, Source, collect_all_comics, is_archive, natural_cmp,
 };
+use crate::cancel::{CancelToken, Cancelled};
 use crate::export::{ExportError, ExportFormat, Exporter};
 use crate::naming::{
     ChapterName, ChapterPattern, PatternError, VolumePattern, create_chapter, parse_page_name,
@@ -28,13 +29,9 @@ const COMPRESSION_LEVEL: u8 = 5;
 /// up the memory.
 const MAX_OPEN_PAGES: u32 = 100_000;
 
-/// Progress and warnings of a split or a merge, and the way to cancel one. Every method is
-/// optional, and `()` does nothing at all.
+/// Progress and warnings of a split or a merge. Every method is optional, and `()` does nothing at
+/// all.
 pub trait ChapterObserver {
-    /// Asked before every page. A merge can no longer be cancelled once its output is complete.
-    fn is_cancelled(&self) -> bool {
-        false
-    }
     fn chapter_started(&mut self, _chapter: &str) {}
     fn chapter_finished(&mut self, _chapter: &str, _path: &Path) {}
     /// Its file already exists.
@@ -62,7 +59,7 @@ pub struct PageNumberError(pub String);
 #[derive(Debug, thiserror::Error)]
 pub enum Stop {
     #[error("cancelled")]
-    Cancelled,
+    Cancelled(#[from] Cancelled),
     #[error(transparent)]
     Source(#[from] ArchiveError),
     #[error(transparent)]
@@ -397,6 +394,15 @@ pub fn build_chapter_archive_name(chapter: &ChapterRange, volume: Option<Volume>
     }
 }
 
+/// How a split writes.
+#[derive(Debug, Clone, Default)]
+pub struct SplitOptions {
+    /// Replace chapters that exist, instead of skipping them.
+    pub overwrite: bool,
+    /// Asked before every page. Chapters that are complete stay.
+    pub cancel: CancelToken,
+}
+
 /// What a split did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SplitReport {
@@ -423,7 +429,7 @@ pub fn split_chapters(
     chapters: &[ChapterRange],
     volume: Option<Volume>,
     rules: &PageRules,
-    overwrite: bool,
+    options: &SplitOptions,
     observer: &mut dyn ChapterObserver,
 ) -> Result<SplitReport, ChapterError> {
     if chapters.is_empty() {
@@ -476,7 +482,7 @@ pub fn split_chapters(
         path,
         output_dir,
         &planned,
-        overwrite,
+        options,
         observer,
         report,
     )
@@ -491,7 +497,7 @@ pub fn split_by_names(
     output_dir: &Path,
     title: &str,
     publisher: Option<&str>,
-    overwrite: bool,
+    options: &SplitOptions,
     observer: &mut dyn ChapterObserver,
 ) -> Result<SplitReport, ChapterError> {
     let pattern = ChapterPattern::new(title, publisher)?;
@@ -508,7 +514,7 @@ pub fn split_by_names(
         path,
         output_dir,
         &planned,
-        overwrite,
+        options,
         observer,
         report,
     )
@@ -592,20 +598,20 @@ fn write_chapters(
     path: &Path,
     output_dir: &Path,
     chapters: &[(String, Vec<&Image>)],
-    overwrite: bool,
+    options: &SplitOptions,
     observer: &mut dyn ChapterObserver,
     mut report: SplitReport,
 ) -> Result<SplitReport, ChapterError> {
-    let planned = chapter_targets(path, output_dir, chapters, overwrite)?;
+    let planned = chapter_targets(path, output_dir, chapters, options.overwrite)?;
 
     for (name, target, pages) in planned {
-        if !overwrite && target.is_file() {
+        if !options.overwrite && target.is_file() {
             observer.chapter_skipped(name);
             report.skipped.push(name.clone());
             continue;
         }
         observer.chapter_started(name);
-        if let Err(cause) = write_chapter(source, &target, pages, observer) {
+        if let Err(cause) = write_chapter(source, &target, pages, &options.cancel) {
             return Err(ChapterError::Stopped {
                 cause,
                 written: report.created,
@@ -625,13 +631,11 @@ fn write_chapter(
     source: &mut Source,
     target: &Path,
     pages: &[&Image],
-    observer: &dyn ChapterObserver,
+    cancel: &CancelToken,
 ) -> Result<(), Stop> {
     let mut exporter = Exporter::new(target, ExportFormat::Cbz, COMPRESSION_LEVEL, "")?;
     for image in pages {
-        if observer.is_cancelled() {
-            return Err(Stop::Cancelled);
-        }
+        cancel.check()?;
         exporter.add_bytes(&image.file_name, &source.read(image)?)?;
     }
     exporter.finish()?;
@@ -743,10 +747,11 @@ pub struct MergeReport {
 ///
 /// The output takes the place of the first archive, as a `.cbz`, or goes to `output` with `.cbz`
 /// added if it is missing. It may replace one of the archives, but no other file. No archive is
-/// deleted unless the output is complete and on disk.
+/// deleted unless the output is complete and on disk, and it can no longer be cancelled then.
 pub fn merge_archives(
     archives: &[PathBuf],
     output: Option<&Path>,
+    cancel: &CancelToken,
     observer: &mut dyn ChapterObserver,
 ) -> Result<MergeReport, ChapterError> {
     let [first, _, ..] = archives else {
@@ -825,7 +830,7 @@ pub fn merge_archives(
             }
         }
     }
-    write_merged(&plan, &output, observer).map_err(ChapterError::NotMerged)?;
+    write_merged(&plan, &output, cancel, observer).map_err(ChapterError::NotMerged)?;
 
     // The rename has to reach the disk before the deletions do. Not every file system can sync a
     // folder, and the data itself is synced already, so a failure here is let go.
@@ -879,6 +884,7 @@ fn cbz_path(path: &Path) -> Result<PathBuf, ChapterError> {
 fn write_merged(
     plan: &[(&PathBuf, Vec<Image>)],
     output: &Path,
+    cancel: &CancelToken,
     observer: &mut dyn ChapterObserver,
 ) -> Result<(), Stop> {
     let mut exporter = Exporter::new(output, ExportFormat::Cbz, COMPRESSION_LEVEL, "")?;
@@ -887,9 +893,7 @@ fn write_merged(
         // Dropped before the output is renamed, as Windows cannot replace an open file.
         let mut source = Source::open(path)?;
         for image in images {
-            if observer.is_cancelled() {
-                return Err(Stop::Cancelled);
-            }
+            cancel.check()?;
             exporter.add_bytes(&image.file_name, &source.read(image)?)?;
         }
         observer.archive_finished(path);

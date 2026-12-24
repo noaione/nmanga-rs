@@ -47,7 +47,7 @@ impl SimulateProgress {
                 if task % 4 == 3 {
                     console::warn(&format!("Task-{task} had something to say"));
                 }
-            });
+            })?;
             console::done("Finished 10 jobs");
 
             console::info("Starting jobs that each have a progress line");
@@ -60,7 +60,7 @@ impl SimulateProgress {
                 }
                 drop(progress);
                 console::done(&format!("Finished New-Task-{task}"));
-            });
+            })?;
         }
 
         console::info("Starting work of unknown length");

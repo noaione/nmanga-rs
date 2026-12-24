@@ -23,6 +23,7 @@ use tempfile::{NamedTempFile, TempPath};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::cancel::Cancelled;
 use crate::rename::{dir_of, fold};
 
 pub use unpacked::{PackedFolder, pack_epub_folder};
@@ -107,8 +108,8 @@ pub enum ExportError {
     NoPages(PathBuf),
     #[error("{} is not an unpacked EPUB, it has no META-INF/container.xml", .0.display())]
     NotEpub(PathBuf),
-    #[error("packing {} was cancelled", .0.display())]
-    Cancelled(PathBuf),
+    #[error("cancelled")]
+    Cancelled(#[from] Cancelled),
 }
 
 /// One output being written. Dropping it without [`Exporter::finish`] discards an archive.

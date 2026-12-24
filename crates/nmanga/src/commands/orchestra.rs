@@ -2,11 +2,11 @@
 
 use std::env;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr};
+use nmanga_core::cancel::CancelToken;
 use nmanga_core::number::Volume;
 use nmanga_orchestra::{Observer, Options, RunError, Setup, Workflow, volumes_done};
 
@@ -129,19 +129,14 @@ impl WorkflowArgs {
 }
 
 /// Shows what a run reports.
-#[derive(Default)]
 struct Reporter {
-    cancelled: Arc<AtomicBool>,
+    cancel: CancelToken,
     progress: Mutex<Option<Progress>>,
     /// The pages of each step, by output.
     pages: Mutex<Vec<(usize, Vec<usize>)>>,
 }
 
 impl Observer for Reporter {
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
     fn round_started(&self, label: &str, pages: usize) {
         let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         *progress = Some(console::progress(label, Some(pages as u64)));
@@ -160,7 +155,7 @@ impl Observer for Reporter {
             if error.downcast_ref::<console::Interrupted>().is_none() {
                 return Err(error.to_string());
             }
-            self.cancelled.store(true, Ordering::Relaxed);
+            self.cancel.cancel();
             Ok(false)
         })
     }
@@ -203,13 +198,15 @@ impl Run {
             self.workflow.name(&workflow),
             names.join(", ")
         ));
-        let reporter = Reporter::default();
-        let cancelled = reporter.cancelled.clone();
-        ctrlc::set_handler(move || cancelled.store(true, Ordering::Relaxed))
-            .wrap_err("cannot watch for Ctrl+C")?;
+        let reporter = Reporter {
+            cancel: console::watch_ctrl_c()?,
+            progress: Mutex::default(),
+            pages: Mutex::default(),
+        };
         let options = Options {
             threads: self.threads.threads,
             force: self.force.force,
+            cancel: reporter.cancel.clone(),
             #[cfg(feature = "pgrt")]
             cache_dir: super::pgrt::infer::default_cache(),
             #[cfg(not(feature = "pgrt"))]
@@ -276,7 +273,7 @@ fn failed(error: RunError) -> Report {
     };
     match inner {
         // Like Ctrl+C, and `confirm` says why.
-        RunError::Cancelled | RunError::Stopped { .. } => {
+        RunError::Cancelled(_) | RunError::Stopped { .. } => {
             let start = match inner {
                 RunError::Stopped { .. } => format!("{inner}. Nothing"),
                 _ => "Stopped, nothing".to_owned(),

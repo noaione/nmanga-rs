@@ -1,9 +1,9 @@
 //! The images of an EPUB, in the order of its pages.
 
 use std::fs;
-use std::ops::ControlFlow;
 use std::path::Path;
 
+use nmanga_core::cancel::CancelToken;
 use nmanga_core::export::write_bytes;
 use nmanga_image::codec;
 
@@ -27,13 +27,14 @@ pub struct Extracted {
 /// Writes the images of `epub` into `output` as `i_0000.ext` and so on, with their bytes as they
 /// are. A blank page becomes a white image of the size of the one before it, or of the first one.
 ///
-/// `progress` gets the number of pages done and the total, and can stop the work. A number is
+/// `progress` gets the number of pages done and the total. A number is
 /// kept free for what could not be read, so that the others stay where they belong.
 pub fn extract(
     epub: &Path,
     output: &Path,
     force: bool,
-    mut progress: impl FnMut(usize, usize) -> ControlFlow<()>,
+    cancel: &CancelToken,
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<Extracted, EpubError> {
     let mut book = Book::open(epub)?;
     fs::create_dir_all(output).map_err(|error| EpubError::Write {
@@ -125,9 +126,8 @@ pub fn extract(
                 }
             }
         }
-        if progress(at + 1, pages.len()).is_break() {
-            return Err(EpubError::Cancelled);
-        }
+        progress(at + 1, pages.len());
+        cancel.check()?;
     }
     done.unsized_pages = waiting.len();
     Ok(done)

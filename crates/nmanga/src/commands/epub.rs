@@ -1,6 +1,5 @@
 //! `epub`, from `cli/epub_stuff.py`: taking EPUBs apart and comparing them.
 
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use anstyle::{AnsiColor, Style};
@@ -102,10 +101,9 @@ fn check_extension(path: &Path) -> Result<(), UsageError> {
 }
 
 /// A progress line that starts once the total is known.
-pub(super) fn step(label: &str, bar: &mut Option<Progress>, total: usize) -> ControlFlow<()> {
+pub(super) fn step(label: &str, bar: &mut Option<Progress>, total: usize) {
     bar.get_or_insert_with(|| console::progress(label, Some(total as u64)))
         .inc();
-    ControlFlow::Continue(())
 }
 
 impl Extract {
@@ -113,7 +111,8 @@ impl Extract {
         check_extension(&self.epub)?;
         let output = &self.output.output;
         let mut bar = None;
-        let found = extract(&self.epub, output, self.force.force, |_, total| {
+        let cancel = console::watch_ctrl_c()?;
+        let found = extract(&self.epub, output, self.force.force, &cancel, |_, total| {
             step("Extracting", &mut bar, total)
         })
         .wrap_err_with(|| format!("cannot extract {}", self.epub.display()))?;
@@ -163,6 +162,8 @@ impl Extract {
 
 impl MergeImages {
     fn run(self) -> color_eyre::Result<()> {
+        // It takes a moment, and must not stop half way.
+        console::watch_ctrl_c()?;
         let merged = merge_images(&self.extracted, &self.images, self.remove_originals);
         let replaced = match merged {
             Err(EpubError::Merge(MergeError::Partly {
@@ -319,12 +320,14 @@ impl Diff {
             console::file_name(&self.old),
             console::file_name(&self.new)
         ));
+        let cancel = console::watch_ctrl_c()?;
         let mut bar = None;
         let found = diff(
             &self.old,
             &self.new,
             self.strict_metadata,
             usize::from(self.context),
+            &cancel,
             |_, total| step("Comparing", &mut bar, total),
         )
         .wrap_err("cannot compare the EPUB files")?;

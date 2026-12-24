@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod cancel;
 pub mod chapters;
 pub mod config;
 pub mod export;

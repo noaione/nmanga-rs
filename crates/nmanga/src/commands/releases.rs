@@ -276,6 +276,8 @@ pub(super) fn rename(
     folder: &Path,
     dry_run: bool,
 ) -> color_eyre::Result<RenameResult> {
+    // It takes a moment, and must not stop half way.
+    console::watch_ctrl_c()?;
     apply_rename_order(moves, dry_run).map_err(|error| {
         // A failure part way says itself what could not be put back.
         let kept = match error {

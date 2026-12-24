@@ -2,10 +2,11 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use zip::ZipWriter;
+
+use crate::cancel::CancelToken;
 
 use super::{
     ExportError, OldFile, create_in_place, epub, persist, write_entry, zip_date, zip_options,
@@ -24,13 +25,14 @@ pub struct PackedFolder {
 
 /// Zip `folder`, an unpacked EPUB, into `output`, replacing any file of that name.
 ///
-/// `progress` gets the number of files added and the total after each file, and can stop the
-/// work. It is written in place, see [`Exporter::in_place`](super::Exporter::in_place).
+/// `progress` gets the number of files added and the total after each file.
+/// It is written in place, see [`Exporter::in_place`](super::Exporter::in_place).
 pub fn pack_epub_folder(
     folder: &Path,
     output: &Path,
     level: u8,
-    mut progress: impl FnMut(usize, usize) -> ControlFlow<()>,
+    cancel: &CancelToken,
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<PackedFolder, ExportError> {
     if level > 9 {
         return Err(ExportError::Level(level));
@@ -56,6 +58,7 @@ pub fn pack_epub_folder(
     let mut zip = ZipWriter::new(create_in_place(output).map_err(failed)?);
     epub::write_mimetype(&mut zip).map_err(failed)?;
     for (name, path) in &files {
+        cancel.check()?;
         let unreadable = |error| ExportError::Read {
             path: path.clone(),
             error,
@@ -74,9 +77,7 @@ pub fn pack_epub_folder(
             }
         })?;
         packed.files += 1;
-        if progress(packed.files, files.len()).is_break() {
-            return Err(ExportError::Cancelled(output.to_path_buf()));
-        }
+        progress(packed.files, files.len());
     }
     let temp = zip.finish().map_err(|error| failed(error.into()))?;
     persist(temp, output).map_err(failed)?;
@@ -149,13 +150,17 @@ mod tests {
         fs::create_dir_all(folder.join("META-INF")).unwrap();
         fs::write(folder.join("META-INF/container.xml"), "c").unwrap();
         let output = dir.path().join("book.epub");
+        // In the middle, after the first file.
+        fs::write(folder.join("page.xhtml"), "p").unwrap();
+        let cancel = CancelToken::default();
 
-        let stopped = pack_epub_folder(&folder, &output, 5, |_, _| ControlFlow::Break(()));
+        let stopped = pack_epub_folder(&folder, &output, 5, &cancel, |_, _| cancel.cancel());
         assert!(matches!(stopped, Err(ExportError::Cancelled(_))));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
         fs::write(&output, "old").unwrap();
-        let stopped = pack_epub_folder(&folder, &output, 5, |_, _| ControlFlow::Break(()));
+        let cancel = CancelToken::default();
+        let stopped = pack_epub_folder(&folder, &output, 5, &cancel, |_, _| cancel.cancel());
         assert!(matches!(stopped, Err(ExportError::Cancelled(_))));
         assert_eq!(fs::read(&output).unwrap(), b"old");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);

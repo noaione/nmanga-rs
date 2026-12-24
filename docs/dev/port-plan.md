@@ -31,8 +31,10 @@ Tagging is all Rust, so nothing needs a C compiler yet, except the build of `ren
 These are what make a GUI possible later.
 
 - No printing, prompts, progress bars, `clap` types or `process::exit` outside `nmanga`.
-- Long work takes an observer for progress and warnings, and a way to cancel.
-  `ChapterSplitObserver` in the Python code is the model for this.
+- Long work takes an observer for progress and warnings. `ChapterSplitObserver` in the Python code is
+  the model for this.
+- Long work also takes a `CancelToken`, and asks it between pages. It then returns early with an error,
+  and what it had not finished is removed when it is dropped, such as a temporary file or a browser.
 - Anything that asks the user, such as the `pause` action, goes through that observer.
 - Settings are passed in. Only the command line and the GUI read the config file.
 - Each library has its own `thiserror` error type.

@@ -5,12 +5,15 @@
 
 use std::io::{IsTerminal, Write, stderr, stdin, stdout};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anstyle::{AnsiColor, Style};
+use color_eyre::eyre::WrapErr;
 use inquire::validator::Validation;
 use inquire::{Confirm, InquireError, Select, Text};
+use nmanga_core::cancel::CancelToken;
 
 use crate::help::terminal_width;
 
@@ -157,10 +160,33 @@ pub fn debug(text: &str) {
     }
 }
 
-/// Ctrl+C or Esc in a question.
+/// Ctrl+C, or Esc in a question.
 #[derive(Debug, thiserror::Error)]
 #[error("interrupted")]
 pub struct Interrupted;
+
+/// The token that Ctrl+C cancels, so that a command can clean up. The second one stops the program at
+/// once.
+pub fn watch_ctrl_c() -> color_eyre::Result<CancelToken> {
+    static TOKEN: LazyLock<CancelToken> = LazyLock::new(CancelToken::default);
+    let watched = ctrlc::set_handler(|| {
+        if TOKEN.is_cancelled() {
+            std::process::exit(130);
+        }
+        TOKEN.cancel();
+        skipped("Stopping, press Ctrl+C again to not wait for it");
+    });
+    match watched {
+        Ok(()) | Err(ctrlc::Error::MultipleHandlers) => Ok(TOKEN.clone()),
+        Err(error) => Err(error).wrap_err("cannot watch for Ctrl+C"),
+    }
+}
+
+/// Says what became of the work that Ctrl+C stopped, and gives the error to end with.
+pub fn stopped(rest: &str) -> color_eyre::Report {
+    skipped(&format!("Stopped, {rest}"));
+    Interrupted.into()
+}
 
 /// How long questions have waited for an answer so far.
 pub fn waited() -> Duration {

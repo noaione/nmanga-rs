@@ -326,7 +326,7 @@ fn replace(
     check(changes, &backup)?;
     let results = jobs::run(doing, changes, threads, |change| {
         apply(change, &backup, make(change)?)
-    });
+    })?;
     let failed: Vec<(PathBuf, String)> = changes
         .iter()
         .zip(results)
@@ -455,7 +455,7 @@ impl Detect {
 
         let features = jobs::run("Reading", &work, self.threads.threads, |(_, path)| {
             spreads::features(&codec::open(path)?)
-        });
+        })?;
         let mut entries = Vec::new();
         let mut failed = Vec::new();
         for (&(number, path), result) in work.iter().zip(features) {

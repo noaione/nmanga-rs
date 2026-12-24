@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use color_eyre::config::{HookBuilder, Theme};
 use color_eyre::eyre::{self, EyreHandler, Report};
+use nmanga_core::cancel::Cancelled;
 
 use crate::commands::epub::Differences;
 use crate::{UsageError, console};
@@ -54,6 +55,10 @@ pub fn install() -> eyre::Result<()> {
 /// Shows why a command failed, and gives its exit code.
 pub fn show(error: &Report) -> ExitCode {
     if error.is::<console::Interrupted>() {
+        return ExitCode::from(130);
+    }
+    if error.chain().any(|cause| cause.is::<Cancelled>()) {
+        console::skipped("Stopped");
         return ExitCode::from(130);
     }
     if error.is::<Differences>() {

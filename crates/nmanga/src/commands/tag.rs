@@ -117,7 +117,7 @@ fn each_image(
         return Ok(());
     }
 
-    let results = jobs::run(words.label, &paths, threads, |path| change(path));
+    let results = jobs::run(words.label, &paths, threads, |path| change(path))?;
     let failed: Vec<Failure> = paths
         .iter()
         .zip(results)

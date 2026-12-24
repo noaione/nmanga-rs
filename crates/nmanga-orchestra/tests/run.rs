@@ -4,9 +4,10 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lukisan::png::{PngFormat, PngOptions};
+use nmanga_core::cancel::CancelToken;
 use nmanga_orchestra::{Observer, Options, RunError, Saved, Setup, load, run};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -66,6 +67,22 @@ fn run_with(
     force: bool,
     observer: &dyn Observer,
 ) -> Result<Vec<Saved>, RunError> {
+    run_until(
+        dir,
+        nodes,
+        (threads, force),
+        observer,
+        CancelToken::default(),
+    )
+}
+
+fn run_until(
+    dir: &TempDir,
+    nodes: Value,
+    (threads, force): (u32, bool),
+    observer: &dyn Observer,
+    cancel: CancelToken,
+) -> Result<Vec<Saved>, RunError> {
     let file = dir.path().join("flow.json");
     fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
     let workflow =
@@ -74,6 +91,7 @@ fn run_with(
         threads,
         force,
         cache_dir: None,
+        cancel,
     };
     run(&workflow, &options, observer)
 }
@@ -417,17 +435,13 @@ fn a_failed_run_leaves_targets_as_they_were() {
 struct Cancel {
     after: usize,
     pages: AtomicUsize,
-    cancelled: AtomicBool,
+    cancel: CancelToken,
 }
 
 impl Observer for Cancel {
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
     fn page_done(&self) {
         if self.pages.fetch_add(1, Ordering::SeqCst) + 1 == self.after {
-            self.cancelled.store(true, Ordering::SeqCst);
+            self.cancel.cancel();
         }
     }
 }
@@ -441,10 +455,16 @@ fn a_cancelled_run_saves_nothing() {
         let observer = Cancel {
             after,
             pages: AtomicUsize::new(0),
-            cancelled: AtomicBool::new(false),
+            cancel: CancelToken::default(),
         };
-        let result = run_with(&dir, clean(), 1, false, &observer);
-        assert!(matches!(result, Err(RunError::Cancelled)), "{after}");
+        let result = run_until(
+            &dir,
+            clean(),
+            (1, false),
+            &observer,
+            observer.cancel.clone(),
+        );
+        assert!(matches!(result, Err(RunError::Cancelled(_))), "{after}");
         assert_eq!(observer.pages.into_inner(), after);
         assert_nothing_new(&dir);
     }

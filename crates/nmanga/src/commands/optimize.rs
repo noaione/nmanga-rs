@@ -92,7 +92,7 @@ fn optimize_images(
             write_bytes(path, &best).wrap_err("cannot write the file")?;
         }
         color_eyre::Result::<_>::Ok((before, best.len()))
-    });
+    })?;
 
     let (mut before, mut after, mut smaller) = (0, 0, 0);
     let mut failed: Vec<Failure> = Vec::new();

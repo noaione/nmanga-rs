@@ -6,20 +6,21 @@ use std::sync::{Mutex, PoisonError};
 use crate::console;
 
 /// Calls `work` for each item, on up to `threads` threads, with a progress line. The results are
-/// in the order of the items.
+/// in the order of the items. After Ctrl+C no other item is started, and this gives an error.
 pub fn run<T: Sync, R: Send>(
     label: &str,
     items: &[T],
     threads: u32,
     work: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
+) -> color_eyre::Result<Vec<R>> {
+    let cancel = console::watch_ctrl_c()?;
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::with_capacity(items.len()));
     let progress = console::progress(label, Some(items.len() as u64));
     std::thread::scope(|scope| {
         for _ in 0..items.len().min(threads as usize) {
             scope.spawn(|| {
-                loop {
+                while !cancel.is_cancelled() {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(index) else {
                         break;
@@ -33,8 +34,12 @@ pub fn run<T: Sync, R: Send>(
         }
     });
     let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if results.len() < items.len() {
+        let text = format!("{} of {} were done", results.len(), items.len());
+        return Err(console::stopped(&text));
+    }
     results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
+    Ok(results.into_iter().map(|(_, result)| result).collect())
 }
 
 #[cfg(test)]
@@ -56,13 +61,14 @@ mod tests {
                 sleep(Duration::from_millis(12 - item));
                 running.fetch_sub(1, Ordering::SeqCst);
                 item * 2
-            });
+            })
+            .unwrap();
             assert_eq!(
                 results,
                 items.iter().map(|item| item * 2).collect::<Vec<_>>()
             );
             assert!(most.into_inner() <= threads as usize);
         }
-        assert!(run("Testing", &[(); 0], 4, |()| ()).is_empty());
+        assert!(run("Testing", &[(); 0], 4, |()| ()).unwrap().is_empty());
     }
 }

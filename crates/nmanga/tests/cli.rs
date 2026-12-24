@@ -610,3 +610,137 @@ fn an_unreadable_page() {
         nmanga_core::times::unix_time(5)
     );
 }
+
+/// Runs `args` in `dir`, and presses Ctrl+C once the names in it are not the ones from before.
+#[cfg(unix)]
+fn interrupt(home: &TempDir, dir: &Path, args: &[&str]) -> Run {
+    use std::time::{Duration, Instant};
+
+    let before = names(dir);
+    let mut command = command(home, args);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let start = Instant::now();
+    while names(dir) == before {
+        assert!(child.try_wait().unwrap().is_none(), "it ended at once");
+        assert!(start.elapsed() < Duration::from_secs(30), "nothing started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let id = child.id().to_string();
+    let sent = Command::new("/bin/kill").args(["-INT", &id]).status();
+    assert!(sent.unwrap().success());
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = child.wait_with_output().unwrap();
+    Run {
+        code: status.code(),
+        out: String::from_utf8(stdout).unwrap(),
+        err: String::from_utf8(stderr).unwrap(),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_leaves_nothing_behind() {
+    let home = TempDir::new().unwrap();
+    let dir = home.path().join("work");
+    // One file under many names, so that it takes long and needs little space.
+    let page = home.path().join("page");
+    fs::write(&page, vec![0; 4 << 20]).unwrap();
+    let pages = |folder: &str, count: usize, name: &dyn Fn(usize) -> String| {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+        for at in 1..=count {
+            fs::hard_link(&page, dir.join(folder).join(name(at))).unwrap();
+        }
+    };
+    pages("many", 900, &|at| format!("p{at:04}.png"));
+    pages("few", 60, &|at| format!("S - c001 (v01) - p{at:03}.png"));
+    pages("book", 900, &|at| format!("p{at:04}.png"));
+    fs::create_dir(dir.join("book/META-INF")).unwrap();
+    fs::write(dir.join("book/META-INF/container.xml"), "x").unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let pack = |folder: &str, title: &'static str| {
+        let args = ["pack", folder, "-t", title, "-vol", "1", "-y", "2026"];
+        args.map(str::to_owned).to_vec()
+    };
+
+    // An archive from before gets its name back.
+    let packed = run(
+        &home,
+        &pack(&path("few"), "S")
+            .iter()
+            .map(|a| &**a)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(packed.code, Some(0), "{}", packed.err);
+    let archives: Vec<_> = names(&dir)
+        .into_iter()
+        .filter(|n| n.ends_with(".cbz"))
+        .collect();
+    let [first] = &archives[..] else {
+        panic!("{archives:?}");
+    };
+    let second = "S v02 (2026).cbz";
+    fs::copy(dir.join(first), dir.join(second)).unwrap();
+    let old = fs::read(dir.join(first)).unwrap();
+    let before = names(&dir);
+
+    let epub = ["packepub", &path("book"), "-t", "S", "-s", "X", "-vol", "1"];
+    for (args, message) in [
+        (pack(&path("many"), "S"), "Stopped, nothing was written"),
+        (
+            epub.map(str::to_owned).to_vec(),
+            "Stopped, nothing was written",
+        ),
+        (
+            vec!["merge".to_owned(), path(first), path(second)],
+            "Stopped, nothing was merged",
+        ),
+    ] {
+        let args: Vec<&str> = args.iter().map(|arg| &**arg).collect();
+        let run = interrupt(&home, &dir, &args);
+        assert_eq!(run.code, Some(130), "{args:?}: {}", run.err);
+        assert!(run.err.contains(message), "{args:?}: {}", run.err);
+        assert_eq!(names(&dir), before, "{args:?}");
+    }
+    assert!(fs::read(dir.join(first)).unwrap() == old);
+
+    let split = interrupt(&home, &dir, &["autosplit", &path(first), "-t", "S"]);
+    assert_eq!(split.code, Some(130), "{}", split.err);
+    assert!(
+        split.err.contains("no chapter was written"),
+        "{}",
+        split.err
+    );
+    assert_eq!(names(&dir.join("v01")), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_finishes_the_pages_that_were_started() {
+    let home = TempDir::new().unwrap();
+    let dir = home.path().join("work");
+    let pages = dir.join("pages");
+    fs::create_dir_all(&pages).unwrap();
+    let page = nmanga_image::codec::white_png((1500, 2000)).unwrap();
+    for at in 0..400 {
+        fs::write(pages.join(format!("p{at:03}.png")), &page).unwrap();
+    }
+    let out = dir.join("out");
+    let args = [
+        "jpegify",
+        pages.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ];
+    let run = interrupt(&home, &dir, &args);
+    assert_eq!(run.code, Some(130), "{}", run.err);
+    assert!(run.err.contains(" of 400 were done"), "{}", run.err);
+    // No temporary file, and no half page.
+    let done = names(&out);
+    assert!(done.len() < 400);
+    assert!(done.iter().all(|name| name.ends_with(".jpg")), "{done:?}");
+    assert!(run.err.contains(&format!("Stopped, {} of", done.len())));
+}

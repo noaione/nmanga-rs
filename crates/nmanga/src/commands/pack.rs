@@ -1,12 +1,11 @@
 //! `pack`, `packepub` and `packcomment`, from `cli/archive.py`.
 
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use color_eyre::eyre::{OptionExt, WrapErr, ensure};
 use nmanga_core::archive::Source;
-use nmanga_core::export::{ExportFormat, Exporter, pack_epub_folder};
+use nmanga_core::export::{ExportError, ExportFormat, Exporter, pack_epub_folder};
 use nmanga_core::naming::{ArchiveName, format_archive_filename, release_filename};
 use nmanga_core::number::format_volume_text;
 
@@ -177,6 +176,7 @@ impl Pack {
             folder.display()
         );
 
+        let cancel = console::watch_ctrl_c()?;
         let replaced = target.exists();
         let level = self.compression.compression_level;
         let mut exporter = Exporter::in_place(&target, mode, level, &self.name.title.title)
@@ -193,6 +193,10 @@ impl Pack {
         ));
         let progress = console::progress("Packing", Some(images.len() as u64));
         for image in images.iter() {
+            if cancel.is_cancelled() {
+                drop(progress);
+                return Err(console::stopped("nothing was written"));
+            }
             let path = image.path.as_deref().ok_or_eyre("a page has no file")?;
             exporter
                 .add_file(&image.file_name, path)
@@ -230,20 +234,25 @@ impl Packepub {
         let target = beside(folder, &name, ExportFormat::Epub);
         let replaced = target.exists();
         console::info(&format!("Packing {}", folder.display()));
+        let cancel = console::watch_ctrl_c()?;
         let mut progress = None;
         let done = pack_epub_folder(
             folder,
             &target,
             self.compression.compression_level,
+            &cancel,
             |_, total| {
                 progress
                     .get_or_insert_with(|| console::progress("Packing", Some(total as u64)))
                     .inc();
-                ControlFlow::Continue(())
             },
-        )
-        .wrap_err_with(|| format!("cannot pack {}, nothing was written", folder.display()))?;
+        );
         drop(progress);
+        if let Err(ExportError::Cancelled(_)) = done {
+            return Err(console::stopped("nothing was written"));
+        }
+        let done = done
+            .wrap_err_with(|| format!("cannot pack {}, nothing was written", folder.display()))?;
 
         if let Some(first) = done.linked_folders.first() {
             console::warn(&format!(

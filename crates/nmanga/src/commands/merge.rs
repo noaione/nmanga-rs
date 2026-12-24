@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use color_eyre::eyre::{WrapErr, ensure};
-use nmanga_core::chapters::{ChapterObserver, merge_archives};
+use nmanga_core::chapters::{ChapterError, ChapterObserver, Stop, merge_archives};
 
 use super::plural;
 use crate::options::{OutputFileArg, existing_file};
@@ -35,8 +35,13 @@ impl Merge {
             self.archives.len() > 1,
             UsageError("give at least two archives to merge".into())
         );
-        let report = merge_archives(&self.archives, self.output.output.as_deref(), &mut Reading)
-            .wrap_err("cannot merge the archives")?;
+        let cancel = console::watch_ctrl_c()?;
+        let output = self.output.output.as_deref();
+        let report = merge_archives(&self.archives, output, &cancel, &mut Reading);
+        if let Err(ChapterError::NotMerged(Stop::Cancelled(_))) = report {
+            return Err(console::stopped("nothing was merged"));
+        }
+        let report = report.wrap_err("cannot merge the archives")?;
 
         console::done(&format!(
             "Merged {} into {}, {}",

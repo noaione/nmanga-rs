@@ -576,7 +576,7 @@ impl Forcegray {
                 Err(error)
             })?;
             Ok(())
-        });
+        })?;
         console::info(&format!("The originals are in {}", backup.display()));
         summarize(&planned, results, ("Converted", "convert"))
     }
@@ -701,7 +701,11 @@ pub(super) fn each_folder(
         }
         fs::create_dir_all(&output)
             .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
-        result = work(&folder, &output).and(result);
+        let done = work(&folder, &output);
+        if matches!(&done, Err(error) if error.is::<console::Interrupted>()) {
+            return done;
+        }
+        result = done.and(result);
     }
     result
 }
@@ -715,7 +719,7 @@ pub(super) fn change_or_copy<T: Sync>(
     mut work: Vec<(PathBuf, PathBuf, T)>,
     threads: u32,
     change: impl Fn(&Path, &T) -> Result<Option<Vec<u8>>, ImageError> + Sync,
-) -> Vec<(PathBuf, T, color_eyre::Result<bool>)> {
+) -> color_eyre::Result<Vec<(PathBuf, T, color_eyre::Result<bool>)>> {
     let own_name = |from: &Path, to: &Path| to.with_file_name(from.file_name().unwrap_or_default());
     let existing: Vec<PathBuf> = work
         .extract_if(.., |(from, to, _)| {
@@ -732,11 +736,12 @@ pub(super) fn change_or_copy<T: Sync>(
         let to = own_name(from, to);
         copy(from, &to).wrap_err_with(|| format!("cannot copy to {}", to.display()))?;
         Ok(false)
-    });
-    work.into_iter()
+    })?;
+    Ok(work
+        .into_iter()
         .zip(results)
         .map(|((from, _, extra), result)| (from, extra, result))
-        .collect()
+        .collect())
 }
 
 /// Turns the images of a folder into files of another folder.
@@ -811,7 +816,7 @@ impl Conversion<'_> {
             let results = jobs::run(label, &planned, self.threads, |(from, to)| {
                 write_bytes(to, &convert(from, share).map_err(Into::into)?)
                     .wrap_err_with(|| format!("cannot write {}", to.display()))
-            });
+            })?;
             // The other folders are still done.
             result = summarize(&planned, results, (done, verb)).and(result);
         }
