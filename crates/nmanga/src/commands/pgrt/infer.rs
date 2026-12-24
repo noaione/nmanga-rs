@@ -176,12 +176,7 @@ fn kernel_option(text: &str) -> Result<(String, i64), &'static str> {
 
 /// The folder that the Python version uses.
 pub(crate) fn default_cache() -> Option<PathBuf> {
-    let parent = if cfg!(windows) {
-        "AppData/Local"
-    } else {
-        ".cache"
-    };
-    Some(std::env::home_dir()?.join(parent).join("nmanga/pgrt"))
+    Some(crate::commands::local_folder()?.join("pgrt"))
 }
 
 /// Each backend that was tried, with why it did not open.

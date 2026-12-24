@@ -13,6 +13,8 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 
 pub mod commands;
 pub mod console;
+#[cfg(any(feature = "epub-render", feature = "self-update"))]
+mod download;
 pub mod help;
 pub mod jobs;
 pub mod options;

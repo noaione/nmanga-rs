@@ -5,6 +5,7 @@ use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_ebook::epub::render::{MAX_SIDE, RenderOptions, render};
 use nmanga_image::levels::PeakOptions;
 
+use super::browser::find_or_download;
 use super::epub::step;
 use super::plural;
 use crate::console::{self, Progress};
@@ -99,10 +100,20 @@ impl Render {
         let cancel = console::watch_ctrl_c()?;
 
         let mut bar: Option<Progress> = None;
-        let found = render(book, output, &options, &cancel, |_, total| {
+        let mut problem = None;
+        let find = || {
+            find_or_download(&cancel).unwrap_or_else(|error| {
+                problem = Some(error);
+                None
+            })
+        };
+        let found = render(book, output, &options, &cancel, find, |_, total| {
             step("Rendering", &mut bar, total);
         });
         drop(bar);
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
         let found = found.wrap_err_with(|| format!("cannot render {}", book.display()))?;
 
         let made: Vec<String> = [

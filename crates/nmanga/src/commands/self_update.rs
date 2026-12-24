@@ -3,10 +3,9 @@
 
 use std::env::consts::{ARCH, EXE_SUFFIX, OS};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use color_eyre::eyre::{OptionExt, WrapErr, bail, ensure};
 use minisign_verify::{PublicKey, Signature};
@@ -15,14 +14,12 @@ use semver::Version;
 use serde_json::Value;
 use ureq::Agent;
 
-use crate::console;
+use crate::{console, download};
 
 /// Every release has this address inside, so files have to stay reachable there.
 const ADDRESS: &str = "https://ember.serik.at/nmanga";
 /// The public half of the key that releases are signed with.
 const KEY: &str = include_str!("../../update.pub");
-
-const MB: u64 = 1_000_000;
 
 pub fn run(check: bool) -> color_eyre::Result<()> {
     let updater = Updater {
@@ -94,27 +91,15 @@ struct Latest {
 
 impl Updater<'_> {
     fn agent(&self) -> Agent {
-        Agent::config_builder()
-            // Only the tests have another address. This also refuses to be sent on to `http`.
-            .https_only(self.address.starts_with("https:"))
+        download::settings(self.address.starts_with("https:"))
             .user_agent(concat!("nmanga/", env!("CARGO_PKG_VERSION")))
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
             .build()
             .into()
     }
 
     fn latest(&self) -> color_eyre::Result<Latest> {
         let url = format!("{}/latest.json", self.address);
-        let text = self
-            .agent()
-            .get(&url)
-            .config()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .call()
-            .and_then(|mut answer| answer.body_mut().read_to_string())
-            .wrap_err_with(|| format!("cannot read {url}"))?;
+        let text = download::text(&self.agent(), &url)?;
         let found: Value =
             serde_json::from_str(&text).wrap_err_with(|| format!("{url} is not JSON"))?;
         let file = &found["files"][self.platform];
@@ -168,35 +153,11 @@ impl Updater<'_> {
             })?;
 
         let url = format!("{}/{}", self.address, latest.path);
-        let answer = self.agent().get(&url).call();
-        let answer = answer.wrap_err_with(|| format!("cannot download {url}"))?;
-        let mut body = answer.into_body().into_reader().take(latest.size + 1);
-        let progress = console::progress("Downloading MB", Some(latest.size.div_ceil(MB)));
-        let (mut size, mut shown) = (0, 0);
-        let mut buffer = vec![0; 1 << 16];
-        loop {
-            cancel.check()?;
-            let count = body
-                .read(&mut buffer)
-                .wrap_err_with(|| format!("cannot download {url}"))?;
-            if count == 0 {
-                break;
-            }
-            check.update(&buffer[..count]);
-            file.write_all(&buffer[..count])
-                .wrap_err_with(|| format!("cannot write to {}", folder.display()))?;
-            size += count as u64;
-            while shown < size.min(latest.size).div_ceil(MB) {
-                shown += 1;
-                progress.inc();
-            }
-        }
-        drop(progress);
-        ensure!(
-            size == latest.size,
-            "{url} does not have the {} bytes it should have",
-            latest.size
-        );
+        download::file(&self.agent(), &url, latest.size, cancel, |data| {
+            check.update(data);
+            file.write_all(data)
+                .wrap_err_with(|| format!("cannot write to {}", folder.display()))
+        })?;
         check
             .finalize()
             .wrap_err_with(|| format!("{url} is not what was signed"))?;
@@ -245,44 +206,18 @@ fn replace(new: tempfile::TempPath, _program: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::io::{BufRead, BufReader};
-    use std::net::TcpListener;
     use std::sync::{Mutex, PoisonError};
 
     use serde_json::json;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::download::tests::serve;
 
     /// A key of `minisign` that signed the programs of the tests as `nmanga 9.9.9 test`.
     const TEST_KEY: &str = include_str!("../../tests/data/update.pub");
     const GOOD: &[u8] = b"#!/bin/sh\necho nmanga v9.9.9 - test\n";
     const GOOD_SIGNATURE: &str = include_str!("../../tests/data/update-good.minisig");
-
-    /// Gives these files until the test ends, and gives its address.
-    fn serve(files: HashMap<String, Vec<u8>>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().map_while(Result::ok) {
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let asked = lines.next().unwrap().unwrap();
-                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
-                let file = files.get(asked.split(' ').nth(1).unwrap());
-                let (status, body) = match file {
-                    Some(body) => ("200 OK", &body[..]),
-                    None => ("404 Not Found", &b""[..]),
-                };
-                let length = body.len();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
-                );
-                let _ = stream.write_all(body);
-            }
-        });
-        address
-    }
 
     struct Release<'a> {
         version: &'a str,

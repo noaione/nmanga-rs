@@ -20,7 +20,8 @@ use nmanga_image::codec::{self, Image};
 use nmanga_image::levels::{self, Levels, PeakOptions};
 use nmanga_image::resize::{ResizeTarget, resize};
 
-use super::chromium::{self, Browser, TIMEOUT};
+pub use super::chromium::find as find_browser;
+use super::chromium::{Browser, TIMEOUT};
 use super::{
     CONTAINER, EpubError, Node, decode, get, read_package, resolve, rootfile, scan, unescape,
 };
@@ -103,13 +104,14 @@ pub struct Rendered {
 /// Writes the pages of the unpacked EPUB `book` into `output` as `i_0000.png` and so on. The
 /// number is that of the page in the spine, also when one fails.
 ///
-/// The browser is only started for a book that has a page to draw. `progress` gets the number of
-/// pages done and the total.
+/// The browser that `find` gives is only started for a book that has a page to draw, see
+/// [`find_browser`]. `progress` gets the number of pages done and the total.
 pub fn render(
     book: &Path,
     output: &Path,
     options: &RenderOptions,
     cancel: &CancelToken,
+    mut find: impl FnMut() -> Option<PathBuf>,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Rendered, EpubError> {
     let root = book.canonicalize().map_err(|error| EpubError::Open {
@@ -178,7 +180,10 @@ pub fn render(
             } else {
                 let chromium = match &mut browser {
                     Some(chromium) => chromium,
-                    None => browser.insert(open_browser(root.clone())?),
+                    None => {
+                        let path = find().ok_or(EpubError::NoBrowser)?;
+                        browser.insert(open_browser(path, root.clone())?)
+                    }
                 };
                 let size = viewport(&text, options.default_size);
                 let drawn = draw(chromium, &root, path, size, options.levels);
@@ -366,8 +371,7 @@ fn answer(root: &Path, url: &str) -> Option<(&'static str, Vec<u8>)> {
 }
 
 /// A browser whose page gets every file through [`answer`].
-fn open_browser(root: PathBuf) -> Result<Browser, EpubError> {
-    let path = chromium::find().ok_or(EpubError::NoBrowser)?;
+fn open_browser(path: PathBuf, root: PathBuf) -> Result<Browser, EpubError> {
     let open = || {
         let mut browser = Browser::launch(&path, Box::new(move |url| answer(&root, url)))?;
         let clear = Rgba {
@@ -656,7 +660,7 @@ mod tests {
 
     #[test]
     fn a_browser_draws_what_is_on_top_of_the_image() {
-        if chromium::find().is_none() {
+        if find_browser().is_none() {
             // Not `eprintln`, which the test runner would hide.
             let message = "skipped: no Chromium browser, set CHROME to draw pages in the tests";
             let _ = io::Write::write_all(&mut io::stderr(), format!("{message}\n").as_bytes());
@@ -723,7 +727,15 @@ mod tests {
             levels: None,
             force: false,
         };
-        let done = render(&root, &out, &options, &CancelToken::default(), |_, _| ()).unwrap();
+        let done = render(
+            &root,
+            &out,
+            &options,
+            &CancelToken::default(),
+            find_browser,
+            |_, _| (),
+        )
+        .unwrap();
         assert_eq!(done.failed, []);
         assert_eq!((done.rendered, done.blank.len()), (3, 1));
         for (number, size, black) in [

@@ -109,8 +109,8 @@ These are the differences from the Python version.
 - `epub diff` lines the pages up by their images, so an inserted page does not make the later ones
   differ. Pages that only have other page numbers are counted in one line. It also compares
   transparency, and exits with 1 when the books differ.
-- `epub render` uses a Chromium browser that you have, and never downloads one. The scripts of a page do
-  not run, and nothing outside of the book is loaded. Text is in the right place when the image is not
+- `epub render` uses a Chromium browser that you have, and asks before it downloads one. The scripts of a
+  page do not run, and nothing outside of the book is loaded. Text is in the right place when the image is not
   in the corner of the page, is stretched, or is in an `svg`. There is no `--legacy`.
 - `pdf expand` no longer swaps top and bottom. Both `pdf` commands take the sides as the reader sees
   them, also on rotated pages, and keep the encryption of a file that opens without a password.

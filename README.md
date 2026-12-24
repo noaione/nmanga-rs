@@ -69,9 +69,12 @@ EPUB, with the text. It is in the builds of a release, and from source only in a
 cargo install --path crates/nmanga --features epub-render
 ```
 
-It uses a Chromium, Google Chrome, Microsoft Edge, Vivaldi or Helium that you already have, and
-downloads nothing. If it does not find yours, or to pick another, set `CHROME` to the path of its
-program.
+It uses a Chromium, Google Chrome, Microsoft Edge, Vivaldi or Helium that you already have. If it does
+not find yours, or to pick another, set `CHROME` to the path of its program.
+
+Without any of them it asks whether to download Chrome Headless Shell from Google, about 100 MB. It only
+asks in a terminal. The browser goes to `~/.cache/nmanga/chromium`, or `AppData/Local/nmanga/chromium`
+on Windows, and stays there until you delete that folder.
 
 ## commands
 

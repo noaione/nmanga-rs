@@ -254,8 +254,7 @@ It is pinned to a commit. `flate2` has `zlib-rs` turned on for it, as it leaves 
 
 ### `epub render`
 
-An optional feature that uses a Chromium browser the user already has. Nothing is bundled or
-downloaded. `epub/chromium.rs` finds the browser, starts it and talks to it over one blocking
+An optional feature that uses a Chromium browser the user already has. `epub/chromium.rs` finds the browser, starts it and talks to it over one blocking
 connection:
 
 - `chromey_cdp` and `chromey_types` (MIT or Apache-2.0) are the types of the DevTools protocol.
@@ -269,8 +268,9 @@ answers from the folder of the book or refuses.
 A book of 21 pages with text took 5.5 s instead of 23 s with `headless_chrome`, in a debug build, and
 gave the same files. The Chromium of Playwright, both kinds of it, and Vivaldi were tried.
 
-Later, with the `ureq` of the self-update: download a browser when there is none. `find` in
-`epub/chromium.rs` is where it goes.
+If there is none, `commands/browser.rs` asks and downloads Chrome Headless Shell with `ureq`. Google
+gives no checksum that is signed, so it relies on HTTPS. It never looks for a newer one, which is fine as
+the pages run no scripts and cannot reach the network.
 
 ### updates
 
