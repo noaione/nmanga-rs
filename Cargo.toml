@@ -89,7 +89,8 @@ lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", 
 
 ## Ebooks
 # MIT or Apache-2.0. Writes PDF files again as qpdf does, without anything in C
-hayro-interpret = { version = "0.10.0", default-features = false }
+# From git, as the released one needs older versions of what `gambaran` uses
+hayro = { git = "https://github.com/LaurenzV/hayro.git", rev = "b2a41ae0ee82d0c7bc4e30e836bd71b717748058" }
 flpdf = { git = "https://github.com/fulgur-rs/flpdf.git", rev = "4a35367" }
 # Reads XHTML and OPF without expanding entities, and says where each tag is for rewriting.
 # `escape-html` knows `&nbsp;` and the other entities that HTML pages use without declaring them
@@ -148,7 +149,9 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
-# `gambaran` needs a version from git, and `hayro` takes the released one. Both can use the same.
+# `gambaran` and `lukisan` need versions from git, and `hayro` takes the released ones. All can use
+# the same.
 [patch.crates-io]
+png = { git = "https://github.com/image-rs/image-png.git", rev = "6f79aaacd121e63c31290917a93052df807c29ac" }
 zune-core = { git = "https://github.com/etemesi254/zune-image.git", rev = "1a8c3fa8acd460b48a95b028e9b4f0f519750e14" }
 zune-jpeg = { git = "https://github.com/etemesi254/zune-image.git", rev = "1a8c3fa8acd460b48a95b028e9b4f0f519750e14" }

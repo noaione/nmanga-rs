@@ -21,11 +21,11 @@ Editing is done with `flpdf` and rendering with `hayro`, not with `lopdf` and po
 | `pdf inspect` | the boxes, images, colors and DPI of each page | both | done |
 | `pdf unwatermark` | shows images that repeat on many pages, and removes the ones you pick | both | done |
 | `pdf fix-black` | makes black real black again if it was stored as a dark RGB, also called prepress black | both | done |
-| `pdf extract` | pages as images: a stored scan is copied out, the others are rendered | both | last, large |
-| spot colors | `hayro` ignores overprint, so a second ink can hide the black under it. A part of `extract` | `post-processor` | with `extract` |
+| `pdf render` | pages as images: a stored JPEG is copied out, the others are drawn | both | done |
+| spot colors | `hayro` ignores overprint, so a second ink can hide the black under it. A part of `render` | `post-processor` | not yet |
 
 The other PDF commands of `post-processor` are left out, as the maintainer does not need them: removing the
-OutputIntent, dumping a page, and advice for `extract`.
+OutputIntent, dumping a page, and advice for `render`.
 
 `recrop` keeps the old CropBox in the page as `OriginalCropBox`, the same as `npdf`.
 
@@ -41,18 +41,22 @@ that is written into the page itself, one in a pattern or annotation, and a wate
   black. `fix-color` makes all colors black or white there. This leaves gray and real colors alone.
 - Black ink with a CMYK alternative and the pixels of RGB images are not changed.
 
-When pages are rendered, `hayro` uses color profiles for CMYK and gray, which can also make black lighter.
-`post-processor` takes them out for gray pages. That belongs to `extract`.
+`render` also changes black ink that is stored as ink, but only for the images that it makes: colors in CMYK
+with only black, black ink with a CMYK alternative, and gray with an ICC profile. `--no-fix-black` turns that
+off. The pixels of CMYK images are not changed.
 
-## extracting pages
+## rendering pages
 
-1. A page that is only one image is not rendered. That needs no text, no drawing, no mask, no rotation,
-   and an image that covers the page. A JPEG in plain gray or RGB is copied with its bytes, everything
-   else becomes PNG.
-2. Other pages get the DPI of their images. The sharpest ones count first, until they cover enough of the
-   page, so a small logo does not decide. `npdf` does it like that.
-3. Text needs more than a soft image does, so a page with text does not go below a set DPI.
-4. A page that is rendered larger than asked for is scaled down after that.
+1. A page that is only one JPEG is copied with its bytes. That needs plain gray, RGB or sRGB, an image that
+   is as large as the page and upright, and nothing on top of it but hidden text.
+2. Other pages become PNG, in gray if they have no color. They get the DPI of their images. The sharpest
+   ones count first, until they cover 15% of the page, so a small logo does not decide.
+3. A page with text or shapes on an image below 300 DPI gets a multiple of the pixels of that image.
+4. A page without images gets the DPI that is in the middle of the book, but at least 300, or 600 if the
+   book has no images.
+5. `--max-dpi` makes a page smaller after it was drawn.
+
+Not done: fonts for Japanese text that the PDF does not have in it, and annotations are left out on purpose.
 
 ## sharp pages with hayro
 
@@ -78,5 +82,7 @@ transform:
 
 This only works for one image, or for several with the same DPI that line up. Text and thin lines were as
 sharp as with poppler at 300 and 600 DPI: 28.6% and 14.4% of their pixels were between black and white,
-with poppler 30.5% and 15.4%. That was one page made for the test, with one font. Compare real books before
-relying on it.
+with poppler 30.5% and 15.4%. That was one page made for the test, with one font.
+
+`pdf render` gave the same pixels as `pdfimages` for all 9 image pages of two sample PDFs, one of them with
+1 bit at 1200 DPI and cut by its page. Compare more real books before relying on it.

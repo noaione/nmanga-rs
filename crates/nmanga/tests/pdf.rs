@@ -7,26 +7,28 @@ use std::path::Path;
 
 use common::{Run, on};
 use flpdf::{EncryptParams, PageDocumentHelper, Pdf, PdfWriter};
+use nmanga_image::codec::{self, Image};
 use tempfile::TempDir;
 
 /// The data of an image, which is not read. It has to stay as it is.
 const IMAGE: &str = "not really a JPEG";
 
-/// A PDF of `objects`, which are numbered from 1. The first one is the catalog.
+/// A PDF of `objects`, which are numbered from 1. The first one is the catalog. Each character is
+/// one byte, also those above 127.
 fn file(objects: &[String]) -> Vec<u8> {
     let mut data = "%PDF-1.5\n".to_owned();
     let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
     for (at, object) in objects.iter().enumerate() {
-        table += &format!("{:010} 00000 n \n", data.len());
+        table += &format!("{:010} 00000 n \n", data.chars().count());
         data += &format!("{} 0 obj\n{object}\nendobj\n", at + 1);
     }
-    let start = data.len();
+    let start = data.chars().count();
     let id = "<30313233343536373839616263646566>";
     data += &format!(
         "{table}trailer\n<</Size {} /Root 1 0 R /ID [{id} {id}]>>\nstartxref\n{start}\n%%EOF\n",
         objects.len() + 1
     );
-    data.into_bytes()
+    data.chars().map(|byte| byte as u8).collect()
 }
 
 /// A page tree with `tree` in its root, and the given pages. The first page is object 3, and
@@ -308,7 +310,7 @@ fn wide_shows_the_other_half() {
 
 /// A stream with the given entries in its dictionary.
 fn stream(about: &str, data: &str) -> String {
-    let length = data.len();
+    let length = data.chars().count();
     format!("<<{about} /Length {length}>>\nstream\n{data}\nendstream")
 }
 
@@ -659,4 +661,142 @@ fn fix_black_makes_stencil_pages_black() {
         "{}",
         contents[1]
     );
+}
+
+/// A JPEG of 40x60 in color, and the same as text for a PDF.
+fn scan() -> (Vec<u8>, String) {
+    let pixels = (0..60u8).flat_map(|y| (0..40u8).flat_map(move |x| [x * 6, y * 4, 90]));
+    let image = codec::from_pixels(pixels.collect(), (40, 60)).unwrap();
+    let data = codec::encode_jpeg(&image, 95, false).unwrap();
+    let text = data.iter().map(|&byte| char::from(byte)).collect();
+    (data, text)
+}
+
+fn pixels(image: &Image) -> (Vec<[u8; 3]>, usize) {
+    let (pixels, (width, _)) = codec::rgb8(image).unwrap();
+    (pixels.as_chunks::<3>().0.to_vec(), width as usize)
+}
+
+const COLOR: &str = "/Type /XObject /Subtype /Image /Width 40 /Height 60 /BitsPerComponent 8 \
+                     /ColorSpace /DeviceRGB /Filter /DCTDecode";
+
+#[test]
+fn render_copies_a_jpeg_and_draws_the_rest() {
+    let dir = TempDir::new().unwrap();
+    let (jpeg, text) = scan();
+    let resources = "/Resources <</XObject <</I 11 0 R>>>>";
+    let page = |at: usize, more: &str| format!("/Contents {at} 0 R {resources} {more}");
+    let pages = [
+        page(12, ""),
+        page(13, ""),
+        page(12, "/Rotate 90"),
+        // Only some of the image, from the middle of a pixel.
+        page(12, "/CropBox [10.5 20 30 50]"),
+        page(14, ""),
+        page(15, ""),
+        page(16, ""),
+        page(17, ""),
+    ];
+    let whole = "q 40 0 0 60 0 0 cm /I Do Q";
+    let others = [
+        stream(COLOR, &text),
+        // Text that is only there to be searched.
+        stream("", &format!("{whole} BT 3 Tr (words) Tj ET")),
+        stream("", &format!("{whole} 0 0 0 1 k 0 0 20 30 re f")),
+        // Without an image, in black ink.
+        stream("", "0 0 0 1 k 0 0 20 60 re f"),
+        // What is below the image cannot be seen.
+        stream("", &format!("0 0 9 9 re f 0 0 40 60 re W n {whole}")),
+        stream("", &format!("0 0 20 60 re W n {whole}")),
+        // Upside down.
+        stream("", "40 0 0 -60 0 60 cm /I Do"),
+    ];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("Saved 8 pages") && run.err.contains("6 rendered, 2 copied"),
+        "{}",
+        run.err
+    );
+    let out = dir.path().join("out");
+    let names = common::names(&out);
+    let copied: Vec<&String> = names.iter().filter(|name| name.ends_with("jpg")).collect();
+    assert_eq!(copied, ["i_0001.jpg", "i_0006.jpg"]);
+    for name in copied {
+        assert_eq!(fs::read(out.join(name)).unwrap(), jpeg);
+    }
+
+    let open = |page: u32| codec::open(&out.join(format!("i_{page:04}.png"))).unwrap();
+    let (stored, _) = pixels(&codec::open_bytes(jpeg).unwrap());
+    // Every pixel is one of the image, that `from` gives the place of.
+    let same = |page: u32, size: (u32, u32), from: &dyn Fn(usize, usize) -> (usize, usize)| {
+        let image = open(page);
+        assert_eq!(image.size(), size, "page {page}");
+        let (drawn, width) = pixels(&image);
+        for (at, color) in drawn.iter().enumerate() {
+            let (x, y) = from(at % width, at / width);
+            let other = stored[y * 40 + x];
+            let is_same = color.iter().zip(other).all(|(a, b)| a.abs_diff(b) <= 3);
+            assert!(is_same, "page {page} at {x}, {y}: {color:?} and {other:?}");
+        }
+    };
+    same(3, (60, 40), &|x, y| (y, 59 - x));
+    same(4, (19, 30), &|x, y| (x + 11, y + 10));
+    same(8, (40, 60), &|x, y| (x, 59 - y));
+    let clipped = pixels(&open(7)).0;
+    assert_eq!(clipped[39], [255; 3]);
+
+    // Enough pixels for sharp lines, and black ink is black.
+    let lines = open(2);
+    assert_eq!(lines.size(), (200, 300));
+    let (drawn, width) = pixels(&lines);
+    assert_eq!(drawn[299 * width], [0; 3]);
+    let ink = open(5);
+    assert_eq!((ink.mode(), ink.size()), ("L", (166, 250)));
+    assert_eq!(pixels(&ink).0[0], [0; 3]);
+
+    let run = pdf(&dir, "render", "-o paper -p 5 --no-fix-black");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let paper = codec::open(&dir.path().join("paper/i_0005.png")).unwrap();
+    assert!(pixels(&paper).0[0][0] > 20);
+}
+
+#[test]
+fn render_replaces_pages_only_when_told() {
+    let dir = TempDir::new().unwrap();
+    let whole = stream("", "40 0 0 60 0 0 cm /I Do");
+    let page = "/Contents 6 0 R /Resources <</XObject <</I 5 0 R>>>>";
+    // The second one has no JPEG in it.
+    let broken = "/Contents 6 0 R /Resources <</XObject <</I 7 0 R>>>>";
+    let objects = [stream(COLOR, &scan().1), whole, stream(COLOR, IMAGE)];
+    let others: Vec<&str> = objects.iter().map(String::as_str).collect();
+    save(
+        &dir,
+        document("/MediaBox [0 0 40 60]", &[page, broken], &others),
+    );
+
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("could not be read on 1 page: 002"),
+        "{}",
+        run.err
+    );
+    let out = dir.path().join("out");
+    assert_eq!(common::names(&out), ["i_0001.jpg", "i_0002.png"]);
+
+    let run = pdf(&dir, "render", "-o out --max-dpi 36");
+    assert!(run.err.contains("Skipped 2 pages"), "{}", run.err);
+    let run = pdf(&dir, "render", "-o out --max-dpi 36 -p 1 -f");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert_eq!(common::names(&out), ["i_0001.png", "i_0002.png"]);
+    let small = codec::open(&out.join("i_0001.png")).unwrap();
+    assert_eq!(small.size(), (20, 30));
+
+    let run = pdf(&dir, "render", "-o out -p 9");
+    assert_eq!(run.code, Some(1), "{}", run.err);
 }

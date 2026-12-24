@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{WrapErr, bail, ensure};
-use nmanga_core::export::write_with;
+use nmanga_core::export::{write_bytes, write_with};
 use nmanga_core::number::{PageSelection, format_page_numbers};
 use nmanga_ebook::pdf::{
     BoxKind, Boxes, Change, CropTo, DrawnImage, Outcome, PdfFile, Rect, Repeated, Side,
@@ -15,8 +15,10 @@ use nmanga_ebook::pdf::{
 
 use super::plural;
 use crate::console::Cell;
-use crate::options::{ArchiveArg, ForceArg, one_of, output_file};
-use crate::{UsageError, console};
+use crate::options::{
+    ArchiveArg, ForceArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, output_file,
+};
+use crate::{UsageError, console, jobs};
 
 #[derive(Debug, Subcommand)]
 pub enum Pdf {
@@ -32,6 +34,34 @@ pub enum Pdf {
     Unwatermark(Unwatermark),
     /// Make black real black again where it was exported as a dark RGB, and write a new PDF
     FixBlack(FixBlack),
+    /// Save the pages of a PDF as images
+    Render(Render),
+}
+
+#[derive(Debug, Args)]
+pub struct Render {
+    #[command(flatten)]
+    archive: ArchiveArg,
+    #[command(flatten)]
+    output: RequiredOutputFolderArg,
+    #[command(flatten)]
+    pages: Pages,
+    /// The most dots per inch that a page can have, those with more get smaller
+    #[arg(
+        long,
+        alias = "md",
+        value_name = "INTEGER RANGE 36<=x<=2400",
+        value_parser = clap::value_parser!(u32).range(36..=2400),
+        allow_negative_numbers = true
+    )]
+    max_dpi: Option<u32>,
+    /// Show black ink as the dark gray that it is on paper
+    #[arg(long)]
+    no_fix_black: bool,
+    #[command(flatten)]
+    threads: ShortThreadsArg,
+    #[command(flatten)]
+    force: ForceArg,
 }
 
 #[derive(Debug, Args)]
@@ -246,6 +276,7 @@ impl Pdf {
             Self::Inspect(command) => command.run(),
             Self::Unwatermark(command) => command.run(),
             Self::FixBlack(command) => command.run(),
+            Self::Render(command) => command.run(),
         }
     }
 }
@@ -601,6 +632,113 @@ impl Unwatermark {
             plural(pages.len(), "page"),
             self.files.output.display()
         ));
+        Ok(())
+    }
+}
+
+/// How a page was saved.
+enum Saved {
+    Rendered { is_incomplete: bool },
+    Copied,
+    Skipped,
+}
+
+impl Render {
+    fn run(self) -> color_eyre::Result<()> {
+        let path = &self.archive.path;
+        let output = &self.output.output;
+        let cannot = || format!("cannot render {}", path.display());
+        let document = open(path, cannot)?;
+        let pages = self.pages.of(path, document.page_count())?;
+        let renderer = document
+            .renderer(self.max_dpi.map(f64::from), !self.no_fix_black)
+            .wrap_err_with(cannot)?;
+        fs::create_dir_all(output)
+            .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
+
+        let force = self.force.force;
+        let save = |&number: &u32| -> color_eyre::Result<Saved> {
+            let file = |extension| output.join(format!("i_{number:04}.{extension}"));
+            let (png, jpeg) = (file("png"), file("jpg"));
+            let exists = |path: &Path| path.symlink_metadata().is_ok();
+            if !force && (exists(&png) || exists(&jpeg)) {
+                return Ok(Saved::Skipped);
+            }
+            let page = renderer.page(number)?;
+            jobs::count(page.size);
+            let (to, other) = if page.is_jpeg {
+                (jpeg, png)
+            } else {
+                (png, jpeg)
+            };
+            write_bytes(&to, &page.data)
+                .wrap_err_with(|| format!("cannot write {}", to.display()))?;
+            // With other options before, the same page can have been the other one.
+            if exists(&other) {
+                fs::remove_file(&other)
+                    .wrap_err_with(|| format!("cannot replace {}", other.display()))?;
+            }
+            Ok(match page.is_jpeg {
+                true => Saved::Copied,
+                false => Saved::Rendered {
+                    is_incomplete: page.is_incomplete,
+                },
+            })
+        };
+        let results = jobs::run("Rendering", &pages, self.threads.threads, save)?;
+
+        let (mut rendered, mut copied, mut skipped) = (0, 0, 0);
+        let (mut incomplete, mut failed) = (Vec::new(), Vec::new());
+        for (number, result) in pages.into_iter().zip(results) {
+            match result {
+                Ok(Saved::Rendered { is_incomplete }) => {
+                    rendered += 1;
+                    incomplete.extend(is_incomplete.then_some(number));
+                }
+                Ok(Saved::Copied) => copied += 1,
+                Ok(Saved::Skipped) => skipped += 1,
+                Err(error) => failed.push((number, error)),
+            }
+        }
+        let total = rendered + copied;
+        if total > 0 {
+            let made: Vec<String> = [(rendered, "rendered"), (copied, "copied")]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, word)| format!("{count} {word}"))
+                .collect();
+            console::done(&format!(
+                "Saved {} to {}: {}",
+                plural(total, "page"),
+                output.display(),
+                made.join(", ")
+            ));
+        }
+        if skipped > 0 {
+            console::skipped(&format!(
+                "Skipped {} that exist already, `-f` replaces them",
+                plural(skipped, "page")
+            ));
+        }
+        if !incomplete.is_empty() {
+            console::warn(&format!(
+                "a font, an image or something else could not be read on {}: {}",
+                plural(incomplete.len(), "page"),
+                format_page_numbers(incomplete, Some(8))
+            ));
+        }
+        if let Some((_, first)) = failed.first() {
+            console::warn(&format!(
+                "could not render {}: {}\nThe first one: {first:#}",
+                plural(failed.len(), "page"),
+                format_page_numbers(failed.iter().map(|(number, _)| *number), Some(8))
+            ));
+        }
+        ensure!(
+            failed.is_empty(),
+            "could not render every page of {}",
+            path.display()
+        );
         Ok(())
     }
 }

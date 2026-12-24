@@ -250,8 +250,10 @@ password is refused, and one that is damaged is repaired with a warning. It took
 which is older and slower.
 
 It is pinned to a commit. `flate2` has `zlib-rs` turned on for it, as it leaves that choice to us.
-`hayro-interpret` calculates the functions of ink color spaces for `pdf fix-black`. `hayro` is for
-rendering, see [pdf-plan.md](pdf-plan.md).
+`hayro` draws pages for `pdf render`, and calculates the functions of ink color spaces for
+`pdf fix-black`, see [pdf-plan.md](pdf-plan.md). It is taken from git, as its last release needs older
+versions of `moxcms`, `skrifa` and others than our other crates do. `png` and `zune-jpeg` are patched to
+the commits that `lukisan` and `gambaran` use, so there is only one of each.
 
 ### `epub render`
 

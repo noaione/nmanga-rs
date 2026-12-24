@@ -17,9 +17,13 @@ thread_local! {
 /// Opens the image that an item of [`run`] is about, and counts its pixels for the speed.
 pub fn open(path: &Path) -> Result<Image, ImageError> {
     let image = codec::open(path)?;
-    let (width, height) = image.size();
-    PIXELS.set(PIXELS.get() + u64::from(width) * u64::from(height));
+    count(image.size());
     Ok(image)
+}
+
+/// Counts the pixels of an image that an item of [`run`] made without opening one.
+pub fn count((width, height): (u32, u32)) {
+    PIXELS.set(PIXELS.get() + u64::from(width) * u64::from(height));
 }
 
 /// Calls `work` for each item, on up to `threads` threads, with a progress line. The results are

@@ -5,6 +5,7 @@
 
 mod black;
 mod images;
+pub mod render;
 
 use std::array;
 use std::io::{Cursor, Write};
@@ -34,6 +35,8 @@ pub enum PdfError {
     PageTree(#[source] Error),
     #[error("it cannot be written")]
     Write(#[source] Error),
+    #[error("the renderer cannot read it")]
+    Render,
     #[error("the content of page {0} cannot be read")]
     Content(u32, #[source] Error),
     #[error("page {0} has no usable {1}")]
@@ -382,13 +385,27 @@ impl PdfFile {
             let written = out.write_all(&self.data).and_then(|()| out.flush());
             return written.map_err(|error| PdfError::Write(error.into()));
         }
-        let mut writer = PdfWriter::new(&mut self.pdf);
-        // Streams that have a filter stay as they are.
-        writer.set_decode_level(DecodeLevel::None);
+        let mut writer = self.writer();
         writer
             .set_output_writer(out)
             .and_then(|()| writer.write())
             .map_err(PdfError::Write)
+    }
+
+    fn written(&mut self) -> Result<Vec<u8>, PdfError> {
+        let mut writer = self.writer();
+        writer
+            .set_output_memory()
+            .and_then(|()| writer.write())
+            .and_then(|()| writer.get_buffer())
+            .map_err(PdfError::Write)
+    }
+
+    fn writer(&mut self) -> PdfWriter<'_, Cursor<Arc<[u8]>>> {
+        let mut writer = PdfWriter::new(&mut self.pdf);
+        // Streams that have a filter stay as they are.
+        writer.set_decode_level(DecodeLevel::None);
+        writer
     }
 }
 

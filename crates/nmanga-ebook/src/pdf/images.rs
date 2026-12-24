@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use flpdf::{Error, ObjectHandle, ObjectHandleParserCallbacks, ObjectRef, ParseControl};
 
-use super::{PdfError, PdfFile, Rect, number, overlap};
+use super::{PdfError, PdfFile, Rect, number, overlap, rect};
 
 /// Forms can hold other forms. More than this is not a page anybody wanted to print.
 const DEEPEST_FORM: usize = 16;
@@ -56,29 +56,50 @@ impl Repeated {
     }
 }
 
-type Drawn = (DrawnImage, Option<(ObjectRef, ObjectHandle)>);
+pub(super) struct Drawn {
+    pub image: DrawnImage,
+    pub object: Option<(ObjectRef, ObjectHandle)>,
+    /// From a square with sides of 1 to points on the page.
+    pub place: Matrix,
+}
+
+/// What a page draws.
+#[derive(Default)]
+pub(super) struct Content {
+    pub images: Vec<Drawn>,
+    /// The last image that hides everything before it, if there is one.
+    pub cover: Option<usize>,
+    /// Whether there is text or a shape, not counting what is hidden.
+    pub lines: bool,
+    /// Forms that were drawn, to stop those that never end.
+    forms: usize,
+}
 
 impl PdfFile {
     /// What a page draws, in that order. Pages count from 1, and it has to exist.
     pub fn images(&mut self, page: u32) -> Result<Vec<DrawnImage>, PdfError> {
-        let drawn = self.drawn(page)?;
-        Ok(drawn.into_iter().map(|(image, _)| image).collect())
+        let images = self.content(page)?.images;
+        Ok(images.into_iter().map(|drawn| drawn.image).collect())
     }
 
-    fn drawn(&mut self, number: u32) -> Result<Vec<Drawn>, PdfError> {
+    pub(super) fn content(&mut self, number: u32) -> Result<Content, PdfError> {
         let page = self.pages[number as usize - 1].clone();
         let resources = self.attribute(&page, "/Resources")?;
         let visible = self.boxes(number)?.visible();
-        let mut found = Vec::new();
-        let mut forms = 0;
+        let mut found = Content::default();
         let mut follow = Follow {
             resources: resources.unwrap_or_else(ObjectHandle::null),
             visible,
-            place: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            state: State {
+                place: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                is_plain: true,
+                is_hidden_text: false,
+            },
             saved: Vec::new(),
+            path: Path::Empty,
+            is_clip: false,
             operands: Vec::new(),
             depth: 0,
-            forms: &mut forms,
             found: &mut found,
         };
         page.parse_page_contents(&mut follow)
@@ -93,7 +114,7 @@ impl PdfFile {
         let mut same: HashMap<u64, Repeated> = HashMap::new();
         let mut known: HashMap<ObjectRef, u64> = HashMap::new();
         for page in 1..=self.page_count() {
-            for (image, object) in self.drawn(page)? {
+            for Drawn { image, object, .. } in self.content(page)?.images {
                 let Some((id, object)) = object else { continue };
                 let content = match known.get(&id) {
                     Some(&content) => content,
@@ -171,23 +192,42 @@ fn content(image: &ObjectHandle) -> flpdf::Result<u64> {
 }
 
 /// `[a, b, c, d, e, f]`, as `cm` takes it.
-type Matrix = [f64; 6];
+pub(super) type Matrix = [f64; 6];
+
+#[derive(Clone)]
+struct State {
+    /// From what is drawn to points on the page.
+    place: Matrix,
+    /// Whether an image looks as it is stored. Not with a clip that hides some of the page, or if
+    /// it is mixed with what is below.
+    is_plain: bool,
+    /// Text over a scan that is only there to be searched.
+    is_hidden_text: bool,
+}
+
+enum Path {
+    Empty,
+    /// The box around a single rectangle.
+    Box(Rect),
+    Other,
+}
 
 /// Follows the content of a page or form.
 ///
-/// shortcut: images in patterns, annotations and Type 3 fonts are not found, and a clip or
-/// something drawn on top does not count. Extracting pages needs to know about those.
+/// shortcut: images in patterns, annotations and Type 3 fonts are not found, and the share of an
+/// image does not get smaller by a clip or something on top.
 struct Follow<'a> {
     resources: ObjectHandle,
     /// The part of the page that a viewer shows.
     visible: Option<Rect>,
-    /// From what is drawn to points on the page.
-    place: Matrix,
-    saved: Vec<Matrix>,
+    state: State,
+    saved: Vec<State>,
+    path: Path,
+    /// Whether the path becomes a clip.
+    is_clip: bool,
     operands: Vec<ObjectHandle>,
     depth: usize,
-    forms: &'a mut usize,
-    found: &'a mut Vec<Drawn>,
+    found: &'a mut Content,
 }
 
 impl ObjectHandleParserCallbacks for Follow<'_> {
@@ -203,13 +243,53 @@ impl ObjectHandleParserCallbacks for Follow<'_> {
         };
         let operands = std::mem::take(&mut self.operands);
         match operator.as_slice() {
-            b"q" => self.saved.push(self.place),
+            b"q" => self.saved.push(self.state.clone()),
             // One too many is common, and does nothing.
-            b"Q" => self.place = self.saved.pop().unwrap_or(self.place),
+            b"Q" => {
+                if let Some(state) = self.saved.pop() {
+                    self.state = state;
+                }
+            }
             b"cm" => {
                 if let Some(matrix) = matrix(&operands) {
-                    self.place = times(matrix, self.place);
+                    self.state.place = times(matrix, self.state.place);
                 }
+            }
+            b"gs" => {
+                if let Some(name) = operands.last().and_then(ObjectHandle::as_name) {
+                    let settings = self.resource("/ExtGState", &name)?;
+                    self.state.is_plain &= settings.is_none_or(|settings| is_plain(&settings));
+                }
+            }
+            b"re" => {
+                let numbers: Option<Vec<f64>> = operands.iter().map(number).collect();
+                self.path = match (&self.path, numbers.as_deref()) {
+                    (Path::Empty, Some(&[x, y, width, height])) => Path::Box(around(times(
+                        [width, 0.0, 0.0, height, x, y],
+                        self.state.place,
+                    ))),
+                    _ => Path::Other,
+                };
+            }
+            b"m" | b"l" | b"c" | b"v" | b"y" => self.path = Path::Other,
+            b"W" | b"W*" => self.is_clip = true,
+            b"n" => self.end_path(),
+            b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" => {
+                self.found.lines = true;
+                self.end_path();
+            }
+            b"sh" => self.found.lines = true,
+            b"Tr" => {
+                self.state.is_hidden_text = operands
+                    .last()
+                    .is_some_and(|mode| mode.as_integer() == Some(3));
+            }
+            b"Tj" | b"TJ" | b"'" | b"\"" => self.found.lines |= !self.state.is_hidden_text,
+            // A layer can be turned off.
+            b"BDC"
+                if operands.first().and_then(ObjectHandle::as_name).as_deref() == Some(b"OC") =>
+            {
+                self.state.is_plain = false;
             }
             b"Do" => {
                 if let Some(name) = operands.last().and_then(ObjectHandle::as_name) {
@@ -222,7 +302,8 @@ impl ObjectHandleParserCallbacks for Follow<'_> {
                 let about = pairs.iter();
                 let about = about.filter_map(|[name, value]| Some((key(name)?, value.clone())));
                 let about = ObjectHandle::dictionary(about.collect());
-                self.found.push((self.describe(&about)?, None));
+                let image = self.describe(&about)?;
+                self.add(image, None);
             }
             _ => {}
         }
@@ -243,16 +324,23 @@ impl Follow<'_> {
             let mut image = self.describe(&object.try_get_stream_dict()?)?;
             let id = object.object_ref();
             image.object = id.map(|id| id.number);
-            self.found.push((image, id.map(|id| (id, object))));
+            self.add(image, id.map(|id| (id, object)));
         } else if object.is_form_xobject()? {
-            *self.forms += 1;
-            if self.depth == DEEPEST_FORM || *self.forms > MOST_FORMS {
+            self.found.forms += 1;
+            if self.depth == DEEPEST_FORM || self.found.forms > MOST_FORMS {
                 return Err(Error::Unsupported("its forms never end".to_owned()));
             }
             let about = object.try_get_stream_dict()?;
             let own = about.try_get_key(b"/Resources")?;
             let moved = about.try_get_key(b"/Matrix")?.as_array();
             let moved = moved.and_then(|numbers| matrix(&numbers));
+            let mut state = self.state.clone();
+            state.place = moved.map_or(state.place, |moved| times(moved, state.place));
+            // A form is cut at its box.
+            if let Some([x0, y0, x1, y1]) = rect(&about.try_get_key(b"/BBox")?) {
+                let seen = around(times([x1 - x0, 0.0, 0.0, y1 - y0, x0, y0], state.place));
+                state.is_plain &= self.is_everything(seen);
+            }
             let mut inner = Follow {
                 resources: if own.try_is_null()? {
                     self.resources.clone()
@@ -260,16 +348,59 @@ impl Follow<'_> {
                     own
                 },
                 visible: self.visible,
-                place: moved.map_or(self.place, |moved| times(moved, self.place)),
+                state,
                 saved: Vec::new(),
+                path: Path::Empty,
+                is_clip: false,
                 operands: Vec::new(),
                 depth: self.depth + 1,
-                forms: self.forms,
                 found: self.found,
             };
             object.parse_as_contents(&mut inner)?;
         }
         Ok(())
+    }
+
+    fn add(&mut self, image: DrawnImage, object: Option<(ObjectRef, ObjectHandle)>) {
+        let place = self.state.place;
+        let [a, b, c, d, ..] = place;
+        let is_straight = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
+        let is_cover = is_straight
+            && self.state.is_plain
+            && !image.masked
+            && image.color != "stencil"
+            && self.is_everything(around(place));
+        if is_cover {
+            self.found.cover = Some(self.found.images.len());
+            self.found.lines = false;
+        }
+        self.found.images.push(Drawn {
+            image,
+            object,
+            place,
+        });
+    }
+
+    /// Whether a box holds everything that a viewer shows.
+    fn is_everything(&self, [x0, y0, x1, y1]: Rect) -> bool {
+        // Less than a pixel, as the size of a page is often rounded.
+        const CLOSE: f64 = 0.1;
+        self.visible.is_some_and(|page| {
+            x0 <= page[0] + CLOSE
+                && y0 <= page[1] + CLOSE
+                && x1 >= page[2] - CLOSE
+                && y1 >= page[3] - CLOSE
+        })
+    }
+
+    fn end_path(&mut self) {
+        if std::mem::take(&mut self.is_clip) {
+            self.state.is_plain &= match self.path {
+                Path::Box(seen) => self.is_everything(seen),
+                _ => false,
+            };
+        }
+        self.path = Path::Empty;
     }
 
     fn resource(&self, kind: &str, name: &[u8]) -> flpdf::Result<Option<ObjectHandle>> {
@@ -303,19 +434,14 @@ impl Follow<'_> {
         });
         let formats: Vec<String> = filters.iter().filter_map(format).collect();
 
-        let [a, b, c, d, e, f] = self.place;
+        let [a, b, c, d, ..] = self.state.place;
         let dots = |pixels: u32, length: f64| {
             (length > 0.0).then(|| (f64::from(pixels) * 72.0 / length).round() as u32)
         };
         let dpi = dots(width, a.hypot(b)).zip(dots(height, c.hypot(d)));
-        // An image is drawn as a square from 0 to 1, which `place` puts on the page.
-        let (x, y) = ([e, e + a, e + c, e + a + c], [f, f + b, f + d, f + b + d]);
-        let low = |of: [f64; 4]| of.into_iter().fold(f64::INFINITY, f64::min);
-        let high = |of: [f64; 4]| of.into_iter().fold(f64::NEG_INFINITY, f64::max);
         let area = |[x0, y0, x1, y1]: Rect| (x1 - x0) * (y1 - y0);
         let share = self.visible.map_or(0.0, |page| {
-            overlap([low(x), low(y), high(x), high(y)], page)
-                .map_or(0.0, |seen| area(seen) / area(page))
+            overlap(around(self.state.place), page).map_or(0.0, |seen| area(seen) / area(page))
         });
         Ok(DrawnImage {
             object: None,
@@ -427,8 +553,31 @@ fn matrix(numbers: &[ObjectHandle]) -> Option<Matrix> {
     numbers.try_into().ok()
 }
 
+/// The box around a square from 0 to 1 that a matrix puts on the page. An image is drawn as one.
+pub(super) fn around([a, b, c, d, e, f]: Matrix) -> Rect {
+    let (x, y) = ([e, e + a, e + c, e + a + c], [f, f + b, f + d, f + b + d]);
+    let low = |of: [f64; 4]| of.into_iter().fold(f64::INFINITY, f64::min);
+    let high = |of: [f64; 4]| of.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    [low(x), low(y), high(x), high(y)]
+}
+
+/// Whether these settings leave an image as it is.
+fn is_plain(settings: &ObjectHandle) -> bool {
+    let is_solid = first(settings, &["/ca"]).is_none_or(|alpha| number(&alpha) == Some(1.0));
+    let is_name = |key: &str, names: &[&[u8]]| {
+        first(settings, &[key]).is_none_or(|value| {
+            let name = value.as_name();
+            name.is_some_and(|name| names.contains(&name.as_slice()))
+        })
+    };
+    is_solid
+        && is_name("/SMask", &[b"None"])
+        && is_name("/BM", &[b"Normal", b"Compatible"])
+        && is_name("/TR2", &[b"Default", b"Identity"])
+}
+
 /// First `m`, then `n`.
-fn times(m: Matrix, n: Matrix) -> Matrix {
+pub(super) fn times(m: Matrix, n: Matrix) -> Matrix {
     let row = |x: f64, y: f64| [x * n[0] + y * n[2], x * n[1] + y * n[3]];
     let ([a, b], [c, d], [e, f]) = (row(m[0], m[1]), row(m[2], m[3]), row(m[4], m[5]));
     [a, b, c, d, e + n[4], f + n[5]]

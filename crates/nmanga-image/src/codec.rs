@@ -328,11 +328,18 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>, ImageError> {
 /// A white page in gray, as a PNG.
 pub fn white_png((width, height): (u32, u32)) -> Result<Vec<u8>, ImageError> {
     let pixels = vec![u8::MAX; width as usize * height as usize];
-    let shape = vec![height as usize, width as usize];
+    encode_png(&from_pixels(pixels, (width, height))?)
+}
+
+/// An image of 8-bit gray or RGB `pixels`, whichever their number fits.
+pub fn from_pixels(pixels: Vec<u8>, (width, height): (u32, u32)) -> Result<Image, ImageError> {
+    let mut shape = vec![height as usize, width as usize];
+    if pixels.len() != shape[0] * shape[1] {
+        shape.push(3);
+    }
     let threads = NonZeroUsize::MIN;
-    let image = edit::from_samples(Samples::U8(pixels), shape, None, None, None, None, threads)
-        .map_err(|error| ImageError::Edit(error.to_string()))?;
-    encode_png(&image)
+    edit::from_samples(Samples::U8(pixels), shape, None, None, None, None, threads)
+        .map_err(|error| ImageError::Edit(error.to_string()))
 }
 
 /// Whether [`encode_png`] keeps the pixels as they are.

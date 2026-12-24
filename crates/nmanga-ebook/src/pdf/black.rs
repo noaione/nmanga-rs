@@ -15,9 +15,9 @@ use flpdf::{
     ContentToken, ContentTokenType, DecodeLevel, ObjectHandle, PipelineResult, TokenFilter,
     TokenFilterOutput,
 };
-use hayro_interpret::Function;
-use hayro_interpret::hayro_syntax::Pdf as Reader;
-use hayro_interpret::hayro_syntax::object::{FromBytes, Object, ObjectIdentifier};
+use hayro::hayro_interpret::Function;
+use hayro::hayro_syntax::Pdf as Reader;
+use hayro::hayro_syntax::object::{FromBytes, Object, ObjectIdentifier};
 
 use super::{PdfError, PdfFile};
 
@@ -52,13 +52,26 @@ impl PdfFile {
     ///
     /// The pixels of RGB images are left alone, except for those with a palette.
     pub fn fix_black(&mut self) -> Result<BlackFix, PdfError> {
+        self.blacken(false)
+    }
+
+    /// [`fix_black`](Self::fix_black), and black that is stored as ink becomes gray too.
+    ///
+    /// For a printer it is right as it is, but a renderer shows it as the dark gray that it is on
+    /// paper. Gray with a profile for a press gets lighter in the same way.
+    pub(super) fn ink_to_gray(&mut self) -> Result<(), PdfError> {
+        self.blacken(true)?;
+        Ok(())
+    }
+
+    fn blacken(&mut self, is_ink: bool) -> Result<BlackFix, PdfError> {
         let mut fix = BlackFix::default();
         let objects = self.pdf.get_all_objects().map_err(PdfError::Read)?;
         let mut spaces = Vec::new();
         for object in &objects {
             arrays(object, 0, &mut spaces).map_err(PdfError::Read)?;
         }
-        let curves = self.fix_inks(&spaces, &mut fix)?;
+        let curves = self.fix_inks(&spaces, is_ink, &mut fix)?;
         self.fix_palettes(&spaces, &curves, &mut fix)?;
 
         for number in 1..=self.page_count() {
@@ -67,17 +80,22 @@ impl PdfFile {
             // dark color can be on purpose.
             let is_stencil =
                 !images.is_empty() && images.iter().all(|image| image.color == "stencil");
-            if curves.is_empty() && !is_stencil {
+            if curves.is_empty() && !is_stencil && !is_ink {
                 continue;
             }
             let page = self.pages[number as usize - 1].clone();
             let resources = self.attribute(&page, "/Resources")?;
-            let mut recolor = Recolor::new(&curves, is_stencil, resources);
+            let mut recolor = Recolor::new(&curves, is_stencil, is_ink, resources);
             let mut buffer = Buffer::new("page", None);
             let new = page
                 .filter_page_contents_with_pipeline(&mut recolor, Some(&mut buffer))
-                .and_then(|()| Ok(buffer.get_buffer()?))
-                .map_err(|error| PdfError::Content(number, error))?;
+                .and_then(|()| Ok(buffer.get_buffer()?));
+            let new = match new {
+                Ok(new) => new,
+                // One damaged page is no reason to not show the others.
+                Err(_) if is_ink => continue,
+                Err(error) => return Err(PdfError::Content(number, error)),
+            };
             if recolor.count(&mut fix) {
                 if recolor.stencil_colors > 0 {
                     fix.stencil_pages.push(number);
@@ -90,10 +108,12 @@ impl PdfFile {
                 self.changed = true;
             }
         }
-        if !curves.is_empty() {
+        if !curves.is_empty() || is_ink {
             for object in &objects {
-                self.fix_form(object, &curves, &mut fix)
-                    .map_err(PdfError::Read)?;
+                match self.fix_form(object, &curves, is_ink, &mut fix) {
+                    Err(error) if !is_ink => return Err(PdfError::Read(error)),
+                    _ => {}
+                }
             }
         }
         Ok(fix)
@@ -103,22 +123,43 @@ impl PdfFile {
     fn fix_inks(
         &mut self,
         spaces: &[ObjectHandle],
+        is_ink: bool,
         fix: &mut BlackFix,
     ) -> Result<Vec<Curve>, PdfError> {
         let mut reader = None;
         let mut curves: Vec<Curve> = Vec::new();
         for space in spaces {
             let parts = space.as_array().unwrap_or_default();
-            if !is_black_ink(&parts) || !is_rgb(&parts[2]) {
+            let device_gray = || ObjectHandle::name(b"DeviceGray".to_vec());
+            if is_ink
+                && channels(space) == Some(1)
+                && parts[0].as_name().as_deref() == Some(b"ICCBased")
+            {
+                space
+                    .set_array_items(vec![device_gray()])
+                    .map_err(PdfError::Read)?;
+                self.changed = true;
                 continue;
             }
-            // The other library can calculate functions, which this one cannot.
-            let reader = reader.get_or_insert_with(|| Reader::new(self.data.to_vec()).ok());
-            let Some(curve) = Curve::read(reader.as_ref(), &parts[3]) else {
+            if !is_black_ink(&parts) {
                 continue;
-            };
-            fix.inks
-                .push(curve.full().map(|c| (c * 255.0).round() as u8));
+            }
+            let is_cmyk = channels(&parts[2]) == Some(4);
+            if !(is_ink && is_cmyk) && channels(&parts[2]) != Some(3) {
+                continue;
+            }
+            if !is_cmyk {
+                // The other library can calculate functions, which this one cannot.
+                let reader = reader.get_or_insert_with(|| Reader::new(self.data.to_vec()).ok());
+                let Some(curve) = Curve::read(reader.as_ref(), &parts[3]) else {
+                    continue;
+                };
+                fix.inks
+                    .push(curve.full().map(|c| (c * 255.0).round() as u8));
+                if !curves.contains(&curve) {
+                    curves.push(curve);
+                }
+            }
             let linear = |start: i64, end: i64| {
                 let list = |numbers: &[i64]| {
                     let numbers = numbers.iter().copied().map(ObjectHandle::integer);
@@ -137,14 +178,11 @@ impl PdfFile {
                 .set_array_items(vec![
                     parts[0].clone(),
                     parts[1].clone(),
-                    ObjectHandle::name(b"DeviceGray".to_vec()),
+                    device_gray(),
                     linear(1, 0),
                 ])
                 .map_err(PdfError::Read)?;
             self.changed = true;
-            if !curves.contains(&curve) {
-                curves.push(curve);
-            }
         }
         Ok(curves)
     }
@@ -160,7 +198,7 @@ impl PdfFile {
             let parts = space.as_array().unwrap_or_default();
             let is_indexed = parts.len() == 4
                 && matches!(parts[0].as_name().as_deref(), Some(b"Indexed" | b"I"))
-                && is_rgb(&parts[1]);
+                && channels(&parts[1]) == Some(3);
             // Two images can share a palette, and doing it twice would change it twice.
             if !is_indexed || parts[3].object_ref().is_some_and(|id| !done.insert(id)) {
                 continue;
@@ -193,6 +231,7 @@ impl PdfFile {
         &mut self,
         object: &ObjectHandle,
         curves: &[Curve],
+        is_ink: bool,
         fix: &mut BlackFix,
     ) -> flpdf::Result<()> {
         if !object.try_is_stream()? {
@@ -204,7 +243,7 @@ impl PdfFile {
             return Ok(());
         }
         let resources = about.try_get_key(b"/Resources")?;
-        let mut recolor = Recolor::new(curves, false, Some(resources));
+        let mut recolor = Recolor::new(curves, false, is_ink, Some(resources));
         let mut buffer = Buffer::new("form", None);
         object.filter_as_contents_with_pipeline(&mut recolor, Some(&mut buffer))?;
         let new = buffer.get_buffer()?;
@@ -226,7 +265,7 @@ fn arrays(object: &ObjectHandle, depth: usize, found: &mut Vec<ObjectHandle>) ->
     let children: Vec<ObjectHandle> = if object.try_is_stream()? {
         vec![object.try_get_stream_dict()?]
     } else if let Some(items) = object.as_array() {
-        if items.len() >= 4 && items[0].as_name().is_some() {
+        if items.len() >= 2 && items[0].as_name().is_some() {
             found.push(object.clone());
         }
         items
@@ -259,20 +298,19 @@ fn is_black_ink(parts: &[ObjectHandle]) -> bool {
     ink.is_some_and(|ink| ink.eq_ignore_ascii_case(b"Black"))
 }
 
-fn is_rgb(space: &ObjectHandle) -> bool {
-    if let Some(name) = space.as_name() {
-        return name == b"DeviceRGB" || name == b"RGB";
-    }
-    let parts = space.as_array().unwrap_or_default();
-    match parts.first().and_then(ObjectHandle::as_name).as_deref() {
-        Some(b"CalRGB") => true,
-        Some(b"DeviceRGB") => parts.len() == 1,
-        Some(b"ICCBased") => parts
-            .get(1)
-            .and_then(|profile| profile.try_get_stream_dict().ok())
-            .and_then(|about| about.try_get_key(b"/N").ok()?.as_integer())
-            .is_some_and(|channels| channels == 3),
-        _ => false,
+/// How many channels a color space of light or ink has. None for the others, such as palettes.
+fn channels(space: &ObjectHandle) -> Option<i64> {
+    let parts = space.as_array();
+    let first = parts.as_ref().and_then(|parts| parts.first());
+    match first.unwrap_or(space).as_name()?.as_slice() {
+        b"DeviceGray" | b"CalGray" | b"G" => Some(1),
+        b"DeviceRGB" | b"CalRGB" | b"RGB" => Some(3),
+        b"DeviceCMYK" | b"CMYK" => Some(4),
+        b"ICCBased" => {
+            let about = parts.as_ref()?.get(1)?.try_get_stream_dict().ok()?;
+            about.try_get_key(b"/N").ok()?.as_integer()
+        }
+        _ => None,
     }
 }
 
@@ -357,7 +395,7 @@ fn palette(old: &[u8], curves: &[Curve]) -> Option<Vec<u8>> {
 /// What fills or lines are painted with.
 #[derive(Clone, Default)]
 struct Paint {
-    /// The name of the color space, if it is RGB.
+    /// The name of the color space, if it is RGB or CMYK.
     space: Option<Vec<u8>>,
     /// Whether it is gray now, so the color space has to be set again for the next color.
     replaced: bool,
@@ -367,6 +405,8 @@ struct Paint {
 struct Recolor<'a> {
     curves: &'a [Curve],
     is_stencil: bool,
+    /// Whether to change CMYK colors that are only black.
+    is_ink: bool,
     resources: Option<ObjectHandle>,
     /// For fills and lines.
     paint: [Paint; 2],
@@ -378,10 +418,16 @@ struct Recolor<'a> {
 }
 
 impl<'a> Recolor<'a> {
-    fn new(curves: &'a [Curve], is_stencil: bool, resources: Option<ObjectHandle>) -> Self {
+    fn new(
+        curves: &'a [Curve],
+        is_stencil: bool,
+        is_ink: bool,
+        resources: Option<ObjectHandle>,
+    ) -> Self {
         Self {
             curves,
             is_stencil,
+            is_ink,
             resources,
             paint: Default::default(),
             saved: Vec::new(),
@@ -398,15 +444,17 @@ impl<'a> Recolor<'a> {
         self.colors + self.stencil_colors > 0
     }
 
-    fn is_rgb(&self, name: &[u8]) -> bool {
-        if name == b"/DeviceRGB" {
+    /// Whether a color space can have colors to change.
+    fn has_black(&self, name: &[u8]) -> bool {
+        if matches!(name, b"/DeviceRGB" | b"/DeviceCMYK") {
             return true;
         }
         let spaces = self.resources.as_ref().and_then(|resources| {
             let spaces = resources.as_dictionary()?.remove(&b"/ColorSpace"[..])?;
             spaces.as_dictionary()
         });
-        spaces.is_some_and(|spaces| spaces.get(name).is_some_and(is_rgb))
+        let channels = spaces.and_then(|spaces| channels(spaces.get(name)?));
+        matches!(channels, Some(3 | 4))
     }
 
     /// The gray to use for the color before the operator.
@@ -420,6 +468,11 @@ impl<'a> Recolor<'a> {
         let numbers: Vec<f32> = numbers
             .map(|token| std::str::from_utf8(&token.value).ok()?.parse().ok())
             .collect::<Option<_>>()?;
+        if let [c, m, y, k] = numbers[..] {
+            let is_black = self.is_ink && c == 0.0 && m == 0.0 && y == 0.0;
+            self.colors += usize::from(is_black);
+            return is_black.then_some(1.0 - k);
+        }
         let color: Rgb = numbers.try_into().ok()?;
         if let Some(gray) = gray(self.curves, color) {
             self.colors += 1;
@@ -448,18 +501,18 @@ impl TokenFilter for Recolor<'_> {
         match operator {
             b"q" => self.saved.push(self.paint.clone()),
             b"Q" => self.paint = self.saved.pop().unwrap_or_default(),
-            b"g" | b"G" | b"k" | b"K" => self.paint[line] = Paint::default(),
+            b"g" | b"G" => self.paint[line] = Paint::default(),
             b"cs" | b"CS" => {
                 let mut names = self.waiting.iter();
                 let name = names.find(|token| token.token_type == ContentTokenType::Name);
                 let space = name.map(|name| name.value.clone());
                 self.paint[line] = Paint {
-                    space: space.filter(|name| self.is_rgb(name)),
+                    space: space.filter(|name| self.has_black(name)),
                     replaced: false,
                 };
             }
-            b"rg" | b"RG" | b"sc" | b"SC" | b"scn" | b"SCN" => {
-                let is_device = operator.eq_ignore_ascii_case(b"rg");
+            b"rg" | b"RG" | b"k" | b"K" | b"sc" | b"SC" | b"scn" | b"SCN" => {
+                let is_device = matches!(operator, b"rg" | b"RG" | b"k" | b"K");
                 if is_device {
                     self.paint[line] = Paint::default();
                 }

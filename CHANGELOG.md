@@ -37,6 +37,8 @@ files, and workflows for whole releases.
 - `pdf recrop`, which shows another box of the pages and can be undone, `pdf inspect`, which shows the boxes
   and images of a PDF, and `pdf unwatermark`, which removes an image that is on many pages.
 - `pdf fix-black`, which makes black real black again where the export for a press made it a dark RGB.
+- `pdf render`, which saves the pages as images. A page that is only one JPEG is copied, and others are
+  drawn on the pixels of their images, so that they stay as sharp as they are in the PDF.
 - `orchestra run` and `orchestra validate`, which run a workflow of nodes over the pages of a folder. The
   file format is new, and files of the Python version are not read. See `docs/orchestra.md`.
 - `orchestra run` has a progress line for each node and highlights those that work right now. At the end
