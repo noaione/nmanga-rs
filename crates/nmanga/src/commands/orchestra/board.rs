@@ -138,7 +138,11 @@ impl Node {
         }];
         if self.packed == 0 {
             let run = self.time(now);
-            columns.push(clock(run));
+            columns.push(if run < Duration::from_secs(1) {
+                elapsed(run)
+            } else {
+                clock(run)
+            });
             if let Some(pages) = goal
                 .pages
                 .filter(|&pages| goal.fed && at > 0 && pages >= at)
@@ -390,7 +394,7 @@ mod tests {
         page(&mut board, 2, Some(0));
         let lines = shown(&board, (24, 80));
         assert!(lines[0].starts_with("  ✓ load     4 pages"), "{lines:#?}");
-        assert!(lines[1].contains(" 25%  1/4 · 0:00:00"), "{lines:#?}");
+        assert!(lines[1].contains(" 25%  1/4 · "), "{lines:#?}");
         // The other pages could be in color too.
         assert!(lines[2].starts_with("  · jpeg     1 page · "), "{lines:#?}");
 
@@ -408,7 +412,7 @@ mod tests {
         board.due(3, 3);
         page(&mut board, 3, Some(0));
         let lines = shown(&board, (24, 80));
-        assert!(lines[3].contains(" 33%  1/3 · 0:00:00"), "{lines:#?}");
+        assert!(lines[3].contains(" 33%  1/3 · "), "{lines:#?}");
         assert_eq!(lines[4], "  · pack   ");
 
         (0..2).for_each(|_| page(&mut board, 3, Some(0)));
