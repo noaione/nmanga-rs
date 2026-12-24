@@ -4,6 +4,7 @@
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod look;
 mod plan;
 mod thumbnails;
 mod window;
@@ -34,7 +35,7 @@ fn main() -> ExitCode {
         "nmanga",
         options,
         Box::new(|context| {
-            window::set_style(&context.egui_ctx);
+            look::apply(&context.egui_ctx);
             let mut window = SplitWindow::default();
             if let Some(source) = source {
                 window.open(source.into(), &context.egui_ctx);

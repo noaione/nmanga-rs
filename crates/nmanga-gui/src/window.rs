@@ -7,9 +7,10 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
 use eframe::egui::{
-    self, Align, Align2, Button, CollapsingHeader, Color32, Context, FontId, Grid, Id, Image, Key,
-    Layout, Modal, Modifiers, Panel, ProgressBar, Rect, Response, RichText, Role, ScrollArea,
-    Sense, Spinner, StrokeKind, TextEdit, Ui, Vec2, ViewportCommand, WidgetInfo, pos2, vec2,
+    self, Align, Align2, Button, Color32, Context, CornerRadius, FontId, Frame, Grid, Id, Image,
+    Key, Label, Layout, Margin, Modal, Modifiers, Panel, ProgressBar, Rect, Response, RichText,
+    Role, ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, Vec2, ViewportCommand,
+    WidgetInfo, vec2,
 };
 use nmanga_core::archive::{ARCHIVE_EXTENSIONS, is_archive};
 use nmanga_core::cancel::CancelToken;
@@ -20,30 +21,24 @@ use nmanga_core::chapters::{
 use nmanga_core::number::Volume;
 use rfd::FileDialog;
 
+use crate::look::{self, chapter_color, palette};
 use crate::plan::{Column, Plan, Selection, count, custom_pages, page_label};
 use crate::thumbnails::{Thumbnail, Thumbnails};
 
-/// The part of a page in the grid that has its image, and all of it.
-const PICTURE: Vec2 = vec2(132.0, 190.0);
-const CELL: Vec2 = vec2(144.0, 222.0);
+/// Pages in the grid are at least this wide, and wider to fill the line.
+const NARROWEST: f32 = 140.0;
+/// Of a page. About that of most manga.
+const HEIGHT_TO_WIDTH: f32 = 1.44;
+/// The strip under a page, with its number.
+const STRIP: f32 = 20.0;
+/// Between a page and its strip.
+const NEAR: f32 = 5.0;
 
 /// The columns of the chapters. The title gets what they leave.
-const MARK: Vec2 = vec2(10.0, 14.0);
-const SHORT: f32 = 58.0;
-const PAGES: f32 = 130.0;
-const MENU: f32 = 30.0;
-
-/// White text can be read on all of them.
-const CHAPTER_COLORS: [Color32; 8] = [
-    Color32::from_rgb(0x1d, 0x5f, 0xa8),
-    Color32::from_rgb(0xa8, 0x4a, 0x12),
-    Color32::from_rgb(0x2b, 0x75, 0x38),
-    Color32::from_rgb(0x8c, 0x2f, 0x7d),
-    Color32::from_rgb(0x8a, 0x62, 0x00),
-    Color32::from_rgb(0x00, 0x70, 0x7a),
-    Color32::from_rgb(0xa3, 0x2a, 0x3a),
-    Color32::from_rgb(0x5a, 0x4a, 0xa8),
-];
+const MARK: Vec2 = vec2(5.0, 20.0);
+const SHORT: f32 = 56.0;
+const PAGES: f32 = 128.0;
+const MENU: f32 = 34.0;
 
 /// How many page numbers the line at the bottom has.
 const FEW: usize = 6;
@@ -88,6 +83,8 @@ pub struct SplitWindow {
     overwrite: bool,
     pattern: String,
     custom: String,
+    /// Shows the fields for `pattern` and `custom`.
+    has_rules: bool,
     loaded: Option<Loaded>,
     plan: Plan,
     selection: Selection,
@@ -142,21 +139,9 @@ fn show_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Fields cannot be told from the window around them in the light theme of egui.
-pub fn set_style(context: &Context) {
-    context.all_styles_mut(|style| {
-        let widgets = &mut style.visuals.widgets;
-        widgets.inactive.bg_stroke = widgets.noninteractive.bg_stroke;
-    });
-}
-
 impl SplitWindow {
     fn say(&mut self, level: Level, text: impl Into<String>) {
         self.messages.push((level, text.into()));
-    }
-
-    fn pages(&self) -> &[SourcePage] {
-        self.loaded.as_ref().map_or(&[], |loaded| &loaded.pages)
     }
 
     fn rules(&self) -> Result<PageRules, String> {
@@ -379,27 +364,43 @@ impl SplitWindow {
         }
 
         let is_free = self.job.is_none();
-        Panel::top("source").show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.add_enabled_ui(is_free, |ui| self.source(ui));
-            ui.add_space(6.0);
-        });
-        Panel::bottom("run").show(ui, |ui| {
-            ui.add_space(6.0);
-            self.run(ui);
-            ui.add_space(4.0);
-        });
+        let frame = Frame::new().fill(ui.visuals().panel_fill);
+        Panel::top("source")
+            .frame(frame.inner_margin(Margin::symmetric(16, 12)))
+            .show(ui, |ui| {
+                ui.add_enabled_ui(is_free, |ui| self.source(ui));
+            });
+        if !self.messages.is_empty() {
+            Panel::bottom("messages")
+                .frame(frame.inner_margin(Margin::symmetric(16, 8)))
+                .show(ui, |ui| self.messages(ui));
+        }
         Panel::right("chapters")
             .resizable(true)
-            .default_size(440.0)
-            .size_range(340.0..=700.0)
+            .default_size(460.0)
+            .size_range(400.0..=720.0)
+            .frame(frame.inner_margin(Margin::same(16)))
             .show(ui, |ui| {
-                ui.add_space(6.0);
+                Panel::bottom("result")
+                    .frame(Frame::new().inner_margin(Margin {
+                        top: 14,
+                        ..Margin::ZERO
+                    }))
+                    .show(ui, |ui| self.result(ui));
                 ui.add_enabled_ui(is_free && self.loaded.is_some(), |ui| self.chapters(ui));
             });
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_enabled_ui(is_free, |ui| self.grid(ui));
-        });
+        let canvas = Frame::new().fill(palette(ui).canvas);
+        egui::CentralPanel::default()
+            .frame(canvas.inner_margin(Margin::symmetric(16, 0)))
+            .show(ui, |ui| {
+                let all = ui.max_rect().expand2(vec2(16.0, 0.0));
+                ui.add_enabled_ui(is_free, |ui| self.grid(ui));
+                if is_free && context.input(|input| !input.raw.hovered_files.is_empty()) {
+                    let stroke = Stroke::new(3.0, palette(ui).accent);
+                    let painter = ui.painter().with_clip_rect(all);
+                    painter.rect_stroke(all, 0.0, stroke, StrokeKind::Inside);
+                }
+            });
         if self.is_asking {
             self.ask(&context);
         }
@@ -423,87 +424,140 @@ impl SplitWindow {
             Some(folder) => dialog.set_directory(folder),
             None => dialog,
         };
-        Grid::new("source")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Source");
-                ui.horizontal(|ui| {
-                    let near = self.source.as_deref().and_then(Path::parent);
-                    if ui.button("Folder…").clicked() {
-                        open = start(FileDialog::new(), near).pick_folder();
-                    }
-                    if ui.button("Archive…").clicked() {
-                        let dialog = FileDialog::new().add_filter("Archives", &ARCHIVE_EXTENSIONS);
-                        open = start(dialog.add_filter("All files", &["*"]), near).pick_file();
-                    }
-                    match &self.source {
-                        Some(source) => ui.label(source.display().to_string()),
-                        None => ui.weak("A folder of images or an archive. It can be dropped here"),
-                    };
-                });
-                ui.end_row();
-
-                let label = ui.label("Output folder");
-                ui.horizontal(|ui| {
-                    if ui.button("Choose…").clicked() {
-                        let dialog = start(FileDialog::new(), self.output_folder().as_deref());
-                        if let Some(folder) = dialog.pick_folder() {
-                            self.output = folder.display().to_string();
-                            self.output_is_own = true;
-                        }
-                    }
-                    let edit = TextEdit::singleline(&mut self.output).desired_width(f32::INFINITY);
-                    if ui.add(edit).labelled_by(label.id).changed() {
-                        self.output_is_own = !self.output.trim().is_empty();
-                    }
-                });
-                ui.end_row();
-
-                let label = ui.label("Volume");
-                ui.horizontal(|ui| {
-                    let mistake = self.default_volume().err();
-                    let edit = TextEdit::singleline(&mut self.volume)
-                        .desired_width(80.0)
-                        .hint_text("1 or 1-2");
-                    field(ui, edit, mistake.as_deref())
-                        .labelled_by(label.id)
-                        .on_hover_text("For the chapters that have none of their own");
-                    ui.add_space(12.0);
-                    ui.checkbox(&mut self.overwrite, "Replace chapters that exist");
-                });
-                ui.end_row();
-            });
-        CollapsingHeader::new("Page numbers").show(ui, |ui| {
-            ui.label("Only for pages that are not named like `001`, `p001` or `p001-002`.");
-            Grid::new("numbers").num_columns(2).show(ui, |ui| {
-                let label = ui.label("Regex");
-                ui.add(
-                    TextEdit::singleline(&mut self.pattern)
-                        .desired_width(420.0)
-                        .hint_text(r"page(\d+)(?:-(\d+))?"),
-                )
-                .labelled_by(label.id)
-                .on_hover_text("A group for the page, and a second one for the other of a spread");
-                ui.end_row();
-                let label = ui.label("Pages by name");
-                ui.add(
-                    TextEdit::multiline(&mut self.custom)
-                        .desired_rows(2)
-                        .desired_width(420.0)
-                        .hint_text("cover=1"),
-                )
-                .labelled_by(label.id)
-                .on_hover_text("A part of the name and the page that it is, one for each line");
-                ui.end_row();
-            });
-            let again = ui.add_enabled(self.source.is_some(), Button::new("Read again"));
-            if again.clicked() {
-                open = self.source.clone();
+        ui.horizontal(|ui| {
+            let near = self.source.as_deref().and_then(Path::parent);
+            if ui.button("Open folder…").clicked() {
+                open = start(FileDialog::new(), near).pick_folder();
             }
+            if ui.button("Open archive…").clicked() {
+                let dialog = FileDialog::new().add_filter("Archives", &ARCHIVE_EXTENSIONS);
+                open = start(dialog.add_filter("All files", &["*"]), near).pick_file();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let rules = Button::selectable(self.has_rules, "Page numbers");
+                let hint = "For pages that are not named like 001, p001 or p001-002";
+                if ui.add(rules).on_hover_text(hint).clicked() {
+                    self.has_rules = !self.has_rules;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let Some(source) = &self.source else { return };
+                    ui.add_space(6.0);
+                    ui.add(Label::new(look::bold(file_name(source))).truncate())
+                        .on_hover_text(source.display().to_string());
+                    if let Some(loaded) = &self.loaded {
+                        ui.weak(count(loaded.pages.len(), "page"));
+                    }
+                });
+            });
         });
+        if self.has_rules {
+            ui.add_space(4.0);
+            Grid::new("numbers")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    let label = ui.label("Regex");
+                    let edit = TextEdit::singleline(&mut self.pattern).desired_width(420.0);
+                    ui.add(edit.hint_text(r"page(\d+)(?:-(\d+))?"))
+                        .labelled_by(label.id)
+                        .on_hover_text(
+                            "A group for the page, and a second one for the other of a spread",
+                        );
+                    ui.end_row();
+                    let label = ui.label("Pages by name");
+                    let edit = TextEdit::multiline(&mut self.custom).desired_width(420.0);
+                    ui.add(edit.desired_rows(2).hint_text("cover=1"))
+                        .labelled_by(label.id)
+                        .on_hover_text(
+                            "A part of the name and the page that it is, one for each line",
+                        );
+                    ui.end_row();
+                    ui.label("");
+                    let again = Button::new("Read again");
+                    if ui.add_enabled(self.source.is_some(), again).clicked() {
+                        open = self.source.clone();
+                    }
+                    ui.end_row();
+                });
+        }
         if let Some(path) = open {
             self.open(path, ui.ctx());
+        }
+    }
+
+    /// Where the chapters go, and the button that writes them.
+    fn result(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(self.job.is_none(), |ui| {
+            let label = ui.weak("Output folder");
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                ui.set_max_height(ui.spacing().interact_size.y);
+                if ui.button("Choose…").clicked() {
+                    let dialog = match self.output_folder() {
+                        Some(folder) => FileDialog::new().set_directory(folder),
+                        None => FileDialog::new(),
+                    };
+                    if let Some(folder) = dialog.pick_folder() {
+                        self.output = folder.display().to_string();
+                        self.output_is_own = true;
+                    }
+                }
+                let edit = TextEdit::singleline(&mut self.output).desired_width(f32::INFINITY);
+                if field(ui, edit, None).labelled_by(label.id).changed() {
+                    self.output_is_own = !self.output.trim().is_empty();
+                }
+            });
+            ui.horizontal(|ui| {
+                let label = ui.weak("Volume");
+                let mistake = self.default_volume().err();
+                let edit = TextEdit::singleline(&mut self.volume)
+                    .desired_width(70.0)
+                    .hint_text("1 or 1-2");
+                field(ui, edit, mistake.as_deref())
+                    .labelled_by(label.id)
+                    .on_hover_text("For the chapters that have none of their own");
+                ui.add_space(8.0);
+                ui.checkbox(&mut self.overwrite, "Replace chapters that exist");
+            });
+        });
+        self.state(ui);
+        ui.add_space(2.0);
+
+        let size = vec2(ui.available_width(), 36.0);
+        if let Some(Job::Splitting {
+            cancel,
+            created,
+            total,
+            ..
+        }) = &self.job
+        {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let stop = Button::new("Stop").min_size(vec2(70.0, size.y));
+                    if ui.add_enabled(!cancel.is_cancelled(), stop).clicked() {
+                        cancel.cancel();
+                    }
+                    let bar = ProgressBar::new(*created as f32 / (*total).max(1) as f32)
+                        .fill(ui.visuals().selection.bg_fill)
+                        .text(format!("{created} of {}", count(*total, "chapter")));
+                    ui.add(bar);
+                });
+            });
+            return;
+        }
+        if look::primary(ui, self.can_split(), size, "Split into chapters").clicked() {
+            match self.plan.coverage.ok() {
+                true => self.split(&ui.ctx().clone()),
+                false => self.is_asking = true,
+            }
+        }
+        if let Some(folder) = &self.finished {
+            let show = Button::new("Show the chapters").min_size(size);
+            if ui.add(show).clicked()
+                && let Err(error) = show_folder(folder)
+            {
+                let text = format!("cannot show {}: {error}", folder.display());
+                self.say(Level::Error, text);
+            }
         }
     }
 
@@ -519,6 +573,7 @@ impl SplitWindow {
         let has_picked = !selection.picked.is_empty();
         let mut changed = false;
 
+        ui.heading("Chapters");
         ui.horizontal_wrapped(|ui| {
             let add = Button::new("Add the selected pages");
             if ui.add_enabled(has_picked, add).clicked() {
@@ -551,14 +606,21 @@ impl SplitWindow {
                     .suffix(" chapters"),
             );
         });
-        ui.separator();
+        ui.add_space(4.0);
+        if plan.rows.is_empty() {
+            ui.weak("None yet. Select the pages of the first chapter, then add them.");
+        }
 
         let mut change = None;
-        let bottom = ui.spacing().interact_size.y * 3.5;
+        let hint = ui.spacing().interact_size.y * 1.5;
         ScrollArea::vertical()
-            .max_height((ui.available_height() - bottom).max(80.0))
+            .max_height((ui.available_height() - hint).max(60.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                if plan.rows.is_empty() {
+                    return;
+                }
+                ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
                 let gaps = ui.spacing().item_spacing.x * 5.0;
                 let others = MARK.x + 2.0 * SHORT + PAGES + MENU + gaps;
                 let title = (ui.available_width() - others).max(SHORT);
@@ -571,8 +633,11 @@ impl SplitWindow {
                         ("Pages", PAGES),
                         ("Volume", SHORT),
                     ] {
-                        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                        ui.put(rect, egui::Label::new(RichText::new(heading).strong()));
+                        let left = Layout::left_to_right(Align::Center);
+                        ui.allocate_ui_with_layout(vec2(width, 16.0), left, |ui| {
+                            ui.set_min_width(width);
+                            ui.label(RichText::new(heading).small().weak());
+                        });
                     }
                 });
                 for at in 0..plan.rows.len() {
@@ -585,7 +650,7 @@ impl SplitWindow {
                     };
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(MARK, Sense::hover());
-                        ui.painter().rect_filled(rect, 2.0, chapter_color(at));
+                        ui.painter().rect_filled(rect, 0.0, chapter_color(at));
                         for (text, width, column, name) in [
                             (&mut row.number, SHORT, Some(Column::Number), "chapter"),
                             (&mut row.title, title, None, "title"),
@@ -628,39 +693,45 @@ impl SplitWindow {
             plan.update(pages);
         }
 
-        ui.separator();
         let mistakes = plan.mistakes.iter().enumerate();
         let first = mistakes
             .filter_map(|(at, mistake)| Some((at, mistake.as_ref()?)))
             .next();
         if let Some((at, (_, text))) = first {
-            ui.colored_label(
-                level_color(ui, Level::Error),
-                format!("Row {}: {text}", at + 1),
+            say_in(ui, Level::Error, &format!("Row {}: {text}", at + 1));
+        } else if !plan.rows.is_empty() {
+            ui.label(
+                RichText::new("Pages: 1-20, or 1,5-20, or 21 for all from there to the end")
+                    .small()
+                    .weak(),
             );
-        } else {
-            ui.weak("Pages are `1-20`, `1,5-20`, or `21` for all from there to the end.");
         }
     }
 
     fn grid(&mut self, ui: &mut Ui) {
         let Some(loaded) = &self.loaded else {
-            ui.centered_and_justified(|ui| match (&self.job, &self.source) {
-                (Some(_), _) => ui.add(Spinner::new()),
-                (None, Some(_)) => ui.label("This source could not be read, see below."),
-                (None, None) => ui.label("Drop a folder of images or an archive here."),
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.42);
+                match (&self.job, &self.source) {
+                    (Some(_), _) => drop(ui.add(Spinner::new().size(28.0))),
+                    (None, Some(_)) => {
+                        ui.heading("This source could not be read");
+                        ui.weak("The reason is at the bottom.");
+                    }
+                    (None, None) => {
+                        ui.heading("Drop a volume here");
+                        ui.weak("A folder of images, or a zip, rar, 7z or tar archive");
+                    }
+                }
             });
             return;
         };
         let pages = &loaded.pages;
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let picked = self.selection.picked.len();
-            match picked {
-                0 => ui.weak("Drag over pages to select them, or click with Shift for a range"),
-                _ => ui.label(format!("{} selected", count(picked, "page"))),
-            };
-        });
+        ui.add_space(12.0);
+        match self.selection.picked.len() {
+            0 => ui.weak("Drag over pages to select them, or click two of them with Shift"),
+            picked => ui.label(look::bold(format!("{} selected", count(picked, "page")))),
+        };
         let has_focus = ui.memory(|memory| memory.focused().is_some());
         if !has_focus && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::A)) {
             self.selection.picked = (0..pages.len()).collect();
@@ -669,27 +740,36 @@ impl SplitWindow {
             self.is_picking = false;
         }
 
-        let gap = ui.spacing().item_spacing;
-        let columns = ((ui.available_width() + gap.x) / (CELL.x + gap.x)).max(1.0) as usize;
+        let gap = vec2(10.0, 14.0);
+        ui.spacing_mut().item_spacing = gap;
+        let room = ui.available_width();
+        let columns = ((room + gap.x) / (NARROWEST + gap.x)).max(1.0) as usize;
+        let width = ((room + gap.x) / columns as f32 - gap.x).floor();
+        let size = vec2(width, (width * HEIGHT_TO_WIDTH).round() + NEAR + STRIP);
         let lines = pages.len().div_ceil(columns);
+        let owners = &self.plan.owners;
         ScrollArea::vertical()
             .auto_shrink(false)
-            .show_rows(ui, CELL.y, lines, |ui, shown| {
+            .show_rows(ui, size.y, lines, |ui, shown| {
                 let shown = shown.start * columns..(shown.end * columns).min(pages.len());
                 loaded.thumbnails.show_first(shown.clone());
                 for line in shown.clone().step_by(columns) {
                     ui.horizontal(|ui| {
                         let end = (line + columns).min(shown.end);
                         for (at, page) in (line..).zip(&pages[line..end]) {
-                            let owner = self.plan.owners.get(at).copied().flatten();
-                            let chapter = owner.map(|row| (row, &*self.plan.rows[row].number));
-                            let response = cell(
-                                ui,
+                            let owner = owners.get(at).copied().flatten();
+                            let next = owners.get(at + 1).copied().flatten();
+                            let cell = Cell {
                                 page,
-                                loaded.thumbnails.get(at),
-                                chapter,
-                                self.selection.picked.contains(&at),
-                            );
+                                thumbnail: loaded.thumbnails.get(at),
+                                chapter: owner.map(|row| (row, &*self.plan.rows[row].number)),
+                                is_first: at == 0 || owners[at - 1] != owner,
+                                is_last: next != owner,
+                                starts_line: at == line,
+                                ends_line: at + 1 == end,
+                                is_picked: self.selection.picked.contains(&at),
+                            };
+                            let response = cell.show(ui, size);
                             let modifiers = ui.input(|input| input.modifiers);
                             if response.drag_started() {
                                 self.is_picking = true;
@@ -713,92 +793,48 @@ impl SplitWindow {
             });
     }
 
-    fn run(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(Job::Splitting {
-                    cancel,
-                    created,
-                    total,
-                    ..
-                }) = &self.job
-                {
-                    let stop = Button::new("Stop");
-                    if ui.add_enabled(!cancel.is_cancelled(), stop).clicked() {
-                        cancel.cancel();
-                    }
-                    let bar = ProgressBar::new(*created as f32 / (*total).max(1) as f32)
-                        .text(format!("{created} of {}", count(*total, "chapter")))
-                        .animate(true);
-                    ui.add(bar);
-                    return;
-                }
-                let split = Button::new(RichText::new("Split into chapters").strong());
-                if ui.add_enabled(self.can_split(), split).clicked() {
-                    match self.plan.coverage.ok() {
-                        true => self.split(&ui.ctx().clone()),
-                        false => self.is_asking = true,
-                    }
-                }
-                if let Some(folder) = &self.finished
-                    && ui.button("Show the chapters").clicked()
-                    && let Err(error) = show_folder(folder)
-                {
-                    let text = format!("cannot show {}: {error}", folder.display());
-                    self.say(Level::Error, text);
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.state(ui));
-            });
-        });
-        if self.messages.is_empty() {
-            return;
-        }
-        ui.separator();
+    fn messages(&self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 3.0;
         ScrollArea::vertical()
-            .max_height(96.0)
+            .max_height(84.0)
             .auto_shrink([false, true])
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 for (level, text) in &self.messages {
-                    ui.colored_label(level_color(ui, *level), text);
+                    say_in(ui, *level, text);
                 }
             });
     }
 
-    /// Whether the chapters fit the pages, in one line.
+    /// Whether the chapters fit the pages.
     fn state(&self, ui: &mut Ui) {
-        if self.loaded.is_none() {
+        if self.plan.rows.is_empty() {
             return;
         }
-        let mut text = format!(
-            "{}, {}",
-            count(self.pages().len(), "page"),
-            count(self.plan.rows.len(), "chapter")
-        );
-        let problems = match self.plan.rows.is_empty() {
-            true => Vec::new(),
-            false => self.plan.problems(Some(FEW)),
-        };
+        let problems = self.plan.problems(Some(FEW));
         if problems.is_empty() {
-            ui.label(text);
-            return;
+            let chapters = count(self.plan.rows.len(), "chapter");
+            ui.label(format!("All pages are in one of {chapters}"));
         }
-        text = format!("{text}. {}", problems.join(". "));
-        let color = level_color(ui, Level::Warning);
-        ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
+        for problem in problems {
+            say_in(ui, Level::Warning, &problem);
+        }
     }
 
     fn ask(&mut self, context: &Context) {
-        let modal = Modal::new(Id::unique("split anyway")).show(context, |ui| {
+        let frame = Frame::window(&context.global_style()).inner_margin(20);
+        let modal = Modal::new(Id::unique("split anyway")).frame(frame);
+        let modal = modal.show(context, |ui| {
             ui.set_width(460.0);
             ui.heading("Some pages do not fit");
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             for problem in self.plan.problems(Some(40)) {
                 ui.label(problem);
             }
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let split = ui.button("Split anyway").clicked();
+                let size = vec2(0.0, ui.spacing().interact_size.y);
+                let split = look::primary(ui, true, size, "Split anyway").clicked();
                 (split, ui.button("Go back").clicked())
             })
             .inner
@@ -819,19 +855,18 @@ enum Change {
     Remove,
 }
 
-fn chapter_color(row: usize) -> Color32 {
-    CHAPTER_COLORS[row % CHAPTER_COLORS.len()]
+fn level_color(ui: &Ui, level: Level) -> Color32 {
+    match level {
+        Level::Info => ui.visuals().text_color(),
+        Level::Warning => palette(ui).warning,
+        Level::Error => palette(ui).error,
+    }
 }
 
-fn level_color(ui: &Ui, level: Level) -> Color32 {
-    let is_dark = ui.visuals().dark_mode;
-    match (level, is_dark) {
-        (Level::Info, _) => ui.visuals().text_color(),
-        (Level::Warning, true) => Color32::from_rgb(0xff, 0xb8, 0x4d),
-        (Level::Warning, false) => Color32::from_rgb(0x8f, 0x4e, 0x00),
-        (Level::Error, true) => Color32::from_rgb(0xff, 0x8a, 0x80),
-        (Level::Error, false) => Color32::from_rgb(0xb3, 0x26, 0x1e),
-    }
+/// A message, which can be copied.
+fn say_in(ui: &mut Ui, level: Level, text: &str) {
+    let text = RichText::new(text).color(level_color(ui, level));
+    ui.add(Label::new(text).selectable(true).wrap());
 }
 
 /// A text field that is red and says why, if there is a mistake in it.
@@ -852,66 +887,98 @@ fn name_field(ui: &Ui, response: &Response, name: &str, text: &str) {
     });
 }
 
-/// A page with its number, and with its chapter if it has one.
-fn cell(
-    ui: &mut Ui,
-    page: &SourcePage,
-    thumbnail: &Thumbnail,
-    chapter: Option<(usize, &str)>,
+/// A page with its number. The strips of a chapter join to one, so that its end can be seen.
+struct Cell<'a> {
+    page: &'a SourcePage,
+    thumbnail: &'a Thumbnail,
+    /// Its row, and its number.
+    chapter: Option<(usize, &'a str)>,
+    /// Whether it is the first or the last page in a row of the same chapter.
+    is_first: bool,
+    is_last: bool,
+    starts_line: bool,
+    ends_line: bool,
     is_picked: bool,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(CELL, Sense::click_and_drag());
-    let label = page_label(page);
-    response.widget_info(|| {
-        let chapter = match chapter {
-            Some((_, number)) => format!("chapter {number}"),
-            None => "no chapter".to_owned(),
-        };
-        let text = format!("page {label}, {chapter}");
-        WidgetInfo::selected(Role::ListBoxOption, ui.is_enabled(), is_picked, text)
-    });
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
+}
 
-    let visuals = ui.visuals();
-    let painter = ui.painter();
-    let (fill, text) = match is_picked {
-        true => (visuals.selection.bg_fill, visuals.selection.stroke.color),
-        false => (visuals.faint_bg_color, visuals.text_color()),
-    };
-    painter.rect_filled(rect, 4.0, fill);
-    if response.has_focus() || response.hovered() {
-        let stroke = visuals.widgets.hovered.fg_stroke;
-        painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
-    }
-    let top = pos2(rect.center().x, rect.top() + 6.0 + PICTURE.y / 2.0);
-    let picture = Rect::from_center_size(top, PICTURE);
-    match thumbnail {
-        Thumbnail::Ready(texture) => {
-            let size = texture.resolution_vec2();
-            let size = size * (PICTURE / size).min_elem();
-            Image::new(texture).paint_at(ui, Rect::from_center_size(top, size));
+impl Cell<'_> {
+    fn show(self, ui: &mut Ui, size: Vec2) -> Response {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let label = page_label(self.page);
+        response.widget_info(|| {
+            let chapter = match self.chapter {
+                Some((_, number)) => format!("chapter {number}"),
+                None => "no chapter".to_owned(),
+            };
+            let text = format!("page {label}, {chapter}");
+            WidgetInfo::selected(Role::ListBoxOption, ui.is_enabled(), self.is_picked, text)
+        });
+        if !ui.is_rect_visible(rect) {
+            return response;
         }
-        Thumbnail::Waiting | Thumbnail::Failed => {
-            painter.rect_filled(picture, 2.0, visuals.extreme_bg_color);
-            if matches!(thumbnail, Thumbnail::Failed) {
+
+        let palette = palette(ui);
+        let painter = ui.painter();
+        let picture = rect.with_max_y(rect.bottom() - STRIP - NEAR);
+        // What the image covers, so that the outline is around the page itself.
+        let mut covered = picture;
+        match self.thumbnail {
+            Thumbnail::Ready(texture) => {
+                let size = texture.resolution_vec2();
+                let size = size * (picture.size() / size).min_elem();
+                covered = Rect::from_center_size(picture.center(), size);
+                Image::new(texture).paint_at(ui, covered);
+            }
+            Thumbnail::Waiting => drop(painter.rect_filled(picture, 0.0, palette.field)),
+            Thumbnail::Failed => {
+                painter.rect_filled(picture, 0.0, palette.field);
                 let font = FontId::proportional(12.0);
                 let text = "cannot be shown";
-                painter.text(top, Align2::CENTER_CENTER, text, font, visuals.text_color());
+                painter.text(
+                    picture.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    palette.weak,
+                );
             }
         }
+        if self.is_picked {
+            painter.rect_filled(covered, 0.0, palette.accent.gamma_multiply(0.18));
+            let stroke = Stroke::new(3.0, palette.accent);
+            painter.rect_stroke(covered, 0.0, stroke, StrokeKind::Outside);
+        } else if response.has_focus() || response.hovered() {
+            let stroke = Stroke::new(2.0, palette.weak);
+            painter.rect_stroke(covered, 0.0, stroke, StrokeKind::Outside);
+        }
+
+        let mut strip = rect.with_min_y(rect.bottom() - STRIP);
+        let middle = strip.center();
+        let mut color = palette.weak;
+        if let Some((row, number)) = self.chapter {
+            color = look::ON_CHAPTER;
+            let radius = |is_end: bool| if is_end { 3 } else { 0 };
+            let (left, right) = (radius(self.is_first), radius(self.is_last));
+            let corners = CornerRadius {
+                nw: left,
+                sw: left,
+                ne: right,
+                se: right,
+            };
+            if !self.is_last && !self.ends_line {
+                strip.max.x += ui.spacing().item_spacing.x;
+            }
+            painter.rect_filled(strip, corners, chapter_color(row));
+            if self.is_first || self.starts_line {
+                let at = strip.left_center() + vec2(7.0, 0.0);
+                let text = format!("c{number}");
+                painter.text(at, Align2::LEFT_CENTER, text, look::bold_font(12.0), color);
+            }
+        }
+        let font = FontId::proportional(12.0);
+        painter.text(middle, Align2::CENTER_CENTER, label, font, color);
+        response.on_hover_text(&self.page.file_name)
     }
-    let middle = pos2(rect.center().x, (picture.bottom() + rect.bottom()) / 2.0);
-    let font = FontId::proportional(13.0);
-    painter.text(middle, Align2::CENTER_CENTER, label, font.clone(), text);
-    if let Some((row, number)) = chapter {
-        let text = painter.layout_no_wrap(format!("c{number}"), font, Color32::WHITE);
-        let tag = Rect::from_min_size(picture.min, text.size() + vec2(10.0, 4.0));
-        painter.rect_filled(tag, 3.0, chapter_color(row));
-        painter.galley(tag.min + vec2(5.0, 2.0), text, Color32::WHITE);
-    }
-    response.on_hover_text(&page.file_name)
 }
 
 #[cfg(test)]
@@ -939,6 +1006,7 @@ mod tests {
         }
         let mut harness = Harness::builder()
             .with_size([1280.0, 860.0])
+            .with_context_setup(look::apply)
             .build_ui_state(
                 |ui, window: &mut SplitWindow| window.show(ui),
                 SplitWindow::default(),
@@ -1006,7 +1074,7 @@ mod tests {
 
         // Page 4 is in no chapter, so it asks.
         click(&mut harness, "Split into chapters");
-        harness.get_by_label("1 page in no chapter, left out: 004");
+        harness.get_by_label("Some pages do not fit");
         click(&mut harness, "Go back");
         assert!(!dir.path().join("001.cbz").exists());
         click(&mut harness, "Split into chapters");
@@ -1060,10 +1128,12 @@ mod tests {
 
     #[test]
     fn closing_waits_for_the_split_to_stop() {
-        let mut harness = Harness::new_ui_state(
-            |ui, window: &mut SplitWindow| window.show(ui),
-            SplitWindow::default(),
-        );
+        let mut harness = Harness::builder()
+            .with_context_setup(look::apply)
+            .build_ui_state(
+                |ui, window: &mut SplitWindow| window.show(ui),
+                SplitWindow::default(),
+            );
         let (teller, told) = channel();
         let cancel = CancelToken::default();
         harness.state_mut().job = Some(Job::Splitting {

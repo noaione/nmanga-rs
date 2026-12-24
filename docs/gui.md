@@ -16,8 +16,8 @@ The path is optional. A folder or an archive can also be chosen in the window or
 ## splitting a volume
 
 1. Open a folder of images, or a zip, rar, 7z or tar archive. It is only read.
-2. Select the pages of a chapter, then choose "Add the selected pages". Each page then has the color and
-   the number of its chapter.
+2. Select the pages of a chapter, then choose "Add the selected pages". A strip in the color of
+   the chapter then runs under its pages, with its number.
 3. Fix the number or the title in the list, and go on with the next chapter.
 4. Choose "Split into chapters". Each chapter becomes a `.cbz` in the output folder, which is the folder
    that holds the source unless you choose another.
@@ -34,10 +34,10 @@ list with chapters of about the same length, as a start. The `…` of a chapter 
 or gives it the selected pages.
 
 Pages can also be typed: `1-20`, `1,5-20`, or `21` for all pages from there to the end. A chapter
-without a volume gets the one at the top, if there is one.
+without a volume gets the one above the button, if there is one.
 
-The line at the bottom names the pages that are in no chapter or in more than one. The split then asks
-first. Chapters that exist are skipped, unless "Replace chapters that exist" is on. "Stop", or closing the
+Pages that are in no chapter or in more than one are named above the button. The split then asks first.
+Chapters that exist are skipped, unless "Replace chapters that exist" is on. "Stop", or closing the
 window, keeps the chapters that are complete and removes the one that is not.
 
 ## page numbers
