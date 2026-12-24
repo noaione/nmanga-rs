@@ -1,7 +1,11 @@
 # nmanga-gui
 
-`nmanga-gui` is a program of its own with the windows of nmanga. For now it does what
-`nmanga manualsplit` does: it splits a volume into chapters, by pages that you pick by eye.
+`nmanga-gui` is a program of its own with a window for nmanga. It has two tabs:
+
+- **Workflow** is for the workflows of [`orchestra`](orchestra.md). It only shows how that will look for
+  now, and cannot open, save or run one.
+- **Manual split** does what `nmanga manualsplit` does: it splits a volume into chapters, by pages that you
+  pick by eye.
 
 It is not in the releases yet. Build it from a copy of the repository, with what
 [building from source](setup.md#building-from-source) needs:
@@ -11,7 +15,8 @@ cargo install --path crates/nmanga-gui --locked
 nmanga-gui ./v01.cbz
 ```
 
-The path is optional. A folder or an archive can also be chosen in the window or dropped on it.
+The path is optional. A folder or an archive can also be chosen in "Manual split" or dropped on the
+window.
 
 ## splitting a volume
 

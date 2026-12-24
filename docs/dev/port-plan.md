@@ -15,7 +15,7 @@ How `nao-manga-rls` moves to this repository. What gets ported is in
 | `nmanga-ebook` | EPUB and PDF | core, image |
 | `nmanga-orchestra` | the workflow graph, its nodes and the runner | core, image, infer (optional) |
 | `nmanga` | the command line | all of the above |
-| `nmanga-gui` | the windows, with egui | core, image |
+| `nmanga-gui` | the window, with egui | core, image, orchestra |
 
 Create a crate when its phase starts, not before.
 
@@ -192,7 +192,8 @@ folder came first, then the book file and the nodes for a release. This phase is
 
 `nmanga-gui` is a binary of its own, so that the command line does not carry a window toolkit. It uses
 the libraries and nothing from the command line. Manual splitting is done, see [gui.md](../gui.md).
-The node editor for `orchestra` comes next, and then a place in the releases.
+The tab for `orchestra` is a stub. Its node editor and runner come next, and then a place in the
+releases.
 
 ## decisions
 

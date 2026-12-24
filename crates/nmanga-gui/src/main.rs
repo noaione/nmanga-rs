@@ -1,23 +1,25 @@
-//! The windows of nmanga. For now that is one, which splits a volume into chapters by hand.
+//! The window of nmanga, for workflows and for splitting a volume into chapters by hand.
 
 #![forbid(unsafe_code)]
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app;
 mod look;
 mod plan;
+mod split;
 mod thumbnails;
-mod window;
+mod workflow;
 
 use std::env;
 use std::process::ExitCode;
 
 use eframe::egui::ViewportBuilder;
-use eframe::{App, Frame, NativeOptions, egui};
+use eframe::{Frame, NativeOptions, egui};
 
-use window::SplitWindow;
+use app::App;
 
-impl App for SplitWindow {
+impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut Frame) {
         self.show(ui);
     }
@@ -36,11 +38,11 @@ fn main() -> ExitCode {
         options,
         Box::new(|context| {
             look::apply(&context.egui_ctx);
-            let mut window = SplitWindow::default();
+            let mut app = App::default();
             if let Some(source) = source {
-                window.open(source.into(), &context.egui_ctx);
+                app.open(source.into(), &context.egui_ctx);
             }
-            Ok(Box::new(window))
+            Ok(Box::new(app))
         }),
     );
     let Err(error) = start else {

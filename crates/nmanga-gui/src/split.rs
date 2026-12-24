@@ -1,4 +1,4 @@
-//! The window that splits a volume into chapters, by the pages that are picked in it.
+//! The view that splits a volume into chapters, by the pages that are picked in it.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,8 +9,7 @@ use std::thread;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, Context, CornerRadius, FontId, Frame, Grid, Id, Image,
     Key, Label, Layout, Margin, Modal, Modifiers, Panel, ProgressBar, Rect, Response, RichText,
-    Role, ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, Vec2, ViewportCommand,
-    WidgetInfo, vec2,
+    Role, ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, vec2,
 };
 use nmanga_core::archive::{ARCHIVE_EXTENSIONS, is_archive};
 use nmanga_core::cancel::CancelToken;
@@ -74,7 +73,7 @@ enum Level {
 }
 
 #[derive(Default)]
-pub struct SplitWindow {
+pub struct SplitView {
     source: Option<PathBuf>,
     output: String,
     /// Without a change by hand, the output follows the source.
@@ -98,8 +97,6 @@ pub struct SplitWindow {
     is_asking: bool,
     /// The folder that has chapters since the last split.
     finished: Option<PathBuf>,
-    /// The window closes as soon as the split has stopped.
-    is_closing: bool,
 }
 
 /// Tells the window about each chapter.
@@ -139,7 +136,7 @@ fn show_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-impl SplitWindow {
+impl SplitView {
     fn say(&mut self, level: Level, text: impl Into<String>) {
         self.messages.push((level, text.into()));
     }
@@ -271,7 +268,7 @@ impl SplitWindow {
     }
 
     /// Takes over what the job has done since the last frame.
-    fn follow_job(&mut self, context: &Context) {
+    fn follow_job(&mut self) {
         let gone = "it stopped by itself, which is a bug in nmanga";
         while let Some(job) = &mut self.job {
             match job {
@@ -300,9 +297,17 @@ impl SplitWindow {
                 },
             }
         }
-        if self.is_closing {
-            context.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// Asks a split to stop. A chapter that is being written is taken back.
+    pub fn stop(&self) {
+        if let Some(Job::Splitting { cancel, .. }) = &self.job {
+            cancel.cancel();
         }
+    }
+
+    pub fn is_splitting(&self) -> bool {
+        matches!(self.job, Some(Job::Splitting { .. }))
     }
 
     fn take_pages(&mut self, read: Result<Loaded, String>) {
@@ -353,23 +358,24 @@ impl SplitWindow {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
-        let context = ui.ctx().clone();
-        self.follow_job(&context);
+    /// Has to be called for every frame, also if the view is not shown.
+    pub fn update(&mut self, context: &Context) {
+        self.follow_job();
         if let Some(loaded) = &mut self.loaded {
-            loaded.thumbnails.update(&context);
+            loaded.thumbnails.update(context);
         }
-        self.close_safely(&context);
-        let dropped: Vec<PathBuf> = context.input(|input| {
-            let files = input.raw.dropped_files.iter();
-            files.map(|file| file.path().to_path_buf()).collect()
-        });
-        match &dropped[..] {
+    }
+
+    pub fn drop_files(&mut self, files: &[PathBuf], context: &Context) {
+        match files {
             [] => {}
-            [path] => self.open(path.clone(), &context),
+            [path] => self.open(path.clone(), context),
             _ => self.say(Level::Error, "drop one folder or archive at a time"),
         }
+    }
 
+    pub fn show(&mut self, ui: &mut Ui) {
+        let context = ui.ctx().clone();
         let is_free = self.job.is_none();
         let frame = Frame::new().fill(ui.visuals().panel_fill);
         Panel::top("source")
@@ -413,18 +419,6 @@ impl SplitWindow {
         }
     }
 
-    /// A chapter that is being written is taken back before the window closes.
-    fn close_safely(&mut self, context: &Context) {
-        if !context.input(|input| input.viewport().close_requested()) {
-            return;
-        }
-        if let Some(Job::Splitting { cancel, .. }) = &self.job {
-            cancel.cancel();
-            self.is_closing = true;
-            context.send_viewport_cmd(ViewportCommand::CancelClose);
-        }
-    }
-
     fn source(&mut self, ui: &mut Ui) {
         let mut open = None;
         let start = |dialog: FileDialog, folder: Option<&Path>| match folder {
@@ -441,7 +435,7 @@ impl SplitWindow {
                 open = start(dialog.add_filter("All files", &["*"]), near).pick_file();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let rules = Button::selectable(self.has_rules, "Page numbers");
+                let rules = Button::new("Page numbers").selected(self.has_rules);
                 let hint = "For pages that are not named like 001, p001 or p001-002";
                 if ui.add(rules).on_hover_text(hint).clicked() {
                     self.has_rules = !self.has_rules;
@@ -836,8 +830,7 @@ impl SplitWindow {
         }
         let problems = self.plan.problems(Some(FEW));
         if problems.is_empty() {
-            let chapters = count(self.plan.rows.len(), "chapter");
-            ui.label(format!("All pages are in one of {chapters}"));
+            ui.label("Every page is in a chapter");
         }
         for problem in problems {
             say_in(ui, Level::Warning, &problem);
@@ -1009,7 +1002,7 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
-    use eframe::egui::{ViewportEvent, ViewportId};
+    use eframe::egui::{ViewportCommand, ViewportEvent, ViewportId};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use nmanga_core::archive::Source;
@@ -1019,9 +1012,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::app::App;
 
     /// The window with a folder of these pages, once it has read them.
-    fn open(dir: &TempDir, pages: &[&str]) -> Harness<'static, SplitWindow> {
+    fn open(dir: &TempDir, pages: &[&str]) -> Harness<'static, SplitView> {
         let source = dir.path().join("book");
         fs::create_dir(&source).unwrap();
         for page in pages {
@@ -1031,8 +1025,11 @@ mod tests {
             .with_size([1280.0, 860.0])
             .with_context_setup(look::apply)
             .build_ui_state(
-                |ui, window: &mut SplitWindow| window.show(ui),
-                SplitWindow::default(),
+                |ui, view: &mut SplitView| {
+                    view.update(ui.ctx());
+                    view.show(ui);
+                },
+                SplitView::default(),
             );
         let context = harness.ctx.clone();
         harness.state_mut().open(source, &context);
@@ -1042,7 +1039,7 @@ mod tests {
 
     /// Until nothing runs in the background.
     #[track_caller]
-    fn wait(harness: &mut Harness<'static, SplitWindow>) {
+    fn wait(harness: &mut Harness<'static, SplitView>) {
         let start = Instant::now();
         loop {
             harness.step();
@@ -1058,18 +1055,18 @@ mod tests {
         harness.run_steps(3);
     }
 
-    fn click(harness: &mut Harness<'static, SplitWindow>, label: &str) {
+    fn click(harness: &mut Harness<'static, SplitView>, label: &str) {
         harness.get_by_label(label).click();
         harness.run_steps(3);
     }
 
-    fn rows(harness: &Harness<'static, SplitWindow>) -> Vec<String> {
+    fn rows(harness: &Harness<'static, SplitView>) -> Vec<String> {
         let rows = harness.state().plan.rows.iter();
         rows.map(|row| format!("{}: {}", row.number, row.pages))
             .collect()
     }
 
-    fn messages(harness: &Harness<'static, SplitWindow>) -> String {
+    fn messages(harness: &Harness<'static, SplitView>) -> String {
         let messages = harness.state().messages.iter();
         messages.map(|(_, text)| format!("{text}\n")).collect()
     }
@@ -1079,7 +1076,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let pages = ["p001.png", "p002-003.png", "p004.png", "p005.png"];
         let mut harness = open(&dir, &pages);
-        let split = |harness: &Harness<'static, SplitWindow>| {
+        let split = |harness: &Harness<'static, SplitView>| {
             let button = harness.get_by_label("Split into chapters");
             !button.accesskit_node().is_disabled()
         };
@@ -1126,7 +1123,7 @@ mod tests {
     fn a_drag_picks_all_pages_on_its_way() {
         let dir = TempDir::new().unwrap();
         let mut harness = open(&dir, &["1.png", "2.png", "3.png", "4.png"]);
-        let place = |harness: &Harness<'static, SplitWindow>, page: u32| {
+        let place = |harness: &Harness<'static, SplitView>, page: u32| {
             let label = format!("page {page:03}, no chapter");
             harness.get_by_label(&label).rect().center()
         };
@@ -1153,19 +1150,16 @@ mod tests {
     fn closing_waits_for_the_split_to_stop() {
         let mut harness = Harness::builder()
             .with_context_setup(look::apply)
-            .build_ui_state(
-                |ui, window: &mut SplitWindow| window.show(ui),
-                SplitWindow::default(),
-            );
+            .build_ui_state(|ui, app: &mut App| app.show(ui), App::default());
         let (teller, told) = channel();
         let cancel = CancelToken::default();
-        harness.state_mut().job = Some(Job::Splitting {
+        harness.state_mut().split.job = Some(Job::Splitting {
             told,
             cancel: cancel.clone(),
             created: 0,
             total: 2,
         });
-        let commands = |harness: &Harness<'static, SplitWindow>| {
+        let commands = |harness: &Harness<'static, App>| {
             harness.output().viewport_output[&ViewportId::ROOT]
                 .commands
                 .clone()
@@ -1187,7 +1181,7 @@ mod tests {
     }
 
     /// Types into a field, in front of what it has.
-    fn fill(harness: &mut Harness<'static, SplitWindow>, label: &str, text: &str) {
+    fn fill(harness: &mut Harness<'static, SplitView>, label: &str, text: &str) {
         harness.get_by_label(label).focus();
         harness.step();
         harness.get_by_label(label).type_text(text);

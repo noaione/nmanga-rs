@@ -12,8 +12,10 @@ description = "The windows of nmanga"
 
 [dependencies]
 eframe.workspace = true
+egui-snarl.workspace = true
 nmanga-core.workspace = true
 nmanga-image.workspace = true
+nmanga-orchestra.workspace = true
 rfd.workspace = true
 
 [dev-dependencies]
