@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use nmanga_core::archive::collect_all_comics;
 use nmanga_core::config::Defaults;
 use nmanga_core::export::ExportFormat;
 use nmanga_core::number::Volume;
@@ -64,6 +65,8 @@ pub struct Setup<'a> {
     pub book: Option<&'a Path>,
     /// The volumes of the book to run, or all of them if empty.
     pub volumes: &'a [Volume],
+    /// Whether it runs for each folder inside of the one that is loaded, instead of a book.
+    pub recursive: bool,
     /// What the config of nmanga says, for what the book leaves out.
     pub defaults: Defaults,
     /// The year of a volume without one.
@@ -78,6 +81,8 @@ pub struct Workflow {
     pub warnings: Vec<String>,
     /// The volumes that it runs for, none without a book.
     pub(crate) volumes: Vec<BookVolume>,
+    /// The folders that it runs for, none if it is not recursive.
+    pub(crate) folders: Vec<PathBuf>,
     /// Goes into tags and archives.
     pub(crate) email: String,
 }
@@ -106,19 +111,103 @@ pub struct Link {
     pub output: usize,
 }
 
-/// The volumes to run for, or the one run without a book.
-pub(crate) fn runs(volumes: &[BookVolume]) -> Vec<Option<&BookVolume>> {
-    if volumes.is_empty() {
-        vec![None]
-    } else {
-        volumes.iter().map(Some).collect()
+/// What one run of a workflow is about.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    /// What the workflow names.
+    All,
+    Volume(&'a BookVolume),
+    /// A folder inside of the one that is loaded.
+    Folder(&'a Path),
+}
+
+impl<'a> Scope<'a> {
+    pub(crate) fn volume(self) -> Option<&'a BookVolume> {
+        match self {
+            Self::Volume(volume) => Some(volume),
+            _ => None,
+        }
     }
+
+    /// `None` if it is the only run.
+    pub(crate) fn label(self) -> Option<String> {
+        match self {
+            Self::All => None,
+            Self::Volume(volume) => Some(volume.label()),
+            Self::Folder(folder) => Some(folder.file_name()?.display().to_string()),
+        }
+    }
+
+    /// What a load node with this `path` reads. `None` if it needs a book.
+    pub(crate) fn source<'b>(self, path: Option<&'b PathBuf>) -> Option<&'b Path>
+    where
+        'a: 'b,
+    {
+        match self {
+            Self::Folder(folder) => Some(folder),
+            Self::Volume(volume) => Some(path.unwrap_or(&volume.folder)),
+            Self::All => path.map(PathBuf::as_path),
+        }
+    }
+}
+
+pub(crate) fn runs<'a>(volumes: &'a [BookVolume], folders: &'a [PathBuf]) -> Vec<Scope<'a>> {
+    if volumes.is_empty() && folders.is_empty() {
+        return vec![Scope::All];
+    }
+    let volumes = volumes.iter().map(Scope::Volume);
+    let folders = folders.iter().map(|folder| Scope::Folder(folder));
+    volumes.chain(folders).collect()
+}
+
+/// The folders inside of the one that is loaded, without one that is saved to.
+fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> {
+    // One that could not be built has a mistake already.
+    let Some(nodes) = drafts
+        .iter()
+        .map(|draft| draft.node.as_ref())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    let mut loads = nodes
+        .iter()
+        .filter(|node| matches!(node, Node::LoadFolder(_) | Node::LoadArchive(_)));
+    let (Some(Node::LoadFolder(Some(path))), None) = (loads.next(), loads.next()) else {
+        mistakes.push("`--recursive` needs one `load_folder`, and nothing else that loads".into());
+        return Vec::new();
+    };
+    let mut folders = match collect_all_comics(path) {
+        Ok(found) => found,
+        Err(error) => {
+            mistakes.push(error.to_string());
+            return Vec::new();
+        }
+    };
+    folders.retain(|folder| {
+        let saved_to = |node: &&Node| match node {
+            Node::SaveFolder(target) | Node::SaveArchive { folder: target, .. } => {
+                same_folder(folder, target)
+            }
+            _ => false,
+        };
+        folder.is_dir() && !nodes.iter().any(saved_to)
+    });
+    if folders.is_empty() {
+        mistakes.push(format!("there are no folders in {}", path.display()));
+    }
+    folders
 }
 
 impl Workflow {
     /// How many volumes of a book it runs for, 0 without one.
     pub fn volumes(&self) -> usize {
         self.volumes.len()
+    }
+
+    /// How many folders it runs for, 0 if it is not recursive.
+    pub fn folders(&self) -> usize {
+        self.folders.len()
     }
 
     /// Such as `detect.color`, or `load` for a node with one output.
@@ -175,7 +264,14 @@ pub fn load(
         select(&mut book, setup.volumes, &mut mistakes);
         book
     });
-    let workflow = check(&value, sets, base, current, book, &mut mistakes);
+    let workflow = check(
+        &value,
+        sets,
+        (base, current),
+        book,
+        setup.recursive,
+        &mut mistakes,
+    );
     match workflow {
         Some(mut workflow) if mistakes.is_empty() => {
             if setup.book.is_none() {
@@ -233,9 +329,9 @@ fn select(book: &mut Book, wanted: &[Volume], mistakes: &mut Vec<String>) {
 fn check(
     value: &Value,
     sets: &[(String, String)],
-    base: &Path,
-    current: &Path,
+    (base, current): (&Path, &Path),
     book: Option<Book>,
+    recursive: bool,
     mistakes: &mut Vec<String>,
 ) -> Option<Workflow> {
     let Some(file) = value.as_object() else {
@@ -304,7 +400,12 @@ fn check(
     }
     let (email, volumes) = book.map_or_else(Default::default, |book| (book.email, book.volumes));
     needs(&drafts, &volumes, mistakes);
-    places(&drafts, &volumes, mistakes);
+    let folders = if recursive {
+        folders_inside(&drafts, mistakes)
+    } else {
+        Vec::new()
+    };
+    places(&drafts, &runs(&volumes, &folders), mistakes);
     warnings.extend(tags_taken_out(&drafts));
     let steps = drafts.into_iter().zip(gives).map(|(draft, gives)| {
         Some(Step {
@@ -321,6 +422,7 @@ fn check(
         steps: steps.collect::<Option<_>>()?,
         warnings,
         volumes,
+        folders,
         email,
     })
 }
@@ -869,22 +971,21 @@ fn merge(ways: &mut Vec<Way>, drafts: &[Draft]) {
 
 /// Looks at what each volume reads and where it saves: the folders of the book have to be there,
 /// no save may go into a folder that is read, and no two volumes may save to the same place.
-fn places(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) {
-    let runs = runs(volumes);
+fn places(drafts: &[Draft], runs: &[Scope], mistakes: &mut Vec<String>) {
     let mut found = Vec::new();
     let mut sources = Vec::new();
-    for volume in &runs {
+    for run in runs {
         for load in drafts {
             let (path, archive) = match &load.node {
                 Some(Node::LoadFolder(path)) => (path, false),
                 Some(Node::LoadArchive(path)) => (path, true),
                 _ => continue,
             };
-            let Some(folder) = path.as_ref().or(volume.map(|volume| &volume.folder)) else {
+            let Some(folder) = run.source(path.as_ref()) else {
                 continue;
             };
             // One that the workflow names was checked with its node.
-            if let (None, Some(volume)) = (path, volume) {
+            if let (None, Some(volume)) = (path, run.volume()) {
                 let (there, what) = match archive {
                     true => (folder.exists(), "there"),
                     false => (folder.is_dir(), "a folder"),
@@ -894,17 +995,14 @@ fn places(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) 
                     found.push(format!("{label}: {} is not {what}", folder.display()));
                 }
             }
-            sources.push((&load.name, folder.clone()));
+            sources.push((&load.name, folder.to_path_buf()));
         }
     }
     // Who saves to each target first: the run and the node.
     let mut taken: HashMap<String, (usize, &String)> = HashMap::new();
-    for (at, volume) in runs.iter().enumerate() {
+    for (at, run) in runs.iter().enumerate() {
         for save in drafts {
-            let target = save
-                .node
-                .as_ref()
-                .and_then(|node| save_target(node, *volume));
+            let target = save.node.as_ref().and_then(|node| save_target(node, *run));
             let Some(SaveTarget {
                 path: target,
                 archive,
@@ -926,7 +1024,7 @@ fn places(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) 
             }
             let key = fold(&target.to_string_lossy());
             let (first, node) = *taken.entry(key).or_insert((at, &save.name));
-            if let (Some(Some(first)), Some(volume)) = (runs.get(first), volume)
+            if let (Some(first), Some(volume)) = (runs[first].volume(), run.volume())
                 && first.folder != volume.folder
                 // The same number was told of already.
                 && (first.number.is_none() || first.number != volume.number)

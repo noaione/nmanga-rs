@@ -81,6 +81,7 @@ impl<'a> Flow<'a> {
         let setup = Setup {
             book: book.as_deref(),
             volumes: &volumes,
+            recursive: false,
             defaults: Defaults {
                 ripper_email: EMAIL.into(),
                 ..Defaults::default()

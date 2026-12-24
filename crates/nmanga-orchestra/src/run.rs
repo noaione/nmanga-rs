@@ -39,14 +39,14 @@ use nmanga_image::{color, posterize};
 use tempfile::TempDir;
 
 use crate::book::BookVolume;
-use crate::graph::{Workflow, runs};
+use crate::graph::{Scope, Workflow, runs};
 use crate::nodes::{Autolevel, Node, Select, format_of};
 use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 
 /// What a run tells its caller. Every method is optional, can be called from any thread, and `()`
 /// does nothing at all.
 pub trait Observer: Sync {
-    /// A volume of a book starts, the `at`th of `of`. What follows is about it, until the next.
+    /// A volume of a book or a folder starts, the `at`th of `of`. What follows is about it, until the next.
     fn volume_started(&self, _volume: &str, _at: usize, _of: usize) {}
     /// How many pages will leave the node at `step`. Told by the nodes that load, and by those that
     /// wait for all pages when they have them. The others pass on what they get.
@@ -153,7 +153,7 @@ pub enum RunError {
     /// A `confirm` node did not get a yes.
     #[error("`{node}`: stopped, {reason}")]
     Stopped { node: String, reason: String },
-    /// A volume of a book did not work out, so the ones after it were not started.
+    /// A volume of a book or a folder did not work out, so the ones after it were not started.
     #[error("{volume} failed: {error}\n{}", volumes_done(saved, left))]
     Volume {
         volume: String,
@@ -168,7 +168,7 @@ pub enum RunError {
 /// What became of the other volumes, when one did not work out.
 pub fn volumes_done(saved: &[String], left: &[String]) -> String {
     let mut text = match saved {
-        [] => "No volume was saved.".to_owned(),
+        [] => "Nothing was saved before it.".to_owned(),
         saved => format!("Saved already: {}.", saved.join(", ")),
     };
     if !left.is_empty() {
@@ -430,22 +430,19 @@ fn unpack(
     pages.collect()
 }
 
-/// Where the save nodes of a volume save to, each with its step and name.
-fn saves<'a>(
-    workflow: &'a Workflow,
-    volume: Option<&BookVolume>,
-) -> Vec<(usize, &'a str, SaveTarget)> {
+/// Where the save nodes save to in a run, each with its step and name.
+fn saves<'a>(workflow: &'a Workflow, run: Scope) -> Vec<(usize, &'a str, SaveTarget)> {
     let steps = workflow.steps.iter().enumerate();
     steps
         .filter_map(|(at, step)| {
-            let target = save_target(&step.node, volume)?;
+            let target = save_target(&step.node, run)?;
             Some((at, step.name.as_str(), target))
         })
         .collect()
 }
 
-/// Runs a workflow that was checked, once for each volume if it has a book. Nothing of a volume
-/// is saved unless all of it works.
+/// Runs a workflow that was checked, once for each volume of a book or for each folder if it
+/// is recursive. Nothing of one is saved unless all of it works.
 pub fn run(
     workflow: &Workflow,
     options: &Options,
@@ -466,25 +463,26 @@ pub fn run(
         }
     }
 
-    let runs = runs(&workflow.volumes);
+    let runs = runs(&workflow.volumes, &workflow.folders);
     // All targets are looked at before the first volume starts.
     if !options.force {
         let mut there = Vec::new();
-        for volume in &runs {
-            there.extend(with_files(&saves(workflow, *volume))?);
+        for run in &runs {
+            there.extend(with_files(&saves(workflow, *run))?);
         }
         if !there.is_empty() {
             return Err(RunError::NotEmpty(there));
         }
     }
     let mut saved = Vec::new();
-    for (at, volume) in runs.iter().enumerate() {
-        if let Some(volume) = volume {
-            observer.volume_started(&volume.label(), at + 1, runs.len());
+    for (at, run) in runs.iter().enumerate() {
+        let label = run.label();
+        if let Some(label) = &label {
+            observer.volume_started(label, at + 1, runs.len());
         }
         let done = run_volume(
             workflow,
-            *volume,
+            *run,
             options,
             observer,
             #[cfg(feature = "pgrt")]
@@ -492,13 +490,13 @@ pub fn run(
         );
         match done {
             Ok(done) => saved.extend(done),
-            Err(error) if volume.is_none() => return Err(error),
             Err(error) => {
-                let labels = |runs: &[Option<&BookVolume>]| {
-                    runs.iter().flatten().map(|volume| volume.label()).collect()
+                let Some(volume) = label else {
+                    return Err(error);
                 };
+                let labels = |runs: &[Scope]| runs.iter().filter_map(|run| run.label()).collect();
                 return Err(RunError::Volume {
-                    volume: volume.map(BookVolume::label).unwrap_or_default(),
+                    volume,
                     saved: labels(&runs[..at]),
                     left: labels(&runs[at + 1..]),
                     error: Box::new(error),
@@ -511,12 +509,13 @@ pub fn run(
 
 fn run_volume(
     workflow: &Workflow,
-    volume: Option<&BookVolume>,
+    run: Scope,
     options: &Options,
     observer: &dyn Observer,
     #[cfg(feature = "pgrt")] sessions: &crate::infer::Sessions,
 ) -> Result<Vec<Saved>, RunError> {
-    let staging = Staging::new(saves(workflow, volume), options.force)?;
+    let volume = run.volume();
+    let staging = Staging::new(saves(workflow, run), options.force)?;
     let stash = staging.stash()?;
 
     let mut pages = Vec::new();
@@ -527,7 +526,7 @@ fn run_volume(
             Node::LoadArchive(path) => (path, true),
             _ => continue,
         };
-        let Some(folder) = path.as_ref().or(volume.map(|volume| &volume.folder)) else {
+        let Some(folder) = run.source(path.as_ref()) else {
             unreachable!("refused before the run without a book")
         };
         if archive {

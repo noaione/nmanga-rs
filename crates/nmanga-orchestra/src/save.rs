@@ -17,6 +17,7 @@ use nmanga_core::times::set_file_times;
 use tempfile::TempDir;
 
 use crate::book::BookVolume;
+use crate::graph::Scope;
 use crate::nodes::Node;
 use crate::run::{File, Observer, RunError, work_of};
 
@@ -48,8 +49,14 @@ pub(crate) struct Archive {
     title: String,
 }
 
-/// Where a node saves a volume, if it saves at all.
-pub(crate) fn save_target(node: &Node, volume: Option<&BookVolume>) -> Option<SaveTarget> {
+/// Where a node saves in a run, if it saves at all.
+pub(crate) fn save_target(node: &Node, run: Scope) -> Option<SaveTarget> {
+    // Each folder has one of the same name in the target.
+    let inside = |target: &Path| match run {
+        Scope::Folder(folder) => target.join(folder.file_name().unwrap_or_default()),
+        _ => target.to_path_buf(),
+    };
+    let volume = run.volume();
     match node {
         Node::SaveFolder(folder) => Some(SaveTarget {
             path: match volume {
@@ -58,7 +65,7 @@ pub(crate) fn save_target(node: &Node, volume: Option<&BookVolume>) -> Option<Sa
                     folder.join(volume.folder.file_stem().unwrap_or_default())
                 }
                 Some(volume) => folder.join(volume.folder_name()),
-                None => folder.clone(),
+                None => inside(folder),
             },
             archive: None,
         }),
@@ -74,7 +81,7 @@ pub(crate) fn save_target(node: &Node, volume: Option<&BookVolume>) -> Option<Sa
             let title = volume.map_or_else(|| name.clone(), |volume| volume.title.clone());
             let file = format!("{}.{format}", release_filename(&name));
             Some(SaveTarget {
-                path: folder.join(file),
+                path: inside(folder).join(file),
                 archive: Some(Archive {
                     format: *format,
                     level: *level,

@@ -528,6 +528,82 @@ fn a_failed_run_leaves_targets_as_they_were() {
     assert_eq!(names(&dir.path().join("new/deeper")), ["p1.jpg", "p4.jpg"]);
 }
 
+/// Runs these nodes for each folder in `in`.
+fn run_recursive(dir: &TempDir, nodes: Value, force: bool) -> Result<Vec<Saved>, String> {
+    let file = dir.path().join("flow.json");
+    fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
+    let setup = Setup {
+        recursive: true,
+        ..Setup::default()
+    };
+    let workflow = load(&file, &[], dir.path(), &setup).map_err(|error| error.to_string())?;
+    let options = Options {
+        threads: 4,
+        force,
+        cache_dir: None,
+        cancel: CancelToken::default(),
+    };
+    run(&workflow, &options, &()).map_err(|error| error.to_string())
+}
+
+#[test]
+fn recursive_runs_for_each_folder() {
+    // The image next to the folders is in none of them.
+    let dir = work(&[("loose.png", gray(1))]);
+    let input = dir.path().join("in");
+    // The last one is what a stopped run can leave.
+    for (folder, page) in [
+        ("v1", "p1.png"),
+        ("v2", "p1.png"),
+        ("v10", "p2.png"),
+        (".nmanga-waiting-a1B2c3.tmp", "0.png"),
+    ] {
+        fs::create_dir(input.join(folder)).unwrap();
+        fs::write(input.join(folder).join(page), gray(14)).unwrap();
+    }
+    let nodes = json!({
+        "load": load_in(),
+        "level": {"type": "autolevel", "from": "load"},
+        "png": {"type": "encode_png", "from": "level"},
+        // It is in the input, but not one of the folders to run for.
+        "save": save("png", "in/out"),
+        "pack": {"type": "save_archive", "from": "png", "params": {"path": "packed", "name": "book"}},
+    });
+    for force in [false, true] {
+        let saved = run_recursive(&dir, nodes.clone(), force).unwrap();
+        assert_eq!(saved.len(), 6);
+        let out = input.join("out");
+        assert_eq!(names(&out), ["v1", "v10", "v2"]);
+        assert_eq!(names(&out.join("v1")), ["p1.png"]);
+        assert_eq!(names(&out.join("v10")), ["p2.png"]);
+        assert_eq!(names(&dir.path().join("packed/v2")), ["book.cbz"]);
+    }
+    let error = run_recursive(&dir, nodes, false).unwrap_err();
+    assert!(error.contains("already has files"), "{error}");
+}
+
+#[test]
+fn recursive_needs_one_folder_with_folders() {
+    let dir = work(&[("p1.png", gray(1))]);
+    let nodes = json!({"load": load_in(), "save": save("load", "out")});
+    let error = run_recursive(&dir, nodes.clone(), false).unwrap_err();
+    assert!(error.contains("there are no folders in"), "{error}");
+
+    fs::create_dir(dir.path().join("in/v1")).unwrap();
+    let mut two = nodes.clone();
+    two["other"] = load_in();
+    let error = run_recursive(&dir, two, false).unwrap_err();
+    assert!(error.contains("needs one `load_folder`"), "{error}");
+
+    let mut same = nodes;
+    same["save"] = save("load", "in");
+    let error = run_recursive(&dir, same, true).unwrap_err();
+    assert!(
+        error.contains("into the folder that `load` reads"),
+        "{error}"
+    );
+}
+
 /// Looks at what is next to the target when a page has left `level`, so all of them have waited.
 struct Beside<'a>(&'a TempDir, Mutex<Vec<String>>);
 
