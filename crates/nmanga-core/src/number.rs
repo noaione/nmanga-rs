@@ -271,11 +271,12 @@ impl FromStr for PageSelection {
 impl PageSelection {
     /// The picked pages of a book with `total` pages, in order.
     pub fn within(&self, total: u32) -> Vec<u32> {
-        let picked = |page: &u32| {
-            let marked = if page % 2 == 1 { self.odd } else { self.even };
-            marked || self.pages.contains(page)
-        };
-        (1..=total).filter(picked).collect()
+        (1..=total).filter(|&page| self.contains(page)).collect()
+    }
+
+    pub fn contains(&self, page: u32) -> bool {
+        let marked = if page % 2 == 1 { self.odd } else { self.even };
+        marked || self.pages.contains(&page)
     }
 
     /// The pages picked by number that a book with `total` pages does not have.
