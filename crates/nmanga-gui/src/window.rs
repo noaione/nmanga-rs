@@ -66,7 +66,7 @@ enum Job {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Level {
     Info,
     Warning,
@@ -144,6 +144,11 @@ impl SplitWindow {
         self.messages.push((level, text.into()));
     }
 
+    /// For any change by hand, as an error is about how it was before.
+    fn forget_errors(&mut self) {
+        self.messages.retain(|(level, _)| *level != Level::Error);
+    }
+
     fn rules(&self) -> Result<PageRules, String> {
         let pattern = Some(self.pattern.trim()).filter(|pattern| !pattern.is_empty());
         PageRules::new(custom_pages(&self.custom)?, pattern).map_err(|error| error.to_string())
@@ -154,6 +159,7 @@ impl SplitWindow {
         if self.job.is_some() {
             return;
         }
+        self.messages.clear();
         if !path.is_dir() && !is_archive(&path) {
             let text = format!("{} is not a folder or an archive", path.display());
             return self.say(Level::Error, text);
@@ -235,6 +241,7 @@ impl SplitWindow {
             context: context.clone(),
         };
         self.finished = None;
+        self.messages.clear();
         self.say(
             Level::Info,
             format!(
@@ -458,7 +465,8 @@ impl SplitWindow {
                 .show(ui, |ui| {
                     let label = ui.label("Regex");
                     let edit = TextEdit::singleline(&mut self.pattern).desired_width(420.0);
-                    ui.add(edit.hint_text(r"page(\d+)(?:-(\d+))?"))
+                    let pattern = ui
+                        .add(edit.hint_text(r"page(\d+)(?:-(\d+))?"))
                         .labelled_by(label.id)
                         .on_hover_text(
                             "A group for the page, and a second one for the other of a spread",
@@ -466,11 +474,15 @@ impl SplitWindow {
                     ui.end_row();
                     let label = ui.label("Pages by name");
                     let edit = TextEdit::multiline(&mut self.custom).desired_width(420.0);
-                    ui.add(edit.desired_rows(2).hint_text("cover=1"))
+                    let custom = ui
+                        .add(edit.desired_rows(2).hint_text("cover=1"))
                         .labelled_by(label.id)
                         .on_hover_text(
                             "A part of the name and the page that it is, one for each line",
                         );
+                    if pattern.changed() || custom.changed() {
+                        self.forget_errors();
+                    }
                     ui.end_row();
                     ui.label("");
                     let again = Button::new("Read again");
@@ -499,11 +511,13 @@ impl SplitWindow {
                     if let Some(folder) = dialog.pick_folder() {
                         self.output = folder.display().to_string();
                         self.output_is_own = true;
+                        self.forget_errors();
                     }
                 }
                 let edit = TextEdit::singleline(&mut self.output).desired_width(f32::INFINITY);
                 if field(ui, edit, None).labelled_by(label.id).changed() {
                     self.output_is_own = !self.output.trim().is_empty();
+                    self.forget_errors();
                 }
             });
             ui.horizontal(|ui| {
@@ -512,11 +526,14 @@ impl SplitWindow {
                 let edit = TextEdit::singleline(&mut self.volume)
                     .desired_width(70.0)
                     .hint_text("1 or 1-2");
-                field(ui, edit, mistake.as_deref())
+                let volume = field(ui, edit, mistake.as_deref())
                     .labelled_by(label.id)
                     .on_hover_text("For the chapters that have none of their own");
                 ui.add_space(8.0);
-                ui.checkbox(&mut self.overwrite, "Replace chapters that exist");
+                let overwrite = ui.checkbox(&mut self.overwrite, "Replace chapters that exist");
+                if volume.changed() || overwrite.changed() {
+                    self.forget_errors();
+                }
             });
         });
         self.state(ui);
@@ -706,6 +723,9 @@ impl SplitWindow {
                     .weak(),
             );
         }
+        if changed {
+            self.forget_errors();
+        }
     }
 
     fn grid(&mut self, ui: &mut Ui) {
@@ -716,7 +736,10 @@ impl SplitWindow {
                     (Some(_), _) => drop(ui.add(Spinner::new().size(28.0))),
                     (None, Some(_)) => {
                         ui.heading("This source could not be read");
-                        ui.weak("The reason is at the bottom.");
+                        ui.weak(match self.messages.is_empty() {
+                            true => "Choose \"Read again\" to try it with the change",
+                            false => "The reason is at the bottom",
+                        });
                     }
                     (None, None) => {
                         ui.heading("Drop a volume here");
@@ -1161,6 +1184,50 @@ mod tests {
             .unwrap();
         harness.step();
         assert!(commands(&harness).contains(&ViewportCommand::Close));
+    }
+
+    /// Types into a field, in front of what it has.
+    fn fill(harness: &mut Harness<'static, SplitWindow>, label: &str, text: &str) {
+        harness.get_by_label(label).focus();
+        harness.step();
+        harness.get_by_label(label).type_text(text);
+        harness.run_steps(3);
+    }
+
+    #[test]
+    fn a_change_takes_errors_back() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = open(&dir, &["cover.png", "p002.png"]);
+        let error = "cannot read a page number";
+        assert!(messages(&harness).contains(error));
+        click(&mut harness, "Page numbers");
+        fill(&mut harness, "Pages by name", "cover=1");
+        assert!(!messages(&harness).contains(error));
+        click(&mut harness, "Read again");
+        wait(&mut harness);
+        assert_eq!(messages(&harness), "Read 2 pages\n");
+
+        // The same for a row, and for what only the split finds.
+        click(&mut harness, "Add the next pages");
+        fill(&mut harness, "volume of row 1", "x");
+        assert!(harness.state().plan.mistakes[0].is_some());
+        harness.key_press(Key::Backspace);
+        harness.run_steps(3);
+        assert!(harness.state().plan.mistakes[0].is_none());
+        harness.state_mut().say(Level::Error, "of a split");
+        fill(&mut harness, "Output folder", "x");
+        assert_eq!(messages(&harness), "Read 2 pages\n");
+        harness.state_mut().say(Level::Error, "of a split");
+        fill(&mut harness, "title of row 1", "x");
+        assert_eq!(messages(&harness), "Read 2 pages\n");
+
+        // Another source starts over, also if it cannot be read.
+        let context = harness.ctx.clone();
+        let missing = dir.path().join("missing");
+        harness.state_mut().open(missing, &context);
+        harness.run_steps(3);
+        assert_eq!(harness.state().messages.len(), 1);
+        assert_eq!(harness.state().messages[0].0, Level::Error);
     }
 
     #[test]
