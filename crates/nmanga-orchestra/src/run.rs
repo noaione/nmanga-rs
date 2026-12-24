@@ -19,11 +19,13 @@ use std::thread::available_parallelism;
 use std::time::SystemTime;
 
 use nmanga_core::archive::{ArchiveError, Source};
+use nmanga_core::export::ExportError;
 use nmanga_core::naming::{
     ImageName, PageName, format_daiz_like_filename, parse_comic_name, parse_page_name,
 };
 use nmanga_core::number::Number;
 use nmanga_core::release::{quality_suffix, renamed};
+use nmanga_core::times::set_file_times;
 use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::levels::{self, Levels, PagePeaks};
 use nmanga_image::optimize::{Kind as Optimizable, optimize};
@@ -36,7 +38,7 @@ use tempfile::TempDir;
 use crate::book::BookVolume;
 use crate::graph::{Workflow, runs};
 use crate::nodes::{Autolevel, Node, Select, format_of};
-use crate::save::{Saved, Staging, save_target, with_files};
+use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 
 /// What a run tells its caller, and how the caller cancels it. Every method is optional, can be
 /// called from any thread, and `()` does nothing at all.
@@ -134,6 +136,9 @@ pub enum RunError {
     },
     #[error("cancelled")]
     Cancelled,
+    /// An archive that could not be packed.
+    #[error(transparent)]
+    Export(#[from] ExportError),
     /// What a node that needs all pages cannot do with them.
     #[error("`{node}`: {text}")]
     Node { node: String, text: String },
@@ -175,7 +180,14 @@ fn lines(paths: &[PathBuf]) -> String {
 fn full(targets: &[(String, PathBuf)]) -> String {
     let lines: Vec<String> = targets
         .iter()
-        .map(|(node, folder)| format!("`{node}`: {} already has files", folder.display()))
+        .map(|(node, path)| {
+            let how = if path.is_dir() {
+                "already has files"
+            } else {
+                "exists already"
+            };
+            format!("`{node}`: {} {how}", path.display())
+        })
         .collect();
     lines.join("\n")
 }
@@ -337,11 +349,61 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Unpacks the images of an archive into `stash`, so that they are not all kept in memory.
+fn unpack(
+    (at, node): (usize, &str),
+    archive: &Path,
+    stash: &Path,
+    observer: &dyn Observer,
+) -> Result<Vec<Page>, RunError> {
+    let mut source = Source::open(archive)?;
+    let images = source.images();
+    if images.is_empty() {
+        observer.warning(&format!("there are no images in {}", archive.display()));
+    } else {
+        observer.round_started("Unpacking", images.len());
+    }
+    let time = fs::metadata(archive).and_then(|metadata| metadata.modified());
+    let time = time.unwrap_or_else(|_| SystemTime::now());
+    let pages = images.iter().enumerate().map(|(place, image)| {
+        if observer.is_cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        let shown = archive.join(&image.name);
+        let failed = |error: Box<dyn Error + Send + Sync>| RunError::Page {
+            node: node.to_owned(),
+            page: shown.clone(),
+            error,
+        };
+        // It is whatever the archive says, and becomes the name of a saved file.
+        let name = OsStr::new(&image.file_name);
+        if Path::new(name).file_name() != Some(name) || image.file_name.contains('\0') {
+            return Err(failed("its name cannot be the name of a file".into()));
+        }
+        let data = source.read(image)?;
+        let path = stash.join(format!("{at}-{place}.{}", image.extension));
+        fs::write(&path, data)
+            .and_then(|()| set_file_times(&path, time).map_err(std::io::Error::other))
+            .map_err(|error| failed(error.into()))?;
+        observer.page_done();
+        Ok(Page {
+            id: (at, place),
+            name: name.into(),
+            source: shown.as_path().into(),
+            time,
+            content: Content::File(File::Path(path), Arc::default()),
+            trail: Vec::new(),
+            merged: Vec::new(),
+        })
+    });
+    pages.collect()
+}
+
 /// Where the save nodes of a volume save to, each with its step and name.
 fn saves<'a>(
     workflow: &'a Workflow,
     volume: Option<&BookVolume>,
-) -> Vec<(usize, &'a str, PathBuf)> {
+) -> Vec<(usize, &'a str, SaveTarget)> {
     let steps = workflow.steps.iter().enumerate();
     steps
         .filter_map(|(at, step)| {
@@ -423,15 +485,32 @@ fn run_volume(
     observer: &dyn Observer,
     #[cfg(feature = "pgrt")] sessions: &crate::infer::Sessions,
 ) -> Result<Vec<Saved>, RunError> {
+    let staging = Staging::new(saves(workflow, volume), options.force)?;
+    let stash = tempfile::Builder::new()
+        .prefix("nmanga-orchestra-")
+        .tempdir()
+        .map_err(|error| RunError::Write {
+            path: std::env::temp_dir(),
+            error,
+        })?;
+
     let mut pages = Vec::new();
     let mut most = 0;
     for (at, step) in workflow.steps.iter().enumerate() {
-        let Node::LoadFolder(folder) = &step.node else {
-            continue;
+        let (path, archive) = match &step.node {
+            Node::LoadFolder(path) => (path, false),
+            Node::LoadArchive(path) => (path, true),
+            _ => continue,
         };
-        let Some(folder) = folder.as_ref().or(volume.map(|volume| &volume.folder)) else {
+        let Some(folder) = path.as_ref().or(volume.map(|volume| &volume.folder)) else {
             unreachable!("refused before the run without a book")
         };
+        if archive {
+            let loaded = unpack((at, &step.name), folder, stash.path(), observer)?;
+            most = most.max(loaded.len());
+            pages.extend(loaded.into_iter().map(|page| Job::Emit(page, at)));
+            continue;
+        }
 
         let images = Source::open(folder)?.images();
         if images.is_empty() {
@@ -471,15 +550,6 @@ fn run_volume(
             }
         }
     }
-
-    let staging = Staging::new(&saves(workflow, volume), options.force)?;
-    let stash = tempfile::Builder::new()
-        .prefix("nmanga-orchestra-")
-        .tempdir()
-        .map_err(|error| RunError::Write {
-            path: std::env::temp_dir(),
-            error,
-        })?;
 
     let mut readers: Vec<Vec<Vec<usize>>> = workflow
         .steps
@@ -556,7 +626,7 @@ impl Runner<'_> {
             kept.sort();
             self.tell_unchanged(&step.name, &step.node, &kept);
         }
-        let saved = self.staging.commit()?;
+        let saved = self.staging.commit(self.email, self.observer)?;
         for (at, counts) in self.counts.iter().enumerate() {
             let counts: Vec<usize> = counts.iter().map(|n| n.load(Ordering::Relaxed)).collect();
             self.observer.node_finished(at, &counts);
@@ -666,7 +736,7 @@ impl Runner<'_> {
                 self.arrive(at, &page)?;
                 0
             }
-            Node::SaveFolder(_) => {
+            Node::SaveFolder(_) | Node::SaveArchive { .. } => {
                 // The checks only let files into a node that saves.
                 let Content::File(file, _) = &page.content else {
                     unreachable!("pixels reached a save node")

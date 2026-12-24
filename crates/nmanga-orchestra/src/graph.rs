@@ -16,7 +16,7 @@ use crate::book::{self, Book, BookVolume, number_text};
 use crate::nodes::{
     self, Args, DefaultValue, Gives, Kind, NODES, Node, NodeType, ParamKind, Takes,
 };
-use crate::save::save_target;
+use crate::save::{SaveTarget, save_target};
 
 /// Why a workflow cannot be used.
 #[derive(Debug, thiserror::Error)]
@@ -309,6 +309,8 @@ fn reads_book(node: &Node) -> bool {
     matches!(
         node,
         Node::LoadFolder(None)
+            | Node::LoadArchive(None)
+            | Node::SaveArchive { name: None, .. }
             | Node::DetectColor(_)
             | Node::JoinSpreads { .. }
             | Node::Rename
@@ -852,41 +854,57 @@ fn places(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) 
     let mut sources = Vec::new();
     for volume in &runs {
         for load in drafts {
-            let Some(Node::LoadFolder(path)) = &load.node else {
-                continue;
+            let (path, archive) = match &load.node {
+                Some(Node::LoadFolder(path)) => (path, false),
+                Some(Node::LoadArchive(path)) => (path, true),
+                _ => continue,
             };
             let Some(folder) = path.as_ref().or(volume.map(|volume| &volume.folder)) else {
                 continue;
             };
             // One that the workflow names was checked with its node.
-            if let (None, Some(volume)) = (path, volume)
-                && !folder.is_dir()
-            {
-                let label = volume.label();
-                found.push(format!("{label}: {} is not a folder", folder.display()));
+            if let (None, Some(volume)) = (path, volume) {
+                let (there, what) = match archive {
+                    true => (folder.exists(), "there"),
+                    false => (folder.is_dir(), "a folder"),
+                };
+                if !there {
+                    let label = volume.label();
+                    found.push(format!("{label}: {} is not {what}", folder.display()));
+                }
             }
             sources.push((&load.name, folder.clone()));
         }
     }
-    let mut taken: HashMap<String, usize> = HashMap::new();
+    // Who saves to each target first: the run and the node.
+    let mut taken: HashMap<String, (usize, &String)> = HashMap::new();
     for (at, volume) in runs.iter().enumerate() {
         for save in drafts {
-            let Some(target) = save
+            let target = save
                 .node
                 .as_ref()
-                .and_then(|node| save_target(node, *volume))
+                .and_then(|node| save_target(node, *volume));
+            let Some(SaveTarget {
+                path: target,
+                archive,
+            }) = target
             else {
                 continue;
             };
             for (load, source) in &sources {
                 if same_folder(source, &target) {
+                    let how = match archive {
+                        Some(_) => "over the archive",
+                        None => "into the folder",
+                    };
                     found.push(format!(
-                        "`{}`: it would save into the folder that `{load}` reads",
+                        "`{}`: it would save {how} that `{load}` reads",
                         save.name
                     ));
                 }
             }
-            let first = *taken.entry(fold(&target.to_string_lossy())).or_insert(at);
+            let key = fold(&target.to_string_lossy());
+            let (first, node) = *taken.entry(key).or_insert((at, &save.name));
             if let (Some(Some(first)), Some(volume)) = (runs.get(first), volume)
                 && first.folder != volume.folder
             {
@@ -895,6 +913,13 @@ fn places(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) 
                     save.name,
                     first.label(),
                     volume.label(),
+                    target.display()
+                ));
+            } else if first == at && node != &save.name && archive.is_some() {
+                // Folders take the pages of more than one node, an archive does not.
+                found.push(format!(
+                    "`{node}` and `{}` would both write {}",
+                    save.name,
                     target.display()
                 ));
             }

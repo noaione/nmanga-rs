@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use nmanga_core::export::ExportFormat;
 use nmanga_core::number::PageSelection;
 use nmanga_image::codec::JxlTarget;
 use nmanga_image::color::Model;
@@ -145,6 +146,19 @@ pub const NODES: &[NodeType] = &[
         )],
     },
     NodeType {
+        name: "load_archive",
+        help: "The images of an archive, in natural order",
+        takes: Takes::Nothing,
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[param(
+            "path",
+            ParamKind::File,
+            DefaultValue::Book("the `folder` of the volume"),
+            "The archive to read",
+        )],
+    },
+    NodeType {
         name: "save_folder",
         help: "Puts the pages into a folder when the whole run has worked",
         takes: Takes::One(Some(Kind::Files)),
@@ -156,6 +170,39 @@ pub const NODES: &[NodeType] = &[
             DefaultValue::Required,
             "The folder to save into",
         )],
+    },
+    NodeType {
+        name: "save_archive",
+        help: "Packs the pages into an archive when the whole run has worked",
+        takes: Takes::One(Some(Kind::Files)),
+        outputs: &[],
+        gives: Gives::Nothing,
+        params: &[
+            param(
+                "path",
+                ParamKind::Folder,
+                DefaultValue::Required,
+                "The folder to save the archive into",
+            ),
+            param(
+                "format",
+                ParamKind::Choice(&["cbz", "cb7", "epub"]),
+                DefaultValue::Word("cbz"),
+                "The kind of archive",
+            ),
+            param(
+                "compression_level",
+                ParamKind::Int(0, 9),
+                DefaultValue::Int(7),
+                "How hard to compress",
+            ),
+            param(
+                "name",
+                ParamKind::Text,
+                DefaultValue::Book("the archive title of the volume"),
+                "The name of the archive, without the extension",
+            ),
+        ],
     },
     NodeType {
         name: "detect_color",
@@ -700,6 +747,15 @@ pub(crate) enum Node {
     /// Without a path, the folder of the volume.
     LoadFolder(Option<PathBuf>),
     SaveFolder(PathBuf),
+    /// Without a path, what the `folder` of the volume names.
+    LoadArchive(Option<PathBuf>),
+    SaveArchive {
+        folder: PathBuf,
+        format: ExportFormat,
+        level: u8,
+        /// Without one, the archive title of the volume.
+        name: Option<String>,
+    },
     DetectColor(Option<Box<Model>>),
     Select(Select),
     Join,
@@ -820,6 +876,35 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
                 return Err(vec![format!("{} is not a folder", folder.display())]);
             }
             Node::SaveFolder(folder)
+        }
+        "load_archive" => {
+            let file = args.path("path");
+            if let Some(file) = file.as_ref().filter(|file| !file.is_file()) {
+                return Err(vec![format!("{} is not a file", file.display())]);
+            }
+            Node::LoadArchive(file)
+        }
+        "save_archive" => {
+            let folder = path("path");
+            if folder.exists() && !folder.is_dir() {
+                return Err(vec![format!("{} is not a folder", folder.display())]);
+            }
+            let name = args
+                .given
+                .contains("name")
+                .then(|| args.text("name").to_owned());
+            if name.as_deref() == Some("") {
+                return Err(vec!["`name` cannot be empty".into()]);
+            }
+            let Ok(format) = args.word("format").parse() else {
+                unreachable!("`format` has only choices that are formats")
+            };
+            Node::SaveArchive {
+                folder,
+                format,
+                level: args.int("compression_level").unwrap_or_default(),
+                name,
+            }
         }
         "detect_color" => {
             let model = args.path("color_model").map(|path| {

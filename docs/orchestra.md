@@ -173,7 +173,9 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
 | node | takes | gives | what it does |
 | --- | --- | --- | --- |
 | `load_folder` | nothing | files | The images of a folder, in natural order |
+| `load_archive` | nothing | files | The images of an archive, in natural order |
 | `save_folder` | files | nothing | Puts the pages into a folder when the whole run has worked |
+| `save_archive` | files | nothing | Packs the pages into an archive when the whole run has worked |
 | `detect_color` | files or images | what came in, from `color` or `gray` | Sends color pages one way and the others another |
 | `select` | files or images | what came in, from `match` or `rest` | Splits off pages by number, format or size |
 | `join` | several links of one kind | what came in | Puts branches back together |
@@ -196,7 +198,12 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
 | node | parameter | takes | default | what it is |
 | --- | --- | --- | --- | --- |
 | `load_folder` | `path` | a folder | the `folder` of the volume | The folder to read |
+| `load_archive` | `path` | a file | the `folder` of the volume | The archive to read |
 | `save_folder` | `path` | a folder | required | The folder to save into |
+| `save_archive` | `path` | a folder | required | The folder to save the archive into |
+| `save_archive` | `format` | one of `cbz`, `cb7`, `epub` | `cbz` | The kind of archive |
+| `save_archive` | `compression_level` | a whole number from 0 to 9 | `7` | How hard to compress |
+| `save_archive` | `name` | a text | the archive title of the volume | The name of the archive, without the extension |
 | `detect_color` | `color_model` | a file |  | A `.mclrpack` model that says what is in color |
 | `select` | `pages` | page numbers |  | Page numbers from 1, such as `1,3-5,odd` |
 | `select` | `format` | one of `png`, `jpg`, `jpeg`, `jxl`, `webp`, `avif`, `gif`, `bmp`, `tiff`, `tif` |  | The format that the extension names |

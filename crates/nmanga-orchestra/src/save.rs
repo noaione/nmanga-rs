@@ -1,56 +1,106 @@
-//! Saving: pages wait in a temporary folder next to their target, and are moved in when the whole
-//! run has worked.
+//! Saving: pages wait in a temporary folder next to their target, and are moved in, or packed
+//! and moved in, when the whole run has worked.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use nmanga_core::archive::natural_cmp;
+use nmanga_core::export::{ExportFormat, Exporter};
+use nmanga_core::naming::release_filename;
 use nmanga_core::rename::fold;
 use nmanga_core::times::set_file_times;
 use tempfile::TempDir;
 
 use crate::book::BookVolume;
 use crate::nodes::Node;
-use crate::run::{File, RunError};
+use crate::run::{File, Observer, RunError};
 
 /// The folder in a temporary folder for the files that were replaced. No page has this name.
 const REPLACED: &str = "replaced";
+/// The folder in a temporary folder for the pages of an archive. No archive has this name.
+const PAGES: &str = "pages";
 
 struct Target {
+    /// Where files are moved into: the folder itself, or that of the archive.
     folder: PathBuf,
+    /// The name of the archive that the pages are packed into.
+    archive: Option<(OsString, Archive)>,
     temp: TempDir,
     names: Mutex<Vec<PathBuf>>,
 }
 
+/// What a save node writes for a volume.
+pub(crate) struct SaveTarget {
+    /// The folder, or the archive.
+    pub path: PathBuf,
+    pub archive: Option<Archive>,
+}
+
+pub(crate) struct Archive {
+    format: ExportFormat,
+    level: u8,
+    /// Only an EPUB has one.
+    title: String,
+}
+
 /// Where a node saves a volume, if it saves at all.
-pub(crate) fn save_target(node: &Node, volume: Option<&BookVolume>) -> Option<PathBuf> {
+pub(crate) fn save_target(node: &Node, volume: Option<&BookVolume>) -> Option<SaveTarget> {
     match node {
-        Node::SaveFolder(folder) => Some(match volume {
-            Some(volume) => folder.join(volume.folder_name()),
-            None => folder.clone(),
+        Node::SaveFolder(folder) => Some(SaveTarget {
+            path: match volume {
+                Some(volume) => folder.join(volume.folder_name()),
+                None => folder.clone(),
+            },
+            archive: None,
         }),
+        Node::SaveArchive {
+            folder,
+            format,
+            level,
+            name,
+        } => {
+            let name = name
+                .clone()
+                .or_else(|| volume.map(BookVolume::archive_title))?;
+            let title = volume.map_or_else(|| name.clone(), |volume| volume.title.clone());
+            let file = format!("{}.{format}", release_filename(&name));
+            Some(SaveTarget {
+                path: folder.join(file),
+                archive: Some(Archive {
+                    format: *format,
+                    level: *level,
+                    title,
+                }),
+            })
+        }
         _ => None,
     }
 }
 
-/// A folder that was saved into.
+/// A folder or an archive that was saved.
 #[derive(Debug)]
 pub struct Saved {
     pub path: PathBuf,
     pub pages: usize,
 }
 
-/// The targets that already have files, each with the name of its node.
+/// The targets that already have files or exist, each with the name of its node.
 pub(crate) fn with_files(
-    saves: &[(usize, &str, PathBuf)],
+    saves: &[(usize, &str, SaveTarget)],
 ) -> Result<Vec<(String, PathBuf)>, RunError> {
     let mut full = Vec::new();
-    for (_, node, folder) in saves {
-        let folder = resolve(folder);
-        if folder.is_dir() && has_files(&folder).map_err(write_error(&folder))? {
-            full.push(((*node).to_owned(), folder));
+    for (_, node, target) in saves {
+        let path = resolve(&target.path);
+        let taken = match target.archive {
+            Some(_) => path.symlink_metadata().is_ok(),
+            None => path.is_dir() && has_files(&path).map_err(write_error(&path))?,
+        };
+        if taken {
+            full.push(((*node).to_owned(), path));
         }
     }
     Ok(full)
@@ -58,7 +108,7 @@ pub(crate) fn with_files(
 
 pub(crate) struct Staging {
     targets: Vec<Target>,
-    /// The target of each `save_folder` step.
+    /// The target of each save step.
     of_step: HashMap<usize, usize>,
     /// The page that has each name, by folder and name as a disk without case sees them.
     taken: Mutex<HashMap<(String, String), PathBuf>>,
@@ -95,13 +145,16 @@ fn has_files(folder: &Path) -> io::Result<bool> {
 }
 
 impl Staging {
-    /// Makes a temporary folder for each target of the `save_folder` steps. Without `force`, a
-    /// target that has files is refused.
-    pub(crate) fn new(saves: &[(usize, &str, PathBuf)], force: bool) -> Result<Self, RunError> {
+    /// Makes a temporary folder for each target of the save steps. Without `force`, a target
+    /// that has files or exists is refused.
+    pub(crate) fn new(
+        saves: Vec<(usize, &str, SaveTarget)>,
+        force: bool,
+    ) -> Result<Self, RunError> {
         let full = if force {
             Vec::new()
         } else {
-            with_files(saves)?
+            with_files(&saves)?
         };
         if !full.is_empty() {
             return Err(RunError::NotEmpty(full));
@@ -112,27 +165,39 @@ impl Staging {
             taken: Mutex::default(),
             force,
         };
-        let mut folders: Vec<PathBuf> = Vec::new();
-        for (step, _, folder) in saves {
-            let (step, folder) = (*step, resolve(folder));
+        for (step, _, target) in saves {
+            let path = resolve(&target.path);
+            let (folder, archive) = match target.archive {
+                Some(archive) => {
+                    let folder = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+                    let file = path.file_name().unwrap_or_default().to_owned();
+                    (folder, Some((file, archive)))
+                }
+                None => (path.clone(), None),
+            };
             // Two nodes may save into the same folder.
-            let at = folders.iter().position(|other| *other == folder);
-            let at = at.unwrap_or_else(|| {
-                folders.push(folder);
-                folders.len() - 1
+            let shared = staging.targets.iter().position(|other| {
+                archive.is_none() && other.archive.is_none() && other.folder == folder
             });
-            staging.of_step.insert(step, at);
-        }
-        for folder in folders {
+            if let Some(at) = shared {
+                staging.of_step.insert(step, at);
+                continue;
+            }
             // Next to the target, so that moving a file into it does not copy it.
-            let beside = folder.ancestors().skip(1).find(|path| path.is_dir());
+            let beside = path.ancestors().skip(1).find(|path| path.is_dir());
             let temp = tempfile::Builder::new()
                 .prefix(".nmanga-")
                 .suffix(".tmp")
                 .tempdir_in(beside.unwrap_or(Path::new(".")))
-                .map_err(write_error(&folder))?;
+                .map_err(write_error(&path))?;
+            if archive.is_some() {
+                let pages = temp.path().join(PAGES);
+                fs::create_dir(&pages).map_err(write_error(&pages))?;
+            }
+            staging.of_step.insert(step, staging.targets.len());
             staging.targets.push(Target {
                 folder,
+                archive,
                 temp,
                 names: Mutex::default(),
             });
@@ -150,35 +215,44 @@ impl Staging {
     ) -> Result<(), RunError> {
         let at = self.of_step[&step];
         let target = &self.targets[at];
+        let whole = target.path();
         let key = (
-            fold(&target.folder.to_string_lossy()),
+            fold(&whole.to_string_lossy()),
             fold(&name.to_string_lossy()),
         );
         let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(first) = taken.insert(key, page.to_path_buf()) {
             return Err(RunError::SameName {
-                name: target.folder.join(name),
+                name: whole.join(name),
                 first,
                 second: page.to_path_buf(),
             });
         }
         drop(taken);
 
-        let staged = target.temp.path().join(name);
+        let staged = target.staged().join(name);
         match file {
             // The file as it was, with its time, like the commands copy one.
             File::Path(source) => copy(source, &staged),
             File::Bytes(data) => fs::write(&staged, data),
         }
-        .map_err(write_error(&target.folder.join(name)))?;
+        .map_err(write_error(&whole.join(name)))?;
         let mut names = target.names.lock().unwrap_or_else(PoisonError::into_inner);
         names.push(name.to_path_buf());
         Ok(())
     }
 
-    /// Moves every page into its target. After an error, the targets are as they were, or the
-    /// error says where the files are that could not be put back.
-    pub(crate) fn commit(self) -> Result<Vec<Saved>, RunError> {
+    /// Packs the archives, with `comment`, and moves everything into its target. After an error,
+    /// the targets are as they were, or the error says where the files are that could not be put
+    /// back.
+    pub(crate) fn commit(
+        self,
+        comment: &str,
+        observer: &dyn Observer,
+    ) -> Result<Vec<Saved>, RunError> {
+        for target in &self.targets {
+            target.pack(comment, observer)?;
+        }
         let mut done = Vec::new();
         self.move_in(&mut done).map_err(|error| {
             let kept = self.take_back(done);
@@ -220,7 +294,13 @@ impl Staging {
             let folder = &target.folder;
             let mut names = target.names.lock().unwrap_or_else(PoisonError::into_inner);
             names.sort();
-            if !names.is_empty() {
+            let pages = names.len();
+            // An archive is one file, however many pages it has.
+            let files = match &target.archive {
+                Some((file, _)) if pages > 0 => vec![PathBuf::from(file)],
+                _ => names.clone(),
+            };
+            if !files.is_empty() {
                 let missing: Vec<&Path> = folder
                     .ancestors()
                     .take_while(|path| !path.exists())
@@ -231,7 +311,7 @@ impl Staging {
                 }
             }
             let replaced = target.temp.path().join(REPLACED);
-            for name in names.iter() {
+            for name in &files {
                 let (from, to) = (target.temp.path().join(name), folder.join(name));
                 match to.symlink_metadata() {
                     Ok(there) if there.is_dir() => {
@@ -251,11 +331,53 @@ impl Staging {
                 move_file(from, to, done)?;
             }
             saved.push(Saved {
-                path: folder.clone(),
-                pages: names.len(),
+                path: target.path(),
+                pages,
             });
         }
         Ok(saved)
+    }
+}
+
+impl Target {
+    /// The folder or the archive that this is for.
+    fn path(&self) -> PathBuf {
+        match &self.archive {
+            Some((file, _)) => self.folder.join(file),
+            None => self.folder.clone(),
+        }
+    }
+
+    fn staged(&self) -> PathBuf {
+        match &self.archive {
+            Some(_) => self.temp.path().join(PAGES),
+            None => self.temp.path().to_path_buf(),
+        }
+    }
+
+    /// Packs the pages of an archive into the temporary folder, in the order that `pack` takes.
+    fn pack(&self, comment: &str, observer: &dyn Observer) -> Result<(), RunError> {
+        let Some((file, archive)) = &self.archive else {
+            return Ok(());
+        };
+        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        if names.is_empty() {
+            return Ok(());
+        }
+        names.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+        let packed = self.temp.path().join(file);
+        let mut exporter = Exporter::new(packed, archive.format, archive.level, &archive.title)?;
+        exporter.set_comment(comment)?;
+        observer.round_started("Packing", names.len());
+        for name in names.iter() {
+            if observer.is_cancelled() {
+                return Err(RunError::Cancelled);
+            }
+            exporter.add_file(&name.to_string_lossy(), &self.staged().join(name))?;
+            observer.page_done();
+        }
+        exporter.finish()?;
+        Ok(())
     }
 }
 
@@ -280,14 +402,21 @@ fn move_file(from: PathBuf, to: PathBuf, done: &mut Vec<Undo>) -> Result<(), Run
 mod tests {
     use super::*;
 
+    fn folder(path: &Path) -> SaveTarget {
+        SaveTarget {
+            path: path.to_path_buf(),
+            archive: None,
+        }
+    }
+
     #[test]
     fn a_failed_move_takes_back_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let (first, second) = (dir.path().join("first"), dir.path().join("new/second"));
         fs::create_dir_all(first.join("p002.png")).unwrap();
         fs::write(first.join("p001.png"), "old").unwrap();
-        let saves = [(0, "a", second.clone()), (1, "b", first.clone())];
-        let staging = Staging::new(&saves, true).unwrap();
+        let saves = vec![(0, "a", folder(&second)), (1, "b", folder(&first))];
+        let staging = Staging::new(saves, true).unwrap();
         let page = |step, name: &str| {
             let data = File::Bytes(b"new".as_slice().into());
             let name = Path::new(name);
@@ -297,7 +426,10 @@ mod tests {
         page(1, "p001.png");
         // A folder has this name, which is found after the other pages were moved.
         page(1, "p002.png");
-        assert!(matches!(staging.commit(), Err(RunError::Write { .. })));
+        assert!(matches!(
+            staging.commit("", &()),
+            Err(RunError::Write { .. })
+        ));
         assert_eq!(fs::read(first.join("p001.png")).unwrap(), b"old");
         assert!(!dir.path().join("new").exists());
         let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
@@ -307,8 +439,8 @@ mod tests {
     #[test]
     fn replaced_files_are_kept_if_they_cannot_be_put_back() {
         let dir = tempfile::tempdir().unwrap();
-        let saves = [(0, "a", dir.path().to_path_buf())];
-        let staging = Staging::new(&saves, true).unwrap();
+        let saves = vec![(0, "a", folder(dir.path()))];
+        let staging = Staging::new(saves, true).unwrap();
         let replaced = staging.targets[0].temp.path().join("p001.png");
         fs::write(&replaced, "old").unwrap();
         let undo = Undo::Move {
