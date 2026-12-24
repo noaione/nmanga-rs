@@ -114,7 +114,7 @@ unicode-normalization = "0.1"
 ## Error handling
 # Without tracing, which nothing here uses
 color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }
-thiserror = "2.0.23"
+thiserror = "2.0.24"
 
 [profile.release]
 opt-level = 3
