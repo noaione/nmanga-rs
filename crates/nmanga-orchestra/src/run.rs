@@ -4,27 +4,38 @@
 //! more pages in memory than workers. A node that needs every page, such as `autolevel`, keeps what
 //! it needs to know of a page, and the page waits as a file. Once all of them are there, the next
 //! round carries them on.
+//!
+//! With a book, each volume is a run of its own, which is saved when it is done.
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::available_parallelism;
+use std::time::SystemTime;
 
 use nmanga_core::archive::{ArchiveError, Source};
+use nmanga_core::naming::{
+    ImageName, PageName, format_daiz_like_filename, parse_comic_name, parse_page_name,
+};
+use nmanga_core::number::Number;
+use nmanga_core::release::{quality_suffix, renamed};
 use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::levels::{self, Levels, PagePeaks};
 use nmanga_image::optimize::{Kind as Optimizable, optimize};
 use nmanga_image::resize::resize;
+use nmanga_image::tag::{can_tag, tag_bytes};
 use nmanga_image::{color, posterize};
 use tempfile::TempDir;
 
-use crate::graph::Workflow;
+use crate::book::BookVolume;
+use crate::graph::{Workflow, runs};
 use crate::nodes::{Autolevel, Node, Select, format_of};
-use crate::save::{Saved, Staging};
+use crate::save::{Saved, Staging, save_target, with_files};
 
 /// What a run tells its caller, and how the caller cancels it. Every method is optional, can be
 /// called from any thread, and `()` does nothing at all.
@@ -34,6 +45,8 @@ pub trait Observer: Sync {
     fn is_cancelled(&self) -> bool {
         false
     }
+    /// A volume of a book starts, the `at`th of `of`. What follows is about it, until the next.
+    fn volume_started(&self, _volume: &str, _at: usize, _of: usize) {}
     /// A round starts, with so many pages. `label` says what it does.
     fn round_started(&self, _label: &str, _pages: usize) {}
     fn page_done(&self) {}
@@ -41,7 +54,7 @@ pub trait Observer: Sync {
     fn note(&self, _node: &str, _text: &str) {}
     fn warning(&self, _text: &str) {}
     /// How many pages left each output of the node at `step`. For a save node, how many it took.
-    /// Told for every node when the run has worked.
+    /// Told for every node when the run has worked, or that of each volume.
     fn node_finished(&self, _step: usize, _pages: &[usize]) {}
 }
 
@@ -116,6 +129,28 @@ pub enum RunError {
     },
     #[error("cancelled")]
     Cancelled,
+    /// A volume of a book did not work out, so the ones after it were not started.
+    #[error("{volume} failed: {error}\n{}", volumes_done(saved, left))]
+    Volume {
+        volume: String,
+        /// The volumes that were saved before it.
+        saved: Vec<String>,
+        left: Vec<String>,
+        #[source]
+        error: Box<RunError>,
+    },
+}
+
+/// What became of the other volumes, when one did not work out.
+pub fn volumes_done(saved: &[String], left: &[String]) -> String {
+    let mut text = match saved {
+        [] => "No volume was saved.".to_owned(),
+        saved => format!("Saved already: {}.", saved.join(", ")),
+    };
+    if !left.is_empty() {
+        text.push_str(&format!(" Not started: {}.", left.join(", ")));
+    }
+    text
 }
 
 fn lines(paths: &[PathBuf]) -> String {
@@ -132,6 +167,18 @@ fn full(targets: &[(String, PathBuf)]) -> String {
         .map(|(node, folder)| format!("`{node}`: {} already has files", folder.display()))
         .collect();
     lines.join("\n")
+}
+
+/// The page or spread in the name of a page, as `releases` reads it.
+pub(crate) fn page_of(name: &Path) -> Option<PageName<'_>> {
+    let stem = name.file_stem().and_then(OsStr::to_str)?;
+    let comic = parse_comic_name(stem).map(|comic| comic.page);
+    comic.or_else(|| parse_page_name(stem))
+}
+
+/// [`page_of`] for a node that cannot do without it.
+fn numbered(name: &Path) -> Result<PageName<'_>, String> {
+    page_of(name).ok_or_else(|| "there is no page number in its name, such as `p004`".to_owned())
 }
 
 /// An encoded file.
@@ -175,6 +222,8 @@ struct Page {
     name: PathBuf,
     /// The file it came from, for messages.
     source: Arc<Path>,
+    /// When that file was written, which `tag` puts into PNG files.
+    time: SystemTime,
     content: Content,
     /// The links it has taken.
     trail: Trail,
@@ -206,6 +255,9 @@ impl Page {
 /// The links that a page took, as the step and output of each.
 type Trail = Vec<(usize, usize)>;
 
+/// The page and name of one that a step passed on without changing it.
+type Kept = ((usize, usize), String);
+
 /// A page that waits for the others.
 struct Waiting {
     page: Page,
@@ -222,11 +274,13 @@ struct Runner<'a> {
     workflow: &'a Workflow,
     options: &'a Options,
     observer: &'a dyn Observer,
+    volume: Option<&'a BookVolume>,
+    email: &'a str,
     /// For each step and output, the steps that read it.
     readers: Vec<Vec<Vec<usize>>>,
     counts: Vec<Vec<AtomicUsize>>,
     /// Pages that a step passed on without changing them.
-    unchanged: Vec<AtomicUsize>,
+    unchanged: Vec<Mutex<Vec<Kept>>>,
     waiting: Vec<Mutex<Vec<Waiting>>>,
     /// The pages that each `join` has seen, with the way they came.
     joined: Vec<Mutex<HashMap<(usize, usize), Trail>>>,
@@ -236,14 +290,29 @@ struct Runner<'a> {
     /// How many threads one encoder may use.
     share: usize,
     #[cfg(feature = "pgrt")]
-    sessions: crate::infer::Sessions,
+    sessions: &'a crate::infer::Sessions,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs a workflow that was checked. Nothing is saved unless all of it works.
+/// Where the save nodes of a volume save to, each with its step and name.
+fn saves<'a>(
+    workflow: &'a Workflow,
+    volume: Option<&BookVolume>,
+) -> Vec<(usize, &'a str, PathBuf)> {
+    let steps = workflow.steps.iter().enumerate();
+    steps
+        .filter_map(|(at, step)| {
+            let target = save_target(&step.node, volume)?;
+            Some((at, step.name.as_str(), target))
+        })
+        .collect()
+}
+
+/// Runs a workflow that was checked, once for each volume if it has a book. Nothing of a volume
+/// is saved unless all of it works.
 pub fn run(
     workflow: &Workflow,
     options: &Options,
@@ -264,12 +333,66 @@ pub fn run(
         }
     }
 
+    let runs = runs(&workflow.volumes);
+    // All targets are looked at before the first volume starts.
+    if !options.force {
+        let mut there = Vec::new();
+        for volume in &runs {
+            there.extend(with_files(&saves(workflow, *volume))?);
+        }
+        if !there.is_empty() {
+            return Err(RunError::NotEmpty(there));
+        }
+    }
+    let mut saved = Vec::new();
+    for (at, volume) in runs.iter().enumerate() {
+        if let Some(volume) = volume {
+            observer.volume_started(&volume.label(), at + 1, runs.len());
+        }
+        let done = run_volume(
+            workflow,
+            *volume,
+            options,
+            observer,
+            #[cfg(feature = "pgrt")]
+            &sessions,
+        );
+        match done {
+            Ok(done) => saved.extend(done),
+            Err(error) if volume.is_none() => return Err(error),
+            Err(error) => {
+                let labels = |runs: &[Option<&BookVolume>]| {
+                    runs.iter().flatten().map(|volume| volume.label()).collect()
+                };
+                return Err(RunError::Volume {
+                    volume: volume.map(BookVolume::label).unwrap_or_default(),
+                    saved: labels(&runs[..at]),
+                    left: labels(&runs[at + 1..]),
+                    error: Box::new(error),
+                });
+            }
+        }
+    }
+    Ok(saved)
+}
+
+fn run_volume(
+    workflow: &Workflow,
+    volume: Option<&BookVolume>,
+    options: &Options,
+    observer: &dyn Observer,
+    #[cfg(feature = "pgrt")] sessions: &crate::infer::Sessions,
+) -> Result<Vec<Saved>, RunError> {
     let mut pages = Vec::new();
     let mut most = 0;
     for (at, step) in workflow.steps.iter().enumerate() {
         let Node::LoadFolder(folder) = &step.node else {
             continue;
         };
+        let Some(folder) = folder.as_ref().or(volume.map(|volume| &volume.folder)) else {
+            unreachable!("refused before the run without a book")
+        };
+
         let images = Source::open(folder)?.images();
         if images.is_empty() {
             observer.warning(&format!("there are no images in {}", folder.display()));
@@ -277,10 +400,12 @@ pub fn run(
         most = most.max(images.len());
         let paths = images.iter().filter_map(|image| image.path.as_ref());
         for (place, path) in paths.enumerate() {
+            let time = fs::metadata(path).and_then(|metadata| metadata.modified());
             let page = Page {
                 id: (at, place),
                 name: path.file_name().unwrap_or_default().into(),
                 source: path.as_path().into(),
+                time: time.unwrap_or_else(|_| SystemTime::now()),
                 content: Content::File(File::Path(path.clone()), Arc::default()),
                 trail: Vec::new(),
             };
@@ -289,6 +414,11 @@ pub fn run(
     }
     let total = u32::try_from(most).unwrap_or(u32::MAX);
     for step in &workflow.steps {
+        if let Node::DetectColor(_) = step.node
+            && volume.is_some_and(|volume| volume.color_pages.is_some())
+        {
+            observer.note(&step.name, "took the color pages from the book");
+        }
         if let Node::Select(Select::Pages(selection)) = &step.node {
             let beyond: Vec<String> = selection.beyond(total).map(|p| p.to_string()).collect();
             if !beyond.is_empty() {
@@ -301,16 +431,7 @@ pub fn run(
         }
     }
 
-    let saves: Vec<(usize, &str, &Path)> = workflow
-        .steps
-        .iter()
-        .enumerate()
-        .filter_map(|(at, step)| match &step.node {
-            Node::SaveFolder(folder) => Some((at, step.name.as_str(), folder.as_path())),
-            _ => None,
-        })
-        .collect();
-    let staging = Staging::new(&saves, options.force)?;
+    let staging = Staging::new(&saves(workflow, volume), options.force)?;
     let stash = tempfile::Builder::new()
         .prefix("nmanga-orchestra-")
         .tempdir()
@@ -335,11 +456,13 @@ pub fn run(
         workflow,
         options,
         observer,
+        volume,
+        email: &workflow.email,
         counts: readers
             .iter()
             .map(|outputs| outputs.iter().map(|_| AtomicUsize::new(0)).collect())
             .collect(),
-        unchanged: workflow.steps.iter().map(|_| AtomicUsize::new(0)).collect(),
+        unchanged: workflow.steps.iter().map(|_| Mutex::default()).collect(),
         waiting: workflow.steps.iter().map(|_| Mutex::default()).collect(),
         joined: workflow.steps.iter().map(|_| Mutex::default()).collect(),
         readers,
@@ -382,12 +505,10 @@ impl Runner<'_> {
         if self.observer.is_cancelled() {
             return Err(RunError::Cancelled);
         }
-        for (at, step) in self.workflow.steps.iter().enumerate() {
-            self.tell_unchanged(
-                &step.name,
-                &step.node,
-                self.unchanged[at].load(Ordering::Relaxed),
-            );
+        for (step, kept) in self.workflow.steps.iter().zip(&self.unchanged) {
+            let mut kept = std::mem::take(&mut *lock(kept));
+            kept.sort();
+            self.tell_unchanged(&step.name, &step.node, &kept);
         }
         let saved = self.staging.commit()?;
         for (at, counts) in self.counts.iter().enumerate() {
@@ -397,7 +518,13 @@ impl Runner<'_> {
         Ok(saved)
     }
 
-    fn tell_unchanged(&self, name: &str, node: &Node, pages: usize) {
+    fn keep(&self, at: usize, page: &Page) {
+        let name = page.name.display().to_string();
+        lock(&self.unchanged[at]).push((page.id, name));
+    }
+
+    fn tell_unchanged(&self, name: &str, node: &Node, kept: &[Kept]) {
+        let pages = kept.len();
         if pages == 0 {
             return;
         }
@@ -410,6 +537,21 @@ impl Runner<'_> {
                 name,
                 &format!("kept {pages} page{s} that would look too different"),
             ),
+            Node::Tag => self.observer.warning(&format!(
+                "`{name}`: did not tag {pages} page{s}, only JPEG, PNG, WebP, TIFF, AVIF and \
+                 JPEG XL can be"
+            )),
+            Node::Rename => {
+                let shown: Vec<&str> = kept.iter().take(3).map(|(_, name)| &**name).collect();
+                let more = match pages - shown.len() {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                self.observer.warning(&format!(
+                    "`{name}`: {pages} page{s} not in any chapter, so not renamed: {}{more}",
+                    shown.join(", ")
+                ));
+            }
             _ => self
                 .observer
                 .note(name, &format!("did not level {pages} page{s}")),
@@ -537,7 +679,15 @@ impl Runner<'_> {
     fn process(&self, at: usize, page: &mut Page) -> Result<usize, Box<dyn Error + Send + Sync>> {
         match &self.workflow.steps[at].node {
             Node::DetectColor(model) => {
-                let (color, _) = color::detect(&page.image()?, model.as_deref())?;
+                let listed = self.volume.and_then(|volume| volume.color_pages.as_ref());
+                let color = match listed {
+                    Some(listed) => {
+                        let found = numbered(&page.name)?;
+                        let last = found.last.unwrap_or(found.first);
+                        listed.range(found.first..=last).next().is_some()
+                    }
+                    None => color::detect(&page.image()?, model.as_deref())?.0,
+                };
                 return Ok(usize::from(!color));
             }
             Node::Select(select) => {
@@ -580,7 +730,7 @@ impl Runner<'_> {
                 let made = posterize::by_bits(&image, *bits, *method)?;
                 match min_score {
                     Some(least) if posterize::similarity(&image, &made)? < *least => {
-                        self.unchanged[at].fetch_add(1, Ordering::Relaxed);
+                        self.keep(at, page);
                     }
                     _ => page.changed(made),
                 }
@@ -590,7 +740,7 @@ impl Runner<'_> {
                     unreachable!("pixels reached `optimize`")
                 };
                 let Some(kind) = Optimizable::of(&page.name) else {
-                    self.unchanged[at].fetch_add(1, Ordering::Relaxed);
+                    self.keep(at, page);
                     return Ok(0);
                 };
                 let data = file.read()?;
@@ -599,6 +749,45 @@ impl Runner<'_> {
                 if best.len() < before {
                     page.encoded(best);
                 }
+            }
+            Node::Rename => {
+                let Some(volume) = self.volume else {
+                    unreachable!("refused before the run without a book")
+                };
+                let found = numbered(&page.name)?;
+                let release = volume.release();
+                let numbers: Vec<Number> = volume.chapters.iter().map(|c| c.number).collect();
+                let Some(name) = release.volume_page(
+                    &volume.chapters,
+                    &numbers,
+                    &volume.page_names,
+                    volume.named_number(),
+                    found,
+                ) else {
+                    self.keep(at, page);
+                    return Ok(0);
+                };
+                // The height the page has now.
+                let height = || page.image().map(|image| image.height() as usize);
+                let image_quality =
+                    quality_suffix(volume.quality, &volume.quality_mapping, height)?;
+                let stem = format_daiz_like_filename(&ImageName {
+                    image_quality,
+                    ..name
+                });
+                page.name = renamed(&page.name, &stem).1;
+            }
+            Node::Tag => {
+                let (Content::File(file, _), Some(volume)) = (&page.content, self.volume) else {
+                    unreachable!("pixels or no book reached `tag`")
+                };
+                if !can_tag(&page.name) {
+                    self.keep(at, page);
+                    return Ok(0);
+                }
+                let title = volume.archive_title();
+                let tagged = tag_bytes(&page.name, &file.read()?, &title, self.email, page.time)?;
+                page.encoded(tagged);
             }
             Node::EncodePng => {
                 let data = codec::encode_png(&page.image()?)?;
@@ -679,7 +868,7 @@ impl Runner<'_> {
             unreachable!("only `autolevel` has pages that wait")
         };
         if levels.is_none() {
-            self.unchanged[at].fetch_add(1, Ordering::Relaxed);
+            self.keep(at, &page);
         }
         if levels.is_some() || autolevel.force_gray {
             let made = page

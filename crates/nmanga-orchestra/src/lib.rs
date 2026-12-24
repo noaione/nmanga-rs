@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod book;
 mod graph;
 #[cfg(feature = "pgrt")]
 mod infer;
@@ -11,7 +12,7 @@ mod nodes;
 mod run;
 mod save;
 
-pub use graph::{Link, LoadError, Step, Workflow, load};
+pub use graph::{Link, LoadError, Setup, Step, Workflow, load};
 pub use nodes::{DefaultValue, Gives, Kind, NODES, NodeType, Param, ParamKind, Takes};
-pub use run::{Observer, Options, RunError, run};
+pub use run::{Observer, Options, RunError, run, volumes_done};
 pub use save::Saved;

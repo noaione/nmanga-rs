@@ -53,6 +53,7 @@ fn parameters() -> String {
                 DefaultValue::Int(number) => format!("`{number}`"),
                 DefaultValue::Float(number) => format!("`{number:?}`"),
                 DefaultValue::Word(word) => format!("`{word}`"),
+                DefaultValue::Book(what) => what.to_owned(),
             };
             table += &format!(
                 "| `{}` | `{}` | {} | {default} | {} |\n",

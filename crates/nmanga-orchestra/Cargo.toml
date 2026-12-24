@@ -20,7 +20,8 @@ nmanga-core.workspace = true
 nmanga-image.workspace = true
 nmanga-infer = { workspace = true, optional = true }
 serde.workspace = true
-serde_json.workspace = true
+# Numbers in a book are read as written, so that `1.10` is not `1.1`.
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 tempfile.workspace = true
 thiserror.workspace = true
 

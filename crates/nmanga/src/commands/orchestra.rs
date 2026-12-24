@@ -7,11 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr};
-use nmanga_orchestra::{Observer, Options, RunError, Workflow};
+use nmanga_core::number::Volume;
+use nmanga_orchestra::{Observer, Options, RunError, Setup, Workflow, volumes_done};
 
-use super::{plural, timed};
+use super::pack::current_year;
+use super::{plural, timed, warn_if_first_time};
 use crate::console::{self, Cell, Progress};
 use crate::options::{ForceArg, ShortThreadsArg, existing_file};
+use crate::settings::defaults;
 
 #[derive(Debug, Subcommand)]
 pub enum Orchestra {
@@ -28,12 +31,18 @@ pub struct WorkflowArgs {
     /// The value of an input of the workflow, can be repeated
     #[arg(long, value_name = "NAME=VALUE", value_parser = setting)]
     set: Vec<(String, String)>,
+    /// A book file, to run the workflow for each of its volumes
+    #[arg(long, value_name = "FILE", value_parser = existing_file())]
+    book: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 pub struct Run {
     #[command(flatten)]
     workflow: WorkflowArgs,
+    /// Only run this volume of the book, such as `2` or `2-3`, can be repeated
+    #[arg(long, alias = "vol", value_name = "VOLUME", requires = "book")]
+    volume: Vec<Volume>,
     #[command(flatten)]
     threads: ShortThreadsArg,
     #[command(flatten)]
@@ -57,9 +66,18 @@ impl Orchestra {
 }
 
 impl WorkflowArgs {
-    fn load(&self) -> color_eyre::Result<Workflow> {
+    fn load(&self, volumes: &[Volume]) -> color_eyre::Result<Workflow> {
         let current = env::current_dir().wrap_err("cannot tell which folder this is")?;
-        let workflow = nmanga_orchestra::load(&self.file, &self.set, &current)?;
+        if self.book.is_some() {
+            warn_if_first_time();
+        }
+        let setup = Setup {
+            book: self.book.as_deref(),
+            volumes,
+            defaults: defaults().clone(),
+            year: current_year(),
+        };
+        let workflow = nmanga_orchestra::load(&self.file, &self.set, &current, &setup)?;
         for warning in &workflow.warnings {
             console::warn(warning);
         }
@@ -73,7 +91,7 @@ impl WorkflowArgs {
     }
 
     fn validate(self) -> color_eyre::Result<()> {
-        let workflow = self.load()?;
+        let workflow = self.load(&[])?;
         let rows: Vec<Vec<Cell>> = workflow
             .steps
             .iter()
@@ -96,8 +114,12 @@ impl WorkflowArgs {
                 ]
             })
             .collect();
+        let volumes = match workflow.volumes() {
+            0 => String::new(),
+            count => format!(" for {}", plural(count, "volume")),
+        };
         let title = format!(
-            "{} is fine, {} in the order they run:",
+            "{} is fine{volumes}, {} in the order they run:",
             self.name(&workflow),
             plural(rows.len(), "node")
         );
@@ -125,6 +147,12 @@ impl Observer for Reporter {
         *progress = Some(console::progress(label, Some(pages as u64)));
     }
 
+    fn volume_started(&self, volume: &str, at: usize, of: usize) {
+        // The progress lines of the volume before stay above this.
+        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        console::info(&format!("Starting {volume} ({at} of {of})"));
+    }
+
     fn page_done(&self) {
         let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(progress) = progress.as_ref() {
@@ -142,13 +170,17 @@ impl Observer for Reporter {
 
     fn node_finished(&self, step: usize, pages: &[usize]) {
         let mut all = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
-        all.push((step, pages.to_vec()));
+        // The volumes of a book are added up.
+        match all.iter_mut().find(|(known, _)| *known == step) {
+            Some((_, sums)) => sums.iter_mut().zip(pages).for_each(|(sum, n)| *sum += n),
+            None => all.push((step, pages.to_vec())),
+        }
     }
 }
 
 impl Run {
     fn run(self) -> color_eyre::Result<()> {
-        let workflow = self.workflow.load()?;
+        let workflow = self.workflow.load(&self.volume)?;
         let names: Vec<&str> = workflow
             .steps
             .iter()
@@ -179,15 +211,7 @@ impl Run {
             .unwrap_or_else(PoisonError::into_inner) = None;
         let saved = match result {
             Ok(saved) => saved,
-            Err(RunError::Cancelled) => {
-                console::skipped("Stopped, nothing was saved");
-                return Err(console::Interrupted.into());
-            }
-            Err(error @ RunError::Stuck { .. }) => return Err(error.into()),
-            Err(error) => {
-                let text = format!("{error}\nNothing was saved.");
-                return Err(Report::new(error).wrap_err(text));
-            }
+            Err(error) => return Err(failed(error)),
         };
 
         let finished = reporter.pages.into_inner();
@@ -216,12 +240,45 @@ impl Run {
             .collect();
         console::table("Pages of each node:", &["node", "type", "pages"], &rows);
         for target in saved {
-            let folder = target.folder.display();
+            let path = target.path.display();
             match target.pages {
-                0 => console::skipped(&format!("Nothing to save to {folder}")),
-                pages => console::done(&format!("Saved {} to {folder}", plural(pages, "page"))),
+                0 => console::skipped(&format!("Nothing to save to {path}")),
+                pages => console::done(&format!("Saved {} to {path}", plural(pages, "page"))),
             }
         }
         Ok(())
+    }
+}
+
+/// What to tell of a run that did not finish.
+fn failed(error: RunError) -> Report {
+    // What is in the way of one volume, and what became of the others.
+    let (inner, others) = match &error {
+        RunError::Volume {
+            volume,
+            saved,
+            left,
+            error,
+        } => (&**error, Some((volume, volumes_done(saved, left)))),
+        other => (other, None),
+    };
+    match inner {
+        RunError::Cancelled => {
+            console::skipped(&match others {
+                Some((volume, done)) => format!("Stopped, nothing of {volume} was saved. {done}"),
+                None => "Stopped, nothing was saved".into(),
+            });
+            console::Interrupted.into()
+        }
+        // Says itself what was and was not saved.
+        RunError::Stuck { .. } => error.into(),
+        _ => {
+            // With volumes the message says which are saved.
+            let text = match others {
+                Some(_) => error.to_string(),
+                None => format!("{error}\nNothing was saved."),
+            };
+            Report::new(error).wrap_err(text)
+        }
     }
 }

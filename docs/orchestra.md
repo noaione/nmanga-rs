@@ -182,6 +182,8 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
 | `rescale` | images | images | Changes the size of pages |
 | `posterize` | images | images | Turns pages gray with a few shades |
 | `optimize` | files | files | Makes PNG and JPEG files smaller |
+| `rename` | files or images | what came in | Names pages as `releases` does, from the book and the page numbers they have |
+| `tag` | files | files | Writes the archive title of the book and the email into pages |
 | `encode_png` | images | files | Encodes pages as PNG |
 | `encode_jpeg` | images | files | Encodes pages as JPEG |
 | `encode_jxl` | images | files | Encodes pages as JPEG XL |
@@ -190,7 +192,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
 
 | node | parameter | takes | default | what it is |
 | --- | --- | --- | --- | --- |
-| `load_folder` | `path` | a folder | required | The folder to read |
+| `load_folder` | `path` | a folder | the `folder` of the volume | The folder to read |
 | `save_folder` | `path` | a folder | required | The folder to save into |
 | `detect_color` | `color_model` | a file |  | A `.mclrpack` model that says what is in color |
 | `select` | `pages` | page numbers |  | Page numbers from 1, such as `1,3-5,odd` |

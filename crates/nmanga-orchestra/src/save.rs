@@ -11,6 +11,8 @@ use nmanga_core::rename::fold;
 use nmanga_core::times::set_file_times;
 use tempfile::TempDir;
 
+use crate::book::BookVolume;
+use crate::nodes::Node;
 use crate::run::{File, RunError};
 
 /// The folder in a temporary folder for the files that were replaced. No page has this name.
@@ -22,11 +24,36 @@ struct Target {
     names: Mutex<Vec<PathBuf>>,
 }
 
+/// Where a node saves a volume, if it saves at all.
+pub(crate) fn save_target(node: &Node, volume: Option<&BookVolume>) -> Option<PathBuf> {
+    match node {
+        Node::SaveFolder(folder) => Some(match volume {
+            Some(volume) => folder.join(volume.folder_name()),
+            None => folder.clone(),
+        }),
+        _ => None,
+    }
+}
+
 /// A folder that was saved into.
 #[derive(Debug)]
 pub struct Saved {
-    pub folder: PathBuf,
+    pub path: PathBuf,
     pub pages: usize,
+}
+
+/// The targets that already have files, each with the name of its node.
+pub(crate) fn with_files(
+    saves: &[(usize, &str, PathBuf)],
+) -> Result<Vec<(String, PathBuf)>, RunError> {
+    let mut full = Vec::new();
+    for (_, node, folder) in saves {
+        let folder = resolve(folder);
+        if folder.is_dir() && has_files(&folder).map_err(write_error(&folder))? {
+            full.push(((*node).to_owned(), folder));
+        }
+    }
+    Ok(full)
 }
 
 pub(crate) struct Staging {
@@ -70,20 +97,24 @@ fn has_files(folder: &Path) -> io::Result<bool> {
 impl Staging {
     /// Makes a temporary folder for each target of the `save_folder` steps. Without `force`, a
     /// target that has files is refused.
-    pub(crate) fn new(saves: &[(usize, &str, &Path)], force: bool) -> Result<Self, RunError> {
+    pub(crate) fn new(saves: &[(usize, &str, PathBuf)], force: bool) -> Result<Self, RunError> {
+        let full = if force {
+            Vec::new()
+        } else {
+            with_files(saves)?
+        };
+        if !full.is_empty() {
+            return Err(RunError::NotEmpty(full));
+        }
         let mut staging = Self {
             targets: Vec::new(),
             of_step: HashMap::new(),
             taken: Mutex::default(),
             force,
         };
-        let mut full = Vec::new();
         let mut folders: Vec<PathBuf> = Vec::new();
-        for &(step, node, folder) in saves {
-            let folder = resolve(folder);
-            if !force && folder.is_dir() && has_files(&folder).map_err(write_error(&folder))? {
-                full.push((node.to_owned(), folder.clone()));
-            }
+        for (step, _, folder) in saves {
+            let (step, folder) = (*step, resolve(folder));
             // Two nodes may save into the same folder.
             let at = folders.iter().position(|other| *other == folder);
             let at = at.unwrap_or_else(|| {
@@ -91,9 +122,6 @@ impl Staging {
                 folders.len() - 1
             });
             staging.of_step.insert(step, at);
-        }
-        if !full.is_empty() {
-            return Err(RunError::NotEmpty(full));
         }
         for folder in folders {
             // Next to the target, so that moving a file into it does not copy it.
@@ -223,7 +251,7 @@ impl Staging {
                 move_file(from, to, done)?;
             }
             saved.push(Saved {
-                folder: folder.clone(),
+                path: folder.clone(),
                 pages: names.len(),
             });
         }
@@ -258,7 +286,7 @@ mod tests {
         let (first, second) = (dir.path().join("first"), dir.path().join("new/second"));
         fs::create_dir_all(first.join("p002.png")).unwrap();
         fs::write(first.join("p001.png"), "old").unwrap();
-        let saves = [(0, "a", second.as_path()), (1, "b", first.as_path())];
+        let saves = [(0, "a", second.clone()), (1, "b", first.clone())];
         let staging = Staging::new(&saves, true).unwrap();
         let page = |step, name: &str| {
             let data = File::Bytes(b"new".as_slice().into());
@@ -279,7 +307,7 @@ mod tests {
     #[test]
     fn replaced_files_are_kept_if_they_cannot_be_put_back() {
         let dir = tempfile::tempdir().unwrap();
-        let saves = [(0, "a", dir.path())];
+        let saves = [(0, "a", dir.path().to_path_buf())];
         let staging = Staging::new(&saves, true).unwrap();
         let replaced = staging.targets[0].temp.path().join("p001.png");
         fs::write(&replaced, "old").unwrap();

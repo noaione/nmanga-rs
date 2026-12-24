@@ -94,6 +94,8 @@ pub enum DefaultValue {
     Required,
     /// Nothing, unless it is given.
     Unset,
+    /// What the book says, which the text names. Without a book it is required.
+    Book(&'static str),
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -136,7 +138,7 @@ pub const NODES: &[NodeType] = &[
         params: &[param(
             "path",
             ParamKind::Folder,
-            DefaultValue::Required,
+            DefaultValue::Book("the `folder` of the volume"),
             "The folder to read",
         )],
     },
@@ -427,6 +429,22 @@ pub const NODES: &[NodeType] = &[
         ],
     },
     NodeType {
+        name: "rename",
+        help: "Names pages as `releases` does, from the book and the page numbers they have",
+        takes: Takes::One(None),
+        outputs: &[],
+        gives: Gives::Same,
+        params: &[],
+    },
+    NodeType {
+        name: "tag",
+        help: "Writes the archive title of the book and the email into pages",
+        takes: Takes::One(Some(Kind::Files)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[],
+    },
+    NodeType {
         name: "encode_png",
         help: "Encodes pages as PNG",
         takes: Takes::One(Some(Kind::Images)),
@@ -529,7 +547,7 @@ impl Param {
     /// The value it has when it is not given.
     pub(crate) fn unset(&self) -> Option<Arg> {
         Some(match self.default {
-            DefaultValue::Required | DefaultValue::Unset => return None,
+            DefaultValue::Required | DefaultValue::Unset | DefaultValue::Book(_) => return None,
             DefaultValue::Bool(on) => Arg::Bool(on),
             DefaultValue::Int(number) => Arg::Int(number),
             DefaultValue::Float(number) => Arg::Float(number),
@@ -601,7 +619,8 @@ impl Args {
 
 /// A node that is ready to run.
 pub(crate) enum Node {
-    LoadFolder(PathBuf),
+    /// Without a path, the folder of the volume.
+    LoadFolder(Option<PathBuf>),
     SaveFolder(PathBuf),
     DetectColor(Option<Box<Model>>),
     Select(Select),
@@ -621,6 +640,8 @@ pub(crate) enum Node {
         aggressive: bool,
         level: u8,
     },
+    Rename,
+    Tag,
     EncodePng,
     EncodeJpeg {
         quality: u8,
@@ -693,13 +714,13 @@ pub(crate) struct Autolevel {
 }
 
 /// Puts the node of type `name` together from its checked parameters, or says what is wrong with
-/// how they go together. Those that are required are there.
-pub(crate) fn build(name: &str, args: &Args) -> Result<Node, Vec<String>> {
+/// how they go together. Those that are required are there. `book` says whether there is one.
+pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<String>> {
     let path = |name| args.path(name).unwrap_or_default();
     let node = match name {
         "load_folder" => {
-            let folder = path("path");
-            if !folder.is_dir() {
+            let folder = args.path("path");
+            if let Some(folder) = folder.as_ref().filter(|folder| !folder.is_dir()) {
                 return Err(vec![format!("{} is not a folder", folder.display())]);
             }
             Node::LoadFolder(folder)
@@ -766,6 +787,11 @@ pub(crate) fn build(name: &str, args: &Args) -> Result<Node, Vec<String>> {
             aggressive: args.flag("aggressive"),
             level: args.int("level").unwrap_or_default(),
         },
+        "rename" | "tag" if !book => {
+            return Err(vec!["it needs a book, give one with `--book`".into()]);
+        }
+        "rename" => Node::Rename,
+        "tag" => Node::Tag,
         "encode_png" => Node::EncodePng,
         "encode_jpeg" => Node::EncodeJpeg {
             quality: args.int("quality").unwrap_or_default(),

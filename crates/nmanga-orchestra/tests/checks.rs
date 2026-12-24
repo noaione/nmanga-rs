@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use nmanga_orchestra::{LoadError, Workflow, load};
+use nmanga_orchestra::{LoadError, Setup, Workflow, load};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -18,7 +18,7 @@ fn read(text: &str, sets: &[(&str, &str)]) -> (TempDir, Result<Workflow, LoadErr
         .iter()
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    let workflow = load(&file, &sets, dir.path());
+    let workflow = load(&file, &sets, dir.path(), &Setup::default());
     (dir, workflow)
 }
 

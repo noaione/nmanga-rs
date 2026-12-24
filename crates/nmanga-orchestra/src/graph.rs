@@ -1,15 +1,22 @@
 //! Reading a workflow file and finding every mistake in it, before any page is read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use nmanga_core::config::Defaults;
+use nmanga_core::number::Volume;
+use nmanga_core::rename::fold;
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 
-use crate::nodes::{self, Args, Gives, Kind, NODES, Node, NodeType, ParamKind, Takes};
+use crate::book::{self, Book, BookVolume, number_text};
+use crate::nodes::{
+    self, Args, DefaultValue, Gives, Kind, NODES, Node, NodeType, ParamKind, Takes,
+};
+use crate::save::save_target;
 
 /// Why a workflow cannot be used.
 #[derive(Debug, thiserror::Error)]
@@ -26,23 +33,40 @@ pub enum LoadError {
         #[source]
         error: serde_json::Error,
     },
-    /// Everything that is wrong with it, each with the name of its node.
-    #[error("{}", report(path, mistakes))]
+    /// Everything that is wrong with it and its book, each with its place.
+    #[error("{}", report(path, book.as_deref(), mistakes))]
     Mistakes {
         path: PathBuf,
+        book: Option<PathBuf>,
         mistakes: Vec<String>,
     },
 }
 
-fn report(path: &Path, mistakes: &[String]) -> String {
+fn report(path: &Path, book: Option<&Path>, mistakes: &[String]) -> String {
     let count = mistakes.len();
     let s = if count == 1 { "" } else { "s" };
     let mut text = format!("{count} mistake{s} in {}", path.display());
+    if let Some(book) = book {
+        text.push_str(&format!(" with the book {}", book.display()));
+    }
     for mistake in mistakes {
         text.push_str("\n- ");
         text.push_str(mistake);
     }
     text
+}
+
+/// What a workflow is checked against, besides its own file.
+#[derive(Default)]
+pub struct Setup<'a> {
+    /// The book file, if the workflow runs for the volumes of one.
+    pub book: Option<&'a Path>,
+    /// The volumes of the book to run, or all of them if empty.
+    pub volumes: &'a [Volume],
+    /// What the config of nmanga says, for what the book leaves out.
+    pub defaults: Defaults,
+    /// The year of a volume without one.
+    pub year: u32,
 }
 
 /// A checked workflow.
@@ -51,6 +75,10 @@ pub struct Workflow {
     /// The nodes, in the order they run.
     pub steps: Vec<Step>,
     pub warnings: Vec<String>,
+    /// The volumes that it runs for, none without a book.
+    pub(crate) volumes: Vec<BookVolume>,
+    /// Goes into tags and archives.
+    pub(crate) email: String,
 }
 
 pub struct Step {
@@ -70,7 +98,21 @@ pub struct Link {
     pub output: usize,
 }
 
+/// The volumes to run for, or the one run without a book.
+pub(crate) fn runs(volumes: &[BookVolume]) -> Vec<Option<&BookVolume>> {
+    if volumes.is_empty() {
+        vec![None]
+    } else {
+        volumes.iter().map(Some).collect()
+    }
+}
+
 impl Workflow {
+    /// How many volumes of a book it runs for, 0 without one.
+    pub fn volumes(&self) -> usize {
+        self.volumes.len()
+    }
+
     /// Such as `detect.color`, or `load` for a node with one output.
     pub fn link_name(&self, link: Link) -> String {
         let step = &self.steps[link.step];
@@ -94,27 +136,76 @@ struct Draft {
     links: Vec<Link>,
 }
 
+/// The JSON of a file, in which no object has a key twice.
+pub(crate) fn read_json(text: &[u8]) -> Result<Value, serde_json::Error> {
+    serde_json::from_slice::<Unique>(text).and_then(|Unique| serde_json::from_slice(text))
+}
+
 /// Reads `file`, and fills its inputs with `sets`, which are names with values. Relative paths in
 /// the file count from its folder, and those in `sets` from `current`.
-pub fn load(file: &Path, sets: &[(String, String)], current: &Path) -> Result<Workflow, LoadError> {
+pub fn load(
+    file: &Path,
+    sets: &[(String, String)],
+    current: &Path,
+    setup: &Setup,
+) -> Result<Workflow, LoadError> {
     let path = file.to_path_buf();
     let text = fs::read(file).map_err(|error| LoadError::Read {
         path: path.clone(),
         error,
     })?;
-    let value = serde_json::from_slice::<Unique>(&text)
-        .and_then(|Unique| serde_json::from_slice::<Value>(&text))
-        .map_err(|error| LoadError::Json {
-            path: path.clone(),
-            error,
-        })?;
+    let value = read_json(&text).map_err(|error| LoadError::Json {
+        path: path.clone(),
+        error,
+    })?;
     let base = current.join(file);
     let base = base.parent().unwrap_or(current);
     let mut mistakes = Vec::new();
-    let workflow = check(&value, sets, base, current, &mut mistakes);
+    let book = setup.book.map(|path| {
+        let (defaults, year) = (&setup.defaults, setup.year);
+        let mut book = book::read(path, current, defaults, year, &mut mistakes);
+        select(&mut book, setup.volumes, &mut mistakes);
+        book
+    });
+    let workflow = check(&value, sets, base, current, book, &mut mistakes);
     match workflow {
-        Some(workflow) if mistakes.is_empty() => Ok(workflow),
-        _ => Err(LoadError::Mistakes { path, mistakes }),
+        Some(mut workflow) if mistakes.is_empty() => {
+            if setup.book.is_none() {
+                workflow.email.clone_from(&setup.defaults.ripper_email);
+            }
+            Ok(workflow)
+        }
+        _ => Err(LoadError::Mistakes {
+            path,
+            book: setup.book.map(Path::to_path_buf),
+            mistakes,
+        }),
+    }
+}
+
+/// Keeps only the `wanted` volumes of the book, if there are any.
+fn select(book: &mut Book, wanted: &[Volume], mistakes: &mut Vec<String>) {
+    let known: Vec<String> = book
+        .volumes
+        .iter()
+        .filter_map(|volume| volume.number.map(number_text))
+        .collect();
+    for &number in wanted {
+        if !book
+            .volumes
+            .iter()
+            .any(|volume| volume.number == Some(number))
+        {
+            mistakes.push(format!(
+                "the book has no volume {}, it has `{}`",
+                number_text(number),
+                known.join("`, `")
+            ));
+        }
+    }
+    if !wanted.is_empty() {
+        book.volumes
+            .retain(|volume| volume.number.is_some_and(|number| wanted.contains(&number)));
     }
 }
 
@@ -123,6 +214,7 @@ fn check(
     sets: &[(String, String)],
     base: &Path,
     current: &Path,
+    book: Option<Book>,
     mistakes: &mut Vec<String>,
 ) -> Option<Workflow> {
     let Some(file) = value.as_object() else {
@@ -157,7 +249,7 @@ fn check(
     }
     let mut drafts: Vec<Draft> = nodes
         .iter()
-        .map(|(name, node)| draft(name, node, &inputs, base, current, mistakes))
+        .map(|(name, node)| draft(name, node, &inputs, base, current, book.is_some(), mistakes))
         .collect();
     link(&mut drafts, mistakes);
     let order = order(&drafts, mistakes)?;
@@ -177,8 +269,22 @@ fn check(
 
     let gives = kinds(&drafts, mistakes);
     joins(&drafts, mistakes);
-    folders(&drafts, mistakes);
-    let warnings = unread(&drafts);
+    let mut warnings = unread(&drafts);
+    if book.is_some()
+        && !drafts
+            .iter()
+            .any(|draft| draft.node.as_ref().is_some_and(reads_book))
+    {
+        warnings.push(
+            "no node reads anything from the book, and the workflow still runs once for each \
+             volume"
+                .into(),
+        );
+    }
+    let (email, volumes) = book.map_or_else(Default::default, |book| (book.email, book.volumes));
+    needs(&drafts, &volumes, mistakes);
+    places(&drafts, &volumes, mistakes);
+    warnings.extend(tags_taken_out(&drafts));
     let steps = drafts.into_iter().zip(gives).map(|(draft, gives)| {
         Some(Step {
             name: draft.name,
@@ -193,10 +299,50 @@ fn check(
         // A node that could not be built has a mistake, so this list is not used then.
         steps: steps.collect::<Option<_>>()?,
         warnings,
+        volumes,
+        email,
     })
 }
 
-fn unknown_keys(
+/// Whether a node takes anything from a book.
+fn reads_book(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::LoadFolder(None) | Node::DetectColor(_) | Node::Rename | Node::Tag
+    )
+}
+
+/// What a node needs that not every volume of a book has.
+fn needs(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) {
+    for draft in drafts {
+        if let Some(Node::Rename) = draft.node {
+            for volume in volumes.iter().filter(|volume| volume.chapters.is_empty()) {
+                let label = volume.label();
+                mistakes.push(format!("{label}: `{}` needs `chapters`", draft.name));
+            }
+        }
+    }
+}
+
+/// `optimize` removes some of what `tag` writes.
+fn tags_taken_out(drafts: &[Draft]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    // Whether the pages of a step may have been tagged. A step comes after those it reads.
+    let mut tagged: Vec<bool> = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let before = draft.links.iter().any(|link| tagged[link.step]);
+        if before && matches!(draft.node, Some(Node::Optimize { .. })) {
+            warnings.push(format!(
+                "`{}` comes after `tag`, and takes some of the tags out again",
+                draft.name
+            ));
+        }
+        tagged.push(before || matches!(draft.node, Some(Node::Tag)));
+    }
+    warnings
+}
+
+pub(crate) fn unknown_keys(
     object: &Map<String, Value>,
     known: &[&str],
     what: &str,
@@ -290,6 +436,7 @@ fn draft(
     inputs: &BTreeMap<&str, Input>,
     base: &Path,
     current: &Path,
+    book: bool,
     mistakes: &mut Vec<String>,
 ) -> Draft {
     let mut draft = Draft {
@@ -418,15 +565,22 @@ fn draft(
             Some(value) => {
                 args.values.insert(param.name, value);
             }
-            None if matches!(param.default, nodes::DefaultValue::Required) => {
+            None if matches!(param.default, DefaultValue::Required) => {
                 wrong(format!("it needs the parameter `{}`", param.name));
+                complete = false;
+            }
+            None if matches!(param.default, DefaultValue::Book(_)) && !book => {
+                wrong(format!(
+                    "it needs the parameter `{}`, or a book given with `--book`",
+                    param.name
+                ));
                 complete = false;
             }
             None => {}
         }
     }
     if complete {
-        match nodes::build(kind.name, &args) {
+        match nodes::build(kind.name, &args, book) {
             Ok(node) => draft.node = Some(node),
             Err(texts) => texts.into_iter().for_each(wrong),
         }
@@ -686,23 +840,65 @@ fn merge(ways: &mut Vec<Way>, drafts: &[Draft]) {
     }
 }
 
-/// Refuses to save into a folder that is read.
-fn folders(drafts: &[Draft], mistakes: &mut Vec<String>) {
-    for save in drafts {
-        let Some(Node::SaveFolder(target)) = &save.node else {
-            continue;
-        };
+/// Looks at what each volume reads and where it saves: the folders of the book have to be there,
+/// no save may go into a folder that is read, and no two volumes may save to the same place.
+fn places(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) {
+    let runs = runs(volumes);
+    let mut found = Vec::new();
+    let mut sources = Vec::new();
+    for volume in &runs {
         for load in drafts {
-            if let Some(Node::LoadFolder(source)) = &load.node
-                && same_folder(source, target)
+            let Some(Node::LoadFolder(path)) = &load.node else {
+                continue;
+            };
+            let Some(folder) = path.as_ref().or(volume.map(|volume| &volume.folder)) else {
+                continue;
+            };
+            // One that the workflow names was checked with its node.
+            if let (None, Some(volume)) = (path, volume)
+                && !folder.is_dir()
             {
-                mistakes.push(format!(
-                    "`{}`: it would save into the folder that `{}` reads",
-                    save.name, load.name
+                let label = volume.label();
+                found.push(format!("{label}: {} is not a folder", folder.display()));
+            }
+            sources.push((&load.name, folder.clone()));
+        }
+    }
+    let mut taken: HashMap<String, usize> = HashMap::new();
+    for (at, volume) in runs.iter().enumerate() {
+        for save in drafts {
+            let Some(target) = save
+                .node
+                .as_ref()
+                .and_then(|node| save_target(node, *volume))
+            else {
+                continue;
+            };
+            for (load, source) in &sources {
+                if same_folder(source, &target) {
+                    found.push(format!(
+                        "`{}`: it would save into the folder that `{load}` reads",
+                        save.name
+                    ));
+                }
+            }
+            let first = *taken.entry(fold(&target.to_string_lossy())).or_insert(at);
+            if let (Some(Some(first)), Some(volume)) = (runs.get(first), volume)
+                && first.folder != volume.folder
+            {
+                found.push(format!(
+                    "`{}`: {} and {} would both save to {}",
+                    save.name,
+                    first.label(),
+                    volume.label(),
+                    target.display()
                 ));
             }
         }
     }
+    let mut seen = BTreeSet::new();
+    found.retain(|mistake| seen.insert(mistake.clone()));
+    mistakes.append(&mut found);
 }
 
 /// Also when the two are spelled with another case on a disk that does not mind, or one is a link.

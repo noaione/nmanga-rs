@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use lukisan::png::{PngFormat, PngOptions};
-use nmanga_orchestra::{Observer, Options, RunError, Saved, load, run};
+use nmanga_orchestra::{Observer, Options, RunError, Saved, Setup, load, run};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -68,7 +68,8 @@ fn run_with(
 ) -> Result<Vec<Saved>, RunError> {
     let file = dir.path().join("flow.json");
     fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
-    let workflow = load(&file, &[], dir.path()).unwrap_or_else(|error| panic!("{error}"));
+    let workflow =
+        load(&file, &[], dir.path(), &Setup::default()).unwrap_or_else(|error| panic!("{error}"));
     let options = Options {
         threads,
         force,
