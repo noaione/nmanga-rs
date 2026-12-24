@@ -25,6 +25,7 @@ static BARS: LazyLock<MultiProgress> =
 static LINES: Mutex<Lines> = Mutex::new(Lines {
     bars: Vec::new(),
     running: 0,
+    footer: None,
 });
 /// The widest label. Not in [`LINES`], which is locked while lines are drawn.
 static LABEL_WIDTH: AtomicUsize = AtomicUsize::new(0);
@@ -32,6 +33,7 @@ static LABEL_WIDTH: AtomicUsize = AtomicUsize::new(0);
 struct Lines {
     bars: Vec<Line>,
     running: usize,
+    footer: Option<ProgressBar>,
 }
 
 #[derive(Clone)]
@@ -53,9 +55,58 @@ enum Outcome {
 /// A progress line, which ends when this is dropped. It is not drawn outside a terminal.
 pub struct Progress(Line);
 
+/// Lines that stay below all progress lines, until this is dropped.
+pub struct Footer(ProgressBar);
+
 /// Lets `print` write above the lines.
 pub(crate) fn suspend(print: impl FnOnce()) {
     BARS.suspend(print);
+}
+
+/// Shows what `draw` makes below the progress lines, again and again. It gets the time since the start,
+/// and how many lines the terminal has. There can be one at a time.
+pub fn footer(draw: impl Fn(Duration, usize) -> String + Clone + Send + Sync + 'static) -> Footer {
+    let rows = move |state: &ProgressState, out: &mut dyn std::fmt::Write| {
+        let (height, width) = Term::stderr().size();
+        let text = draw(state.elapsed(), height.into());
+        for (at, line) in text.lines().enumerate() {
+            let line = truncate_str(line, width.into(), "…");
+            let _ = write!(out, "{}{}", if at > 0 { "\n" } else { "" }, colored(&line));
+        }
+    };
+    let style = ProgressStyle::with_template("{rows}")
+        .unwrap_or_else(|_| ProgressStyle::default_bar())
+        .with_key("rows", rows);
+    let bar = ProgressBar::with_draw_target(None, ProgressDrawTarget::hidden()).with_style(style);
+    let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+    let bar = BARS.add(bar);
+    lines.footer = Some(bar.clone());
+    bar.enable_steady_tick(Duration::from_millis(80));
+    Footer(bar)
+}
+
+impl Drop for Footer {
+    fn drop(&mut self) {
+        let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+        lines.footer = None;
+        self.0.finish_and_clear();
+        BARS.remove(&self.0);
+    }
+}
+
+/// Without the colors if they are turned off.
+fn colored(text: &str) -> String {
+    if console::colors_enabled_stderr() {
+        text.to_owned()
+    } else {
+        anstream::adapter::strip_str(text).to_string()
+    }
+}
+
+/// The turning mark of what runs.
+pub fn spinner(elapsed: Duration) -> &'static str {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    FRAMES[(elapsed.as_millis() / 80 % FRAMES.len() as u128) as usize]
 }
 
 /// Starts a progress line below those that are there. `total` is `None` when it is not known.
@@ -86,7 +137,10 @@ pub fn start(label: &str, total: Option<u64>) -> Progress {
     let bar = ProgressBar::with_draw_target(total, ProgressDrawTarget::hidden()).with_style(style);
 
     let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
-    let bar = BARS.add(bar);
+    let bar = match &lines.footer {
+        Some(footer) => BARS.insert_before(footer, bar),
+        None => BARS.add(bar),
+    };
     if LABEL_WIDTH.fetch_max(width, Ordering::Relaxed) < width {
         // The others have to line up with this one.
         lines.bars.iter().for_each(|line| line.bar.tick());
@@ -186,28 +240,19 @@ impl Row<'_> {
     }
 
     fn show(&self) -> String {
-        let text = self.draw(usize::from(Term::stderr().size().1));
-        if console::colors_enabled_stderr() {
-            text
-        } else {
-            anstream::adapter::strip_str(&text).to_string()
-        }
+        colored(&self.draw(usize::from(Term::stderr().size().1)))
     }
 
     fn draw(&self, width: usize) -> String {
         /// The shortest bar. Columns after it are left out to keep it.
         const MIN_BAR: usize = 10;
-        const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
         let color = |color: AnsiColor| color.on_default();
         let paint = |style: Style, text: &str| format!("{style}{text}{style:#}");
         let mark = match self.outcome {
             Some(Outcome::Complete) => paint(color(AnsiColor::Green), "✓"),
             Some(Outcome::Stopped) => paint(color(AnsiColor::Red), "✗"),
-            None => {
-                let frame = self.elapsed.as_millis() / 80 % SPINNER.len() as u128;
-                paint(color(AnsiColor::Green), SPINNER[frame as usize])
-            }
+            None => paint(color(AnsiColor::Green), spinner(self.elapsed)),
         };
         let label_width = self.label_width.min(width / 3);
         let label = truncate_str(self.label, label_width, "…");

@@ -13,10 +13,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::available_parallelism;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use nmanga_core::archive::{ArchiveError, Source};
 use nmanga_core::cancel::{CancelToken, Cancelled};
@@ -56,9 +56,14 @@ pub trait Observer: Sync {
     /// Something about one node, such as the black that most pages share.
     fn note(&self, _node: &str, _text: &str) {}
     fn warning(&self, _text: &str) {}
-    /// How many pages left each output of the node at `step`. For a save node, how many it took.
-    /// Told for every node when the run has worked, or that of each volume.
-    fn node_finished(&self, _step: usize, _pages: &[usize]) {}
+    /// The node at `step` starts to work, on one page or on what all of them have in common. It can
+    /// work on more pages at the same time.
+    fn node_started(&self, _step: usize) {}
+    /// That ended. `took` is its part of the run: the time, divided by the number of workers. So the
+    /// parts of all nodes add up to about the time of the run.
+    fn node_stopped(&self, _step: usize, _took: Duration) {}
+    /// A page left an output of the node at `step`, or was taken by it if it saves.
+    fn page_passed(&self, _step: usize, _output: usize) {}
 }
 
 impl Observer for () {}
@@ -329,7 +334,8 @@ struct Runner<'a> {
     email: &'a str,
     /// For each step and output, the steps that read it.
     readers: Vec<Vec<Vec<usize>>>,
-    counts: Vec<Vec<AtomicUsize>>,
+    /// How many workers there are now.
+    workers: AtomicU32,
     /// Pages that a step passed on without changing them.
     unchanged: Vec<Mutex<Vec<Kept>>>,
     waiting: Vec<Mutex<Vec<Waiting>>>,
@@ -342,6 +348,20 @@ struct Runner<'a> {
     share: usize,
     #[cfg(feature = "pgrt")]
     sessions: &'a crate::infer::Sessions,
+}
+
+/// Does the work of the node at `step`, and tells that and how long it took.
+pub(crate) fn work_of<T>(
+    step: usize,
+    workers: u32,
+    observer: &dyn Observer,
+    work: impl FnOnce() -> T,
+) -> T {
+    observer.node_started(step);
+    let start = Instant::now();
+    let made = work();
+    observer.node_stopped(step, start.elapsed() / workers.max(1));
+    made
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -504,13 +524,10 @@ fn run_volume(
             unreachable!("refused before the run without a book")
         };
         if archive {
-            let loaded = unpack(
-                (at, &step.name),
-                folder,
-                stash.path(),
-                &options.cancel,
-                observer,
-            )?;
+            let loaded = work_of(at, 1, observer, || {
+                let node = (at, step.name.as_str());
+                unpack(node, folder, stash.path(), &options.cancel, observer)
+            })?;
             most = most.max(loaded.len());
             pages.extend(loaded.into_iter().map(|page| Job::Emit(page, at)));
             continue;
@@ -573,10 +590,7 @@ fn run_volume(
         observer,
         volume,
         email: &workflow.email,
-        counts: readers
-            .iter()
-            .map(|outputs| outputs.iter().map(|_| AtomicUsize::new(0)).collect())
-            .collect(),
+        workers: AtomicU32::new(1),
         unchanged: workflow.steps.iter().map(|_| Mutex::default()).collect(),
         waiting: workflow.steps.iter().map(|_| Mutex::default()).collect(),
         joined: workflow.steps.iter().map(|_| Mutex::default()).collect(),
@@ -628,14 +642,13 @@ impl Runner<'_> {
             kept.sort();
             self.tell_unchanged(&step.name, &step.node, &kept);
         }
-        let saved = self
-            .staging
-            .commit(self.email, &self.options.cancel, self.observer)?;
-        for (at, counts) in self.counts.iter().enumerate() {
-            let counts: Vec<usize> = counts.iter().map(|n| n.load(Ordering::Relaxed)).collect();
-            self.observer.node_finished(at, &counts);
-        }
-        Ok(saved)
+        self.staging
+            .commit(self.email, &self.options.cancel, self.observer)
+    }
+
+    fn work<T>(&self, at: usize, work: impl FnOnce() -> T) -> T {
+        let workers = self.workers.load(Ordering::Relaxed);
+        work_of(at, workers, self.observer, work)
     }
 
     fn keep(&self, at: usize, page: &Page) {
@@ -681,6 +694,7 @@ impl Runner<'_> {
         }
         let workers = jobs.len().min(self.options.threads.max(1) as usize);
         self.observer.round_started(label, jobs.len());
+        self.workers.store(workers as u32, Ordering::Relaxed);
         let queue = Mutex::new(jobs.into_iter().enumerate());
         // The first page that failed, so that the same one is told whatever finishes first.
         let failed: Mutex<Option<(usize, RunError)>> = Mutex::new(None);
@@ -709,6 +723,7 @@ impl Runner<'_> {
                 });
             }
         });
+        self.workers.store(1, Ordering::Relaxed);
         self.options.cancel.check()?;
         let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
         failed.map_or(Ok(()), |(_, error)| Err(error))
@@ -716,7 +731,7 @@ impl Runner<'_> {
 
     /// Sends a page out of an output, to every node that reads it.
     fn emit(&self, at: usize, output: usize, mut page: Page) -> Result<(), RunError> {
-        self.counts[at][output].fetch_add(1, Ordering::Relaxed);
+        self.observer.page_passed(at, output);
         page.trail.push((at, output));
         if let Some((&last, others)) = self.readers[at][output].split_last() {
             for &next in others {
@@ -728,8 +743,16 @@ impl Runner<'_> {
     }
 
     /// A page arrives at a node.
-    fn enter(&self, at: usize, mut page: Page) -> Result<(), RunError> {
+    fn enter(&self, at: usize, page: Page) -> Result<(), RunError> {
         self.options.cancel.check()?;
+        match self.work(at, || self.visit(at, page))? {
+            Some((page, output)) => self.emit(at, output, page),
+            None => Ok(()),
+        }
+    }
+
+    /// The page as it leaves, and the output it leaves through. `None` if it stays here.
+    fn visit(&self, at: usize, mut page: Page) -> Result<Option<(Page, usize)>, RunError> {
         let step = &self.workflow.steps[at];
         let output = match &step.node {
             Node::Join => {
@@ -742,20 +765,21 @@ impl Runner<'_> {
                     unreachable!("pixels reached a save node")
                 };
                 self.staging.add(at, &page.name, &page.source, file)?;
-                self.counts[at][0].fetch_add(1, Ordering::Relaxed);
-                return Ok(());
+                self.observer.page_passed(at, 0);
+                return Ok(None);
             }
             node if needs_all(node) => {
                 let source = page.source.clone();
                 return self
                     .wait(at, page)
+                    .map(|()| None)
                     .map_err(|error| self.failed(at, &source, error));
             }
             _ => self
                 .process(at, &mut page)
                 .map_err(|error| self.failed(at, &page.source, error))?,
         };
-        self.emit(at, output, page)
+        Ok(Some((page, output)))
     }
 
     fn failed(&self, at: usize, page: &Path, error: Box<dyn Error + Send + Sync>) -> RunError {
@@ -981,10 +1005,10 @@ impl Runner<'_> {
         waiting.sort_by_key(|waiting| waiting.page.id);
         let step = &self.workflow.steps[at];
         match &step.node {
-            Node::Autolevel(autolevel) => Ok(self.levels(at, autolevel, waiting)),
+            Node::Autolevel(autolevel) => Ok(self.work(at, || self.levels(at, autolevel, waiting))),
             Node::JoinSpreads {
                 detect, reverse, ..
-            } => self.pairs(at, *detect, *reverse, waiting),
+            } => self.work(at, || self.pairs(at, *detect, *reverse, waiting)),
             Node::Confirm(text) => {
                 self.options.cancel.check()?;
                 let reason = match self.observer.confirm(&step.name, text) {
@@ -1180,7 +1204,9 @@ impl Runner<'_> {
             let name = format!("{}.{extension}", first.joined(last.first));
             Ok((spreads::join(&images, gap)?, name.into()))
         };
-        let (image, name) = made().map_err(|error| self.failed(at, &source, error))?;
+        let (image, name) = self
+            .work(at, made)
+            .map_err(|error| self.failed(at, &source, error))?;
         let mut page = pages.remove(0);
         for other in pages {
             page.merged.push(other.id);
@@ -1199,9 +1225,12 @@ impl Runner<'_> {
             self.keep(at, &page);
         }
         if levels.is_some() || autolevel.force_gray {
-            let made = page
-                .image()
-                .and_then(|image| levels::level(&image, levels, autolevel.keep_colorspace))
+            let leveled = || {
+                let image = page.image()?;
+                levels::level(&image, levels, autolevel.keep_colorspace)
+            };
+            let made = self
+                .work(at, leveled)
                 .map_err(|error| self.failed(at, &page.source, error.into()))?;
             page.changed(made);
         }

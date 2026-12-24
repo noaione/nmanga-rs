@@ -1,10 +1,12 @@
 //! Running workflows. What the nodes make of a page is compared with the commands in the tests of
 //! `nmanga`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use lukisan::png::{PngFormat, PngOptions};
 use nmanga_core::cancel::CancelToken;
@@ -158,13 +160,24 @@ fn assert_nothing_new(dir: &TempDir) {
 
 #[derive(Default)]
 struct Counting {
-    pages: Mutex<Vec<(usize, Vec<usize>)>>,
+    pages: Mutex<BTreeMap<(usize, usize), usize>>,
+    /// How often each node has started, and ended.
+    worked: Mutex<BTreeMap<usize, (usize, usize)>>,
     notes: Mutex<Vec<String>>,
 }
 
 impl Observer for Counting {
-    fn node_finished(&self, step: usize, pages: &[usize]) {
-        self.pages.lock().unwrap().push((step, pages.to_vec()));
+    fn node_started(&self, step: usize) {
+        self.worked.lock().unwrap().entry(step).or_default().0 += 1;
+    }
+
+    fn node_stopped(&self, step: usize, _: Duration) {
+        self.worked.lock().unwrap().entry(step).or_default().1 += 1;
+    }
+
+    fn page_passed(&self, step: usize, output: usize) {
+        let mut pages = self.pages.lock().unwrap();
+        *pages.entry((step, output)).or_default() += 1;
     }
 
     fn note(&self, node: &str, text: &str) {
@@ -183,15 +196,13 @@ fn branches_are_joined_and_the_result_does_not_depend_on_the_threads() {
     assert_eq!(kept, ["p1.jpg", "p10.png", "p2.png", "p3.png", "p4.jpg"]);
     // Leveled, so the ink is black.
     assert_eq!(pixels(&dir.path().join("out/p2.png")).1[0], 0);
-    let pages: Vec<Vec<usize>> = observer
-        .pages
-        .into_inner()
-        .unwrap()
-        .into_iter()
-        .map(|(_, p)| p)
-        .collect();
-    let expected: [&[usize]; 8] = [&[5], &[2, 3], &[2], &[3], &[3], &[5], &[5], &[5]];
-    assert_eq!(pages, expected);
+    let pages: Vec<usize> = observer.pages.into_inner().unwrap().into_values().collect();
+    // `detect` has two outputs.
+    assert_eq!(pages, [5, 2, 3, 2, 3, 3, 5, 5, 5]);
+    // Everything but `load` works on each page. `level` does twice, and once on all of them.
+    let worked = observer.worked.into_inner().unwrap();
+    let expected = [(1, 5), (2, 2), (3, 7), (4, 3), (5, 5), (6, 5), (7, 5)];
+    assert_eq!(worked, expected.map(|(at, n)| (at, (n, n))).into());
     let notes = observer.notes.into_inner().unwrap().join("\n");
     assert!(
         notes.contains("level: most pages have a black of 14"),

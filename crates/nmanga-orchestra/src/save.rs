@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 use crate::book::BookVolume;
 use crate::nodes::Node;
-use crate::run::{File, Observer, RunError};
+use crate::run::{File, Observer, RunError, work_of};
 
 /// The folder in a temporary folder for the files that were replaced. No page has this name.
 const REPLACED: &str = "replaced";
@@ -256,8 +256,12 @@ impl Staging {
         cancel: &CancelToken,
         observer: &dyn Observer,
     ) -> Result<Vec<Saved>, RunError> {
-        for target in &self.targets {
-            target.pack(comment, cancel, observer)?;
+        for (at, target) in self.targets.iter().enumerate() {
+            // An archive belongs to one step.
+            let step = self.of_step.iter().find(|(_, target)| **target == at);
+            if let (Some(_), Some((&step, _))) = (&target.archive, step) {
+                work_of(step, 1, observer, || target.pack(comment, cancel, observer))?;
+            }
         }
         let mut done = Vec::new();
         self.move_in(&mut done).map_err(|error| {

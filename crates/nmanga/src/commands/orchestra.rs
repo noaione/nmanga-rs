@@ -2,8 +2,11 @@
 
 use std::env;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use anstyle::{AnsiColor, Style};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr};
 use nmanga_core::cancel::CancelToken;
@@ -11,8 +14,8 @@ use nmanga_core::number::Volume;
 use nmanga_orchestra::{Observer, Options, RunError, Setup, Workflow, volumes_done};
 
 use super::pack::current_year;
-use super::{plural, timed, warn_if_first_time};
-use crate::console::{self, Cell, Progress};
+use super::{elapsed, plural, timed, warn_if_first_time};
+use crate::console::{self, Cell, Footer, Progress};
 use crate::options::{ForceArg, ShortThreadsArg, existing_file};
 use crate::settings::defaults;
 
@@ -128,12 +131,111 @@ impl WorkflowArgs {
     }
 }
 
+/// What a node has done so far, in all volumes of a book.
+struct NodeState {
+    name: String,
+    kind: &'static str,
+    outputs: &'static [&'static str],
+    /// On how many pages it works now.
+    working: AtomicUsize,
+    /// The pages that left each output.
+    pages: Vec<AtomicUsize>,
+    /// In microseconds.
+    took: AtomicU64,
+}
+
+const NODE_COLUMNS: [&str; 4] = ["node", "type", "pages", "time"];
+
+impl NodeState {
+    fn pages(&self) -> String {
+        let pages = self.pages.iter().map(|pages| pages.load(Relaxed));
+        if self.outputs.is_empty() {
+            return pages.sum::<usize>().to_string();
+        }
+        let each: Vec<String> = pages
+            .zip(self.outputs)
+            .map(|(pages, output)| format!("{pages} {output}"))
+            .collect();
+        each.join(", ")
+    }
+
+    fn row(&self, mark: &str, style: Style) -> Vec<Cell> {
+        let took = elapsed(Duration::from_micros(self.took.load(Relaxed)));
+        let name = format!("{mark}{}", self.name);
+        [name, self.kind.to_owned(), self.pages(), took]
+            .map(|text| Cell::new(style, text))
+            .into()
+    }
+}
+
+/// The nodes while they run. Those that work now stand out, and those that did nothing yet are gray.
+fn live(nodes: &[NodeState], time: Duration, height: usize) -> String {
+    // The header, and the progress lines above.
+    let fits = nodes.len() + 5 <= height;
+    let rows: Vec<Vec<Cell>> = nodes
+        .iter()
+        .filter_map(|node| {
+            let passed = || node.pages.iter().any(|pages| pages.load(Relaxed) > 0);
+            let started = node.took.load(Relaxed) > 0 || passed();
+            if node.working.load(Relaxed) > 0 {
+                let mark = format!("{} ", console::spinner(time));
+                Some(node.row(&mark, AnsiColor::Green.on_default().bold()))
+            } else if !fits {
+                None
+            } else if started {
+                Some(node.row("  ", Style::new()))
+            } else {
+                Some(node.row("  ", AnsiColor::BrightBlack.on_default()))
+            }
+        })
+        .collect();
+    let [node, rest @ ..] = NODE_COLUMNS;
+    let node = format!("  {node}");
+    let headers: Vec<&str> = std::iter::once(node.as_str()).chain(rest).collect();
+    crate::table::draw(&headers, &rows, None)
+}
+
 /// Shows what a run reports.
 struct Reporter {
     cancel: CancelToken,
     progress: Mutex<Option<Progress>>,
-    /// The pages of each step, by output.
-    pages: Mutex<Vec<(usize, Vec<usize>)>>,
+    nodes: Arc<[NodeState]>,
+    footer: Mutex<Option<Footer>>,
+}
+
+impl Reporter {
+    fn new(workflow: &Workflow) -> color_eyre::Result<Self> {
+        let nodes = workflow.steps.iter().map(|step| NodeState {
+            name: step.name.clone(),
+            kind: step.kind.name,
+            outputs: step.kind.outputs,
+            working: AtomicUsize::new(0),
+            pages: (0..step.kind.outputs.len().max(1))
+                .map(|_| AtomicUsize::new(0))
+                .collect(),
+            took: AtomicU64::new(0),
+        });
+        let reporter = Self {
+            cancel: console::watch_ctrl_c()?,
+            progress: Mutex::default(),
+            nodes: nodes.collect(),
+            footer: Mutex::default(),
+        };
+        reporter.show_nodes();
+        Ok(reporter)
+    }
+
+    fn show_nodes(&self) {
+        let nodes = self.nodes.clone();
+        let footer = console::footer(move |time, height| live(&nodes, time, height));
+        *self.footer.lock().unwrap_or_else(PoisonError::into_inner) = Some(footer);
+    }
+
+    /// Ends the lines at the bottom, before something else is shown there.
+    fn clear(&self) {
+        *self.footer.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 impl Observer for Reporter {
@@ -150,14 +252,18 @@ impl Observer for Reporter {
 
     fn confirm(&self, _node: &str, text: &str) -> Result<bool, String> {
         // The question comes after the progress line, not over it.
-        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        console::confirm(text, false).or_else(|error| {
+        self.clear();
+        let answer = console::confirm(text, false).or_else(|error| {
             if error.downcast_ref::<console::Interrupted>().is_none() {
                 return Err(error.to_string());
             }
             self.cancel.cancel();
             Ok(false)
-        })
+        });
+        if answer == Ok(true) {
+            self.show_nodes();
+        }
+        answer
     }
 
     fn page_done(&self) {
@@ -175,13 +281,18 @@ impl Observer for Reporter {
         console::warn(text);
     }
 
-    fn node_finished(&self, step: usize, pages: &[usize]) {
-        let mut all = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
-        // The volumes of a book are added up.
-        match all.iter_mut().find(|(known, _)| *known == step) {
-            Some((_, sums)) => sums.iter_mut().zip(pages).for_each(|(sum, n)| *sum += n),
-            None => all.push((step, pages.to_vec())),
-        }
+    fn node_started(&self, step: usize) {
+        self.nodes[step].working.fetch_add(1, Relaxed);
+    }
+
+    fn node_stopped(&self, step: usize, took: Duration) {
+        let node = &self.nodes[step];
+        node.working.fetch_sub(1, Relaxed);
+        node.took.fetch_add(took.as_micros() as u64, Relaxed);
+    }
+
+    fn page_passed(&self, step: usize, output: usize) {
+        self.nodes[step].pages[output].fetch_add(1, Relaxed);
     }
 }
 
@@ -198,11 +309,7 @@ impl Run {
             self.workflow.name(&workflow),
             names.join(", ")
         ));
-        let reporter = Reporter {
-            cancel: console::watch_ctrl_c()?,
-            progress: Mutex::default(),
-            pages: Mutex::default(),
-        };
+        let reporter = Reporter::new(&workflow)?;
         let options = Options {
             threads: self.threads.threads,
             force: self.force.force,
@@ -213,41 +320,18 @@ impl Run {
             cache_dir: None,
         };
         let result = nmanga_orchestra::run(&workflow, &options, &reporter);
-        // The progress line ends before what comes next.
-        *reporter
-            .progress
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        reporter.clear();
         let saved = match result {
             Ok(saved) => saved,
             Err(error) => return Err(failed(error)),
         };
 
-        let finished = reporter.pages.into_inner();
-        let rows: Vec<Vec<Cell>> = finished
-            .unwrap_or_else(PoisonError::into_inner)
-            .into_iter()
-            .map(|(at, pages)| {
-                let step = &workflow.steps[at];
-                let pages = match step.kind.outputs {
-                    [] => pages.first().map(ToString::to_string).unwrap_or_default(),
-                    outputs => {
-                        let each: Vec<String> = outputs
-                            .iter()
-                            .zip(pages)
-                            .map(|(output, pages)| format!("{pages} {output}"))
-                            .collect();
-                        each.join(", ")
-                    }
-                };
-                vec![
-                    step.name.as_str().into(),
-                    step.kind.name.into(),
-                    pages.into(),
-                ]
-            })
+        let rows: Vec<Vec<Cell>> = reporter
+            .nodes
+            .iter()
+            .map(|node| node.row("", Style::new()))
             .collect();
-        console::table("Pages of each node:", &["node", "type", "pages"], &rows);
+        console::table("What each node did:", &NODE_COLUMNS, &rows);
         for target in saved {
             let path = target.path.display();
             match target.pages {
@@ -294,5 +378,39 @@ fn failed(error: RunError) -> Report {
             };
             Report::new(error).wrap_err(text)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodes_that_work_stand_out() {
+        let node = |name: &str, outputs, working, pages: &[usize], took| NodeState {
+            name: name.into(),
+            kind: "kind",
+            outputs,
+            working: AtomicUsize::new(working),
+            pages: pages.iter().map(|&pages| AtomicUsize::new(pages)).collect(),
+            took: AtomicU64::new(took),
+        };
+        let nodes = [
+            node("load", &[], 0, &[9], 0),
+            node("detect", &["color", "gray"], 2, &[1, 3], 1_250_000),
+            node("save", &[], 0, &[0], 0),
+        ];
+        let text = live(&nodes, Duration::ZERO, 24);
+        assert_eq!(
+            anstream::adapter::strip_str(&text).to_string(),
+            "  node    type  pages            time\n  \
+               load    kind  9                0.0s\n\
+             ⠋ detect  kind  1 color, 3 gray  1.2s\n  \
+               save    kind  0                0.0s"
+        );
+        let styles: Vec<&str> = text.lines().skip(1).map(|line| &line[..5]).collect();
+        assert_eq!(styles, ["\x1b[36m", "\x1b[1m\x1b", "\x1b[90m"]);
+        // Only those that work, as the list has to fit.
+        assert_eq!(live(&nodes, Duration::ZERO, 7).lines().count(), 2);
     }
 }

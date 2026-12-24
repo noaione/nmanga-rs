@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `orchestra run` lists its nodes below the progress bar and highlights those that work right now. The
+  list at the end shows how long each one took.
+
 ## [0.0.1] - 2026-12-24
 
 The first release, a port of `nao-manga-rls`: names, archives and chapters, converting and optimizing

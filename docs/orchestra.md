@@ -282,6 +282,22 @@ wait as files in the temporary folder of the system, and are leveled once all of
 `join_spreads` and `confirm` also wait for all pages, which wait the same way. `load_archive` unpacks
 the archive there first.
 
+While it runs, the nodes are listed below the progress bar. Those that work right now are highlighted,
+and those that did nothing yet are gray. In a terminal that is too low for all of them, only the ones
+that work are there. The list stays at the end, and its times show which node is slow:
+
+```text
+● What each node did:
+  node    type          pages             time
+  load    load_folder   16                0.0s
+  detect  detect_color  4 color, 12 gray  0.1s
+  jpeg    encode_jpeg   4                 6.9s
+```
+
+`time` is the part of the run that a node took, so all of them add up to about the whole run, whatever
+`-t` is. Reading a page counts for the first node that looks at its pixels, and packing an archive for
+the node that saves it. The time that a page waits for the GPU counts for `infer`.
+
 `infer` opens the GPU when the first page gets there, once for each model and set of options, and
 runs one page at a time on it. It stays open for the next volume.
 
