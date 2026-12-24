@@ -859,6 +859,7 @@ impl Runner<'_> {
                     infer,
                     self.options.cache_dir.as_ref(),
                     &page.image()?,
+                    &self.options.cancel,
                     self.observer,
                 )?;
                 page.changed(made);

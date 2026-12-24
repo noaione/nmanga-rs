@@ -288,7 +288,7 @@ impl Infer {
                     ));
                 }
             }
-            let page = session.run(&image, &pages);
+            let page = session.run(&image, &pages, || false);
             if let Err(PageError::Gpu(error)) = &page
                 && session::is_out_of_memory(error)
             {

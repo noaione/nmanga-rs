@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec::Image;
 use nmanga_infer::backends::{self, Backend};
 use nmanga_infer::session::{
@@ -70,6 +71,7 @@ impl Sessions {
         infer: &Infer,
         cache_dir: Option<&PathBuf>,
         image: &Image,
+        cancel: &CancelToken,
         observer: &dyn Observer,
     ) -> Result<Image, String> {
         let found = self
@@ -118,7 +120,8 @@ impl Sessions {
             }
             pages.tiling.tile_size = session.fit_tile_size(image, &pages);
         }
-        session.run(image, &pages).map_err(|error| match &error {
+        let made = session.run(image, &pages, || cancel.is_cancelled());
+        made.map_err(|error| match &error {
             PageError::Gpu(gpu) if session::is_out_of_memory(gpu) => format!(
                 "{error}\nThe GPU ran out of memory, use a smaller `batch_size` or `tile_size`."
             ),

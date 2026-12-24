@@ -30,6 +30,8 @@ pub enum PageError {
     Image(#[from] ImageError),
     #[error(transparent)]
     Gpu(#[from] InferError),
+    #[error("cancelled")]
+    Cancelled,
 }
 
 /// Whether the GPU had too little memory, for which smaller tiles or batches help.
@@ -205,11 +207,22 @@ impl Session {
     }
 
     /// The page that the model makes of `image`.
-    pub fn run(&self, image: &Image, pages: &Pages) -> Result<Image, PageError> {
+    ///
+    /// `cancelled` is asked each time before the GPU starts, as a page can wait long for its turn.
+    // shortcut: what the GPU has started runs to its end, stop between tiles when the runtime can.
+    pub fn run(
+        &self,
+        image: &Image,
+        pages: &Pages,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Image, PageError> {
         page(image, self.scale, pages.contrast_stretch, |pixels, size| {
             // Held for all turns of a page, so that other pages do not change the prepared shape.
             let mut gpu = self.gpu.lock().unwrap_or_else(PoisonError::into_inner);
             let mut run = |pixels: &[u8], (width, height): (u32, u32)| {
+                if cancelled() {
+                    return Err(PageError::Cancelled);
+                }
                 let scale = self.scale as usize;
                 let mut output = vec![0; pixels.len() * scale * scale];
                 gpu.run_tiled(
@@ -237,7 +250,7 @@ fn page(
     image: &Image,
     scale: u32,
     contrast_stretch: bool,
-    gpu: impl FnOnce(&[u8], (u32, u32)) -> Result<Vec<u8>, InferError>,
+    gpu: impl FnOnce(&[u8], (u32, u32)) -> Result<Vec<u8>, PageError>,
 ) -> Result<Image, PageError> {
     let (mut pixels, size) = codec::rgb8(image)?;
     if contrast_stretch {
@@ -272,12 +285,12 @@ fn turned(turn: u8, (x, y): (usize, usize), (width, height): (usize, usize)) -> 
 }
 
 /// The average of `run` over the 8 flips and rotations of an RGB page, each turned back.
-fn augmented(
+fn augmented<E>(
     pixels: &[u8],
     (width, height): (u32, u32),
     scale: u32,
-    mut run: impl FnMut(&[u8], (u32, u32)) -> Result<Vec<u8>, InferError>,
-) -> Result<Vec<u8>, InferError> {
+    mut run: impl FnMut(&[u8], (u32, u32)) -> Result<Vec<u8>, E>,
+) -> Result<Vec<u8>, E> {
     let size = (width as usize, height as usize);
     let large = (size.0 * scale as usize, size.1 * scale as usize);
     // 8 times 255 fits.
@@ -355,7 +368,7 @@ mod tests {
         let average = augmented(&[0; 3], (1, 1), 1, |_, _| {
             calls += 1;
             // 4 of 8 are one higher, which rounds up.
-            Ok(vec![10 + calls % 2; 3])
+            Ok::<_, PageError>(vec![10 + calls % 2; 3])
         })
         .unwrap();
         assert_eq!(average, [11; 3]);
