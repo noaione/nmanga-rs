@@ -569,7 +569,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `optimize` | `level` | a whole number from 0 to 6 | `2` | The oxipng preset for PNG |
 | `level` | `black` | a whole number from 0 to 255 | required | The shade that becomes black |
 | `level` | `white` | a whole number from 0 to 255 | `255` | The shade that becomes white |
-| `level` | `gamma` | a number above 0 |  | The gamma, if not the one that `autolevel` takes for this `black` |
+| `level` | `gamma` | a number above 0 or `auto` | `auto` | The gamma of the shades in between, or `auto` for the one that `autolevel` takes for this `black` |
 | `level` | `keep_colorspace` | `true` or `false` | `false` | Keep the colors of the pages |
 | `join_spreads` | `detect` | `true` or `false` | `false` | Find the spreads of a volume that lists none |
 | `join_spreads` | `reverse` | `true` or `false` | `false` | Put the page with the higher number on the left, as manga has it |

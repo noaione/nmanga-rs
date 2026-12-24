@@ -16,6 +16,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
 - Building from source needs Rust 1.101 or newer.
 - Release builds no longer contain the folders of whoever built them.
 

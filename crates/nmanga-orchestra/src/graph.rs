@@ -733,7 +733,7 @@ fn draft(
 fn typed_value(text: &str, kind: ParamKind) -> Value {
     let value = match kind {
         ParamKind::Int(..) | ParamKind::IntOr(..) => text.parse::<i64>().ok().map(Value::from),
-        ParamKind::Float(..) | ParamKind::Positive => text
+        ParamKind::Float(..) | ParamKind::Positive | ParamKind::PositiveOr(_) => text
             .parse()
             .ok()
             .and_then(Number::from_f64)

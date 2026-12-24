@@ -141,9 +141,11 @@ fn typed_path(text: &str) -> Option<PathBuf> {
 /// mistake of the workflow then.
 fn value_of(text: &str, kind: ParamKind) -> Value {
     let value = match kind {
-        ParamKind::Int(..) | ParamKind::IntOr(..) | ParamKind::Float(..) | ParamKind::Positive => {
-            serde_json::from_str::<Number>(text).ok().map(Value::Number)
-        }
+        ParamKind::Int(..)
+        | ParamKind::IntOr(..)
+        | ParamKind::Float(..)
+        | ParamKind::Positive
+        | ParamKind::PositiveOr(_) => serde_json::from_str::<Number>(text).ok().map(Value::Number),
         ParamKind::Bool => text.parse().ok().map(Value::Bool),
         ParamKind::Options => serde_json::from_str(text).ok().map(Value::Object),
         _ => None,
@@ -1016,7 +1018,7 @@ impl WorkflowView {
     }
 }
 
-/// A text field, with a button for a path. `true` if it was changed.
+/// A text field, with a button for a path or for a word that it takes. `true` if it was changed.
 fn path_field(ui: &mut Ui, name: &str, hint: &str, kind: ParamKind, text: &mut String) -> bool {
     let is_path = matches!(kind, ParamKind::Folder | ParamKind::File);
     let mut is_changed = false;
@@ -1042,6 +1044,14 @@ fn path_field(ui: &mut Ui, name: &str, hint: &str, kind: ParamKind, text: &mut S
             };
             if let Some(path) = chosen {
                 *text = path.display().to_string();
+                is_changed = true;
+            }
+        }
+        if let ParamKind::IntOr(.., word) | ParamKind::PositiveOr(word) = kind {
+            let is_usual = hint == word;
+            let is_on = text.eq_ignore_ascii_case(word) || (is_usual && text.is_empty());
+            if ui.add(Button::new(word).selected(is_on)).clicked() && !is_on {
+                *text = if is_usual { "" } else { word }.to_owned();
                 is_changed = true;
             }
         }
@@ -1322,6 +1332,33 @@ mod tests {
             "{}",
             messages(&harness)
         );
+    }
+
+    #[test]
+    fn a_number_can_be_left_to_the_node() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        let nodes = json!({
+            "level": {"type": "level", "from": "load", "params": {"black": 20, "gamma": 1.5}},
+            "last": {"type": "posterize", "from": "level"},
+        });
+        harness.state_mut().open(write_flow(&dir, nodes));
+        let params = |harness: &Window, name: &str| {
+            harness.state().document.to_json()["nodes"][name]["params"].clone()
+        };
+
+        // It is what `gamma` is without a value, and `bits` is not.
+        harness.state_mut().selected = Some(node(&harness, "level"));
+        harness.run_steps(2);
+        click(&mut harness, "auto");
+        assert_eq!(params(&harness, "level"), json!({"black": 20}));
+        click(&mut harness, "auto");
+        assert_eq!(params(&harness, "level"), json!({"black": 20}));
+
+        harness.state_mut().selected = Some(node(&harness, "last"));
+        harness.run_steps(2);
+        click(&mut harness, "auto");
+        assert_eq!(params(&harness, "last"), json!({"bits": "auto"}));
     }
 
     #[test]

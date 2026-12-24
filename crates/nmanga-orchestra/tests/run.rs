@@ -334,6 +334,33 @@ fn autolevel_only_waits_for_the_black_of_the_book() {
 }
 
 #[test]
+fn level_finds_the_gamma_for_its_black() {
+    let dir = work(&[("p1.png", gray(100))]);
+    let mut nodes = json!({"load": load_in()});
+    for (name, gamma) in [
+        ("usual", None),
+        ("auto", Some(json!("Auto"))),
+        ("same", Some(json!(1.53))),
+        ("none", Some(json!(1))),
+    ] {
+        let mut params = json!({"black": 60});
+        if let Some(gamma) = gamma {
+            params["gamma"] = gamma;
+        }
+        let png = format!("{name}-png");
+        nodes[name] = json!({"type": "level", "from": "load", "params": params});
+        nodes[&png] = json!({"type": "encode_png", "from": name});
+        nodes[format!("{name}-save")] = save(&png, name);
+    }
+    run_with(&dir, nodes, 1, false, &Counting::default()).unwrap();
+    let [usual, auto, same, none] =
+        ["usual", "auto", "same", "none"].map(|out| pixels(&dir.path().join(out).join("p1.png")));
+    assert_eq!(usual, auto);
+    assert_eq!(usual, same);
+    assert_ne!(usual, none);
+}
+
+#[test]
 fn posterize_finds_the_bits_of_each_page() {
     let shades = |many: usize| {
         png(&PngOptions::new(PngFormat::Gray), move |x, _, _| {

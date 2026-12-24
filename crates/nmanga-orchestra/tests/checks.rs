@@ -177,6 +177,14 @@ fn nodes_and_parameters() {
             &["`bits` takes a whole number from 1 to 8 or `auto`"],
         ),
         (
+            json!({"type": "level", "from": "load", "params": {"black": 9, "gamma": 0}}),
+            &["`gamma` takes a number above 0 or `auto`"],
+        ),
+        (
+            json!({"type": "level", "from": "load", "params": {"black": 128, "gamma": "auto"}}),
+            &["no `auto` gamma for a `black` of 128"],
+        ),
+        (
             json!({"type": "rescale", "from": "load", "params": {"kernel": "sharp", "width": 1}}),
             &["`kernel` takes a name"],
         ),

@@ -90,6 +90,8 @@ pub enum ParamKind {
     Float(f64, f64),
     /// A number above 0.
     Positive,
+    /// A number above 0, or this word.
+    PositiveOr(&'static str),
     /// One of these words, whatever its case.
     Choice(&'static [&'static str]),
     /// Such as `1,3-5,odd`.
@@ -640,7 +642,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "level",
-        title: "Set levels",
+        title: "Levels",
         help: "Stretches the shades between the black and white that are given",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -660,9 +662,9 @@ pub const NODES: &[NodeType] = &[
             ),
             param(
                 "gamma",
-                ParamKind::Positive,
-                DefaultValue::Unset,
-                "The gamma, if not the one that `autolevel` takes for this `black`",
+                ParamKind::PositiveOr("auto"),
+                DefaultValue::Word("auto"),
+                "The gamma of the shades in between, or `auto` for the one that `autolevel` takes for this `black`",
             ),
             flag("keep_colorspace", false, "Keep the colors of the pages"),
         ],
@@ -833,7 +835,7 @@ impl Param {
         let checked = match self.kind {
             ParamKind::Folder | ParamKind::File => text().map(|path| Arg::Path(base.join(path))),
             ParamKind::Bool => json.as_bool().map(Arg::Bool),
-            ParamKind::IntOr(.., word)
+            ParamKind::IntOr(.., word) | ParamKind::PositiveOr(word)
                 if json
                     .as_str()
                     .is_some_and(|text| text.eq_ignore_ascii_case(word)) =>
@@ -848,7 +850,9 @@ impl Param {
                 .as_f64()
                 .filter(|number| (low..=high).contains(number))
                 .map(Arg::Float),
-            ParamKind::Positive => json.as_f64().filter(|number| *number > 0.0).map(Arg::Float),
+            ParamKind::Positive | ParamKind::PositiveOr(_) => {
+                json.as_f64().filter(|number| *number > 0.0).map(Arg::Float)
+            }
             ParamKind::Choice(words) => text()
                 .and_then(|text| words.iter().find(|word| word.eq_ignore_ascii_case(text)))
                 .map(|word| Arg::Word(word)),
@@ -890,6 +894,7 @@ impl ParamKind {
             }
             Self::Float(low, high) => format!("a number from {low} to {high}"),
             Self::Positive => "a number above 0".into(),
+            Self::PositiveOr(word) => format!("a number above 0 or `{word}`"),
             Self::Choice(words) if words.len() > 10 => "a name".into(),
             Self::Choice(words) => format!("one of `{}`", words.join("`, `")),
             Self::Pages => "page numbers".into(),
@@ -1378,7 +1383,7 @@ fn level(args: &Args) -> Result<Node, Vec<String>> {
     let gamma = args.float("gamma").or_else(|| levels::gamma(peaks));
     let Some(gamma) = gamma else {
         return Err(vec![format!(
-            "a `black` of {black} has no gamma of its own, give `gamma`"
+            "there is no `auto` gamma for a `black` of {black}, give `gamma` a number"
         )]);
     };
     Ok(Node::Level {
