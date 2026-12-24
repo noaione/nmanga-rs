@@ -13,19 +13,19 @@ use std::time::Duration;
 
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
-    Align, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, DragValue, Frame, Id, Key,
-    KeyboardShortcut, Label, Layout, Margin, Modal, Modifiers, Panel, PopupCloseBehavior, Pos2,
-    Rect, RichText, ScrollArea, TextEdit, Ui, Vec2, vec2,
+    Align, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, CursorIcon, DragAndDrop,
+    DragValue, Frame, Id, Key, KeyboardShortcut, Label, Layout, Margin, Modal, Modifiers, Panel,
+    PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, vec2,
 };
 use egui_snarl::NodeId;
 use egui_snarl::ui::get_selected_nodes;
 use nmanga_core::config::default_threads;
 use nmanga_core::export::write_bytes;
-use nmanga_orchestra::{DefaultValue, NODES, Param, ParamKind, read};
+use nmanga_orchestra::{DefaultValue, NODES, NodeType, Param, ParamKind, read};
 use rfd::FileDialog;
 use serde_json::{Map, Number, Value};
 
-use canvas::{ByNode, Fit, View, Viewer, label};
+use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
 use document::{Document, History, INPUT_KINDS, Input, add, free_name, on_one_line, to_text};
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
@@ -594,7 +594,9 @@ impl WorkflowView {
             for kind in NODES {
                 let plus = RichText::new("+").color(palette(ui).accent);
                 let row = Button::new(kind.title).right_text(plus).min_size(size);
-                if ui.add(row).on_hover_text(kind.help).clicked() {
+                let row = ui.add(row.sense(Sense::click_and_drag()));
+                row.dnd_set_drag_payload::<&NodeType>(kind);
+                if row.on_hover_text(kind.help).clicked() {
                     // Not right on top of the one before.
                     let step = (self.document.graph.nodes().count() % 8) as f32 * 24.0;
                     let at = self.middle + Vec2::splat(step);
@@ -644,6 +646,27 @@ impl WorkflowView {
             });
     }
 
+    /// Follows a node that is dragged from the list, and adds it where it is dropped.
+    fn drop_node(&mut self, ui: &Ui, canvas: Rect) {
+        let context = ui.ctx();
+        let Some(kind) = DragAndDrop::payload::<&NodeType>(context) else {
+            return;
+        };
+        let Some(pointer) = ui.input(|input| input.pointer.latest_pos()) else {
+            return;
+        };
+        let can_drop = canvas.contains(pointer);
+        if !ui.input(|input| input.pointer.any_released()) {
+            context.set_cursor_icon(CursorIcon::Grabbing);
+            return draw_dragged(ui, kind.title, pointer, can_drop);
+        }
+        DragAndDrop::clear_payload(context);
+        if can_drop {
+            let at = self.view.place_at(pointer);
+            self.selected = Some(add(&mut self.document.graph, *kind, at));
+        }
+    }
+
     fn canvas(&mut self, ui: &mut Ui, mistakes: &ByNode) {
         let palette = palette(ui);
         let statuses = self.board.as_ref().map(Board::statuses).unwrap_or_default();
@@ -671,8 +694,9 @@ impl WorkflowView {
         } else if response.clicked() {
             self.selected = None;
         }
+        self.drop_node(ui, canvas);
         if before == 0 {
-            let text = "Choose a node on the left, or right-click here";
+            let text = "Drag a node here from the left, or right-click";
             ui.put(canvas, Label::new(RichText::new(text).weak()));
         }
         self.fit = match self.fit {
@@ -1500,6 +1524,64 @@ mod tests {
         harness.run_steps(3);
         assert_eq!(harness.state().document.to_json(), file);
     }
+
+    #[test]
+    fn a_node_is_dragged_from_the_list() {
+        let mut harness = window();
+        harness.run_steps(20);
+        harness.state_mut().view.zoom_to(1.7);
+        harness.run_steps(20);
+        let count = |harness: &Window| harness.state().document.graph.nodes().count();
+        let (before, file) = (count(&harness), harness.state().document.to_json());
+        let row = harness.get_by_role_and_label(Role::Button, "Encode PNG +");
+        let from = row.rect().center();
+        let drag = |harness: &mut Window, to: Pos2| {
+            harness.drag_at(from);
+            harness.step();
+            for part in [0.3, 0.6, 1.0] {
+                harness.hover_at(from.lerp(to, part));
+                harness.step();
+            }
+            harness.drop_at(to);
+            harness.run_steps(5);
+        };
+        // Back in the list it is not added.
+        drag(&mut harness, from + vec2(0.0, 60.0));
+        assert_eq!(count(&harness), before);
+
+        let to = Pos2::new(700.0, 500.0);
+        drag(&mut harness, to);
+        assert_eq!(count(&harness), before + 1);
+        let added = harness.state().selected.unwrap();
+        let context = &harness.ctx;
+        let layers = context.memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+        let mut shown = layers
+            .into_iter()
+            .filter_map(|layer| context.layer_transform_to_global(layer));
+        let shown = shown.next().unwrap();
+        let titles = harness.get_all_by_role_and_label(Role::Label, "Encode PNG");
+        let titles: Vec<Rect> = titles.map(|title| shown * title.rect()).collect();
+        assert!(
+            titles.iter().any(|title| title.expand(12.0).contains(to)),
+            "{titles:?}"
+        );
+        assert_eq!(
+            harness
+                .state()
+                .document
+                .graph
+                .get_node(added)
+                .unwrap()
+                .kind
+                .name,
+            "encode_png"
+        );
+        // One step takes it back.
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run_steps(3);
+        assert_eq!(harness.state().document.to_json(), file);
+    }
+
     /// The size at which the graph is drawn, how much egui stretches that, and where the first node is.
     fn drawn(harness: &Window) -> (f32, f32, Pos2) {
         let context = &harness.ctx;

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use eframe::egui::emath::{GuiRounding, TSTransform};
 use eframe::egui::{
-    Color32, CornerRadius, Frame, Id, Label, LayerId, Margin, Painter, Pos2, Rect, Response,
-    RichText, ScrollArea, Sense, Stroke, Style, Ui, Vec2, vec2,
+    Color32, CornerRadius, Frame, Id, Label, LayerId, Margin, Order, Painter, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Style, Ui, Vec2, vec2,
 };
 use egui_scale::EguiScale;
 use egui_snarl::ui::{
@@ -62,6 +62,9 @@ impl Default for View {
     }
 }
 
+/// From the corner of a node to the pointer that drops it.
+const GRIP: Vec2 = vec2(40.0, 16.0);
+
 /// How many seconds a zoom has to rest.
 const REST: f64 = 0.12;
 
@@ -73,6 +76,11 @@ impl View {
     #[cfg(test)]
     pub fn zoom_to(&mut self, zoom: f32) {
         (self.to_window.scaling, self.since) = (zoom, -1.0);
+    }
+
+    /// Where a node goes that is dropped here in the window, so that the pointer is on its title.
+    pub fn place_at(&self, pointer: Pos2) -> Pos2 {
+        self.to_window.inverse() * pointer - GRIP
     }
 
     /// Belongs before the graph is drawn.
@@ -136,6 +144,26 @@ impl View {
         shown.inner
     }
 }
+
+/// Draws the title of a node that is dragged here.
+pub fn draw_dragged(ui: &Ui, title: &str, pointer: Pos2, can_drop: bool) {
+    let palette = look::palette(ui);
+    let layer = LayerId::new(Order::Tooltip, Id::unique("dragged node"));
+    let painter = ui.ctx().layer_painter(layer);
+    let color = ui.visuals().strong_text_color();
+    let text = painter.layout_no_wrap(title.to_owned(), look::bold_font(14.0), color);
+    let rect = Rect::from_min_size(pointer - GRIP, text.size() + vec2(20.0, 14.0));
+    let line = if can_drop {
+        palette.accent
+    } else {
+        palette.weak
+    };
+    let fill = ui.visuals().widgets.inactive.bg_fill;
+    let stroke = Stroke::new(LINE, line);
+    painter.rect(rect, 3.0, fill, stroke, StrokeKind::Inside);
+    painter.galley(rect.min + vec2(10.0, 7.0), text, color);
+}
+
 /// Of the lines in a node.
 const LONGEST: usize = 26;
 /// A node shows no more of its parameters.

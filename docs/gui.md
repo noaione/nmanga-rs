@@ -32,7 +32,7 @@ The window starts with an example. "Open workflow…" opens a file that `nmanga 
 
 | to | do this |
 | --- | --- |
-| add a node | click it on the left, or right-click the background |
+| add a node | drag it from the left to its place or click it there, or right-click the background |
 | connect two nodes | drag from a dot on the right of one to the dot on the left of the other |
 | add a connected node | drag from a dot to the background |
 | remove a link | right-click it |
