@@ -292,7 +292,8 @@ that it does not change. In a workflow, an encode node after it encodes the page
 `spreads join` does and `save_archive` packs as `pack` does. A format that cannot be tagged goes on
 as it is, with a warning. `join_spreads` decodes every page, so an encode node has to follow it.
 
-PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
+PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`, `join_spreads` or
+`confirm`.
 
 ## nodes
 
