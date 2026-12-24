@@ -1,6 +1,8 @@
 //! Running workflows. What the nodes make of a page is compared with the commands in the tests of
 //! `nmanga`.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -8,6 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use common::detect_color;
 use lukisan::png::{PngFormat, PngOptions};
 use nmanga_core::cancel::CancelToken;
 use nmanga_orchestra::{Observer, Options, RunError, Saved, Setup, load, run};
@@ -142,7 +145,7 @@ fn save(from: &str, path: &str) -> Value {
 fn clean() -> Value {
     json!({
         "load": load_in(),
-        "detect": {"type": "detect_color", "from": "load"},
+        "detect": detect_color("load"),
         "jpeg": {"type": "encode_jpeg", "from": "detect.color", "params": {"quality": 95}},
         "level": {"type": "autolevel", "from": "detect.gray"},
         "png": {"type": "encode_png", "from": "level"},

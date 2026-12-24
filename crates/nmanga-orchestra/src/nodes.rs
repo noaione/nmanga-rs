@@ -213,8 +213,8 @@ pub const NODES: &[NodeType] = &[
         params: &[param(
             "color_model",
             ParamKind::File,
-            DefaultValue::Unset,
-            "A `.mclrpack` model that says what is in color",
+            DefaultValue::Required,
+            "The `.mclrpack` model that says what is in color",
         )],
     },
     NodeType {
@@ -787,7 +787,7 @@ pub(crate) enum Node {
         /// Without one, the archive title of the volume.
         name: Option<String>,
     },
-    DetectColor(Option<Box<Model>>),
+    DetectColor(Box<Model>),
     Select(Select),
     Join,
     Infer(Box<Infer>),
@@ -945,13 +945,12 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
             }
         }
         "detect_color" => {
-            let model = args.path("color_model").map(|path| {
-                Model::from_file(&path).map(Box::new).map_err(|error| {
-                    let path = path.display();
-                    vec![format!("{path} is not a `.mclrpack` color model: {error}")]
-                })
-            });
-            Node::DetectColor(model.transpose()?)
+            let path = path("color_model");
+            let model = Model::from_file(&path).map_err(|error| {
+                let path = path.display();
+                vec![format!("{path} is not a `.mclrpack` color model: {error}")]
+            })?;
+            Node::DetectColor(Box::new(model))
         }
         "select" => Node::Select(select(args)?),
         "join" => Node::Join,

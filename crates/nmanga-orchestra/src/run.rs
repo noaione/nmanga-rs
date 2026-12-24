@@ -822,7 +822,7 @@ impl Runner<'_> {
                         let last = found.last.unwrap_or(found.first);
                         listed.range(found.first..=last).next().is_some()
                     }
-                    None => color::detect(&page.image()?, model.as_deref())?.0,
+                    None => color::detect(&page.image()?, Some(model))?.0,
                 };
                 return Ok(usize::from(!color));
             }

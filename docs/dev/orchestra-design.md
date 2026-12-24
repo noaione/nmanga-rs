@@ -33,13 +33,14 @@ Denoise everything, level the gray pages, save the color pages as JPEG, then opt
   "name": "clean a folder",
   "inputs": {
     "folder": { "type": "folder" },
+    "color_model": { "type": "file" },
     "model": { "type": "file" },
     "output": { "type": "folder" }
   },
   "nodes": {
     "load": { "type": "load_folder", "params": { "path": "$folder" } },
     "denoise": { "type": "infer", "from": "load", "params": { "model": "$model" } },
-    "detect": { "type": "detect_color", "from": "denoise" },
+    "detect": { "type": "detect_color", "from": "denoise", "params": { "color_model": "$color_model" } },
     "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
     "level": { "type": "autolevel", "from": "detect.gray" },
     "png": { "type": "encode_png", "from": "level" },
@@ -143,7 +144,7 @@ file, given with `--book`. A workflow with none of these nodes never asks for on
 | `tag` | what the archive title is made of |
 | `save_archive` | the same, for the file name |
 | `join_spreads` | the spreads, if there are any |
-| `detect_color` | the color pages, if there are any |
+| `detect_color` | the color pages, if there are any, instead of asking its model |
 
 ```json
 {

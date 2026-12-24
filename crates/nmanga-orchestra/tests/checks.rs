@@ -1,7 +1,10 @@
 //! Each kind of mistake in a workflow file is found before any page is read.
 
+mod common;
+
 use std::fs;
 
+use common::detect_color;
 use nmanga_orchestra::{LoadError, Setup, Workflow, load};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -255,7 +258,7 @@ fn nodes_and_parameters() {
 #[test]
 fn links() {
     let png = |from: Value| json!({"type": "encode_png", "from": from});
-    let detect = json!({"type": "detect_color", "from": "load"});
+    let detect = detect_color("load");
     for (nodes, parts) in [
         (
             json!({"a": {"type": "encode_png"}}),
@@ -319,7 +322,7 @@ fn links() {
 
 #[test]
 fn a_page_cannot_surely_reach_a_join_twice() {
-    let detect = json!({"type": "detect_color", "from": "load"});
+    let detect = detect_color("load");
     let join = |from: Value| json!({"type": "join", "from": from});
     let odd = json!({"type": "select", "from": "load", "params": {"pages": "odd"}});
     for (nodes, ways) in [
@@ -400,7 +403,7 @@ fn a_good_file_is_put_in_the_order_it_runs() {
     let file = json!({"version": 1, "name": "test", "nodes": {
         "save": {"type": "save_folder", "from": "png", "params": {"path": "new/out"}},
         "png": {"type": "encode_png", "from": "detect.gray"},
-        "detect": {"type": "detect_color", "from": "load"},
+        "detect": detect_color("load"),
         "load": load_in(),
     }});
     let workflow = read(&file.to_string(), &[]).1.ok().unwrap();

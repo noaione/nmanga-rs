@@ -30,13 +30,14 @@ Denoise everything, level the gray pages, save the color pages as JPEG, then opt
   "name": "clean a folder",
   "inputs": {
     "folder": { "type": "folder" },
+    "color_model": { "type": "file" },
     "model": { "type": "file" },
     "output": { "type": "folder" }
   },
   "nodes": {
     "load": { "type": "load_folder", "params": { "path": "$folder" } },
     "denoise": { "type": "infer", "from": "load", "params": { "model": "$model" } },
-    "detect": { "type": "detect_color", "from": "denoise" },
+    "detect": { "type": "detect_color", "from": "denoise", "params": { "color_model": "$color_model" } },
     "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
     "level": { "type": "autolevel", "from": "detect.gray" },
     "png": { "type": "encode_png", "from": "level" },
@@ -53,7 +54,8 @@ load > denoise > detect - color > jpeg --------- join > optimize > save
 ```
 
 ```text
-nmanga orchestra run clean.json --set folder=./v01 --set model=./x.ummodel --set output=./out
+nmanga orchestra run clean.json --set folder=./v01 --set color_model=./x.mclrpack \
+  --set model=./x.ummodel --set output=./out
 ```
 
 `infer` needs a build of nmanga with a GPU backend. Without it, take `denoise` out and let `detect`
@@ -68,12 +70,13 @@ Copy the color pages into one folder and the others into another. Nothing is enc
   "version": 1,
   "inputs": {
     "folder": { "type": "folder" },
+    "color_model": { "type": "file" },
     "color": { "type": "folder" },
     "gray": { "type": "folder" }
   },
   "nodes": {
     "load": { "type": "load_folder", "params": { "path": "$folder" } },
-    "detect": { "type": "detect_color", "from": "load" },
+    "detect": { "type": "detect_color", "from": "load", "params": { "color_model": "$color_model" } },
     "color": { "type": "save_folder", "from": "detect.color", "params": { "path": "$color" } },
     "gray": { "type": "save_folder", "from": "detect.gray", "params": { "path": "$gray" } }
   }
@@ -90,13 +93,14 @@ ends up in one folder, under its own name.
   "version": 1,
   "inputs": {
     "folder": { "type": "folder" },
+    "color_model": { "type": "file" },
     "cover": { "type": "text" },
     "output": { "type": "folder" }
   },
   "nodes": {
     "load": { "type": "load_folder", "params": { "path": "$folder" } },
     "cover": { "type": "select", "from": "load", "params": { "pages": "$cover" } },
-    "detect": { "type": "detect_color", "from": "cover.rest" },
+    "detect": { "type": "detect_color", "from": "cover.rest", "params": { "color_model": "$color_model" } },
     "best": { "type": "join", "from": ["cover.match", "detect.color"] },
     "jxl": { "type": "encode_jxl", "from": "best", "params": { "distance": 0.5, "effort": 7 } },
     "small": { "type": "posterize", "from": "detect.gray" },
@@ -108,7 +112,8 @@ ends up in one folder, under its own name.
 ```
 
 ```text
-nmanga orchestra run cover.json --set folder=./v01 --set cover=1 --set output=./out
+nmanga orchestra run cover.json --set folder=./v01 --set color_model=./x.mclrpack \
+  --set cover=1 --set output=./out
 ```
 
 ## denoise a volume
@@ -123,6 +128,7 @@ share.
   "name": "denoise a volume",
   "inputs": {
     "folder": { "type": "folder" },
+    "color_model": { "type": "file" },
     "model": { "type": "file" },
     "output": { "type": "folder" }
   },
@@ -134,7 +140,7 @@ share.
       "from": "number",
       "params": { "detect": true, "reverse": true }
     },
-    "detect": { "type": "detect_color", "from": "spreads" },
+    "detect": { "type": "detect_color", "from": "spreads", "params": { "color_model": "$color_model" } },
     "denoise_color": { "type": "infer", "from": "detect.color", "params": { "model": "$model" } },
     "denoise_gray": { "type": "infer", "from": "detect.gray", "params": { "model": "$model" } },
     "jpeg": { "type": "encode_jpeg", "from": "denoise_color", "params": { "quality": 100 } },
@@ -147,7 +153,8 @@ share.
 ```
 
 ```text
-nmanga orchestra run denoise.json --set folder=./v01 --set model=./x.ummodel --set output=./out
+nmanga orchestra run denoise.json --set folder=./v01 --set color_model=./x.mclrpack \
+  --set model=./x.ummodel --set output=./out
 ```
 
 Both `infer` nodes use the same model, so it is only opened once.
@@ -161,11 +168,11 @@ pack each volume of a book into a CBZ.
 {
   "version": 1,
   "name": "release",
-  "inputs": { "output": { "type": "folder" } },
+  "inputs": { "color_model": { "type": "file" }, "output": { "type": "folder" } },
   "nodes": {
     "load": { "type": "load_folder" },
     "spreads": { "type": "join_spreads", "from": "load", "params": { "reverse": true } },
-    "detect": { "type": "detect_color", "from": "spreads" },
+    "detect": { "type": "detect_color", "from": "spreads", "params": { "color_model": "$color_model" } },
     "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
     "level": { "type": "autolevel", "from": "detect.gray" },
     "png": { "type": "encode_png", "from": "level" },
@@ -179,8 +186,10 @@ pack each volume of a book into a CBZ.
 ```
 
 ```text
-nmanga orchestra run release.json --book book.json --set output=./release
-nmanga orchestra run release.json --book book.json --set output=./release -vol 2-3
+nmanga orchestra run release.json --book book.json --set color_model=./x.mclrpack \
+  --set output=./release
+nmanga orchestra run release.json --book book.json --set color_model=./x.mclrpack \
+  --set output=./release -vol 2-3
 ```
 
 `optimize` comes before `tag`, as it removes some of the tags. You get a warning the other way
@@ -330,11 +339,12 @@ and those that did nothing yet are gray. In a terminal that is too low for all o
 that work are there. The list stays at the end, and its times show which node is slow:
 
 ```text
-● Breakdown:
-  node    type          pages             time
-  load    load_folder   16                0s
-  detect  detect_color  4 color, 12 gray  7.2ms
-  jpeg    encode_jpeg   4                 6.9s
+  ✓ load           168 pages                                                                 0s
+  ✓ detect         4 color · 164 gray                                          67.2 img/s  2.5s
+  ✓ denoise_color  4 pages                                                      1.1 img/s  3.6s
+  ⠸ denoise_gray   ━━━━━━╸─────────────────────────────  19%  32/164 · 0:01:32 · eta 0:06:19 · 0.3 img/s
+  ⠸ level          ━━━━━━╸─────────────────────────────  19%  32/164 read
+  · png
 ```
 
 `time` is the part of the run that a node took, so all of them add up to about the whole run, whatever
@@ -396,7 +406,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `save_archive` | `format` | one of `cbz`, `cb7`, `epub` | `cbz` | The kind of archive |
 | `save_archive` | `compression_level` | a whole number from 0 to 9 | `7` | How hard to compress |
 | `save_archive` | `name` | a text | the archive title of the volume | The name of the archive, without the extension |
-| `detect_color` | `color_model` | a file |  | A `.mclrpack` model that says what is in color |
+| `detect_color` | `color_model` | a file | required | The `.mclrpack` model that says what is in color |
 | `select` | `pages` | page numbers |  | Page numbers from 1, such as `1,3-5,odd` |
 | `select` | `format` | one of `png`, `jpg`, `jpeg`, `jxl`, `webp`, `avif`, `gif`, `bmp`, `tiff`, `tif` |  | The format that the extension names |
 | `select` | `min_width` | a whole number from 1 |  | The least width |

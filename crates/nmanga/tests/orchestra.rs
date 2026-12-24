@@ -357,13 +357,14 @@ fn the_encoders_are_the_commands() {
     }
 }
 
-/// An OGSOV pack that says every page that is not exactly gray is not in color.
-fn model(path: &Path) {
+/// An OGSOV pack that says about every page that is not exactly gray that it is in color, or not.
+fn model(path: &Path, color: bool) {
+    let bias = if color { 10f32 } else { -10.0 };
     let mut data = b"MCLR\x01\0\0\0OGSV\x01\0\0\0".to_vec();
     data.extend(256u32.to_le_bytes());
     for _ in 0..5 {
         data.resize(data.len() + 4 * (32 * 512 + 512 + 512 * 512 + 512 + 512), 0);
-        data.extend((-10f32).to_le_bytes());
+        data.extend(bias.to_le_bytes());
     }
     data.extend(1u32.to_le_bytes());
     data.extend((1u32 << 24).to_le_bytes());
@@ -374,21 +375,15 @@ fn model(path: &Path) {
 fn detect_color_is_lookup_colorama() {
     let work = Work::new();
     let pack = work.path("model.mclrpack");
-    model(&pack);
-    for (at, (options, params)) in [
-        (String::new(), json!({})),
-        (
-            format!("-clm {}", pack.display()),
-            json!({"color_model": "model.mclrpack"}),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let options = format!("-clm {}", pack.display());
+    for (at, color) in [true, false].into_iter().enumerate() {
+        model(&pack, color);
         let theirs = work.path(&format!("command{at}"));
         let paths = [Path::new("colorama"), &work.input, Path::new("-o"), &theirs];
         work.command("lookup", &paths, &options);
-        let nodes = json!({"detect": {"type": "detect_color", "from": "load", "params": params}});
+        let nodes = json!({"detect": {
+            "type": "detect_color", "from": "load", "params": {"color_model": "model.mclrpack"},
+        }});
         let ours = work.workflow(nodes, "detect.color", &format!("node{at}"), "");
         let found = if ours.exists() {
             names(&ours)
@@ -400,7 +395,8 @@ fn detect_color_is_lookup_colorama() {
         } else {
             Vec::new()
         };
-        assert_eq!(found, expected, "{options}");
+        assert_eq!(found, expected);
+        assert_eq!(found.is_empty(), !color);
     }
 }
 
@@ -408,13 +404,16 @@ fn detect_color_is_lookup_colorama() {
 fn the_command_line() {
     let work = Work::new();
     let file = work.path("flow.json");
+    model(&work.path("model.mclrpack"), true);
     let flow = json!({
         "version": 1,
         "name": "small",
         "inputs": {"folder": {"type": "folder"}, "output": {"type": "folder"}},
         "nodes": {
             "load": {"type": "load_folder", "params": {"path": "$folder"}},
-            "detect": {"type": "detect_color", "from": "load"},
+            "detect": {
+                "type": "detect_color", "from": "load", "params": {"color_model": "model.mclrpack"},
+            },
             "save": {"type": "save_folder", "from": "detect.gray", "params": {"path": "$output"}},
         },
     });
@@ -705,6 +704,7 @@ fn the_examples_of_the_guide_are_valid() {
     }
     // The package has to be a real one where `infer` is built in.
     fs::write(work.path("model.ummodel"), common::MODEL).unwrap();
+    model(&work.path("model.mclrpack"), true);
     for (at, example) in examples.into_iter().enumerate() {
         let file = work.path(&format!("example{at}.json"));
         fs::write(&file, example).unwrap();
@@ -716,6 +716,7 @@ fn the_examples_of_the_guide_are_valid() {
             .map(|(name, input)| {
                 let value = match (input["type"].as_str().unwrap(), name.as_str()) {
                     ("folder", "folder") => "in",
+                    ("file", "color_model") => "model.mclrpack",
                     ("file", _) => "model.ummodel",
                     ("text", _) => "1",
                     _ => name,

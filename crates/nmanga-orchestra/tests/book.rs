@@ -1,9 +1,12 @@
 //! Workflows that run for the volumes of a book, and the nodes for a release.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
+use common::detect_color;
 use lukisan::png::{PngFormat, PngOptions};
 use nmanga_core::archive::Source;
 use nmanga_core::cancel::CancelToken;
@@ -427,7 +430,7 @@ fn spreads_are_joined_and_then_named_and_sorted_by_color() {
     let nodes = json!({
         "load": load_volume(),
         "spreads": {"type": "join_spreads", "from": "load", "params": {"gap": 1}},
-        "detect": {"type": "detect_color", "from": "spreads"},
+        "detect": detect_color("spreads"),
         "color": {"type": "encode_jpeg", "from": "detect.color"},
         "gray": {"type": "encode_png", "from": "detect.gray"},
         "rc": {"type": "rename", "from": "color"},
