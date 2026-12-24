@@ -7,7 +7,7 @@ use anstyle::{AnsiColor, Style};
 use nmanga_orchestra::{Link, Workflow};
 
 use crate::commands::{elapsed, plural};
-use crate::console::{clock, running_bar, sanitize, spinner};
+use crate::console::{clock, rate, running_bar, sanitize, spinner};
 
 const DONE: Style = AnsiColor::Green.on_default();
 const ACTIVE: Style = AnsiColor::Yellow.on_default();
@@ -93,12 +93,10 @@ impl Work {
             self.gpu
         };
         let speed = |amount: f64, unit: &str| {
-            let speed = amount / time.as_secs_f64();
-            let digits = usize::from(speed < 100.0);
             if amount == 0.0 || time < SHORT {
                 String::new()
             } else {
-                format!("{speed:.digits$} {unit}")
+                rate(amount / time.as_secs_f64(), unit)
             }
         };
         (

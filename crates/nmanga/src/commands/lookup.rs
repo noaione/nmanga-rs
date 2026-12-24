@@ -327,7 +327,7 @@ impl Images {
                 continue;
             }
             let results = jobs::run("Checking", &images, self.threads.threads, |image| {
-                codec::open(image)?.load()?;
+                jobs::open(image)?.load()?;
                 Ok::<_, ImageError>(())
             })?;
             let broken: Vec<String> = images

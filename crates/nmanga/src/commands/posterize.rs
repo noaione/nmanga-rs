@@ -9,10 +9,10 @@ use nmanga_image::posterize::{self, Method};
 use super::convert::{change_or_copy, each_folder, plan};
 use super::lookup::Images;
 use super::{check_failed, images_in, plural};
-use crate::console;
 use crate::options::{
     FolderArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, percentage,
 };
+use crate::{console, jobs};
 
 #[derive(Debug, Args)]
 pub struct Posterize {
@@ -116,7 +116,7 @@ impl Posterize {
     }
 
     fn change(&self, path: &Path) -> Result<Option<Vec<u8>>, ImageError> {
-        let image = codec::open(path)?;
+        let image = jobs::open(path)?;
         let posterized = posterize::by_bits(&image, self.bits, self.method)?;
         if self.use_ssimulacra2 {
             let score = posterize::similarity(&image, &posterized)?;
@@ -141,7 +141,7 @@ impl Autoposterize {
     }
 
     fn change(&self, path: &Path) -> Result<Option<Vec<u8>>, ImageError> {
-        let image = codec::open(path)?;
+        let image = jobs::open(path)?;
         // The shades say nothing about the colors.
         if !codec::looks_gray(&image)? {
             return Ok(None);
@@ -195,7 +195,7 @@ impl Shades {
     pub fn run(self) -> color_eyre::Result<()> {
         let threshold = self.threshold.threshold;
         self.images.list(None, "read", &["shades", "bits"], |page| {
-            let shades = posterize::shades(&codec::open(page)?, threshold)?;
+            let shades = posterize::shades(&jobs::open(page)?, threshold)?;
             Ok(if shades.is_empty() {
                 ["none common enough".into(), String::new()]
             } else {

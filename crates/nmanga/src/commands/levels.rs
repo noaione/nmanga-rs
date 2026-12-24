@@ -162,7 +162,7 @@ impl Autolevel2 {
         let planned = plan(&images, output, extension)?;
         let (options, threads) = (self.peaks.options(), self.threads.threads);
         let measured = jobs::run("Analyzing", &images, threads, |image| {
-            levels::measure(&codec::open(image)?, &options)
+            levels::measure(&jobs::open(image)?, &options)
         })?;
         let mut failed = Vec::new();
         let (mut pages, mut peaks) = (Vec::new(), Vec::new());
@@ -227,7 +227,7 @@ impl Autolevel2 {
         if levels.is_none() && !self.force_gray {
             return Ok(None);
         }
-        let image = levels::level(&codec::open(page)?, levels, self.keep_colorspace)?;
+        let image = levels::level(&jobs::open(page)?, levels, self.keep_colorspace)?;
         match self.format {
             Format::Png => codec::encode_png(&image),
             Format::Jpg => codec::encode_jpeg(&image, 98, false),
@@ -257,7 +257,7 @@ impl Peaks {
         }
         let options = self.peaks.options();
         let results = jobs::run("Analyzing", &images, self.threads.threads, |image| {
-            let opened = codec::open(image)?;
+            let opened = jobs::open(image)?;
             let peaks = levels::measure(&opened, &options)?.peaks;
             Ok::<_, ImageError>(Page {
                 image: image.clone(),

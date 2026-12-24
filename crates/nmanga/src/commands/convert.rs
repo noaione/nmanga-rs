@@ -383,7 +383,7 @@ impl Jpegify {
             words: ("Converting", "Converted", "convert"),
         };
         conversion.run(|image, _| {
-            codec::encode_jpeg(&codec::open(image)?, self.quality, self.progressive_search)
+            codec::encode_jpeg(&jobs::open(image)?, self.quality, self.progressive_search)
         })
     }
 }
@@ -404,7 +404,7 @@ impl Jxlify {
             words: ("Converting", "Converted", "convert"),
         };
         conversion.run(|image, threads| {
-            codec::encode_jxl(&codec::open(image)?, target, self.effort, threads)
+            codec::encode_jxl(&jobs::open(image)?, target, self.effort, threads)
         })
     }
 }
@@ -462,7 +462,7 @@ fn rescale(
         extension: "png",
         words: ("Rescaling", "Rescaled", "rescale"),
     };
-    conversion.run(|image, _| codec::encode_png(&resize(&codec::open(image)?)?))
+    conversion.run(|image, _| codec::encode_png(&resize(&jobs::open(image)?)?))
 }
 
 impl Imops {
@@ -499,13 +499,7 @@ impl Chop {
             words: ("Chopping", "Chopped", "chop"),
         };
         conversion.run(|image, _| {
-            codec::encode_png(&codec::chop(
-                &codec::open(image)?,
-                left,
-                top,
-                right,
-                bottom,
-            )?)
+            codec::encode_png(&codec::chop(&jobs::open(image)?, left, top, right, bottom)?)
         })
     }
 }
@@ -529,7 +523,7 @@ impl Deblur {
             extension: "png",
             words: ("Deblurring", "Deblurred", "deblur"),
         };
-        conversion.run(|image, _| codec::encode_png(&deblur(&codec::open(image)?, &params)?))
+        conversion.run(|image, _| codec::encode_png(&deblur(&jobs::open(image)?, &params)?))
     }
 }
 
@@ -537,7 +531,7 @@ impl Forcegray {
     pub fn run(self) -> color_eyre::Result<()> {
         let folder = &self.folder.path;
         let threads = self.threads.threads;
-        let to_gray = |image: &Path| codec::encode_png(&codec::to_gray(&codec::open(image)?)?);
+        let to_gray = |image: &Path| codec::encode_png(&codec::to_gray(&jobs::open(image)?)?);
         if let Some(output) = &self.output.output
             && !same_folder(folder, output)
         {

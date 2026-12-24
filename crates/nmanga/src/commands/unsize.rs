@@ -82,7 +82,7 @@ impl Unsize {
             return Ok(());
         }
         let results = jobs::run("Checking", &images, self.threads.threads, |path| {
-            let image = codec::open(path)?;
+            let image = jobs::open(path)?;
             let detection = detect(&image, self.method, self.range as usize, self.threshold)?;
             Ok::<_, codec::ImageError>((image.size(), detection))
         })?;

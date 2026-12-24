@@ -86,6 +86,8 @@ fn optimize_images(
 
     let results = jobs::run("Optimizing", &targets, threads, |(path, kind)| {
         let data = fs::read(path).wrap_err("cannot read the file")?;
+        // Only reads the header, for the speed. Without it the file can still get smaller.
+        let _ = jobs::open(path);
         let before = data.len();
         let best = optimize(data, *kind, aggressive, level)?;
         if best.len() < before {

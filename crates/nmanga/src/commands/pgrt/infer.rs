@@ -18,7 +18,7 @@ use crate::commands::convert::Conversion;
 use crate::options::{
     FolderArg, ForceArg, RecursiveArg, RequiredOutputFolderArg, ThreadsArg, existing_file, one_of,
 };
-use crate::{UsageError, console};
+use crate::{UsageError, console, jobs};
 
 #[derive(Debug, Args)]
 pub struct Infer {
@@ -276,7 +276,7 @@ impl Infer {
         let out_of_memory = AtomicBool::new(false);
         let fitted = AtomicU32::new(0);
         let result = conversion.run_plans(plans, |image, _| {
-            let image = codec::open(image)?;
+            let image = jobs::open(image)?;
             let mut pages = pages;
             if self.fit_vram {
                 let tile = session.fit_tile_size(&image, &pages);

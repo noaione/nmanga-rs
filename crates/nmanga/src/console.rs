@@ -17,7 +17,9 @@ use nmanga_core::cancel::CancelToken;
 
 use crate::help::terminal_width;
 
-pub use crate::progress::{Live, Progress, clock, live, running_bar, spinner, start as progress};
+pub use crate::progress::{
+    Live, Progress, clock, live, rate, running_bar, spinner, start as progress,
+};
 pub use crate::table::Cell;
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);

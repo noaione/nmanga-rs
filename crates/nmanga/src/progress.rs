@@ -3,6 +3,7 @@
 //! ```text
 //! ✓ Tagging      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  10/10   9.7 it/s 0:00:01 0:00:00
 //! ⠹ Packing      ━━━━━━━━━━━━╸─────────────────  38/92   9.6 it/s 0:00:03 0:00:05
+//! ⠧ Converting   ━━━━╸──────────────  38/92   9.6 it/s  44.4 MPx/s 0:00:03 0:00:05
 //! ⠼ Looking      ───────━━━━───────────────────   92/?   9.6 it/s 0:00:09
 //! ```
 //!
@@ -10,7 +11,7 @@
 //! become normal output.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -40,6 +41,8 @@ struct Line {
     label: Arc<str>,
     bar: ProgressBar,
     end: Arc<End>,
+    /// Those of the images it has done, if it works on any.
+    pixels: Arc<AtomicU64>,
 }
 
 /// How a line ended, and how long it took.
@@ -112,15 +115,17 @@ pub fn spinner(elapsed: Duration) -> &'static str {
 pub fn start(label: &str, total: Option<u64>) -> Progress {
     let label: Arc<str> = sanitize(label).replace('\n', " ").into();
     let end = Arc::new(End::new());
+    let pixels = Arc::new(AtomicU64::new(0));
     let width = measure_text_width(&label);
     let row = {
-        let (label, end) = (label.clone(), end.clone());
+        let (label, end, pixels) = (label.clone(), end.clone(), pixels.clone());
         move |state: &ProgressState, out: &mut dyn std::fmt::Write| {
             let row = Row {
                 label: &label,
                 label_width: LABEL_WIDTH.load(Ordering::Relaxed),
                 position: state.pos(),
                 total: state.len(),
+                pixels: pixels.load(Ordering::Relaxed),
                 speed: state.per_sec(),
                 elapsed: state.elapsed(),
                 remaining: state.eta(),
@@ -143,7 +148,12 @@ pub fn start(label: &str, total: Option<u64>) -> Progress {
     }
     // shortcut: every line stays until the last one ends, limit it when a command starts one for
     // each page.
-    let line = Line { label, bar, end };
+    let line = Line {
+        label,
+        bar,
+        end,
+        pixels,
+    };
     lines.bars.push(line.clone());
     lines.running += 1;
     let bar = &line.bar;
@@ -153,6 +163,11 @@ pub fn start(label: &str, total: Option<u64>) -> Progress {
 }
 
 impl Progress {
+    /// Of an image that is done, before [`Self::inc`].
+    pub fn add_pixels(&self, pixels: u64) {
+        self.0.pixels.fetch_add(pixels, Ordering::Relaxed);
+    }
+
     pub fn inc(&self) {
         self.0.bar.inc(1);
         if self.is_complete() {
@@ -185,12 +200,19 @@ impl Drop for Progress {
         lines.running -= 1;
         if lines.running == 0 {
             let mut text = String::new();
-            for Line { label, bar, end } in lines.bars.drain(..) {
+            for line in lines.bars.drain(..) {
+                let Line {
+                    label,
+                    bar,
+                    end,
+                    pixels,
+                } = line;
                 let row = Row {
                     label: &label,
                     label_width: LABEL_WIDTH.load(Ordering::Relaxed),
                     position: bar.position(),
                     total: bar.length(),
+                    pixels: pixels.load(Ordering::Relaxed),
                     speed: 0.0,
                     elapsed: Duration::ZERO,
                     remaining: Duration::ZERO,
@@ -216,6 +238,7 @@ struct Row<'a> {
     label_width: usize,
     position: u64,
     total: Option<u64>,
+    pixels: u64,
     /// Per second.
     speed: f64,
     elapsed: Duration,
@@ -271,11 +294,22 @@ impl Row<'_> {
             (AnsiColor::Yellow, clock(self.elapsed)),
             (AnsiColor::Cyan, format!("{remaining:7}")),
         ];
+        if self.pixels > 0 {
+            let each = self.pixels as f64 / self.position.max(1) as f64;
+            let text = rate(each * self.speed / 1e6, "MPx/s");
+            columns.insert(2, (AnsiColor::Magenta, format!("{text:>11}")));
+        }
         let bar_width = loop {
             let used: usize = columns.iter().map(|(_, text)| text.len() + 1).sum();
             // The mark, the label and the space after each.
             let bar = width.saturating_sub(used + label_width + 3);
-            if bar >= MIN_BAR || columns.pop().is_none() {
+            if bar >= MIN_BAR {
+                break bar;
+            }
+            // The speed in pixels goes first, as the others say more.
+            if columns.len() == 5 {
+                columns.remove(2);
+            } else if columns.pop().is_none() {
                 break bar;
             }
         };
@@ -360,6 +394,12 @@ fn bar(
     }
 }
 
+/// Such as `52.0 MPx/s` or `142 MPx/s`.
+pub fn rate(speed: f64, unit: &str) -> String {
+    let digits = usize::from(speed < 100.0);
+    format!("{speed:.digits$} {unit}")
+}
+
 /// Such as `0:01:05`.
 pub fn clock(time: Duration) -> String {
     let seconds = time.as_secs();
@@ -376,11 +416,22 @@ mod tests {
     use super::*;
 
     fn row(position: u64, total: Option<u64>, outcome: Option<Outcome>, width: usize) -> String {
+        row_of(position, total, outcome, width, 0)
+    }
+
+    fn row_of(
+        position: u64,
+        total: Option<u64>,
+        outcome: Option<Outcome>,
+        width: usize,
+        pixels: u64,
+    ) -> String {
         let row = Row {
             label: "Packing",
             label_width: 9,
             position,
             total,
+            pixels,
             speed: 9.64,
             elapsed: Duration::from_secs(71),
             remaining: Duration::from_secs(3),
@@ -413,6 +464,15 @@ mod tests {
                 row(5, Some(10), None, 40),
                 "⠧ Packing   ━━━━━━━━━━╸─────────    5/10",
             ),
+            (
+                row_of(5, Some(10), None, 80, 25_000_000),
+                "⠧ Packing   ━━━━━━━━━━╸──────────    5/10   9.6 it/s  48.2 MPx/s 0:01:11 0:00:03",
+            ),
+            // Not at the cost of what the others have.
+            (
+                row_of(5, Some(10), None, 60, 25_000_000),
+                "⠧ Packing   ━━━━━━╸──────    5/10   9.6 it/s 0:01:11 0:00:03",
+            ),
         ] {
             assert_eq!(row, expected);
         }
@@ -423,8 +483,10 @@ mod tests {
         // Nobody can read less than this.
         for width in 12..90 {
             for (position, total) in [(0, Some(0)), (0, Some(9)), (20, Some(9)), (7, None)] {
-                let row = row(position, total, None, width);
-                assert!(measure_text_width(&row) <= width, "{width}: {row}");
+                for pixels in [0, 1 << 40] {
+                    let row = row_of(position, total, None, width, pixels);
+                    assert!(measure_text_width(&row) <= width, "{width}: {row}");
+                }
             }
         }
     }

@@ -1,9 +1,26 @@
 //! Work on many things at once.
 
+use std::cell::Cell;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use nmanga_image::codec::{self, Image, ImageError};
+
 use crate::console;
+
+thread_local! {
+    /// Of the images that this thread opened for its item.
+    static PIXELS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Opens the image that an item of [`run`] is about, and counts its pixels for the speed.
+pub fn open(path: &Path) -> Result<Image, ImageError> {
+    let image = codec::open(path)?;
+    let (width, height) = image.size();
+    PIXELS.set(PIXELS.get() + u64::from(width) * u64::from(height));
+    Ok(image)
+}
 
 /// Calls `work` for each item, on up to `threads` threads, with a progress line. The results are
 /// in the order of the items. After Ctrl+C no other item is started, and this gives an error.
@@ -28,6 +45,7 @@ pub fn run<T: Sync, R: Send>(
                     let result = work(item);
                     let mut results = results.lock().unwrap_or_else(PoisonError::into_inner);
                     results.push((index, result));
+                    progress.add_pixels(PIXELS.take());
                     progress.inc();
                 }
             });

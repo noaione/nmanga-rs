@@ -242,7 +242,7 @@ impl Join {
             let mut pages = change
                 .sources
                 .iter()
-                .map(|path| codec::open(path))
+                .map(|path| jobs::open(path))
                 .collect::<Result<Vec<_>, _>>()?;
             if self.options.reverse {
                 pages.reverse();
@@ -297,7 +297,7 @@ impl Split {
 
         let words = ("Splitting", "Split", "split");
         replace(folder, &changes, self.threads.threads, words, |change| {
-            let page = codec::open(&change.sources[0])?;
+            let page = jobs::open(&change.sources[0])?;
             let (left, right) = spreads::split(&page, self.options.gap)?;
             let halves = if self.options.reverse {
                 [right, left]
@@ -454,7 +454,7 @@ impl Detect {
         }
 
         let features = jobs::run("Reading", &work, self.threads.threads, |(_, path)| {
-            spreads::features(&codec::open(path)?)
+            spreads::features(&jobs::open(path)?)
         })?;
         let mut entries = Vec::new();
         let mut failed = Vec::new();

@@ -15,7 +15,7 @@ use nmanga_image::color::{self, Model};
 use super::lookup::Nongray;
 use super::plural;
 use crate::options::existing_file;
-use crate::{UsageError, console};
+use crate::{UsageError, console, jobs};
 
 #[derive(Debug, Args)]
 pub struct Colorama {
@@ -50,7 +50,7 @@ impl Colorama {
             "read"
         };
         let result = self.split.split(verb, |path| {
-            let image = codec::open(path)?;
+            let image = jobs::open(path)?;
             let (color, confidence) = color::detect(&image, model.as_ref())?;
             if let Some(confidence) = confidence {
                 console::debug(&format!(
