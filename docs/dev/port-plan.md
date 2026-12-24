@@ -191,15 +191,14 @@ folder came first, then the book file and the nodes for a release. This phase is
 ### the GUI
 
 `nmanga-gui` is a binary of its own, so that the command line does not carry a window toolkit. It uses
-the libraries and nothing from the command line. Manual splitting and the editor for `orchestra` with its
-runner are done, see [gui.md](../gui.md).
+the libraries and nothing from the command line. Manual splitting, the editor for `orchestra` with its
+runner and the one for book files are done, see [gui.md](../gui.md).
 
 Ideas the maintainer wants, in about this order:
 
-1. An editor for book files, in which chapters, spreads and color pages are picked from the page grid.
-2. One page before and after a workflow, to tune `autolevel` or `infer`.
-3. A queue: several volumes that run one after another.
-4. Remembering recent files, the size of the window and the last output folder.
+1. One page before and after a workflow, to tune `autolevel` or `infer`.
+2. A queue: several volumes that run one after another.
+3. Remembering recent files, the size of the window and the last output folder.
 
 It also needs a place in the releases.
 

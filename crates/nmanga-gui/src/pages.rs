@@ -48,7 +48,7 @@ impl Loaded {
 }
 
 /// What is known of a page.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Facts<'a> {
     /// The row of its chapter, and its number.
     pub chapter: Option<(usize, &'a str)>,

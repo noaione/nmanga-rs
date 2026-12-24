@@ -24,7 +24,8 @@ use rfd::FileDialog;
 use serde_json::{Map, Number, Value};
 
 use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
-use document::{Document, INPUT_KINDS, Input, add, free_name, on_one_line, to_text};
+pub use document::on_one_line;
+use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
 use crate::drops::dropped_on;
@@ -221,6 +222,7 @@ impl WorkflowView {
             value: &value,
             name: &self.document.name,
             text: to_text,
+            moved: |file, _, _| file.clone(),
         };
         let was_saved = value == self.file.saved;
         let step = what(&mut self.file, &now);

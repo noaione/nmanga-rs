@@ -1,5 +1,6 @@
 //! The window, with a tab for each view.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use eframe::egui::{
     ViewportCommand, WidgetInfo, WidgetText, vec2,
 };
 
+use crate::book::{BookView, is_book};
 use crate::drops;
 use crate::look::{self, palette};
 use crate::split::SplitView;
@@ -16,28 +18,43 @@ use crate::workflow::WorkflowView;
 /// How many seconds to wait for the place of a drop.
 const LONGEST: f64 = 1.0;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Workflow,
+    Book,
     Split,
+}
+
+/// How far the window is on the way to being closed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// Until nothing is being written.
+    Waiting,
+    /// Until this tab may lose what it has.
+    Leaving(Tab),
+    Ready,
 }
 
 #[derive(Default)]
 pub struct App {
     tab: Tab,
     workflow: WorkflowView,
+    book: BookView,
     pub split: SplitView,
     /// Files that were dropped at this time, until it is known where.
     dropped: Option<(Vec<PathBuf>, f64)>,
-    /// The window closes as soon as nothing is being written.
-    is_closing: bool,
+    closing: Option<Closing>,
 }
 
 impl App {
-    /// Shows a workflow, a folder or an archive in the view that is for it.
+    /// Shows a workflow, a book, a folder or an archive in the view that is for it.
     pub fn open(&mut self, path: PathBuf, context: &Context) {
-        if is_workflow(&path) {
+        if is_json(&path) {
+            if holds_book(&path) {
+                self.tab = Tab::Book;
+                return self.book.open(path);
+            }
             self.tab = Tab::Workflow;
             return self.workflow.open(path);
         }
@@ -49,6 +66,7 @@ impl App {
         let context = ui.ctx().clone();
         self.split.update(&context);
         self.workflow.update(&context);
+        self.book.update(&context);
         self.close_safely(&context);
         let dropped: Vec<PathBuf> = context.input(|input| {
             let files = input.raw.dropped_files.iter();
@@ -65,7 +83,11 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    for (tab, name) in [(Tab::Workflow, "Workflow"), (Tab::Split, "Manual split")] {
+                    for (tab, name) in [
+                        (Tab::Workflow, "Workflow"),
+                        (Tab::Book, "Book"),
+                        (Tab::Split, "Manual split"),
+                    ] {
                         if tab_button(ui, name, self.tab == tab).clicked() {
                             self.tab = tab;
                         }
@@ -77,11 +99,12 @@ impl App {
             .frame(Frame::NONE)
             .show(ui, |ui| match self.tab {
                 Tab::Workflow => self.workflow.show(ui),
+                Tab::Book => self.book.show(ui),
                 Tab::Split => self.split.show(ui),
             });
         if let Some(files) = drops::left(&context) {
-            match files.iter().find(|path| is_workflow(path)) {
-                Some(path) => self.workflow.open(path.clone()),
+            match files.iter().find(|path| is_json(path)) {
+                Some(path) => self.open(path.clone(), &context),
                 None => self.workflow.fill_input(&files),
             }
             context.request_repaint();
@@ -92,8 +115,13 @@ impl App {
         let Some((files, since)) = &self.dropped else {
             return;
         };
+        if self.tab == Tab::Book {
+            self.book.drop_files(files);
+            self.dropped = None;
+            return;
+        }
         if self.tab == Tab::Split {
-            match files.iter().find(|path| is_workflow(path)) {
+            match files.iter().find(|path| is_json(path)) {
                 Some(path) => self.open(path.clone(), context),
                 None => self.split.drop_files(files, context),
             }
@@ -114,28 +142,44 @@ impl App {
     fn close_safely(&mut self, context: &Context) {
         let is_busy = self.split.is_splitting() || self.workflow.is_running();
         if context.input(|input| input.viewport().close_requested()) {
-            if self.workflow.file.may_close {
+            if self.closing == Some(Closing::Ready) {
                 return;
             }
             self.split.stop();
             self.workflow.stop();
-            self.is_closing = true;
+            (self.workflow.file.may_close, self.book.file.may_close) = (false, false);
+            self.closing = Some(Closing::Waiting);
             context.send_viewport_cmd(ViewportCommand::CancelClose);
         }
-        if self.is_closing && !is_busy {
-            self.is_closing = false;
+        if self.closing == Some(Closing::Waiting) && !is_busy {
             if self.workflow.is_changed() {
                 self.tab = Tab::Workflow;
             }
             self.workflow.close();
+            self.closing = Some(Closing::Leaving(Tab::Workflow));
         }
-        if self.workflow.file.may_close {
+        if self.closing == Some(Closing::Leaving(Tab::Workflow)) && self.workflow.file.may_close {
+            if self.book.is_changed() {
+                self.tab = Tab::Book;
+            }
+            self.book.close();
+            self.closing = Some(Closing::Leaving(Tab::Book));
+        }
+        if self.closing == Some(Closing::Leaving(Tab::Book)) && self.book.file.may_close {
+            self.closing = Some(Closing::Ready);
             context.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 }
 
-fn is_workflow(path: &Path) -> bool {
+/// A file that cannot be read is no book, and the workflow then tells why.
+fn holds_book(path: &Path) -> bool {
+    let file = fs::read(path).ok();
+    let file = file.and_then(|text| serde_json::from_slice(&text).ok());
+    file.is_some_and(|file| is_book(&file))
+}
+
+fn is_json(path: &Path) -> bool {
     let extension = path.extension();
     extension.is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
@@ -168,7 +212,7 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
-    use eframe::egui::DroppedFile;
+    use eframe::egui::{DroppedFile, ViewportEvent, ViewportId};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use tempfile::TempDir;
@@ -248,6 +292,54 @@ mod tests {
         drop(&mut harness, &second);
         harness.run_steps(3);
         harness.get_by_label("second");
+    }
+
+    #[test]
+    fn a_book_has_its_own_tab_and_is_not_lost() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("some.json");
+        fs::write(&path, r#"{"title": "Some Manga", "volumes": []}"#).unwrap();
+        let mut harness = Harness::builder()
+            .with_size([1280.0, 860.0])
+            .with_context_setup(look::apply)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), App::default());
+        let context = harness.ctx.clone();
+        harness.state_mut().open(path, &context);
+        harness.run_steps(3);
+        assert!(harness.state().tab == Tab::Book);
+        harness.get_by_label("some.json");
+
+        // A folder that is dropped here is a volume of it.
+        let folder = dir.path().join("v07");
+        fs::create_dir(&folder).unwrap();
+        harness
+            .input_mut()
+            .dropped_files
+            .push(Arc::new(File(folder)));
+        harness.run_steps(3);
+        harness.get_by_label_contains("Volume 7");
+
+        // The window asks about it, from any tab, and stays open without an answer.
+        let close = |harness: &mut Harness<'_, App>| {
+            let viewports = &mut harness.input_mut().viewports;
+            let viewport = viewports.get_mut(&ViewportId::ROOT).unwrap();
+            viewport.events.push(ViewportEvent::Close);
+            harness.run_steps(3);
+        };
+        harness.get_by_label("Workflow").click();
+        harness.run_steps(3);
+        for _ in 0..2 {
+            close(&mut harness);
+            assert!(harness.state().tab == Tab::Book);
+            harness.get_by_label("Save the changes to the book?");
+            harness.get_by_label("Go back").click();
+            harness.run_steps(3);
+        }
+        assert!(harness.state().closing != Some(Closing::Ready));
+        close(&mut harness);
+        harness.get_by_label("Do not save").click();
+        harness.run_steps(3);
+        assert!(harness.state().closing == Some(Closing::Ready));
     }
 
     #[test]

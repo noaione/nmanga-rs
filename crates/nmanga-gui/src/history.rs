@@ -58,6 +58,14 @@ impl<T: Version> History<T> {
         self.field = field;
     }
 
+    /// Changes every version, which is no step of its own.
+    pub fn change_all(&mut self, change: impl Fn(&mut T)) {
+        self.undo.iter_mut().for_each(&change);
+        self.redo.iter_mut().for_each(&change);
+        change(&mut self.now);
+        self.key = self.now.key();
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

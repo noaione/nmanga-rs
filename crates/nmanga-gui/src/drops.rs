@@ -20,6 +20,15 @@ pub fn left(context: &Context) -> Option<Vec<PathBuf>> {
     context.data_mut(|data| data.remove_temp(id()))
 }
 
+/// Shows that what is dragged over the window can be dropped here.
+pub fn outline_drop(ui: &Ui, all: Rect) {
+    if ui.input(|input| !input.raw.hovered_files.is_empty()) {
+        let stroke = Stroke::new(3.0, palette(ui).accent);
+        let painter = ui.painter().with_clip_rect(all);
+        painter.rect_stroke(all, 0.0, stroke, StrokeKind::Inside);
+    }
+}
+
 /// Belongs to a field, and gives what is dropped on it. Takes no more than one, and only if it `fits`.
 pub fn dropped_on(ui: &Ui, field: Rect, fits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     if !ui.is_enabled() || !ui.rect_contains_pointer(field) {

@@ -1,10 +1,11 @@
-//! The window of nmanga, for workflows and for splitting a volume into chapters by hand.
+//! The window of nmanga, for workflows, their book files, and for splitting a volume into chapters by hand.
 
 #![forbid(unsafe_code)]
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod book;
 mod drops;
 mod files;
 mod history;

@@ -1,8 +1,10 @@
 # nmanga-gui
 
-`nmanga-gui` is a program of its own with a window for nmanga. It has two tabs:
+`nmanga-gui` is a program of its own with a window for nmanga. It has three tabs:
 
 - **Workflow** edits and runs the workflows of [`orchestra`](orchestra.md).
+- **Book** makes the [book file](orchestra.md#the-book-file) of a release, with the pages of each volume in
+  front of you.
 - **Manual split** does what `nmanga manualsplit` does: it splits a volume into chapters, by pages that you
   pick by eye.
 
@@ -12,11 +14,13 @@ It is not in the releases yet. Build it from a copy of the repository, with what
 ```sh
 cargo install --path crates/nmanga-gui --locked
 nmanga-gui ./clean.json
+nmanga-gui ./book.json
 nmanga-gui ./v01.cbz
 ```
 
-The path is optional. A folder or an archive is opened in "Manual split". A workflow can also be dropped on
-the window, and a folder or an archive on "Manual split". Dropping does not work on Wayland.
+The path is optional. A folder or an archive is opened in "Manual split". A workflow or a book can also be
+dropped on the window, and a folder or an archive on "Book" or "Manual split". Dropping does not work on
+Wayland.
 
 `infer` needs a GPU backend, and drawing the pages of an EPUB needs `epub-render`. They are the same
 [features](setup.md#building-from-source) as those of `nmanga`:
@@ -69,6 +73,35 @@ Click the background to see the inputs and options on the right. They are not pa
 "Run" can be used once there are no mistakes. Each node then shows how many of its pages are done.
 Changes during a run count from the next one. "Stop", or closing the window, saves nothing of the volume
 that runs.
+
+## making a book file
+
+1. Drop the folders of the volumes on the tab, or choose "Add folders…". "Add files…" is for archives, PDFs
+   and EPUBs. The number of a volume comes from the end of its name, such as `v01`, and can be changed.
+2. Fill in the title and the publisher.
+3. Select pages and say what they are, with the buttons above them. They are selected as in
+   [Manual split](#splitting-a-volume), also in the large view.
+4. Choose "Save". The file can then be the "Book file" of a workflow, or go to `--book`.
+
+| button | what it does |
+| --- | --- |
+| Start a chapter | a chapter starts on the first page that is selected, and goes on to the next one |
+| Spread | the selected pages are one picture, or are not any more if the button is lit |
+| Color | the selected pages are in color, or are not any more if the button is lit |
+| Name | gives them the name in the field, such as `Cover` |
+
+What a page is stands on it, and its chapter below it. On the right are the same facts as text, with the
+others that a volume can have. A field that is empty shows what is taken instead.
+
+"Spreads" and "Color pages" can be left out, so that a workflow looks for them itself. "None" says that
+there are none, and "Reset" leaves them out again.
+
+Mistakes are listed below the pages, and a book can be saved with them. The pages need a number in their
+name, such as `p004`, as for the workflow. Those of a PDF or an EPUB are not shown, so their numbers have to be
+typed.
+
+A folder is written as seen from the book file, if it is inside of the folder of that file. "Save as…" to
+another folder changes them to fit.
 
 ## splitting a volume
 

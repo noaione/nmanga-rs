@@ -44,6 +44,8 @@ pub struct Now<'a> {
     /// What a new file is called, without its extension.
     pub name: &'a str,
     pub text: fn(&Value) -> String,
+    /// The file for the second folder. It was in the first one, if in any.
+    pub moved: fn(&Value, Option<&Path>, &Path) -> Value,
 }
 
 pub struct OpenFile {
@@ -143,12 +145,17 @@ impl OpenFile {
         Step::Stay
     }
 
-    fn write(&mut self, now: &Now<'_>, path: PathBuf, next: Option<Next>) -> Step {
-        let text = (now.text)(now.value).into_bytes();
+    pub fn write(&mut self, now: &Now<'_>, path: PathBuf, next: Option<Next>) -> Step {
+        let folder = path.parent().unwrap_or(Path::new(""));
+        let value = match self.folder() == Some(folder) {
+            true => now.value.clone(),
+            false => (now.moved)(now.value, self.folder(), folder),
+        };
+        let text = (now.text)(&value).into_bytes();
         if let Err(error) = write_bytes(&path, &text) {
             return Step::Failed(format!("cannot write {}: {error}", path.display()));
         }
-        self.show(now.value.clone(), Some((path, text)));
+        self.show(value, Some((path, text)));
         next.map_or(Step::Stay, |next| self.go_on(next))
     }
 

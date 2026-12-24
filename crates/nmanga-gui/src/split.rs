@@ -6,7 +6,7 @@ use std::thread;
 
 use eframe::egui::{
     self, Align, Button, Context, Frame, Grid, Id, Label, Layout, Margin, Modal, Panel,
-    ProgressBar, RichText, ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, vec2,
+    ProgressBar, RichText, ScrollArea, Sense, Spinner, TextEdit, Ui, vec2,
 };
 use nmanga_core::archive::{ARCHIVE_EXTENSIONS, is_archive};
 use nmanga_core::cancel::CancelToken;
@@ -16,6 +16,7 @@ use nmanga_core::chapters::{
 use nmanga_core::number::Volume;
 use rfd::FileDialog;
 
+use crate::drops::outline_drop;
 use crate::history::{History, Version, typed_into};
 use crate::look::{self, chapter_color, palette};
 use crate::pages::{Facts, Loaded, MARK, PageGrid};
@@ -362,10 +363,8 @@ impl SplitView {
             .show(ui, |ui| {
                 let all = ui.max_rect().expand2(vec2(16.0, 0.0));
                 ui.add_enabled_ui(is_free, |ui| self.pages(ui));
-                if is_free && context.input(|input| !input.raw.hovered_files.is_empty()) {
-                    let stroke = Stroke::new(3.0, palette(ui).accent);
-                    let painter = ui.painter().with_clip_rect(all);
-                    painter.rect_stroke(all, 0.0, stroke, StrokeKind::Inside);
+                if is_free {
+                    outline_drop(ui, all);
                 }
             });
         if self.is_asking {
