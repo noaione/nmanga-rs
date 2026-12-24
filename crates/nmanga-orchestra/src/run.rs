@@ -7,6 +7,8 @@
 //!
 //! With a book, each volume is a run of its own, which is saved when it is done.
 
+mod preview;
+
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::ffi::OsStr;
@@ -43,6 +45,8 @@ use crate::graph::{Scope, Workflow, runs};
 use crate::nodes::{Autolevel, Bits, Node, Select, format_of};
 use crate::open::{Pdf, open_epub};
 use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
+
+pub use preview::{Picture, Preview, Previewer, Shown};
 
 /// What a run tells its caller. Every method is optional, can be called from any thread, and `()`
 /// does nothing at all.
@@ -394,6 +398,8 @@ struct Runner<'a> {
     stashed: AtomicUsize,
     /// How many threads one encoder may use.
     share: usize,
+    /// What each node made of a page, if that is only to be looked at.
+    shown: Option<Mutex<Vec<Shown>>>,
     #[cfg(feature = "pgrt")]
     sessions: &'a crate::infer::Sessions,
 }
@@ -541,15 +547,11 @@ fn saves<'a>(workflow: &'a Workflow, run: Scope) -> Vec<(usize, &'a str, SaveTar
         .collect()
 }
 
-/// Runs a workflow that was checked, once for each volume of a book or for each folder if it
-/// is recursive. Nothing of one is saved unless all of it works.
-pub fn run(
+/// Refuses a workflow with a model if there is nothing to run one, and gets a session ready for each.
+fn can_infer(
     workflow: &Workflow,
-    options: &Options,
-    observer: &dyn Observer,
-) -> Result<Vec<Saved>, RunError> {
-    #[cfg(feature = "pgrt")]
-    let mut sessions = crate::infer::Sessions::default();
+    #[cfg(feature = "pgrt")] sessions: &mut crate::infer::Sessions,
+) -> Result<(), RunError> {
     for step in &workflow.steps {
         if let Node::Infer(_infer) = &step.node {
             #[cfg(feature = "pgrt")]
@@ -562,6 +564,23 @@ pub fn run(
             });
         }
     }
+    Ok(())
+}
+
+/// Runs a workflow that was checked, once for each volume of a book or for each folder if it
+/// is recursive. Nothing of one is saved unless all of it works.
+pub fn run(
+    workflow: &Workflow,
+    options: &Options,
+    observer: &dyn Observer,
+) -> Result<Vec<Saved>, RunError> {
+    #[cfg(feature = "pgrt")]
+    let mut sessions = crate::infer::Sessions::default();
+    can_infer(
+        workflow,
+        #[cfg(feature = "pgrt")]
+        &mut sessions,
+    )?;
 
     let runs = runs(&workflow.volumes, &workflow.folders);
     // All targets are looked at before the first volume starts.
@@ -677,41 +696,63 @@ fn run_volume(
         }
     }
 
-    let mut readers: Vec<Vec<Vec<usize>>> = workflow
-        .steps
-        .iter()
-        .map(|step| vec![Vec::new(); step.kind.outputs.len().max(1)])
-        .collect();
-    for (at, step) in workflow.steps.iter().enumerate() {
-        for link in &step.from {
-            readers[link.step][link.output].push(at);
-        }
-    }
     let threads = options.threads.max(1) as usize;
-    let cores = available_parallelism().map_or(1, |cores| cores.get());
-    let runner = Runner {
+    let mut runner = Runner::new(
         workflow,
+        run,
         options,
         observer,
-        volume,
-        email: &workflow.email,
-        workers: AtomicU32::new(1),
-        unchanged: workflow.steps.iter().map(|_| Mutex::default()).collect(),
-        waiting: workflow.steps.iter().map(|_| Mutex::default()).collect(),
-        pdfs,
-        joined: workflow.steps.iter().map(|_| Mutex::default()).collect(),
-        readers,
-        staging,
-        stash,
-        stashed: AtomicUsize::new(0),
-        share: (cores / pages.len().min(threads).max(1)).max(1),
+        (staging, stash),
         #[cfg(feature = "pgrt")]
         sessions,
-    };
+    );
+    runner.pdfs = pdfs;
+    runner.share = (runner.share / pages.len().min(threads).max(1)).max(1);
     runner.run(pages)
 }
 
-impl Runner<'_> {
+impl<'a> Runner<'a> {
+    /// Without any PDF, and with all cores for one page.
+    fn new(
+        workflow: &'a Workflow,
+        run: Scope<'a>,
+        options: &'a Options,
+        observer: &'a dyn Observer,
+        (staging, stash): (Staging, TempDir),
+        #[cfg(feature = "pgrt")] sessions: &'a crate::infer::Sessions,
+    ) -> Self {
+        let steps = &workflow.steps;
+        let mut readers: Vec<Vec<Vec<usize>>> = steps
+            .iter()
+            .map(|step| vec![Vec::new(); step.kind.outputs.len().max(1)])
+            .collect();
+        for (at, step) in steps.iter().enumerate() {
+            for link in &step.from {
+                readers[link.step][link.output].push(at);
+            }
+        }
+        Self {
+            workflow,
+            options,
+            observer,
+            volume: run.volume(),
+            email: &workflow.email,
+            workers: AtomicU32::new(1),
+            unchanged: steps.iter().map(|_| Mutex::default()).collect(),
+            waiting: steps.iter().map(|_| Mutex::default()).collect(),
+            pdfs: steps.iter().map(|_| None).collect(),
+            joined: steps.iter().map(|_| Mutex::default()).collect(),
+            readers,
+            staging,
+            stash,
+            stashed: AtomicUsize::new(0),
+            share: available_parallelism().map_or(1, |cores| cores.get()),
+            shown: None,
+            #[cfg(feature = "pgrt")]
+            sessions,
+        }
+    }
+
     fn run(mut self, pages: Vec<Job>) -> Result<Vec<Saved>, RunError> {
         self.round(pages)?;
         for (step, pdf) in self.workflow.steps.iter().zip(&self.pdfs) {
@@ -880,6 +921,7 @@ impl Runner<'_> {
 
     fn send(&self, at: usize, output: usize, mut page: Page) -> Result<(), RunError> {
         page.trail.push((at, output));
+        self.show_loaded(at, &page);
         if let Some((&last, others)) = self.readers[at][output].split_last() {
             for &next in others {
                 self.enter(next, page.clone())?;
@@ -892,7 +934,11 @@ impl Runner<'_> {
     /// A page arrives at a node.
     fn enter(&self, at: usize, page: Page) -> Result<(), RunError> {
         self.options.cancel.check()?;
-        match self.work(at, || self.visit(at, page))? {
+        let left = self.work(at, || match &self.shown {
+            Some(shown) => self.visit_shown(at, page, shown),
+            None => self.visit(at, page),
+        })?;
+        match left {
             Some((page, output)) => self.emit(at, output, page),
             None => Ok(()),
         }

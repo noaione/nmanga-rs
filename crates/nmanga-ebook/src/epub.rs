@@ -27,7 +27,7 @@ pub mod render;
 const CONTAINER: &str = "META-INF/container.xml";
 
 /// How `render` draws, which only builds with a browser have. Others can still check it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderOptions {
     /// The width and height of a page that does not give them, and of a blank one.
     pub default_size: (u32, u32),

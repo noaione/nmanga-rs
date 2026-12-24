@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::detect_color;
 use lukisan::png::{PngFormat, PngOptions};
 use nmanga_core::cancel::CancelToken;
-use nmanga_orchestra::{Observer, Options, RunError, Saved, Setup, load, run};
+use nmanga_orchestra::{Observer, Options, Previewer, RunError, Saved, Setup, load, run};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -784,4 +784,100 @@ fn a_build_without_a_gpu_says_so_before_reading() {
         }),
     );
     assert!(matches!(error, Err(RunError::NoInference { .. })));
+}
+
+/// A page is changed as in a run, and only looked at.
+#[test]
+fn a_preview_is_what_a_run_makes() {
+    let dir = book();
+    let file = dir.path().join("flow.json");
+    fs::write(&file, json!({"version": 1, "nodes": clean()}).to_string()).unwrap();
+    let workflow = load(&file, &[], dir.path(), &Setup::default());
+    let workflow = workflow.unwrap_or_else(|error| panic!("{error}"));
+    let options = Options {
+        threads: 4,
+        force: false,
+        cache_dir: None,
+        cancel: CancelToken::default(),
+    };
+    let mut previewer = Previewer::default();
+    let observer = Counting::default();
+    let mut made = Vec::new();
+    // The one after the last page is the last one.
+    for place in [0, 1, 4, 9] {
+        let preview = previewer.show(&workflow, place, &options, &observer);
+        let preview = preview.unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(preview.pages, 5);
+        let steps = preview.shown.iter().map(|shown| &shown.step);
+        let steps: Vec<&str> = steps.map(|at| workflow.steps[*at].name.as_str()).collect();
+        let output = preview.shown[1].output.unwrap();
+        match output {
+            "color" => assert_eq!(
+                steps,
+                ["load", "detect", "jpeg", "join", "optimize", "save"]
+            ),
+            _ => assert_eq!(
+                steps,
+                ["load", "detect", "level", "png", "join", "optimize", "save"]
+            ),
+        }
+        let last = preview.shown.last().unwrap();
+        made.push((
+            last.name.clone(),
+            last.after.file_size().unwrap(),
+            last.after.image().unwrap(),
+        ));
+        assert_eq!(names(dir.path()), ["flow.json", "in"]);
+    }
+    assert_eq!(made[2].0, made[3].0);
+    let notes = observer.notes.into_inner().unwrap();
+    assert!(
+        notes
+            .iter()
+            .all(|note| note.starts_with("level: goes by this page alone"))
+    );
+
+    run(&workflow, &options, &()).unwrap_or_else(|error| panic!("{error}"));
+    for (name, size, image) in made {
+        let saved = dir.path().join("out").join(name);
+        assert_eq!(fs::metadata(&saved).unwrap().len(), size);
+        assert_eq!(pixels(&saved), (image.mode(), image.tobytes().unwrap()));
+    }
+}
+
+/// An archive is opened once, and again when it has changed.
+#[test]
+fn a_preview_follows_an_archive() {
+    let dir = book();
+    let nodes = json!({
+        "load": load_in(),
+        "save": {"type": "save_archive", "from": "load", "params": {"path": "made", "name": "a"}},
+    });
+    let saved = run_in(&dir, nodes).unwrap();
+    let archive = &saved[0].path;
+    let nodes = json!({
+        "load": {"type": "load_archive", "params": {"path": archive}},
+        "small": {"type": "rescale", "from": "load", "params": {"kernel": "area", "mode": "width", "width": 24}},
+        "png": {"type": "encode_png", "from": "small"},
+        "save": save("png", "out"),
+    });
+    let file = dir.path().join("flow.json");
+    fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
+    let workflow = load(&file, &[], dir.path(), &Setup::default());
+    let workflow = workflow.unwrap_or_else(|error| panic!("{error}"));
+    let options = Options {
+        threads: 1,
+        force: false,
+        cache_dir: None,
+        cancel: CancelToken::default(),
+    };
+    let mut previewer = Previewer::default();
+    let preview = previewer.show(&workflow, 2, &options, &()).unwrap();
+    let small = &preview.shown[1];
+    assert_eq!(small.before.image().unwrap().size(), (48, 48));
+    assert_eq!(small.after.image().unwrap().size(), (24, 24));
+    assert_eq!(small.after.file_size(), None);
+
+    fs::remove_file(archive).unwrap();
+    assert!(previewer.show(&workflow, 2, &options, &()).is_err());
 }

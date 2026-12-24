@@ -18,5 +18,5 @@ pub use book::check_book;
 pub use graph::{Link, LoadError, Setup, Step, Workflow, check_file, load, read};
 pub use nodes::{DefaultValue, Gives, Kind, NODES, NodeType, Param, ParamKind, Takes};
 pub use progress::{Goal, NodeProgress, Progress, Work};
-pub use run::{Observer, Options, RunError, run, volumes_done};
+pub use run::{Observer, Options, Picture, Preview, Previewer, RunError, Shown, run, volumes_done};
 pub use save::Saved;
