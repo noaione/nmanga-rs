@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use nmanga_core::config::Defaults;
+use nmanga_core::export::ExportFormat;
 use nmanga_core::number::Volume;
 use nmanga_core::rename::fold;
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
@@ -172,6 +173,19 @@ pub fn load(
         Some(mut workflow) if mistakes.is_empty() => {
             if setup.book.is_none() {
                 workflow.email.clone_from(&setup.defaults.ripper_email);
+            }
+            for step in &workflow.steps {
+                if let Node::SaveArchive {
+                    format: ExportFormat::Cb7,
+                    ..
+                } = step.node
+                    && !workflow.email.is_empty()
+                {
+                    workflow.warnings.push(format!(
+                        "`{}`: a cb7 cannot hold a comment, so the email is left out",
+                        step.name
+                    ));
+                }
             }
             Ok(workflow)
         }
