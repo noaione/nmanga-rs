@@ -17,8 +17,20 @@ concurrency:
 # There is no cache of the Rust dependencies here. A release is rare, and the copy would push those of
 # the CI out, as GitHub keeps 10 GB. The GPU kernels take long to compile and are small.
 jobs:
+  # A binary without the key could never update itself.
+  key:
+    name: check the key for updates
+    runs-on: ubuntu-26.04
+    steps:
+      - name: check out source
+        uses: actions/checkout@v7
+
+      - name: look for the key
+        run: sed -n 2p crates/nmanga/update.pub | grep -Eq '^[A-Za-z0-9+/]{56}$'
+
   linux:
     name: Linux x64 (CUDA, HIP and Vulkan)
+    needs: key
     runs-on: ubuntu-26.04
     # An old glibc, so that the binary runs on older systems.
     container: quay.io/pypa/manylinux_2_34_x86_64
@@ -71,7 +83,7 @@ jobs:
 
       - name: build
         run: |
-          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,self-update
           mkdir dist
           cp target/release/nmanga dist/nmanga-linux-x64
 
@@ -93,6 +105,7 @@ jobs:
 
   windows:
     name: Windows x64 (CUDA, HIP and Vulkan)
+    needs: key
     runs-on: windows-2025
     timeout-minutes: 90
     # Not bash, where `link` is another program than the linker of MSVC.
@@ -148,7 +161,7 @@ jobs:
       - name: build
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,self-update
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/nmanga.exe dist/nmanga-windows-x64.exe
 
@@ -174,6 +187,7 @@ jobs:
 
   macos:
     name: macOS arm64 (Vulkan)
+    needs: key
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -194,7 +208,7 @@ jobs:
 
       - name: build
         run: |
-          cargo build --release --locked -p nmanga --features vulkan,epub-render
+          cargo build --release --locked -p nmanga --features vulkan,epub-render,self-update
           mkdir dist
           cp target/release/nmanga dist/nmanga-macos-arm64
 

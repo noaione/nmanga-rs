@@ -1,0 +1,49 @@
+name: Publish the update
+
+# Runs when a draft that `release.yml` made is published on GitHub, and not for a pre-release. To try it
+# again, run the failed job again. See `docs/dev/releasing.md`.
+on:
+  release:
+    types: [released]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+
+jobs:
+  publish:
+    name: sign and upload
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # Has the secrets, and only gives them to the tags of releases.
+    environment: release
+
+    steps:
+      - name: check out source
+        uses: actions/checkout@v7
+
+      # Not the one of the system, which can be too old for the key.
+      - name: install minisign
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
+
+      - name: download the binaries of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --dir dist --pattern 'nmanga-*'
+
+      - name: sign and upload them
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: eu-central-1
+        run: python3 scripts/publish_update.py "$TAG" dist
