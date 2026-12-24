@@ -383,7 +383,7 @@ impl Target {
         let packed = self.temp.path().join(file);
         let mut exporter = Exporter::new(packed, archive.format, archive.level, &archive.title)?;
         exporter.set_comment(comment)?;
-        observer.round_started("Packing", names.len());
+        observer.round_started(Some("Packing"), names.len());
         for name in names.iter() {
             cancel.check()?;
             exporter.add_file(&name.to_string_lossy(), &self.staged().join(name))?;

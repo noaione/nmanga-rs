@@ -46,8 +46,9 @@ use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 pub trait Observer: Sync {
     /// A volume of a book starts, the `at`th of `of`. What follows is about it, until the next.
     fn volume_started(&self, _volume: &str, _at: usize, _of: usize) {}
-    /// A round starts, with so many pages. `label` says what it does.
-    fn round_started(&self, _label: &str, _pages: usize) {}
+    /// A round starts, with so many pages. `label` says what it does, if that is only one thing.
+    /// Without it, the pages go through all nodes up to the next that needs every page.
+    fn round_started(&self, _label: Option<&str>, _pages: usize) {}
     fn page_done(&self) {}
     /// A `confirm` node asks whether to go on. An error says why nobody could be asked.
     fn confirm(&self, _node: &str, _text: &str) -> Result<bool, String> {
@@ -381,7 +382,7 @@ fn unpack(
     if images.is_empty() {
         observer.warning(&format!("there are no images in {}", archive.display()));
     } else {
-        observer.round_started("Unpacking", images.len());
+        observer.round_started(Some("Unpacking"), images.len());
     }
     let time = fs::metadata(archive).and_then(|metadata| metadata.modified());
     let time = time.unwrap_or_else(|_| SystemTime::now());
@@ -607,7 +608,7 @@ fn run_volume(
 
 impl Runner<'_> {
     fn run(self, pages: Vec<Job>) -> Result<Vec<Saved>, RunError> {
-        self.round("Processing", pages)?;
+        self.round(pages)?;
 
         // For each step, how many nodes that need every page are on the longest way to it.
         let mut before: Vec<usize> = Vec::with_capacity(self.workflow.steps.len());
@@ -626,14 +627,7 @@ impl Runner<'_> {
                     jobs.extend(self.resolve(at)?);
                 }
             }
-            let label = if jobs.iter().any(|job| matches!(job, Job::Join(..))) {
-                "Joining"
-            } else if jobs.iter().any(|job| matches!(job, Job::Level(..))) {
-                "Leveling"
-            } else {
-                "Processing"
-            };
-            self.round(label, jobs)?;
+            self.round(jobs)?;
         }
 
         self.options.cancel.check()?;
@@ -688,12 +682,12 @@ impl Runner<'_> {
     }
 
     /// Calls the runner for each job on the workers. After an error, no more are started.
-    fn round(&self, label: &str, jobs: Vec<Job>) -> Result<(), RunError> {
+    fn round(&self, jobs: Vec<Job>) -> Result<(), RunError> {
         if jobs.is_empty() {
             return Ok(());
         }
         let workers = jobs.len().min(self.options.threads.max(1) as usize);
-        self.observer.round_started(label, jobs.len());
+        self.observer.round_started(None, jobs.len());
         self.workers.store(workers as u32, Ordering::Relaxed);
         let queue = Mutex::new(jobs.into_iter().enumerate());
         // The first page that failed, so that the same one is told whatever finishes first.

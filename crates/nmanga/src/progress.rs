@@ -38,13 +38,15 @@ struct Lines {
 
 #[derive(Clone)]
 struct Line {
-    label: Arc<str>,
+    label: Label,
     bar: ProgressBar,
     end: Arc<End>,
 }
 
-/// How a line ended, and how long it took.
-type End = OnceLock<(Outcome, Duration)>;
+type Label = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// How a line ended, how long it took, and its label then.
+type End = OnceLock<(Outcome, Duration, String)>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome {
@@ -111,14 +113,25 @@ pub fn spinner(elapsed: Duration) -> &'static str {
 
 /// Starts a progress line below those that are there. `total` is `None` when it is not known.
 pub fn start(label: &str, total: Option<u64>) -> Progress {
-    let label: Arc<str> = sanitize(label).replace('\n', " ").into();
+    let text = label.to_owned();
+    start_named(label, total, move || text.clone())
+}
+
+/// [`start`] with a label that can change until the line ends. `widest` is as wide as it can get.
+pub fn start_named(
+    widest: &str,
+    total: Option<u64>,
+    label: impl Fn() -> String + Send + Sync + 'static,
+) -> Progress {
+    let clean = |label: &str| sanitize(label).replace('\n', " ");
+    let width = measure_text_width(&clean(widest));
+    let label: Label = Arc::new(move || clean(&label()));
     let end = Arc::new(End::new());
-    let width = measure_text_width(&label);
     let row = {
         let (label, end) = (label.clone(), end.clone());
         move |state: &ProgressState, out: &mut dyn std::fmt::Write| {
             let row = Row {
-                label: &label,
+                label: label(),
                 label_width: LABEL_WIDTH.load(Ordering::Relaxed),
                 position: state.pos(),
                 total: state.len(),
@@ -170,8 +183,8 @@ impl Progress {
     }
 
     fn finish(&self, outcome: Outcome) {
-        let Line { bar, end, .. } = &self.0;
-        if end.set((outcome, bar.elapsed())).is_ok() {
+        let Line { label, bar, end } = &self.0;
+        if end.set((outcome, bar.elapsed(), label())).is_ok() {
             bar.abandon();
         }
     }
@@ -191,7 +204,7 @@ impl Drop for Progress {
             let mut text = String::new();
             for Line { label, bar, end } in lines.bars.drain(..) {
                 let row = Row {
-                    label: &label,
+                    label: label(),
                     label_width: LABEL_WIDTH.load(Ordering::Relaxed),
                     position: bar.position(),
                     total: bar.length(),
@@ -215,8 +228,8 @@ impl Drop for Progress {
     }
 }
 
-struct Row<'a> {
-    label: &'a str,
+struct Row {
+    label: String,
     label_width: usize,
     position: u64,
     total: Option<u64>,
@@ -227,10 +240,11 @@ struct Row<'a> {
     outcome: Option<Outcome>,
 }
 
-impl Row<'_> {
-    /// With the time and the speed it had when it ended, if it did.
+impl Row {
+    /// With the label, the time and the speed it had when it ended, if it did.
     fn ended(mut self, end: &End) -> Self {
-        if let Some((outcome, elapsed)) = end.get() {
+        if let Some((outcome, elapsed, label)) = end.get() {
+            self.label.clone_from(label);
             self.outcome = Some(*outcome);
             self.elapsed = *elapsed;
             self.speed = self.position as f64 / elapsed.as_secs_f64().max(0.001);
@@ -255,7 +269,7 @@ impl Row<'_> {
             None => paint(color(AnsiColor::Green), spinner(self.elapsed)),
         };
         let label_width = self.label_width.min(width / 3);
-        let label = truncate_str(self.label, label_width, "…");
+        let label = truncate_str(&self.label, label_width, "…");
         let padding = " ".repeat(label_width.saturating_sub(measure_text_width(&label)));
 
         let total = self.total.map_or("?".to_owned(), |total| total.to_string());
@@ -349,7 +363,7 @@ mod tests {
 
     fn row(position: u64, total: Option<u64>, outcome: Option<Outcome>, width: usize) -> String {
         let row = Row {
-            label: "Packing",
+            label: "Packing".into(),
             label_width: 9,
             position,
             total,

@@ -323,7 +323,9 @@ wait as files in the temporary folder of the system, and are leveled once all of
 `join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. `load_archive` unpacks
 the archive there first.
 
-While it runs, the nodes are listed below the progress bar. Those that work right now are highlighted,
+A new progress bar starts after each node that waits for all pages, such as `autolevel`. It has the name
+of the node that took the most time since the bar before it. While it runs, the nodes are listed below
+the progress bar. Those that work right now are highlighted,
 and those that did nothing yet are gray. In a terminal that is too low for all of them, only the ones
 that work are there. The list stays at the end, and its times show which node is slow:
 

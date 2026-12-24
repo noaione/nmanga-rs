@@ -4,8 +4,9 @@ use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ::console::measure_text_width;
 use anstyle::{AnsiColor, Style};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr};
@@ -131,13 +132,21 @@ impl WorkflowArgs {
     }
 }
 
+/// The time that the pages in a node have spent there, together.
+struct Busy {
+    /// On how many pages it works now.
+    pages: u32,
+    /// Until `since`.
+    time: Duration,
+    since: Instant,
+}
+
 /// What a node has done so far, in all volumes of a book.
 struct NodeState {
     name: String,
     kind: &'static str,
     outputs: &'static [&'static str],
-    /// On how many pages it works now.
-    working: AtomicUsize,
+    busy: Mutex<Busy>,
     /// The pages that left each output.
     pages: Vec<AtomicUsize>,
     /// In microseconds.
@@ -147,6 +156,18 @@ struct NodeState {
 const NODE_COLUMNS: [&str; 4] = ["node", "type", "pages", "time"];
 
 impl NodeState {
+    /// On how many pages it works now, and the time that all of them have taken so far. `change` is for
+    /// pages that come or go.
+    fn busy(&self, change: i32) -> (u32, Duration) {
+        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let more = now.duration_since(busy.since) * busy.pages;
+        busy.time += more;
+        busy.since = now;
+        busy.pages = busy.pages.saturating_add_signed(change);
+        (busy.pages, busy.time)
+    }
+
     fn pages(&self) -> String {
         let pages = self.pages.iter().map(|pages| pages.load(Relaxed));
         if self.outputs.is_empty() {
@@ -168,6 +189,20 @@ impl NodeState {
     }
 }
 
+/// The label of a round in which no node has worked yet.
+const UNNAMED: &str = "Processing";
+
+/// The node that took the most time since `before`, which names a round of pages through many nodes.
+fn slowest(nodes: &[NodeState], before: &[Duration]) -> String {
+    nodes
+        .iter()
+        .zip(before)
+        .map(|(node, before)| (node.busy(0).1.saturating_sub(*before), &node.name))
+        .filter(|(time, _)| !time.is_zero())
+        .max_by_key(|(time, _)| *time)
+        .map_or_else(|| UNNAMED.to_owned(), |(_, name)| name.clone())
+}
+
 /// The nodes while they run. Those that work now stand out, and those that did nothing yet are gray.
 fn live(nodes: &[NodeState], time: Duration, height: usize) -> String {
     // The header, and the progress lines above.
@@ -177,7 +212,7 @@ fn live(nodes: &[NodeState], time: Duration, height: usize) -> String {
         .filter_map(|node| {
             let passed = || node.pages.iter().any(|pages| pages.load(Relaxed) > 0);
             let started = node.took.load(Relaxed) > 0 || passed();
-            if node.working.load(Relaxed) > 0 {
+            if node.busy(0).0 > 0 {
                 let mark = format!("{} ", console::spinner(time));
                 Some(node.row(&mark, AnsiColor::Green.on_default().bold()))
             } else if !fits {
@@ -209,7 +244,11 @@ impl Reporter {
             name: step.name.clone(),
             kind: step.kind.name,
             outputs: step.kind.outputs,
-            working: AtomicUsize::new(0),
+            busy: Mutex::new(Busy {
+                pages: 0,
+                time: Duration::ZERO,
+                since: Instant::now(),
+            }),
             pages: (0..step.kind.outputs.len().max(1))
                 .map(|_| AtomicUsize::new(0))
                 .collect(),
@@ -239,9 +278,22 @@ impl Reporter {
 }
 
 impl Observer for Reporter {
-    fn round_started(&self, label: &str, pages: usize) {
+    fn round_started(&self, label: Option<&str>, pages: usize) {
         let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        *progress = Some(console::progress(label, Some(pages as u64)));
+        let total = Some(pages as u64);
+        *progress = Some(match label {
+            Some(label) => console::progress(label, total),
+            None => {
+                let nodes = self.nodes.clone();
+                let before: Vec<Duration> = nodes.iter().map(|node| node.busy(0).1).collect();
+                let names = nodes.iter().map(|node| node.name.clone());
+                let widest = names
+                    .chain([UNNAMED.to_owned()])
+                    .max_by_key(|name| measure_text_width(name))
+                    .unwrap_or_default();
+                console::start_named(&widest, total, move || slowest(&nodes, &before))
+            }
+        });
     }
 
     fn volume_started(&self, volume: &str, at: usize, of: usize) {
@@ -282,12 +334,12 @@ impl Observer for Reporter {
     }
 
     fn node_started(&self, step: usize) {
-        self.nodes[step].working.fetch_add(1, Relaxed);
+        self.nodes[step].busy(1);
     }
 
     fn node_stopped(&self, step: usize, took: Duration) {
         let node = &self.nodes[step];
-        node.working.fetch_sub(1, Relaxed);
+        node.busy(-1);
         node.took.fetch_add(took.as_micros() as u64, Relaxed);
     }
 
@@ -391,7 +443,11 @@ mod tests {
             name: name.into(),
             kind: "kind",
             outputs,
-            working: AtomicUsize::new(working),
+            busy: Mutex::new(Busy {
+                pages: working,
+                time: Duration::from_micros(took),
+                since: Instant::now(),
+            }),
             pages: pages.iter().map(|&pages| AtomicUsize::new(pages)).collect(),
             took: AtomicU64::new(took),
         };
@@ -412,5 +468,15 @@ mod tests {
         assert_eq!(styles, ["\x1b[36m", "\x1b[1m\x1b", "\x1b[90m"]);
         // Only those that work, as the list has to fit.
         assert_eq!(live(&nodes, Duration::ZERO, 7).lines().count(), 2);
+
+        // What was before the round does not count, and a page that is still in a node does.
+        let second = Duration::from_secs(1);
+        assert_eq!(slowest(&nodes[2..], &[Duration::ZERO]), "Processing");
+        assert_eq!(slowest(&nodes, &[Duration::ZERO; 3]), "detect");
+        nodes[0].busy.lock().unwrap().time = second;
+        assert_eq!(slowest(&nodes, &[Duration::ZERO, second, second]), "load");
+        nodes[2].busy.lock().unwrap().pages = 1;
+        nodes[2].busy.lock().unwrap().since -= 2 * second;
+        assert_eq!(slowest(&nodes, &[Duration::ZERO, second, second]), "save");
     }
 }
