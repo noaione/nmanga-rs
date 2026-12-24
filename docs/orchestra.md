@@ -312,7 +312,7 @@ is an error.
   its first page.
 - A page that no node changed is saved as the file it was, with its time.
 - Two pages with the same name in one folder stop the run, also if only the case differs.
-- Pages wait in a temporary folder next to the target, and are moved in when the whole run has
+- Pages wait in temporary folders next to the target, and are moved in when the whole run has
   worked. A failed or cancelled run, also with Ctrl+C, leaves your folders as they were.
 - `save_folder` refuses a folder that has files. With `-f` it replaces the files of the same name and
   leaves the others alone.
@@ -327,17 +327,17 @@ is an error.
 
 A worker takes one page and carries it as far through the graph as it can, so `-t` is also how many
 pages are in memory. `autolevel` needs the blacks of all pages before it can level one. Its pages
-wait as files in the temporary folder of the system, and are leveled once all of them are measured.
+wait as files in a temporary folder, and are leveled once all of them are measured.
 
 `join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. So does
 `infer`, which then has all of its pages at once and never holds up the nodes before it. `load_archive`
 unpacks the archive there first.
 
-They are in a folder named `nmanga-orchestra-…` there, which is `$TMPDIR` on macOS and often `/tmp` on
-Linux. Pages that a save node has taken are in a hidden folder named `.nmanga-….tmp` next to the target,
-and are moved into it at the end. Both folders are removed when the run ends or is stopped. So in the
-`denoise.json` above, color pages are soon next to the target, but gray ones only after `level` has all
-of them.
+They are in a folder named `.nmanga-waiting-….tmp` next to the first target, so they are on the same disk
+as what you save. Pages that a save node has taken are next to its target in `.nmanga-….tmp`, and are
+moved into the target at the end. These folders are removed when the run ends or is stopped. In the
+`denoise.json` above, color pages are soon in the second one, and gray ones stay in the first until
+`level` has all of them.
 
 While it runs, each node has a line. It is highlighted while the node works, and has the count of its
 own pages and the time so far. The time left and the speed are there too once all of its pages have

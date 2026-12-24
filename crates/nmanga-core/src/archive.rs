@@ -13,7 +13,7 @@ use encoding_rs::SHIFT_JIS;
 use flate2::read::MultiGzDecoder;
 use lzma_rust2::XzReader;
 use sevenz_rust2::{ArchiveReader, Password};
-use tempfile::{NamedTempFile, SpooledTempFile, spooled_tempfile};
+use tempfile::{NamedTempFile, SpooledTempFile, spooled_tempfile_in};
 use zip::ZipArchive;
 
 /// What Python's `mimetypes` and its additions in `nmanga` call an image.
@@ -123,6 +123,8 @@ pub struct Source {
     path: PathBuf,
     reader: Reader,
     images: Arc<[Image]>,
+    /// Where an archive that does not fit in memory is unpacked.
+    temp: PathBuf,
 }
 
 /// An entry that is a regular file.
@@ -213,6 +215,7 @@ impl Source {
             path,
             reader,
             images: images.into(),
+            temp: std::env::temp_dir(),
         })
     }
 
@@ -223,12 +226,18 @@ impl Source {
         Arc::clone(&self.images)
     }
 
+    /// Unpack into `folder` what does not fit in memory, not into the temporary folder of the system.
+    pub fn unpack_in(&mut self, folder: &Path) {
+        self.temp = folder.to_path_buf();
+    }
+
     /// Read one of [`Source::images`], in any order.
     pub fn read(&mut self, image: &Image) -> Result<Vec<u8>, ArchiveError> {
         let Self {
             path,
             reader,
             images,
+            temp,
         } = self;
         let failed = |name: &str, error| ArchiveError::Read {
             path: path.clone(),
@@ -250,7 +259,7 @@ impl Source {
                         let mut current = image.index;
                         let wanted = images.iter().map(|image| image.index).collect();
                         // A failure keeps nothing, so half an image is never served.
-                        let done = unpack(*kind, path, &wanted, MEMORY_LIMIT, &mut current)
+                        let done = unpack(*kind, path, &wanted, (MEMORY_LIMIT, temp), &mut current)
                             .map_err(|error| {
                                 let broken = images.iter().find(|image| image.index == current);
                                 failed(&broken.unwrap_or(image).name, error)
@@ -622,17 +631,17 @@ fn read_place(file: &mut (impl Read + Seek), places: &Places, index: usize) -> i
 }
 
 /// Unpack the `wanted` entries of an archive one after another, in memory up to `limit` bytes and
-/// in a temporary file past that. The bytes are counted as they come, not as the archive says.
+/// in a temporary file in `folder` past that. The bytes are counted as they come, not as the archive says.
 ///
 /// `current` is left at the entry being written, to name it if that fails.
 fn unpack(
     kind: Kind,
     path: &Path,
     wanted: &HashSet<usize>,
-    limit: usize,
+    (limit, folder): (usize, &Path),
     current: &mut usize,
 ) -> io::Result<(SpooledTempFile, Places)> {
-    let mut file = spooled_tempfile(limit);
+    let mut file = spooled_tempfile_in(limit, folder);
     let mut places = Places::new();
     // `size` is what the archive says, for the formats that do not check it.
     let mut save = |index, size: Option<u64>, copy: &mut dyn FnMut(&mut SpooledTempFile) -> _| {
@@ -1032,9 +1041,12 @@ mod tests {
             packed += 1;
             let sizes: Vec<usize> = PAGES.iter().map(|(_, page)| page.len()).collect();
             let total = sizes.iter().sum();
+            let missing = dir.path().join("missing");
+            assert!(unpack(kind, &path, &wanted, (0, &missing), &mut 0).is_err());
             // Nothing in memory, the change in the middle of a page, and everything in memory.
             for limit in [0, sizes[0] + 1, total] {
-                let (mut pages, places) = unpack(kind, &path, &wanted, limit, &mut 0).unwrap();
+                let (mut pages, places) =
+                    unpack(kind, &path, &wanted, (limit, dir.path()), &mut 0).unwrap();
                 assert_eq!(pages.is_rolled(), limit < total, "{file}: {limit}");
                 // Backwards, as pages can be read in any order.
                 for (image, (_, page)) in images.iter().zip(PAGES).rev() {

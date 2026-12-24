@@ -390,6 +390,7 @@ fn unpack(
     observer: &dyn Observer,
 ) -> Result<Vec<Page>, RunError> {
     let mut source = Source::open(archive)?;
+    source.unpack_in(stash);
     let images = source.images();
     if images.is_empty() {
         observer.warning(&format!("there are no images in {}", archive.display()));
@@ -516,13 +517,7 @@ fn run_volume(
     #[cfg(feature = "pgrt")] sessions: &crate::infer::Sessions,
 ) -> Result<Vec<Saved>, RunError> {
     let staging = Staging::new(saves(workflow, volume), options.force)?;
-    let stash = tempfile::Builder::new()
-        .prefix("nmanga-orchestra-")
-        .tempdir()
-        .map_err(|error| RunError::Write {
-            path: std::env::temp_dir(),
-            error,
-        })?;
+    let stash = staging.stash()?;
 
     let mut pages = Vec::new();
     let mut most = 0;

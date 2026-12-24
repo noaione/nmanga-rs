@@ -528,6 +528,34 @@ fn a_failed_run_leaves_targets_as_they_were() {
     assert_eq!(names(&dir.path().join("new/deeper")), ["p1.jpg", "p4.jpg"]);
 }
 
+/// Looks at what is next to the target when a page has left `level`, so all of them have waited.
+struct Beside<'a>(&'a TempDir, Mutex<Vec<String>>);
+
+impl Observer for Beside<'_> {
+    fn page_passed(&self, step: usize, _: usize) {
+        if step == 1 {
+            *self.1.lock().unwrap() = names(self.0.path());
+        }
+    }
+}
+
+#[test]
+fn pages_wait_next_to_the_target() {
+    let dir = book();
+    let beside = Beside(&dir, Mutex::default());
+    let nodes = json!({
+        "load": load_in(),
+        "level": {"type": "autolevel", "from": "load"},
+        "png": {"type": "encode_png", "from": "level"},
+        "save": save("png", "out"),
+    });
+    run_with(&dir, nodes, 1, false, &beside).unwrap();
+    let seen = beside.1.into_inner().unwrap();
+    let waiting = |name: &&String| name.starts_with(".nmanga-waiting-");
+    assert_eq!(seen.iter().filter(waiting).count(), 1, "{seen:?}");
+    assert_eq!(names(dir.path()), ["flow.json", "in", "out"]);
+}
+
 /// Cancels after some pages, counted over all nodes.
 struct Cancel {
     after: usize,

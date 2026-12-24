@@ -126,7 +126,7 @@ on every action. The number of pages in flight is limited too.
 ## safety
 
 - Saving goes to a temporary folder next to the target, and is moved into place when the run
-  finishes. A failed or cancelled run leaves the target as it was.
+  finishes. Pages that wait are next to the first target, not on the disk of the system. A failed or cancelled run leaves the target as it was.
 - A save node refuses a target that already has files, unless told to replace them.
 - Two pages with the same output name stop the run before anything is moved.
 - A page that fails stops the run by default. A node can be set to pass the page on unchanged,

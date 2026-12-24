@@ -210,6 +210,22 @@ impl Staging {
         Ok(staging)
     }
 
+    /// Makes a folder for the pages that wait. It is next to the first target too, as they can need a
+    /// lot of space, and the disk of the system may be small.
+    pub(crate) fn stash(&self) -> Result<TempDir, RunError> {
+        let beside = self
+            .targets
+            .first()
+            .and_then(|target| target.temp.path().parent());
+        // Without a target nothing is saved.
+        let beside = beside.map_or_else(std::env::temp_dir, Path::to_path_buf);
+        tempfile::Builder::new()
+            .prefix(".nmanga-waiting-")
+            .suffix(".tmp")
+            .tempdir_in(&beside)
+            .map_err(write_error(&beside))
+    }
+
     /// Takes a page for the target of `step`, as `name`. `page` says where it came from.
     pub(crate) fn add(
         &self,
