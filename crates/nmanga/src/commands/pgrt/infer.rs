@@ -171,7 +171,7 @@ fn kernel_option(text: &str) -> Result<(String, i64), &'static str> {
 }
 
 /// The folder that the Python version uses.
-fn default_cache() -> Option<PathBuf> {
+pub(crate) fn default_cache() -> Option<PathBuf> {
     let parent = if cfg!(windows) {
         "AppData/Local"
     } else {

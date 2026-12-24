@@ -23,6 +23,7 @@ pub mod lookup;
 pub mod manualsplit;
 pub mod merge;
 pub mod optimize;
+pub mod orchestra;
 pub mod pack;
 pub mod pdf;
 #[cfg(feature = "pgrt")]
@@ -51,7 +52,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Auto Processing",
         "Commands for automatically analyzing and processing images",
-        &["autolevel2", "autoposterize"],
+        &["orchestra", "autolevel2", "autoposterize"],
     ),
     #[cfg(feature = "pgrt")]
     (
@@ -148,6 +149,9 @@ pub enum Command {
     Mixmatch(convert::Mixmatch),
     /// Optimize PNG and JPEG images without touching their pixels
     Optimize(optimize::Optimize),
+    /// Orchestrator for manga processing
+    #[command(subcommand, arg_required_else_help = true)]
+    Orchestra(orchestra::Orchestra),
     /// Pack a release to an archive.
     Pack(pack::Pack),
     /// Comment an archive file.
@@ -284,6 +288,7 @@ impl Command {
                 timed(|| command.run())
             }
             Self::Lookup(command) => timed(|| command.run()),
+            Self::Orchestra(command) => command.run(),
             Self::Imops(command) => timed(|| command.run()),
             Self::Spreads(command) => timed(|| command.run()),
             #[cfg(feature = "pgrt")]

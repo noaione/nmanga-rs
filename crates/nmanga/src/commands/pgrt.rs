@@ -9,7 +9,7 @@ use nmanga_infer::backends;
 use crate::console::{self, Cell};
 use crate::options::existing_folder;
 
-mod infer;
+pub(super) mod infer;
 mod packages;
 
 #[derive(Debug, Subcommand)]

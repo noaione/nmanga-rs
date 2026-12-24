@@ -31,6 +31,8 @@ nmanga-orchestra = { path = "crates/nmanga-orchestra" }
 # Arguments
 clap = { version = "4.6.10", features = ["derive"] }
 clap_complete = "4.6.12"
+# Ctrl+C, so that `epub render` and `orchestra run` can clean up
+ctrlc = { version = "3.5.4", features = ["termination"] }
 
 # Colours, progress and questions
 anstream = "1.0.1"
@@ -100,7 +102,6 @@ similar = "3.3.0"
 # default. The default features stay on, as without `offline` the build downloads the protocol.
 headless_chrome = "1.0.22"
 base64 = "0.22.1"
-ctrlc = { version = "3.5.4", features = ["termination"] }
 
 ## Files
 # Renames that never replace a file, on Windows and on the others

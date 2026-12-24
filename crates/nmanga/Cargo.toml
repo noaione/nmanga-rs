@@ -12,9 +12,9 @@ description = "Tooling to help manage manga archival process and management tool
 
 [features]
 # `nmanga epub render`, which needs a Chromium browser when it runs.
-epub-render = ["dep:ctrlc", "nmanga-ebook/epub-render"]
+epub-render = ["nmanga-ebook/epub-render"]
 # `nmanga pgrt`. Each GPU backend turns it on, and without one it can only make and read packages.
-pgrt = ["dep:nmanga-infer"]
+pgrt = ["dep:nmanga-infer", "nmanga-orchestra/pgrt"]
 cuda = ["pgrt", "nmanga-infer/cuda"]
 hip = ["pgrt", "nmanga-infer/hip"]
 vulkan = ["pgrt", "nmanga-infer/vulkan"]
@@ -26,7 +26,7 @@ clap.workspace = true
 clap_complete.workspace = true
 color-eyre.workspace = true
 console.workspace = true
-ctrlc = { workspace = true, optional = true }
+ctrlc.workspace = true
 indicatif.workspace = true
 inquire.workspace = true
 jiff.workspace = true
@@ -34,6 +34,7 @@ nmanga-core.workspace = true
 nmanga-ebook.workspace = true
 nmanga-image.workspace = true
 nmanga-infer = { workspace = true, optional = true }
+nmanga-orchestra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -41,5 +42,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 lopdf.workspace = true
+lukisan.workspace = true
 pemulih-gambar-common.workspace = true
 zip.workspace = true
