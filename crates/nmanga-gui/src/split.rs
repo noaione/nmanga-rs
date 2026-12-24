@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
+use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
     self, Align, Align2, Button, Context, CornerRadius, FontId, Frame, Grid, Id, Image, Key, Label,
-    Layout, Margin, Modal, Modifiers, Panel, ProgressBar, Rect, Response, RichText, Role,
+    Layout, Margin, Modal, Modifiers, Panel, Popup, ProgressBar, Rect, Response, RichText, Role,
     ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, vec2,
 };
 use nmanga_core::archive::{ARCHIVE_EXTENSIONS, is_archive};
@@ -18,9 +19,10 @@ use nmanga_core::chapters::{
 use nmanga_core::number::Volume;
 use rfd::FileDialog;
 
+use crate::history::{History, Version, typed_into};
 use crate::look::{self, chapter_color, palette};
 use crate::parts::{Level, field, file_name, name_field, say_in, show_folder};
-use crate::plan::{Column, Plan, Selection, count, custom_pages, page_label};
+use crate::plan::{Column, Plan, Row, Selection, count, custom_pages, page_label};
 use crate::thumbnails::{Thumbnail, Thumbnails};
 
 /// Pages in the grid are at least this wide, and wider to fill the line.
@@ -78,7 +80,12 @@ pub struct SplitView {
     has_rules: bool,
     loaded: Option<Loaded>,
     plan: Plan,
+    history: History<Vec<Row>>,
     selection: Selection,
+    /// The page that is shown instead of the grid.
+    large: Option<usize>,
+    /// The page that the grid scrolls to.
+    reveal: Option<usize>,
     /// The pointer is held down since it was on a page.
     is_picking: bool,
     /// For the chapters of the same length.
@@ -138,6 +145,7 @@ impl SplitView {
         }
         if self.source.as_ref() != Some(&path) {
             self.plan.rows.clear();
+            self.history = History::default();
         }
         if !self.output_is_own {
             let folder = path.parent().unwrap_or(&path);
@@ -146,6 +154,7 @@ impl SplitView {
         self.loaded = None;
         self.finished = None;
         self.selection = Selection::default();
+        (self.large, self.reveal) = (None, None);
         self.source = Some(path.clone());
         self.plan.update(&[]);
         let rules = match self.rules() {
@@ -352,6 +361,12 @@ impl SplitView {
     pub fn show(&mut self, ui: &mut Ui) {
         let context = ui.ctx().clone();
         let is_free = self.job.is_none();
+        if is_free
+            && !self.is_asking
+            && let Some(rows) = self.history.keys(ui)
+        {
+            self.restore(rows);
+        }
         let frame = Frame::new().fill(ui.visuals().panel_fill);
         Panel::top("source")
             .frame(frame.inner_margin(Margin::symmetric(16, 12)))
@@ -382,7 +397,10 @@ impl SplitView {
             .frame(canvas.inner_margin(Margin::symmetric(16, 0)))
             .show(ui, |ui| {
                 let all = ui.max_rect().expand2(vec2(16.0, 0.0));
-                ui.add_enabled_ui(is_free, |ui| self.grid(ui));
+                ui.add_enabled_ui(is_free, |ui| match self.large {
+                    Some(at) => self.large(ui, at),
+                    None => self.grid(ui),
+                });
                 if is_free && context.input(|input| !input.raw.hovered_files.is_empty()) {
                     let stroke = Stroke::new(3.0, palette(ui).accent);
                     let painter = ui.painter().with_clip_rect(all);
@@ -392,6 +410,15 @@ impl SplitView {
         if self.is_asking {
             self.ask(&context);
         }
+        self.history.follow(&self.plan.rows, typed_into(ui));
+    }
+
+    /// Goes back to these chapters.
+    fn restore(&mut self, rows: Vec<Row>) {
+        self.plan.rows = rows;
+        let pages = self.loaded.as_ref().map_or(&[][..], |loaded| &loaded.pages);
+        self.plan.update(pages);
+        self.forget_errors();
     }
 
     fn source(&mut self, ui: &mut Ui) {
@@ -548,6 +575,13 @@ impl SplitView {
     }
 
     fn chapters(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Chapters");
+            ui.add_space(6.0);
+            if let Some(rows) = self.history.buttons(ui) {
+                self.restore(rows);
+            }
+        });
         let Self {
             loaded,
             plan,
@@ -559,7 +593,6 @@ impl SplitView {
         let has_picked = !selection.picked.is_empty();
         let mut changed = false;
 
-        ui.heading("Chapters");
         ui.horizontal_wrapped(|ui| {
             let add = Button::new("Add the selected pages");
             if ui.add_enabled(has_picked, add).clicked() {
@@ -721,7 +754,7 @@ impl SplitView {
         let pages = &loaded.pages;
         ui.add_space(12.0);
         match self.selection.picked.len() {
-            0 => ui.weak("Drag over pages to select them, or click two of them with Shift"),
+            0 => ui.weak("Drag over pages to select them, or double-click one to see it large"),
             picked => ui.label(look::bold(format!("{} selected", count(picked, "page")))),
         };
         let has_focus = ui.memory(|memory| memory.focused().is_some());
@@ -740,7 +773,13 @@ impl SplitView {
         let size = vec2(width, (width * HEIGHT_TO_WIDTH).round() + NEAR + STRIP);
         let lines = pages.len().div_ceil(columns);
         let owners = &self.plan.owners;
-        ScrollArea::vertical()
+        let mut scroll = ScrollArea::vertical();
+        if let Some(at) = self.reveal.take() {
+            let top = (at / columns) as f32 * (size.y + gap.y);
+            let above = (ui.available_height() - size.y) / 2.0;
+            scroll = scroll.vertical_scroll_offset((top - above).max(0.0));
+        }
+        scroll
             .auto_shrink(false)
             .show_rows(ui, size.y, lines, |ui, shown| {
                 let shown = shown.start * columns..(shown.end * columns).min(pages.len());
@@ -763,6 +802,11 @@ impl SplitView {
                             };
                             let response = cell.show(ui, size);
                             let modifiers = ui.input(|input| input.modifiers);
+                            // A click elsewhere right before counts as the first of three.
+                            let is_double = response.double_clicked() || response.triple_clicked();
+                            if is_double && modifiers.is_none() {
+                                self.large = Some(at);
+                            }
                             if response.drag_started() {
                                 self.is_picking = true;
                                 if !modifiers.shift {
@@ -783,6 +827,95 @@ impl SplitView {
                     });
                 }
             });
+    }
+
+    /// One page as large as it fits, with the keys to go on.
+    fn large(&mut self, ui: &mut Ui, at: usize) {
+        let Some(loaded) = &mut self.loaded else {
+            return;
+        };
+        let page = &loaded.pages[at];
+        let last = loaded.pages.len() - 1;
+        let (mut to, mut close) = (at, false);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            close = ui.button("Back to all pages").clicked();
+            if ui.add_enabled(at > 0, Button::new("Previous")).clicked() {
+                to = at - 1;
+            }
+            if ui.add_enabled(at < last, Button::new("Next")).clicked() {
+                to = at + 1;
+            }
+            ui.add_space(6.0);
+            ui.label(look::bold(format!("Page {}", page_label(page))));
+            match self.plan.owners.get(at).copied().flatten() {
+                Some(row) => {
+                    let (rect, _) = ui.allocate_exact_size(MARK, Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, chapter_color(row));
+                    ui.label(format!("Chapter {}", self.plan.rows[row].number));
+                }
+                None => drop(ui.weak("In no chapter")),
+            }
+            let picked = self.selection.picked.len();
+            if picked > 1 {
+                ui.label(format!("{} selected", count(picked, "page")));
+            }
+            ui.add(Label::new(RichText::new(&page.file_name).weak()).truncate());
+        });
+
+        let pixels = ui.pixels_per_point();
+        let room = ui.available_size() - vec2(0.0, 12.0);
+        let (rect, response) = ui.allocate_exact_size(room.max(Vec2::ZERO), Sense::click());
+        response.widget_info(|| {
+            let text = format!("large page {}", page_label(page));
+            WidgetInfo::labeled(Role::Image, ui.is_enabled(), text)
+        });
+        let room = (rect.size() * pixels).floor().max(Vec2::splat(1.0));
+        loaded.thumbnails.show_first(at..last.min(at + 8) + 1);
+        let context = ui.ctx().clone();
+        let picture = [room.x as u32, room.y as u32];
+        match loaded.thumbnails.large(at, picture, &context) {
+            Thumbnail::Ready(texture) => {
+                let size = texture.resolution_vec2();
+                let size = size * (room / size).min_elem() / pixels;
+                // On whole pixels, as it is blurred between them.
+                let from = (rect.center() - size / 2.0).round_to_pixels(pixels);
+                Image::new(texture).paint_at(ui, Rect::from_min_size(from, size));
+            }
+            Thumbnail::Waiting => {
+                let place = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+                ui.put(place, Spinner::new().size(28.0));
+            }
+            Thumbnail::Failed => {
+                let place = Rect::from_center_size(rect.center(), vec2(rect.width(), 28.0));
+                ui.put(place, Label::new("This page cannot be shown"));
+            }
+        }
+
+        // A field, a menu or a question takes the same keys.
+        let is_taken = typed_into(ui).is_some() || Popup::is_any_open(&context) || self.is_asking;
+        let mut extend = false;
+        if ui.is_enabled() && !is_taken {
+            let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+            extend = ui.input(|input| input.modifiers.shift);
+            if pressed(Key::ArrowRight) || pressed(Key::ArrowDown) {
+                to = last.min(at + 1);
+            }
+            if pressed(Key::ArrowLeft) || pressed(Key::ArrowUp) {
+                to = at.saturating_sub(1);
+            }
+            close |= pressed(Key::Escape) || response.double_clicked();
+        }
+        if to != at {
+            self.large = Some(to);
+            match extend {
+                true => self.selection.extend_to(to),
+                false => self.selection.only(to),
+            }
+        }
+        if close {
+            (self.large, self.reveal) = (None, Some(to));
+        }
     }
 
     fn messages(&self, ui: &mut Ui) {
@@ -837,6 +970,14 @@ impl SplitView {
         if split {
             self.split(context);
         }
+    }
+}
+
+impl Version for Vec<Row> {
+    type Key = Self;
+
+    fn key(&self) -> Self {
+        self.clone()
     }
 }
 
@@ -966,6 +1107,8 @@ mod tests {
         }
         let mut harness = Harness::builder()
             .with_size([1280.0, 860.0])
+            // Two clicks have to be close to be a double click.
+            .with_step_dt(1.0 / 60.0)
             .with_context_setup(look::apply)
             .build_ui_state(
                 |ui, view: &mut SplitView| {
@@ -1060,6 +1203,84 @@ mod tests {
         let text = messages(&harness);
         assert!(text.contains("Skipped as they exist: 001, 002"), "{text}");
         assert!(dir.path().join("003.cbz").exists());
+    }
+
+    #[test]
+    fn a_large_page_picks_with_the_keys() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = open(&dir, &["1.png", "2.png", "3.png", "4.png"]);
+        // Right before, which must not matter.
+        click(&mut harness, "Page numbers");
+        click(&mut harness, "Page numbers");
+        let place = harness.get_by_label("page 002, no chapter").rect().center();
+        for _ in 0..2 {
+            harness.drag_at(place);
+            harness.drop_at(place);
+        }
+        harness.run_steps(3);
+        harness.get_by_label("large page 002");
+
+        let start = Instant::now();
+        let is_made = |harness: &Harness<'static, SplitView>| {
+            let loaded = harness.state().loaded.as_ref().unwrap();
+            loaded.thumbnails.has_large(1)
+        };
+        while !is_made(&harness) {
+            assert!(start.elapsed() < Duration::from_secs(20), "it is not made");
+            thread::sleep(Duration::from_millis(5));
+            harness.step();
+        }
+
+        harness.key_press(Key::ArrowRight);
+        harness.run_steps(2);
+        harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        harness.run_steps(2);
+        // There is no page after the last one.
+        harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        harness.run_steps(2);
+        harness.get_by_label("large page 004");
+        click(&mut harness, "Add the selected pages");
+        assert_eq!(rows(&harness), ["1: 003-004"]);
+        harness.get_by_label("Chapter 1");
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        harness.get_by_label("page 004, chapter 1");
+    }
+
+    #[test]
+    fn chapters_are_taken_back() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = open(&dir, &["1.png", "2.png", "3.png", "4.png"]);
+        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+        click(&mut harness, "Split evenly into");
+        let even = rows(&harness);
+        fill(&mut harness, "title of row 1", "a");
+        fill(&mut harness, "title of row 1", "b");
+        click(&mut harness, "Clear");
+        assert!(rows(&harness).is_empty());
+
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run_steps(3);
+        assert_eq!(rows(&harness), even);
+        assert_eq!(harness.state().plan.rows[0].title.len(), 2);
+        // What was typed is one step.
+        click(&mut harness, "Undo");
+        assert_eq!(rows(&harness), even);
+        assert_eq!(harness.state().plan.rows[0].title, "");
+        harness.get_by_label("page 001, chapter 1");
+        click(&mut harness, "Undo");
+        harness.get_by_label("page 001, no chapter");
+        harness.key_press_modifiers(redo, Key::Z);
+        harness.run_steps(3);
+        assert_eq!(rows(&harness), even);
+
+        // Those of another book are gone.
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let context = harness.ctx.clone();
+        harness.state_mut().open(other, &context);
+        wait(&mut harness);
+        assert!(harness.get_by_label("Undo").accesskit_node().is_disabled());
     }
 
     #[test]

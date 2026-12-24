@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, available_parallelism};
 
@@ -68,6 +68,16 @@ pub struct Thumbnails {
     shared: Arc<Shared>,
     made: Receiver<Made>,
     thumbnails: Vec<Thumbnail>,
+    /// The page and the size in pixels of the last large one that was asked for.
+    asked: Option<(usize, [u32; 2])>,
+    making: Option<Receiver<Option<ColorImage>>>,
+    large: Option<(usize, Thumbnail)>,
+}
+
+fn load(name: String, image: Option<ColorImage>, context: &Context) -> Thumbnail {
+    image.map_or(Thumbnail::Failed, |image| {
+        Thumbnail::Ready(context.load_texture(name, image, TextureOptions::LINEAR))
+    })
 }
 
 impl Thumbnails {
@@ -95,21 +105,57 @@ impl Thumbnails {
             shared,
             made,
             thumbnails: (0..count).map(|_| Thumbnail::Waiting).collect(),
+            asked: None,
+            making: None,
+            large: None,
         })
     }
 
     /// Takes over what was made since the last call.
     pub fn update(&mut self, context: &Context) {
         for (at, image) in self.made.try_iter() {
-            self.thumbnails[at] = image.map_or(Thumbnail::Failed, |image| {
-                let name = format!("page {at}");
-                Thumbnail::Ready(context.load_texture(name, image, TextureOptions::LINEAR))
-            });
+            self.thumbnails[at] = load(format!("page {at}"), image, context);
         }
     }
 
     pub fn get(&self, image: usize) -> &Thumbnail {
         self.thumbnails.get(image).unwrap_or(&Thumbnail::Failed)
+    }
+
+    /// A page that fills this many pixels. Its thumbnail stands in until that is made.
+    ///
+    /// Only one is made at a time, so that going through the pages quickly skips some.
+    pub fn large(&mut self, at: usize, room: [u32; 2], context: &Context) -> &Thumbnail {
+        if let (Some(making), Some((page, _))) = (&self.making, self.asked) {
+            match making.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                made => {
+                    let image = made.ok().flatten();
+                    self.large = Some((page, load("large page".to_owned(), image, context)));
+                    self.making = None;
+                }
+            }
+        }
+        if self.making.is_none() && self.asked != Some((at, room)) {
+            let (sender, receiver) = channel();
+            let (shared, context) = (self.shared.clone(), context.clone());
+            thread::spawn(move || {
+                let [width, height] = room;
+                // The window may be gone by now.
+                let _ = sender.send(shared.make(at, ResizeTarget::Fit { width, height }));
+                context.request_repaint();
+            });
+            (self.asked, self.making) = (Some((at, room)), Some(receiver));
+        }
+        match &self.large {
+            Some((page, large)) if *page == at => large,
+            _ => self.get(at),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn has_large(&self, at: usize) -> bool {
+        matches!(self.large, Some((page, Thumbnail::Ready(_))) if page == at)
     }
 
     /// Makes those that are on the screen before the others.
@@ -130,18 +176,22 @@ impl Shared {
             let Some(next) = lock(&self.queue).next() else {
                 return;
             };
-            if sender.send((next, self.make(next))).is_err() {
+            if sender
+                .send((next, self.make(next, ResizeTarget::Width(self.width))))
+                .is_err()
+            {
                 return;
             }
             context.request_repaint();
         }
     }
 
-    fn make(&self, at: usize) -> Option<ColorImage> {
+    /// No page gets larger than it is.
+    fn make(&self, at: usize, target: ResizeTarget) -> Option<ColorImage> {
         let data = lock(&self.source).read(&self.images[at]).ok()?;
         let mut image = codec::open_bytes(data).ok()?;
-        if image.size().0 > self.width {
-            image = resize(&image, ResizeTarget::Width(self.width), "area").ok()?;
+        if target.size(image.size()).0 < image.size().0 {
+            image = resize(&image, target, "area").ok()?;
         }
         let (pixels, (width, height)) = codec::rgb8(&image).ok()?;
         Some(ColorImage::from_rgb(

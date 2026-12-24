@@ -85,9 +85,13 @@ that runs.
 | more pages | click them with Ctrl, or Command on macOS |
 | all pages | Ctrl+A, or Command+A on macOS |
 
+Double-click a page to see it large, with the list of chapters still next to it. The arrow keys go on to
+the other pages, and select them on the way if you hold Shift. "Add the selected pages" then makes a
+chapter of them. Escape or another double click goes back.
+
 "Add the next pages" adds a chapter with the first pages that have none. "Split evenly into" replaces the
 list with chapters of about the same length, as a start. The `…` of a chapter moves it up, removes it,
-or gives it the selected pages.
+or gives it the selected pages. "Undo" and "Redo" are for the list, with the same keys as in a workflow.
 
 Pages can also be typed: `1-20`, `1,5-20`, or `21` for all pages from there to the end. A chapter
 without a volume gets the one above the button, if there is one.
