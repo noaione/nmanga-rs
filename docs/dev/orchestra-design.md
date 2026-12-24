@@ -182,6 +182,6 @@ Given a book, the runner does the whole graph once for each volume.
 
 1. The graph, the checks and the runner, with the nodes that clean a folder: `load_folder`,
    `save_folder`, `detect_color`, `select`, `join`, `infer`, `autolevel`, `rescale`, `posterize`,
-   `optimize` and the encoders.
+   `optimize` and the encoders. This is done, see the guide in [orchestra.md](../orchestra.md).
 2. The book file, with the nodes for a release: `rename`, `tag`, `join_spreads`, `save_archive`,
    and also `load_archive`, `level` and `confirm`.

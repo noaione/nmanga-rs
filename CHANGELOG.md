@@ -31,6 +31,8 @@ files.
 - `epub extract`, `epub merge-images` and `epub diff`.
 - `epub render`, only in builds with the `epub-render` feature.
 - `pdf expand` and `pdf wide`.
+- `orchestra run` and `orchestra validate`, which run a workflow of nodes over the pages of a folder. The
+  file format is new, and files of the Python version are not read. See `docs/orchestra.md`.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 
