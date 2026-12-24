@@ -147,3 +147,8 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# `gambaran` needs a version from git, and `hayro` takes the released one. Both can use the same.
+[patch.crates-io]
+zune-core = { git = "https://github.com/etemesi254/zune-image.git", rev = "1a8c3fa8acd460b48a95b028e9b4f0f519750e14" }
+zune-jpeg = { git = "https://github.com/etemesi254/zune-image.git", rev = "1a8c3fa8acd460b48a95b028e9b4f0f519750e14" }
