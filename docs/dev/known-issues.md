@@ -26,6 +26,8 @@ None known.
   have it inside.
 - A second Ctrl+C stops at once, and can leave a hidden `.nmanga-*.tmp` file, half an archive or some
   files renamed. An old archive is then still there as `.old-` with 8 random characters.
+- When a page crashes the browser of `epub render` on Linux, that page fails after 20 seconds and not at
+  once. Chrome did not tell of a crash that a test made on the CI. The next page gets a new browser.
 - See the RAR part of [port-plan.md](port-plan.md) for the archives that cannot be read.
 
 ## code to simplify
