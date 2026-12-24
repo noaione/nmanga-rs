@@ -12,7 +12,10 @@ use nmanga_image::quality::{self, AvifEncoder, Tune};
 
 use super::colorama::Colorama;
 use super::convert::{copy, same_folder, warn_existing};
-use super::{Failure, folders, images_in, levels, plural, posterize, unsize, warn_failed};
+use super::{
+    Failure, images_in, levels, output_for, plural, posterize, unpacked, unsize, volumes,
+    warn_failed,
+};
 use crate::console::Cell;
 use crate::options::{
     FolderArg, ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
@@ -212,27 +215,28 @@ fn image_sizes(comic: &Path) -> color_eyre::Result<()> {
 
 impl Nongray {
     fn run(self) -> color_eyre::Result<()> {
-        self.split("read", |image| {
+        self.split("read", false, |image| {
             Ok(!codec::is_stored_gray(&codec::open(image)?))
         })
     }
 
     /// Splits off the images that `in_color` says are in color, see [`split_off`]. `verb` is what
-    /// could not be done when it fails.
+    /// could not be done when it fails. `in_place` if it also changes the images.
     pub(super) fn split(
         &self,
         verb: &str,
+        in_place: bool,
         in_color: impl Fn(&Path) -> color_eyre::Result<bool> + Sync,
     ) -> color_eyre::Result<()> {
         let (recursive, force) = (self.recursive.recursive, self.force.force);
         let output = &self.output.output;
         let mut missed = 0;
         let mut written = HashSet::new();
-        for folder in folders(&self.folder.path, recursive, Some(output))? {
-            let output = match folder.file_name().filter(|_| recursive) {
-                Some(name) => output.join(name),
-                None => output.clone(),
-            };
+        // With `--force` the images are moved out.
+        let in_place = in_place || force;
+        for volume in volumes(&self.folder.path, recursive, Some(output), in_place)? {
+            let output = output_for(&volume, output, recursive);
+            let (folder, _temp) = unpacked(&volume)?;
             let images = images_in(&folder)?;
             if images.is_empty() {
                 continue;
@@ -321,7 +325,13 @@ impl Images {
     }
 
     fn broken(self) -> color_eyre::Result<()> {
-        for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
+        for volume in volumes(&self.folder.path, self.recursive.recursive, None, false)? {
+            let (folder, _temp) = match unpacked(&volume) {
+                Ok(unpacked) => unpacked,
+                Err(error) if error.is::<console::Interrupted>() => return Err(error),
+                // Being told is what this is for.
+                Err(_) => continue,
+            };
             let images = images_in(&folder)?;
             if images.is_empty() {
                 continue;
@@ -361,7 +371,8 @@ impl Images {
         estimate: impl Fn(&Path) -> Result<[String; N], ImageError> + Sync,
     ) -> color_eyre::Result<()> {
         let headers = [&["image"], headers.as_slice()].concat();
-        for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
+        for volume in volumes(&self.folder.path, self.recursive.recursive, None, false)? {
+            let (folder, _temp) = unpacked(&volume)?;
             let name = console::file_name(&folder);
             let mut images = images_in(&folder)?;
             let any = !images.is_empty();

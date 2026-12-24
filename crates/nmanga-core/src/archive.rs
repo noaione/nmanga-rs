@@ -349,6 +349,26 @@ pub fn collect_all_comics(folder: &Path) -> Result<Vec<PathBuf>, ArchiveError> {
     Ok(found)
 }
 
+/// The volumes in `folder` that a recursive command goes through, in natural order: the folders with
+/// images right in them, and the archives of comics. Not a plain `.zip`, which can be anything.
+pub fn collect_volumes(folder: &Path) -> Result<Vec<PathBuf>, ArchiveError> {
+    let mut found = Vec::new();
+    for path in collect_all_comics(folder)? {
+        let is_volume = if path.is_dir() {
+            !Source::open(&path)?.images().is_empty()
+        } else {
+            let extension = path.extension().unwrap_or_default();
+            ["cbz", "cbr", "cb7"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        };
+        if is_volume {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
 /// Compare names so that `p2` comes before `p10`.
 ///
 /// Runs of ASCII digits compare as numbers and everything else by character. Names that are equal
@@ -1330,5 +1350,13 @@ mod tests {
         let expected =
             ["v1", "v2.CBR", "v3.cb7", "v4.zip", "v10.cbz"].map(|name| dir.path().join(name));
         assert_eq!(found, expected);
+
+        let volumes = |names: &[&str]| {
+            let expected: Vec<PathBuf> = names.iter().map(|name| dir.path().join(name)).collect();
+            assert_eq!(collect_volumes(dir.path()).unwrap(), expected);
+        };
+        volumes(&["v2.CBR", "v3.cb7", "v10.cbz"]);
+        fs::write(dir.path().join("v1/p1.png"), "").unwrap();
+        volumes(&["v1", "v2.CBR", "v3.cb7", "v10.cbz"]);
     }
 }

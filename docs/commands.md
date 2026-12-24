@@ -152,6 +152,23 @@ more than twice as large in our tests.
 | `update` | Install the newest release, or check with `--check` (release builds only) |
 | `version` | Show version, working directory and platform |
 
+## several volumes
+
+`--recursive`, or `-r`, takes a folder of volumes and does each of them:
+
+| in the folder | taken |
+| --- | --- |
+| a folder with images right in it | yes |
+| `.cbz`, `.cbr`, `.cb7` | yes, unpacked into a temporary folder one at a time |
+| the folder given with `--output` | no |
+| anything else, such as a PDF, an EPUB or a `.zip` | no |
+
+- With `--output`, `v01` and `v01.cbz` go into a folder `v01` there. With both of them nothing is started.
+- Archives are never changed. `optimize`, `lookup nongray --force`, `lookup colorama --force` and
+  `lookup colorama --force-gray` change or move the images where they are, so they only do the folders and say
+  which archives were left out.
+- `lookup imagesize` also looks into other archives, such as a `.zip`.
+
 ## examples
 
 Rename the pages of a chapter, then pack them:

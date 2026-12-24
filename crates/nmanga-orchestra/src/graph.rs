@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use nmanga_core::archive::{ArchiveError, Source, collect_all_comics};
+use nmanga_core::archive::collect_volumes;
 use nmanga_core::config::Defaults;
 use nmanga_core::export::ExportFormat;
 use nmanga_core::number::Volume;
@@ -160,17 +160,6 @@ pub(crate) fn runs<'a>(volumes: &'a [BookVolume], folders: &'a [PathBuf]) -> Vec
     volumes.chain(folders).collect()
 }
 
-/// Whether a recursive workflow runs for it: an archive of a comic, or a folder that has images itself.
-fn is_volume(path: &Path) -> Result<bool, ArchiveError> {
-    if path.is_dir() {
-        return Ok(!Source::open(path)?.images().is_empty());
-    }
-    let extension = path.extension().unwrap_or_default();
-    Ok(["cbz", "cbr", "cb7"]
-        .iter()
-        .any(|known| extension.eq_ignore_ascii_case(known)))
-}
-
 /// The folders and archives inside of the folder that is loaded, without one that is saved to.
 fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> {
     // One that could not be built has a mistake already.
@@ -186,7 +175,7 @@ fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> 
         mistakes.push("`--recursive` needs one `load_folder`, and nothing else that loads".into());
         return Vec::new();
     };
-    let mut folders = match collect_all_comics(path) {
+    let mut folders = match collect_volumes(path) {
         Ok(found) => found,
         Err(error) => {
             mistakes.push(error.to_string());
@@ -201,10 +190,6 @@ fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> 
             _ => false,
         };
         !nodes.iter().any(saved_to)
-            && is_volume(folder).unwrap_or_else(|error| {
-                mistakes.push(error.to_string());
-                false
-            })
     });
     if folders.is_empty() {
         mistakes.push(format!(

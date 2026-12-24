@@ -1,15 +1,22 @@
 //! One module per command. A new one is a module, a variant of [`Command`] and an arm in
 //! [`Command::run`].
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use clap::Subcommand;
-use color_eyre::eyre::{Report, WrapErr, ensure};
-use nmanga_core::archive::{Source, collect_all_comics};
+use color_eyre::eyre::{Report, WrapErr, bail, ensure};
+use nmanga_core::archive::{Source, collect_volumes};
+use nmanga_core::times::set_file_times;
+use tempfile::TempDir;
 
-use crate::console;
 use crate::settings::SETTINGS;
+use crate::{console, jobs};
 
 pub mod autosplit;
 #[cfg(feature = "epub-render")]
@@ -325,35 +332,135 @@ pub fn timed(command: impl FnOnce() -> color_eyre::Result<()>) -> color_eyre::Re
     Ok(())
 }
 
-/// The folder itself, or with `recursive` the folders in it. `output` is not one of them, as it
-/// holds what an earlier run has made.
-fn folders(
+/// The folder itself, or with `recursive` the volumes in it, see [`collect_volumes`]. `output` is not one
+/// of them, as it holds what an earlier run has made. Archives have to be [`unpacked`]. They are left out
+/// with a warning if the images are changed `in_place`.
+fn volumes(
     folder: &Path,
     recursive: bool,
     output: Option<&Path>,
+    in_place: bool,
 ) -> color_eyre::Result<Vec<PathBuf>> {
     if !recursive {
         return Ok(vec![folder.to_path_buf()]);
     }
-    let output = output.and_then(|output| output.canonicalize().ok());
-    let mut found = collect_all_comics(folder)?;
-    found.retain(|path| path.is_dir() && path.canonicalize().ok() != output);
+    let made = output.and_then(|output| output.canonicalize().ok());
+    let mut found = collect_volumes(folder)?;
+    found.retain(|path| path.is_file() || path.canonicalize().ok() != made);
+    if in_place {
+        let archives: Vec<PathBuf> = found.extract_if(.., |path| path.is_file()).collect();
+        if !archives.is_empty() {
+            console::warn(&format!(
+                "left out {}, as only the images of a folder can be changed or moved: {}",
+                plural(archives.len(), "archive"),
+                console::few(archives.iter().map(|path| console::file_name(path)))
+            ));
+        }
+        ensure!(
+            !found.is_empty(),
+            "there are no folders with images in {}",
+            folder.display()
+        );
+    }
     ensure!(
         !found.is_empty(),
-        "there are no folders in {}",
+        "there are no folders with images, and no cbz, cbr or cb7, in {}",
         folder.display()
     );
+    if let Some(output) = output {
+        let mut taken = HashMap::new();
+        for volume in &found {
+            let target = output_for(volume, output, true);
+            // Some file systems take `A` and `a` for one folder.
+            let key = target.to_string_lossy().to_lowercase();
+            if let Some(other) = taken.insert(key, volume) {
+                bail!(
+                    "{} and {} would both go to {}\nNothing was changed.",
+                    console::file_name(other),
+                    console::file_name(volume),
+                    target.display()
+                );
+            }
+        }
+    }
     Ok(found)
 }
 
-/// The images of a folder in natural order, with a warning if there are none.
+/// Where the images of a volume go: `output` itself, or with `recursive` a folder in it.
+fn output_for(volume: &Path, output: &Path, recursive: bool) -> PathBuf {
+    let name = match volume.is_file() {
+        true => volume.file_stem(),
+        false => volume.file_name(),
+    };
+    match name.filter(|_| recursive) {
+        Some(name) => output.join(name),
+        None => output.to_path_buf(),
+    }
+}
+
+/// The folder with the images of a volume. Those of an archive are unpacked until the second value is
+/// dropped. What is wrong with an archive is shown right away, as the others may still be done.
+fn unpacked(volume: &Path) -> color_eyre::Result<(PathBuf, Option<TempDir>)> {
+    if !volume.is_file() {
+        return Ok((volume.to_path_buf(), None));
+    }
+    let name = console::file_name(volume);
+    let result = unpack(volume);
+    if let Err(error) = &result
+        && !error.is::<console::Interrupted>()
+    {
+        console::warn(&format!("cannot unpack {name}: {error:#}"));
+        bail!("could not unpack {name}");
+    }
+    result.map(|(folder, temp)| (folder, Some(temp)))
+}
+
+fn unpack(archive: &Path) -> color_eyre::Result<(PathBuf, TempDir)> {
+    let temp = TempDir::new()?;
+    // Messages name the folder, which is the archive to whoever reads them.
+    let folder = temp.path().join(archive.file_name().unwrap_or_default());
+    fs::create_dir(&folder)?;
+    let time = fs::metadata(archive)?.modified()?;
+    let mut source = Source::open(archive)?;
+    source.unpack_in(temp.path());
+    let images = source.images();
+    let source = Mutex::new(source);
+    let written = jobs::run("Unpacking", &images, 1, |image| {
+        // It is whatever the archive says.
+        let name = OsStr::new(&image.file_name);
+        ensure!(
+            Path::new(name).file_name() == Some(name) && !image.file_name.contains('\0'),
+            "{} cannot be the name of a file",
+            image.name
+        );
+        let data = source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read(image)?;
+        let to = folder.join(name);
+        // Two images can have the same name in different folders of the archive.
+        File::create_new(&to)
+            .and_then(|mut file| file.write_all(&data))
+            .wrap_err_with(|| format!("cannot write {}", image.name))?;
+        set_file_times(&to, time)?;
+        Ok(())
+    })?;
+    written.into_iter().collect::<color_eyre::Result<()>>()?;
+    Ok((folder, temp))
+}
+
+/// The images of a folder in natural order, with a warning if there are none. Those of an archive are
+/// named as if it was a folder.
 fn images_in(folder: &Path) -> color_eyre::Result<Vec<PathBuf>> {
     let source = Source::open(folder)
         .wrap_err_with(|| format!("cannot look for images in {}", folder.display()))?;
     let images: Vec<PathBuf> = source
         .images()
         .iter()
-        .filter_map(|image| image.path.clone())
+        .map(|image| {
+            let path = image.path.clone();
+            path.unwrap_or_else(|| folder.join(&image.file_name))
+        })
         .collect();
     if images.is_empty() {
         console::warn(&format!("there are no images in {}", folder.display()));

@@ -16,7 +16,7 @@ use nmanga_image::codec::{self, Image, ImageError, JxlTarget};
 use nmanga_image::deblur::{MAX_ITERATIONS, Method, Params, deblur};
 use nmanga_image::resize::{KERNELS, Mode, ResizeTarget, resize};
 
-use super::{Failure, folders, images_in, plural, warn_failed};
+use super::{Failure, images_in, output_for, plural, unpacked, volumes, warn_failed};
 use crate::options::{
     FolderArg, ForceArg, OutputFolderArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
     ThreadsArg, existing_folder, one_of,
@@ -672,7 +672,7 @@ pub(super) fn warn_existing(existing: &[PathBuf], hint: &str) {
     }
 }
 
-/// Calls `work` with the folder and `output`, or for each folder in it with one of the same name in
+/// Calls `work` with the folder and `output`, or for each volume in it with a folder of the same name in
 /// `output`. The others are still done after an error.
 pub(super) fn each_folder(
     folder: &Path,
@@ -681,21 +681,20 @@ pub(super) fn each_folder(
     work: impl Fn(&Path, &Path) -> color_eyre::Result<()>,
 ) -> color_eyre::Result<()> {
     let mut result = Ok(());
-    for folder in folders(folder, recursive, Some(output))? {
-        let output = match folder.file_name().filter(|_| recursive) {
-            Some(name) => output.join(name),
-            None => output.to_path_buf(),
-        };
+    for volume in volumes(folder, recursive, Some(output), false)? {
+        let output = output_for(&volume, output, recursive);
         ensure!(
-            !same_folder(&folder, &output),
+            !same_folder(&volume, &output),
             UsageError("the output folder is the folder the images are in".into())
         );
         if recursive {
-            console::info(&format!("Processing {}", console::file_name(&folder)));
+            console::info(&format!("Processing {}", console::file_name(&volume)));
         }
-        fs::create_dir_all(&output)
-            .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
-        let done = work(&folder, &output);
+        let done = unpacked(&volume).and_then(|(folder, _temp)| {
+            fs::create_dir_all(&output)
+                .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
+            work(&folder, &output)
+        });
         if matches!(&done, Err(error) if error.is::<console::Interrupted>()) {
             return done;
         }
@@ -741,7 +740,7 @@ pub(super) fn change_or_copy<T: Sync>(
 /// Turns the images of a folder into files of another folder.
 pub(super) struct Conversion<'a> {
     pub folder: &'a Path,
-    /// Whether to do each folder in `folder` instead, into a folder of the same name.
+    /// Whether to do each volume in `folder` instead, into a folder of the same name.
     pub recursive: bool,
     pub output: &'a Path,
     pub force: bool,
@@ -751,7 +750,7 @@ pub(super) struct Conversion<'a> {
     pub words: (&'static str, &'static str, &'static str),
 }
 
-/// A folder, where its new files go, and each image with its new file.
+/// A folder or an archive, where its new files go, and each image with its new file.
 type Plan = (PathBuf, PathBuf, Vec<(PathBuf, PathBuf)>);
 
 impl Conversion<'_> {
@@ -766,12 +765,9 @@ impl Conversion<'_> {
     /// What there is to do, without what exists already unless `force` is set. Nothing is changed.
     pub(super) fn plans(&self) -> color_eyre::Result<Vec<Plan>> {
         let mut plans = Vec::new();
-        for folder in folders(self.folder, self.recursive, Some(self.output))? {
-            let output = match folder.file_name().filter(|_| self.recursive) {
-                Some(name) => self.output.join(name),
-                None => self.output.to_path_buf(),
-            };
-            let mut planned = plan(&images_in(&folder)?, &output, self.extension)?;
+        for volume in volumes(self.folder, self.recursive, Some(self.output), false)? {
+            let output = output_for(&volume, self.output, self.recursive);
+            let mut planned = plan(&images_in(&volume)?, &output, self.extension)?;
             if !self.force {
                 let existing: Vec<_> = planned
                     .extract_if(.., |(_, to)| to.exists())
@@ -785,7 +781,7 @@ impl Conversion<'_> {
                 warn_existing(&existing, &format!("{place}, `-f` replaces them"));
             }
             if !planned.is_empty() {
-                plans.push((folder, output, planned));
+                plans.push((volume, output, planned));
             }
         }
         Ok(plans)
@@ -798,20 +794,29 @@ impl Conversion<'_> {
     ) -> color_eyre::Result<()> {
         let (label, done, verb) = self.words;
         let mut result = Ok(());
-        for (folder, output, planned) in plans {
+        for (volume, output, planned) in plans {
             if self.recursive {
-                console::info(&format!("Processing {}", console::file_name(&folder)));
+                console::info(&format!("Processing {}", console::file_name(&volume)));
             }
+            let (folder, _temp) = match unpacked(&volume) {
+                Ok(unpacked) => unpacked,
+                Err(error) if error.is::<console::Interrupted>() => return Err(error),
+                Err(error) => {
+                    result = Err(error);
+                    continue;
+                }
+            };
             fs::create_dir_all(&output)
                 .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
             let at_once = planned.len().min(self.threads as usize).max(1);
             let cores = available_parallelism().map_or(1, |cores| cores.get());
             let share = (cores / at_once).max(1);
             let results = jobs::run(label, &planned, self.threads, |(from, to)| {
-                write_bytes(to, &convert(from, share).map_err(Into::into)?)
+                let from = folder.join(from.file_name().unwrap_or_default());
+                write_bytes(to, &convert(&from, share).map_err(Into::into)?)
                     .wrap_err_with(|| format!("cannot write {}", to.display()))
             })?;
-            // The other folders are still done.
+            // The other volumes are still done.
             result = summarize(&planned, results, (done, verb)).and(result);
         }
         result

@@ -6,7 +6,7 @@ use clap::Args;
 use nmanga_image::codec;
 use nmanga_image::original_size::{Detection, Resolution, Scoring, detect, estimate};
 
-use super::{Failure, folders, images_in, plural, warn_failed};
+use super::{Failure, images_in, plural, unpacked, volumes, warn_failed};
 use crate::console::Cell;
 use crate::options::{FolderArg, RecursiveArg, ShortThreadsArg, one_of};
 use crate::{console, jobs};
@@ -70,7 +70,8 @@ fn candidates(found: &[Resolution]) -> String {
 
 impl Unsize {
     pub fn run(self) -> color_eyre::Result<()> {
-        for folder in folders(&self.folder.path, self.recursive.recursive, None)? {
+        for volume in volumes(&self.folder.path, self.recursive.recursive, None, false)? {
+            let (folder, _temp) = unpacked(&volume)?;
             self.folder(&folder)?;
         }
         Ok(())

@@ -132,6 +132,83 @@ fn converting_folders_in_a_folder() {
 }
 
 #[test]
+fn recursive_takes_archives() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["in/v01/p001.png", "in/v02/p001.png", "in/v02/p002.png"]);
+    let (input, output) = (work.path().join("in"), work.path().join("out"));
+    // As `v02.cbz`, next to what is not taken.
+    ok(&on(&home, "pack", &[&input.join("v02")], "-t T -vol 2"));
+    let packed = names(&input)
+        .into_iter()
+        .find(|name| name.ends_with(".cbz"));
+    fs::rename(input.join(packed.unwrap()), input.join("v02.cbz")).unwrap();
+    fs::remove_dir_all(input.join("v02")).unwrap();
+    fs::create_dir(input.join("empty")).unwrap();
+    fs::copy(input.join("v02.cbz"), input.join("v03.zip")).unwrap();
+    let before = fs::read(input.join("v02.cbz")).unwrap();
+
+    let to = |folder: &str| output.join(folder);
+    let run = on(&home, "jpegify", &[&input, Path::new("-o"), &to("a")], "-r");
+    ok(&run);
+    assert!(run.out.contains("● Processing v02.cbz\n"), "{}", run.out);
+    assert_eq!(names(&to("a")), ["v01", "v02"]);
+    assert_eq!(names(&to("a/v02")), ["p001.jpg", "p002.jpg"]);
+    // What is there already is known without unpacking.
+    let run = on(&home, "jpegify", &[&input, Path::new("-o"), &to("a")], "-r");
+    ok(&run);
+    assert!(run.err.contains("Skipped 2 images"), "{}", run.err);
+    assert!(!run.out.contains("Processing"), "{}", run.out);
+
+    ok(&on(
+        &home,
+        "autoposterize",
+        &[&input, Path::new("-o"), &to("b")],
+        "-r",
+    ));
+    assert_eq!(names(&to("b")), ["v01", "v02"]);
+    assert_eq!(names(&to("b/v02")).len(), 2);
+
+    let run = on(&home, "lookup", &[Path::new("broken-images"), &input], "-r");
+    ok(&run);
+    for name in ["v01", "v02.cbz"] {
+        let text = format!("No broken images in {name}\n");
+        assert!(run.err.contains(&text), "{}", run.err);
+    }
+
+    // Nothing is written into an archive, or moved out of it.
+    let out = to("c");
+    let nongray = [Path::new("nongray"), &input, Path::new("-o"), &out];
+    for run in [
+        on(&home, "optimize", &[&input], "-r"),
+        on(&home, "lookup", &nongray, "-r -f"),
+    ] {
+        ok(&run);
+        assert!(run.err.contains("left out 1 archive"), "{}", run.err);
+        assert!(run.err.contains(": v02.cbz"), "{}", run.err);
+    }
+    assert_eq!(fs::read(input.join("v02.cbz")).unwrap(), before);
+
+    // One that is damaged does not keep the others from being done.
+    fs::write(input.join("v00.cbz"), &before[..before.len() / 2]).unwrap();
+    let run = on(
+        &home,
+        "autoposterize",
+        &[&input, Path::new("-o"), &to("d")],
+        "-r",
+    );
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(run.err.contains("cannot unpack v00.cbz: "), "{}", run.err);
+    assert_eq!(names(&to("d")), ["v01", "v02"]);
+
+    fs::create_dir(input.join("V02")).unwrap();
+    fs::write(input.join("V02/p1.png"), png()).unwrap();
+    let run = on(&home, "jpegify", &[&input, Path::new("-o"), &to("e")], "-r");
+    assert_eq!(run.code, Some(1));
+    assert!(run.err.contains("would both go to"), "{}", run.err);
+    assert!(!to("e").exists());
+}
+
+#[test]
 fn converting_refuses() {
     let home = TempDir::new().unwrap();
     let work = work(&["p001.png", "P001.png.d/x.png", "p002.png"]);

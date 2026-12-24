@@ -50,7 +50,7 @@ impl Colorama {
         } else {
             "read"
         };
-        let result = self.split.split(verb, |path| {
+        let result = self.split.split(verb, self.force_gray, |path| {
             let image = jobs::open(path)?;
             let (color, confidence) = color::detect(&image, model.as_ref())?;
             if let Some(confidence) = confidence {

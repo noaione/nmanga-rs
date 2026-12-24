@@ -375,7 +375,8 @@ pub struct ForceArg {
 
 #[derive(Debug, Args)]
 pub struct RecursiveArg {
-    /// Do each folder inside of the folder instead of the folder itself
+    /// Do each folder with images, and each cbz, cbr and cb7, inside of the folder instead of the folder
+    /// itself
     #[arg(short, long, help_heading = INPUT)]
     pub recursive: bool,
 }

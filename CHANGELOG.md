@@ -20,8 +20,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- `orchestra --recursive` also runs for each `.cbz`, `.cbr` and `.cb7` in the folder, and leaves out folders
-  without images.
+- `--recursive` also does each `.cbz`, `.cbr` and `.cb7` in the folder, and leaves out folders without images.
+  Commands that change images in place only do the folders.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
 - Building from source needs Rust 1.101 or newer.
 - Release builds no longer contain the folders of whoever built them.

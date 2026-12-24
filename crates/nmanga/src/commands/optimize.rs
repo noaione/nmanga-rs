@@ -8,8 +8,8 @@ use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::export::write_bytes;
 use nmanga_image::optimize::{Kind, optimize};
 
-use super::{Failure, folders, images_in, plural, warn_failed};
-use crate::options::{FolderArg, RecursiveArg, ShortThreadsArg};
+use super::{Failure, images_in, plural, volumes, warn_failed};
+use crate::options::{FolderArg, INPUT, ShortThreadsArg};
 use crate::{console, jobs};
 
 /// The preset of oxipng for PNG.
@@ -34,15 +34,16 @@ pub struct Optimize {
     level: u8,
     #[command(flatten)]
     threads: ShortThreadsArg,
-    #[command(flatten)]
-    recursive: RecursiveArg,
+    /// Do each folder with images inside of the folder instead of the folder itself
+    #[arg(short, long, help_heading = INPUT)]
+    recursive: bool,
 }
 
 impl Optimize {
     pub fn run(self) -> color_eyre::Result<()> {
-        let recursive = self.recursive.recursive;
+        let recursive = self.recursive;
         let mut failed = 0;
-        for folder in folders(&self.folder.path, recursive, None)? {
+        for folder in volumes(&self.folder.path, recursive, None, true)? {
             if recursive {
                 console::info(&format!("Processing {}", console::file_name(&folder)));
             }
