@@ -1,11 +1,12 @@
 //! Release tags, written through `prasasti-gambar`.
 
 use std::fs;
-use std::io;
+use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use jiff::Timestamp;
-use prasasti_gambar::{Edit, EditPlan, Group, TagSelector, WriteOptions, rewrite_path};
+use prasasti_gambar::{Edit, EditPlan, Group, TagSelector, WriteOptions, rewrite, rewrite_path};
 
 /// The extensions of the formats whose metadata can be rewritten.
 const TAG_EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "avif", "jxl"];
@@ -45,6 +46,37 @@ pub fn can_tag(path: &Path) -> bool {
 /// The pixels and the file times stay. The new file is written next to the old one and renamed
 /// over it. A bare JPEG XL codestream is wrapped in a container, which metadata needs.
 pub fn tag_image(path: &Path, title: &str, email: &str) -> Result<bool, TagError> {
+    let modified = fs::metadata(path).and_then(|metadata| metadata.modified());
+    let plan =
+        release_plan(path, title, email, modified).map_err(|error| failed(path, error.into()))?;
+    change(path, &plan)
+}
+
+/// [`tag_image`] for the contents of a file named `name`, which was last written at `modified`.
+pub fn tag_bytes(
+    name: &Path,
+    data: &[u8],
+    title: &str,
+    email: &str,
+    modified: SystemTime,
+) -> Result<Vec<u8>, TagError> {
+    if !can_tag(name) {
+        return Err(TagError::Unsupported(name.to_path_buf()));
+    }
+    let plan = release_plan(name, title, email, Ok(modified))
+        .map_err(|error| failed(name, error.into()))?;
+    let mut tagged = Vec::new();
+    rewrite(&mut Cursor::new(data), &mut tagged, &plan, &write_options())
+        .map_err(|error| failed(name, error))?;
+    Ok(tagged)
+}
+
+fn release_plan(
+    name: &Path,
+    title: &str,
+    email: &str,
+    modified: io::Result<SystemTime>,
+) -> io::Result<EditPlan> {
     // The `XP` tags are what Windows Explorer shows, the others are read everywhere else.
     let mut edits = vec![
         (Group::Ifd0, "Artist", email),
@@ -57,19 +89,18 @@ pub fn tag_image(path: &Path, title: &str, email: &str) -> Result<bool, TagError
         (Group::Xmp, "Description", title),
     ];
     let date;
-    if path
+    if name
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
     {
-        date = modified_date(path).map_err(|error| failed(path, error.into()))?;
+        date = utc_date(modified?)?;
         edits.extend(PNG_DATE_TAGS.map(|name| (Group::Png, name, date.as_str())));
     }
     let mut plan = EditPlan::default();
     for (group, name, value) in edits {
         plan.push(Edit::set(TagSelector::qualified(group, name), value));
     }
-
-    change(path, &plan)
+    Ok(plan)
 }
 
 /// Remove all metadata from an image in place, and tell whether it changed.
@@ -103,25 +134,28 @@ fn change(path: &Path, plan: &EditPlan) -> Result<bool, TagError> {
     if !can_tag(path) {
         return Err(TagError::Unsupported(path.to_path_buf()));
     }
-    let mut options = WriteOptions::default();
-    options.wrap_jxl_codestream = true;
-    let report =
-        rewrite_path(path, path, plan, &options, true).map_err(|error| failed(path, error))?;
+    let report = rewrite_path(path, path, plan, &write_options(), true)
+        .map_err(|error| failed(path, error))?;
     Ok(report.changed())
 }
 
-/// When the file was last written, in UTC. Taking this over the clock gives the same bytes on a
-/// second run, on any machine.
-fn modified_date(path: &Path) -> io::Result<String> {
-    let modified = fs::metadata(path)?.modified()?;
-    let modified = Timestamp::try_from(modified).map_err(io::Error::other)?;
-    Ok(modified.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+fn write_options() -> WriteOptions {
+    let mut options = WriteOptions::default();
+    options.wrap_jxl_codestream = true;
+    options
+}
+
+/// A time in UTC. Taking that of the file over the clock gives the same bytes on a second run, on
+/// any machine.
+fn utc_date(time: SystemTime) -> io::Result<String> {
+    let time = Timestamp::try_from(time).map_err(io::Error::other)?;
+    Ok(time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs::{File, FileTimes};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, UNIX_EPOCH};
 
     use prasasti_gambar::{Metadata, ReadOptions, read_path};
     use tempfile::TempDir;
@@ -274,6 +308,27 @@ mod tests {
         }
         // Nothing is left over from writing.
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 6);
+    }
+
+    #[test]
+    fn bytes_are_tagged_as_the_file_is() {
+        let dir = TempDir::new().unwrap();
+        for (name, hex) in [
+            ("a.png", PNG),
+            ("a.jpg", JPEG),
+            ("a.jxl", JXL),
+            ("a.webp", WEBP),
+            ("a.avif", AVIF),
+            ("a.tif", TIFF),
+        ] {
+            let path = page(&dir, name, hex);
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            let tagged = tag_bytes(&path, &bytes(hex), "漫画 v01", "me@example.com", modified);
+            tag_image(&path, "漫画 v01", "me@example.com").unwrap();
+            assert_eq!(tagged.unwrap(), fs::read(&path).unwrap(), "{name}");
+        }
+        let gif = tag_bytes(Path::new("a.gif"), b"GIF89a", "T", "e", UNIX_EPOCH);
+        assert!(matches!(gif, Err(TagError::Unsupported(_))));
     }
 
     #[test]
