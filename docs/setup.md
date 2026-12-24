@@ -96,7 +96,7 @@ scripts do not run and nothing outside the book is loaded.
 
 ## building from source
 
-You need Rust 1.95 or newer, a C++ compiler (Clang on Linux and Windows), CMake, pkg-config and
+You need Rust 1.101 or newer, a C++ compiler (Clang on Linux and Windows), CMake, pkg-config and
 [dav1d](https://code.videolan.org/videolan/dav1d), which is also needed at runtime for self-built
 binaries. x86 machines also need `nasm`. `.cargo/config.toml` asks for Clang and for a CPU with AVX2, so
 change it if yours is older.

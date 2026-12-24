@@ -14,6 +14,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - Split a volume like `manualsplit`: pick the pages of each chapter by eye, from the grid or
     one large page at a time, then split. Changes can be undone.
 
+### Changed
+
+- Building from source needs Rust 1.101 or newer.
+- Release builds no longer contain the folders of whoever built them.
+
 ## [0.0.1] - 2026-12-24
 
 Initial Rust port of `nao-manga-rls`: page naming, archive packing and splitting, image conversion

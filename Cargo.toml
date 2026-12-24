@@ -16,7 +16,7 @@ edition = "2024"
 authors = ["noaione <noaione@n4o.xyz>", "serik.at collective <intra@serik.at>"]
 license = "MPL-2.0"
 repository = "https://github.com/noaione/nmanga-rs"
-rust-version = "1.95.0"
+rust-version = "1.101.0"
 keywords = ["image", "manga-processing"]
 publish = false
 
@@ -171,6 +171,8 @@ debug = "line-tables-only"
 panic = "unwind"
 # A backtrace needs the names of functions.
 strip = "none"
+# Without this the binary has the folders of whoever built it, such as their home folder.
+trim-paths = "object"
 
 # Only our own code needs line numbers, those of the others would make the binary large.
 [profile.release.package."*"]
