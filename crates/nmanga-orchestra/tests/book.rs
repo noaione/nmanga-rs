@@ -451,6 +451,27 @@ fn spreads_are_joined_and_then_named_and_sorted_by_color() {
 }
 
 #[test]
+fn a_joined_page_counts_as_both_of_its_pages() {
+    let dir = work(&[("v01", &["p000.png", "p001.png"])]);
+    let book = json!({"title": "T", "publisher": "P", "volumes": [
+        {"number": 1, "folder": "v01", "spreads": [[0, 1]]},
+    ]});
+    // The second page goes both ways, which only shows while running.
+    let nodes = json!({
+        "load": load_volume(),
+        "all": {"type": "select", "from": "load", "params": {"pages": "1-2"}},
+        "last": {"type": "select", "from": "load", "params": {"pages": "2"}},
+        "spreads": {"type": "join_spreads", "from": "all.match"},
+        "png": {"type": "encode_png", "from": "spreads"},
+        "both": {"type": "join", "from": ["png", "last.match"]},
+        "save": save("both", "out"),
+    });
+    let text = Flow::new(&dir, book, nodes).run().unwrap_err().to_string();
+    assert!(text.contains("reaches it twice"), "{text}");
+    assert!(!dir.path().join("out").exists());
+}
+
+#[test]
 fn a_volume_that_fails_leaves_those_before_it() {
     let (dir, book) = three();
     fs::write(dir.path().join("v02/p001.png"), "no image").unwrap();
