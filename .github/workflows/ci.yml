@@ -60,8 +60,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       # CUDA and HIP need their own compilers. Vulkan comes with its shaders compiled.
-      - name: run clippy with inference
-        run: cargo clippy --locked --workspace --all-targets --features nmanga/vulkan -- -D warnings
+      - name: run clippy with the optional features
+        run: cargo clippy --locked --workspace --all-targets --features nmanga/vulkan,nmanga/epub-render -- -D warnings
 
       - name: run the tests
-        run: cargo test --locked --workspace --features nmanga/vulkan --no-fail-fast
+        run: cargo test --locked --workspace --features nmanga/vulkan,nmanga/epub-render --no-fail-fast
