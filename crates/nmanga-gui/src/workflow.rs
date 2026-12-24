@@ -1137,7 +1137,7 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
-    use eframe::egui::Role;
+    use eframe::egui::{Role, Shape};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use nmanga_image::codec::white_png;
@@ -1548,5 +1548,45 @@ mod tests {
         // Nor does the zoom move the nodes in the file.
         assert_eq!(harness.state().document.to_json(), file);
         assert!(!harness.state().history.can_undo());
+    }
+
+    /// What egui writes next to parts that are not on its grid, in a debug build.
+    fn unaligned(harness: &Window) -> Vec<Pos2> {
+        fn look(shape: &Shape, found: &mut Vec<Pos2>) {
+            match shape {
+                Shape::Text(text) if text.galley.text() == "Unaligned" => found.push(text.pos),
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| look(shape, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for shape in &harness.output().shapes {
+            look(&shape.shape, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn nodes_stay_on_the_grid_at_every_zoom() {
+        let mut harness = window();
+        harness.run_steps(20);
+        for node in harness.state_mut().document.graph.nodes_mut() {
+            for name in ["a", "b", "c", "d", "e"] {
+                node.params.insert(name.into(), 1.into());
+            }
+        }
+        let mut wrong = Vec::new();
+        for step in 0..200 {
+            let zoom = 0.2 + step as f32 * 0.0139;
+            harness.state_mut().view.zoom_to(zoom);
+            harness.run_steps(3);
+            let (_, stretched, _) = drawn(&harness);
+            assert!((stretched - 1.0).abs() < 1e-3, "{stretched}");
+            let found = unaligned(&harness);
+            if !found.is_empty() {
+                wrong.push((zoom, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }

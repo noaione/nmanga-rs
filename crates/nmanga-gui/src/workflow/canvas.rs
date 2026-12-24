@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use eframe::egui::emath::TSTransform;
+use eframe::egui::emath::{GuiRounding, TSTransform};
 use eframe::egui::{
     Color32, CornerRadius, Frame, Id, Label, LayerId, Margin, Painter, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, Style, Ui, Vec2, vec2,
@@ -70,6 +70,11 @@ fn ids(graph: &Graph) -> Vec<NodeId> {
 }
 
 impl View {
+    #[cfg(test)]
+    pub fn zoom_to(&mut self, zoom: f32) {
+        (self.to_window.scaling, self.since) = (zoom, -1.0);
+    }
+
     /// Belongs before the graph is drawn.
     fn sharpen(&mut self, ui: &Ui) {
         let zoom = self.to_window.scaling;
@@ -107,6 +112,9 @@ impl View {
         let shown = ui.scope(|ui| {
             let mut style = style(ui, viewer.palette);
             ui.style_mut().scale(size);
+            // The second row of pins comes after this, and has to be on the grid of egui.
+            let gap = &mut ui.spacing_mut().item_spacing;
+            *gap = gap.round_ui();
             style.scale(size);
             (style.min_scale, style.max_scale) = (Some(ZOOM[0] / size), Some(ZOOM[1] / size));
             SnarlWidget::new()
@@ -298,7 +306,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
     ) {
         let node = &graph[node];
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = self.view.size;
+            ui.spacing_mut().item_spacing.y = self.view.size.round_ui();
             let title = Label::new(look::bold(node.kind.title)).extend();
             ui.add(title.sense(Sense::hover()))
                 .on_hover_text(node.kind.help);
@@ -361,7 +369,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
     ) {
         let node = &graph[node];
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0 * self.view.size;
+            ui.spacing_mut().item_spacing.y = (3.0 * self.view.size).round_ui();
             for (name, value) in node.params.iter().take(FEW) {
                 let text = RichText::new(short(name, value)).small().weak();
                 ui.add(Label::new(text).extend());
@@ -379,7 +387,8 @@ impl SnarlViewer<Node> for Viewer<'_> {
             };
             ui.add(Label::new(RichText::new(&status.text).small().color(color)).extend());
             if let Some(part) = status.part {
-                let (rect, _) = ui.allocate_exact_size(BAR * self.view.size, Sense::hover());
+                let (rect, _) =
+                    ui.allocate_exact_size((BAR * self.view.size).round_ui(), Sense::hover());
                 let fill = ui.visuals().widgets.inactive.bg_fill;
                 ui.painter().rect_filled(rect, 0.0, fill);
                 let done = rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0));
