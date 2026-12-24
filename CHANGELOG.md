@@ -7,8 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 The first parts of the port of `nao-manga-rls`: names, archives and chapters, converting and optimizing
-images, levels, posterizing, sharpening, finding color pages, spreads and upscaled pages, and EPUB and PDF
-files.
+images, levels, posterizing, sharpening, finding color pages, spreads and upscaled pages, EPUB and PDF
+files, and workflows for whole releases.
 
 ### Added
 
@@ -33,6 +33,10 @@ files.
 - `pdf expand` and `pdf wide`.
 - `orchestra run` and `orchestra validate`, which run a workflow of nodes over the pages of a folder. The
   file format is new, and files of the Python version are not read. See `docs/orchestra.md`.
+- `--book` for both, to run a workflow once for each volume of a book file with titles, chapters, spreads
+  and color pages. `-vol` of `orchestra run` picks single volumes.
+- The nodes `rename`, `tag`, `join_spreads`, `save_archive`, `load_archive`, `level` and `confirm`, which
+  are enough for a whole release.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 

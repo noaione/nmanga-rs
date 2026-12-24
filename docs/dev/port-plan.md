@@ -184,7 +184,7 @@ goes last, as an optional feature. All of it is done.
 
 The new design in [orchestra-design.md](orchestra-design.md), not a port. It goes near the end
 because its nodes are thin wrappers over what the earlier phases built. The nodes that clean a
-folder come first, then the book file and the nodes for a release.
+folder came first, then the book file and the nodes for a release. This phase is done.
 
 ### the GUI
 

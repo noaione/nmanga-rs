@@ -208,7 +208,12 @@ Found by reading the Python code. None of them were reproduced by running it.
   chapters, and ignores the directory in `-o`.
 - The orchestra `rename` action looks for duplicate names in a dictionary keyed by name, so
   it can never find one. Two pages with the same new name lose one entry silently.
-- The orchestra `rename` action also renames file by file, with no rollback.
+- The orchestra `rename` action also renames file by file, with no rollback, and can replace files that
+  are there already.
+- The orchestra `spreads` action joins a spread of three pages when one is missing, under a name that
+  claims all three. With only one page left it skips the spread, but still moves that page to the backup.
+- The orchestra `pack` action gives an EPUB the title of the series, even if the volume has its own.
+- The orchestra takes the year in Japan, and the other commands take it eight hours behind UTC.
 - On macOS the rename that should refuse to replace a file does replace it. `renamer.py` passes
   `RENAME_SECLUDE` (1) where it means `RENAME_EXCL` (4). Shifting `P001`, `P002` to `p002`,
   `p003` loses the second page.

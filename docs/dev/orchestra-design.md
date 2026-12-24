@@ -188,6 +188,8 @@ unless it is a `oneshot`, and the `number` and `start` of a chapter.
 
 - A chapter ends before the next one starts, and the last one at the end of the volume.
 - Page numbers are the ones in the file names, such as `p004`, as for `releases`.
+- A spread is a list of pages that follow each other, such as `[4, 5, 6]`. The first and last page alone,
+  as the Python version has them, are refused for more than two pages.
 - `folder` counts from the folder of the book file.
 - The book is checked together with the workflow, and all mistakes in both are listed at once.
 
@@ -212,6 +214,7 @@ not undo it. The targets of all volumes are checked before the first one starts.
   the same input, so keep to that from the start.
 - Previewing one page at any node. Whole-set nodes need an answer for what one page means.
 - A converter for old config files.
+- Skipping a step for some pages of a volume (`skip_actions`), or values that differ for each volume.
 
 ## order of the work
 
@@ -219,4 +222,4 @@ not undo it. The targets of all volumes are checked before the first one starts.
    `save_folder`, `detect_color`, `select`, `join`, `infer`, `autolevel`, `rescale`, `posterize`,
    `optimize` and the encoders. This is done, see the guide in [orchestra.md](../orchestra.md).
 2. The book file, with the nodes for a release: `rename`, `tag`, `join_spreads`, `save_archive`,
-   and also `load_archive`, `level` and `confirm`.
+   and also `load_archive`, `level` and `confirm`. This is done too.
