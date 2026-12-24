@@ -247,6 +247,7 @@ mod tests {
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
+    use std::sync::{Mutex, PoisonError};
 
     use serde_json::json;
     use tempfile::TempDir;
@@ -306,6 +307,11 @@ mod tests {
     impl Release<'_> {
         /// Installs this over a program in a folder of its own, and gives what is there then.
         fn install(&self, key: &str, cancel: &CancelToken) -> (color_eyre::Result<()>, Vec<u8>) {
+            // One at a time: a program that another test starts has the files of this one open for a
+            // moment, and Linux does not run a file that is open for writing.
+            static ALONE: Mutex<()> = Mutex::new(());
+            let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+
             let platform = self.platform;
             let manifest = json!({
                 "version": self.version,
