@@ -801,11 +801,10 @@ fn a_preview_is_what_a_run_makes() {
         cancel: CancelToken::default(),
     };
     let mut previewer = Previewer::default();
-    let observer = Counting::default();
     let mut made = Vec::new();
     // The one after the last page is the last one.
     for place in [0, 1, 4, 9] {
-        let preview = previewer.show(&workflow, place, &options, &observer);
+        let preview = previewer.show(&workflow, place, &options, &());
         let preview = preview.unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(preview.pages, 5);
         let steps = preview.shown.iter().map(|shown| &shown.step);
@@ -830,13 +829,6 @@ fn a_preview_is_what_a_run_makes() {
         assert_eq!(names(dir.path()), ["flow.json", "in"]);
     }
     assert_eq!(made[2].0, made[3].0);
-    let notes = observer.notes.into_inner().unwrap();
-    assert!(
-        notes
-            .iter()
-            .all(|note| note.starts_with("level: goes by this page alone"))
-    );
-
     run(&workflow, &options, &()).unwrap_or_else(|error| panic!("{error}"));
     for (name, size, image) in made {
         let saved = dir.path().join("out").join(name);

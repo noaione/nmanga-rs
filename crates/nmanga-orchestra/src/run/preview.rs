@@ -219,7 +219,6 @@ impl Runner<'_> {
     ) -> Result<Option<(Page, usize)>, RunError> {
         let step = &self.workflow.steps[at];
         let before = Picture(page.content.clone());
-        let note = |text: &str| self.observer.note(&step.name, text);
         let left = match &step.node {
             Node::SaveFolder(_) | Node::SaveArchive { .. } => {
                 lock(shown).push(Shown {
@@ -233,7 +232,6 @@ impl Runner<'_> {
             }
             // shortcut: the black of the book is not known, measure all pages if that is missed.
             Node::Autolevel(autolevel) if autolevel.tolerance.is_some() => {
-                note("goes by this page alone here, a run compares it with the others");
                 let source = page.source.clone();
                 let failed = |error: ImageError| self.failed(at, &source, error.into());
                 let image = page.image().map_err(failed)?;
@@ -250,14 +248,8 @@ impl Runner<'_> {
                     .map_err(|error| self.failed(at, &page.source, error))?;
                 (page, output)
             }
-            node if needs_all(node) => {
-                match node {
-                    Node::JoinSpreads { .. } => note("does not join pages here"),
-                    Node::Shiftname { .. } => note("does not change the name here"),
-                    _ => {}
-                }
-                (page, 0)
-            }
+            // They only rename, join or ask, which takes all pages.
+            node if needs_all(node) => (page, 0),
             _ => match self.visit(at, page)? {
                 Some(left) => left,
                 None => return Ok(None),

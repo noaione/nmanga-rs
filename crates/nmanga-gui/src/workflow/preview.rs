@@ -61,7 +61,7 @@ struct Seen<T> {
     name: String,
     output: Option<&'static str>,
     sides: [Side<T>; 2],
-    notes: Vec<(Level, String)>,
+    warnings: Vec<String>,
 }
 
 type Answer = Result<Seen<ColorImage>, String>;
@@ -71,24 +71,14 @@ struct Worker {
     answers: Receiver<(Ask, Answer)>,
 }
 
-/// Keeps what is said about a page.
+/// Keeps what is wrong with a page.
 #[derive(Default)]
-struct Notes(Mutex<Vec<(Level, String)>>);
+struct Warnings(Mutex<Vec<String>>);
 
-impl Notes {
-    fn add(&self, level: Level, text: String) {
-        let mut notes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        notes.push((level, in_window(&text)));
-    }
-}
-
-impl Observer for Notes {
-    fn note(&self, node: &str, text: &str) {
-        self.add(Level::Info, format!("`{node}`: {text}"));
-    }
-
+impl Observer for Warnings {
     fn warning(&self, text: &str) {
-        self.add(Level::Warning, text.to_owned());
+        let mut warnings = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        warnings.push(in_window(text));
     }
 
     #[cfg(feature = "epub-render")]
@@ -103,7 +93,7 @@ struct Made {
     place: usize,
     names: Vec<String>,
     preview: Preview,
-    notes: Vec<(Level, String)>,
+    warnings: Vec<String>,
 }
 
 /// `None` if it was cancelled.
@@ -122,8 +112,8 @@ fn make(
         cache_dir: cache_dir(),
         cancel: cancel.clone(),
     };
-    let notes = Notes::default();
-    let preview = match previewer.show(&workflow, ask.place, &options, &notes) {
+    let warnings = Warnings::default();
+    let preview = match previewer.show(&workflow, ask.place, &options, &warnings) {
         Ok(preview) => preview,
         Err(RunError::Cancelled(_)) => return None,
         Err(error) => return Some(Err(in_window(&error.to_string()))),
@@ -133,7 +123,10 @@ fn make(
         place: ask.place,
         names: workflow.steps.into_iter().map(|step| step.name).collect(),
         preview,
-        notes: notes.0.into_inner().unwrap_or_else(PoisonError::into_inner),
+        warnings: warnings
+            .0
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner),
     }))
 }
 
@@ -172,15 +165,7 @@ fn look_at(made: &Made, ask: &Ask) -> Answer {
         name: last.name.display().to_string(),
         output: last.output.filter(|_| ask.node.is_some()),
         sides: [side(&first.before, ask)?, side(&last.after, ask)?],
-        notes: match &ask.node {
-            None => made.notes.clone(),
-            Some(node) => {
-                let start = format!("`{node}`: ");
-                let notes = made.notes.iter();
-                let notes = notes.filter(|(_, text)| text.starts_with(&start));
-                notes.cloned().collect()
-            }
-        },
+        warnings: made.warnings.clone(),
     })
 }
 
@@ -333,7 +318,7 @@ impl PreviewPanel {
                     size: side.size,
                     file_size: side.file_size,
                 }),
-                notes: seen.notes,
+                warnings: seen.warnings,
             }));
         }
     }
@@ -672,8 +657,8 @@ impl PreviewPanel {
             }
             ui.add(Label::new(&seen.name).truncate());
         });
-        for (level, text) in &seen.notes {
-            say_in(ui, *level, text);
+        for text in &seen.warnings {
+            say_in(ui, Level::Warning, text);
         }
     }
 }
