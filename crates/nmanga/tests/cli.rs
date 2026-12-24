@@ -262,6 +262,10 @@ fn the_startup_line_gets_a_script() {
         let script = String::from_utf8(output.stdout).unwrap();
         assert!(script.contains(expected), "{shell}");
         assert!(script.contains("install-completion"), "{shell}");
+        assert!(!script.contains("simulate-progress"), "{shell}");
+        let volume = if shell == "fish" { "-o vol" } else { "-vol" };
+        assert!(script.contains(volume), "{shell}");
+        assert!(!script.contains("short-flag"), "{shell}");
     }
 }
 

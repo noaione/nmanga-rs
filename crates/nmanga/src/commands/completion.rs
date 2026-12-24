@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use clap::CommandFactory;
+use clap::{Command, CommandFactory};
 use clap_complete::Shell;
 use color_eyre::eyre::{OptionExt, WrapErr, ensure};
 
@@ -15,10 +15,47 @@ use crate::{Cli, console};
 
 const VARIABLE: &str = "_NMANGA_COMPLETE";
 
+/// In front of the flags such as `-vol` while the script is made, see [`script`].
+const SHORT_FLAG: &str = "short-flag-";
+
+/// `command` with its flags such as `-vol`, which are hidden aliases for `clap`, in plain sight.
+fn with_short_flags(command: Command) -> Command {
+    command
+        .mut_args(|arg| {
+            let names: Vec<String> = arg
+                .get_all_aliases()
+                .unwrap_or_default()
+                .iter()
+                .map(|name| format!("{SHORT_FLAG}{name}"))
+                .collect();
+            arg.visible_aliases(names)
+        })
+        .mut_subcommands(with_short_flags)
+}
+
 fn script(shell: Shell) -> Vec<u8> {
+    let cli = Cli::command();
+    // The generators also offer what is hidden.
+    let mut command = Command::new("nmanga")
+        .version(cli.get_version().unwrap_or_default().to_owned())
+        .disable_version_flag(cli.is_disable_version_flag_set())
+        .disable_help_flag(cli.is_disable_help_flag_set())
+        .disable_help_subcommand(cli.is_disable_help_subcommand_set())
+        .args(cli.get_arguments())
+        .subcommands(
+            cli.get_subcommands()
+                .filter(|command| !command.is_hide_set()),
+        );
+    command = with_short_flags(command);
     let mut script = Vec::new();
-    clap_complete::generate(shell, &mut Cli::command(), "nmanga", &mut script);
+    clap_complete::generate(shell, &mut command, "nmanga", &mut script);
+    let script = String::from_utf8_lossy(&script);
+    // They write each as `--short-flag-vol`, and fish as `-l short-flag-vol`. Its `-o` is for a long
+    // name after one dash.
     script
+        .replace(&format!("-l {SHORT_FLAG}"), "-o ")
+        .replace(&format!("--{SHORT_FLAG}"), "-")
+        .into_bytes()
 }
 
 fn shell_from_name(name: &str) -> Option<Shell> {

@@ -29,7 +29,7 @@ nmanga-orchestra = { path = "crates/nmanga-orchestra" }
 
 ## Command line
 # Arguments
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "string"] }
 clap_complete = "4.6.12"
 # Ctrl+C, so that `epub render` and `orchestra run` can clean up
 ctrlc = { version = "3.5.4", features = ["termination"] }

@@ -11,7 +11,6 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
   read as a page.
 - Ctrl+C during `pack` or `packepub` leaves half an archive under the final name. An old file is then
   still there as `.old-` with 8 random characters, and has to be renamed back by hand.
-- Completion does not offer flags such as `-vol`, and does offer the hidden `simulate-progress`.
 
 ## the same as in Python, but surprising
 
@@ -43,3 +42,4 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 - The questions of `releases`, `manualsplit` and `config` have no automatic tests.
 - RAR files made by real programs.
+- Completion in fish and PowerShell. bash and zsh were tried by hand.

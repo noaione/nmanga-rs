@@ -50,6 +50,7 @@ These are the differences from the Python version.
 - `releases`, `releasesch` and `shiftname` check every new name first. If two files would get the same
   name, or a name is taken, nothing is renamed.
 - Files are written next to their destination first, so a failure does not leave half a file.
+- Completion offers flags such as `-vol`.
 - `pack` and `packepub` rename an old file of the same name, such as to `T v01.cbz.old-1a2b3c4d`, and
   delete it when the new one is complete. After an error the old file gets its name back.
 - `merge` does not overwrite a file that is not one of its inputs, and deletes the originals only
