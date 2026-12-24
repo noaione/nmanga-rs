@@ -30,6 +30,8 @@ pub enum Pdf {
     Inspect(Inspect),
     /// Remove an image that is on many pages and write a new PDF
     Unwatermark(Unwatermark),
+    /// Make black real black again where it was exported as a dark RGB, and write a new PDF
+    FixBlack(FixBlack),
 }
 
 #[derive(Debug, Args)]
@@ -133,6 +135,27 @@ pub struct Unwatermark {
 }
 
 #[derive(Debug, Args)]
+pub struct FixBlack {
+    #[command(flatten)]
+    archive: ArchiveArg,
+    /// The file to save the results. Not needed with `--dry-run`
+    #[arg(
+        short,
+        long,
+        value_name = "FILE",
+        value_parser = output_file(),
+        required_unless_present = "dry_run",
+        help_heading = "Output Options"
+    )]
+    output: Option<PathBuf>,
+    /// Only show what would change
+    #[arg(long, help_heading = "Output Options")]
+    dry_run: bool,
+    #[command(flatten)]
+    force: ForceArg,
+}
+
+#[derive(Debug, Args)]
 struct Files {
     #[command(flatten)]
     archive: ArchiveArg,
@@ -222,6 +245,7 @@ impl Pdf {
             Self::Recrop(command) => command.run(),
             Self::Inspect(command) => command.run(),
             Self::Unwatermark(command) => command.run(),
+            Self::FixBlack(command) => command.run(),
         }
     }
 }
@@ -492,6 +516,13 @@ impl Inspect {
             "times",
         ];
         console::table("Images:", &headers, &rows);
+
+        // Only in memory, this command does not write.
+        if document.fix_black().is_ok() && document.is_changed() {
+            console::warn(
+                "some black is stored as a dark RGB, `pdf fix-black --dry-run` shows where",
+            );
+        }
         Ok(())
     }
 }
@@ -570,6 +601,68 @@ impl Unwatermark {
             plural(pages.len(), "page"),
             self.files.output.display()
         ));
+        Ok(())
+    }
+}
+
+impl FixBlack {
+    fn run(self) -> color_eyre::Result<()> {
+        let path = &self.archive.path;
+        let cannot = || format!("cannot use {}, nothing was written", path.display());
+        let files = self.output.filter(|_| !self.dry_run).map(|output| Files {
+            archive: ArchiveArg { path: path.clone() },
+            output,
+        });
+        let mut document = match &files {
+            Some(files) => files.open(&self.force)?,
+            None => open(path, cannot)?,
+        };
+        let fix = document.fix_black().wrap_err_with(cannot)?;
+        if !document.is_changed() {
+            console::skipped("No black is stored as a dark RGB, so there is nothing to fix");
+            return Ok(());
+        }
+
+        let mut inks = fix.inks.clone();
+        inks.sort_unstable();
+        inks.dedup();
+        let inks: Vec<String> = inks
+            .iter()
+            .map(|[r, g, b]| format!("({r}, {g}, {b})"))
+            .collect();
+        let row = |what: &str, count: usize, note: String| {
+            (count > 0).then(|| vec![what.into(), count.to_string().into(), note.into()])
+        };
+        let pages = format_page_numbers(fix.stencil_pages.iter().copied(), Some(8));
+        let rows: Vec<Vec<Cell>> = [
+            row(
+                "black inks",
+                fix.inks.len(),
+                format!("full black was {}", inks.join(" and ")),
+            ),
+            row("colors from that ink", fix.colors, String::new()),
+            row("image palettes from that ink", fix.palettes, String::new()),
+            row(
+                "dark colors on stencil pages",
+                fix.stencil_colors,
+                format!("on {pages}"),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        console::table(
+            "Black that is not black:",
+            &["what", "times", "note"],
+            &rows,
+        );
+        match files {
+            Some(files) => {
+                files.save(&mut document)?;
+                console::done(&format!("Fixed it, saved to {}", files.output.display()));
+            }
+            None => console::skipped("This was only a dry run, so nothing was written"),
+        }
         Ok(())
     }
 }

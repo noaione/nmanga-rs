@@ -26,6 +26,7 @@ base64 = { workspace = true, optional = true }
 chromey_cdp = { workspace = true, optional = true }
 chromey_types = { workspace = true, optional = true }
 flpdf.workspace = true
+hayro-interpret.workspace = true
 nmanga-core.workspace = true
 nmanga-image.workspace = true
 quick-xml.workspace = true

@@ -3,6 +3,7 @@
 //! `flpdf` writes the whole file again, as `qpdf` does. The data of images and other streams is
 //! copied as it is, and a file that is encrypted but opens without a password stays encrypted.
 
+mod black;
 mod images;
 
 use std::array;
@@ -14,6 +15,7 @@ use flpdf::{
     PdfOpenOptions, PdfWriter,
 };
 
+pub use black::BlackFix;
 pub use images::{DrawnImage, Repeated};
 
 /// Where `recrop` keeps the CropBox that a page had, as `npdf` does.

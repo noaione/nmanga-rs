@@ -89,6 +89,7 @@ lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", 
 
 ## Ebooks
 # MIT or Apache-2.0. Writes PDF files again as qpdf does, without anything in C
+hayro-interpret = { version = "0.10.0", default-features = false }
 flpdf = { git = "https://github.com/fulgur-rs/flpdf.git", rev = "4a35367" }
 # Reads XHTML and OPF without expanding entities, and says where each tag is for rewriting.
 # `escape-html` knows `&nbsp;` and the other entities that HTML pages use without declaring them

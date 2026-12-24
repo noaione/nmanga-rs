@@ -512,3 +512,151 @@ fn a_form_that_draws_itself_ends() {
         run.err
     );
 }
+
+/// Black ink that became (35, 31, 32), as InDesign writes it, on a page, in a form, and in the
+/// palettes of two images.
+fn pressed() -> Vec<u8> {
+    let page = "/Contents [4 0 R 5 0 R] /Resources <</ColorSpace <</K 6 0 R /R [/ICCBased 8 0 R]>> \
+                /XObject <</F 9 0 R /Mine 10 0 R /Other 11 0 R>>>>";
+    let image = |palette: &str| {
+        let space = format!("[/Indexed /DeviceRGB 2 <{palette}>]");
+        let about = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8";
+        stream(&format!("{about} /ColorSpace {space}"), "x")
+    };
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources <</ColorSpace \
+                <</N [/DeviceN [/Black] /DeviceRGB 7 0 R <</Subtype /NChannel>>]>>>>";
+    let others = [
+        stream(
+            "",
+            "/K cs 1 scn 0 0 5 5 re f 0.137 0.122 0.125 rg (0.137 0.122 0.125 rg) Tj /R cs q",
+        ),
+        stream(
+            "",
+            "0.569 0.561 0.563 scn 1 1 1 1 re f 0.9 0.1 0.1 scn Q 0.2 0.3 0.9 RG 1 1 1 rg \
+             /F Do /Mine Do /Other Do",
+        ),
+        "[/Separation /Black /DeviceRGB 7 0 R]".to_owned(),
+        // White without ink, (35, 31, 32) with all of it, and straight between.
+        stream(
+            "/FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [2] /BitsPerSample 8 \
+             /Filter /ASCIIHexDecode",
+            "FFFFFF231F20>",
+        ),
+        stream("/N 3", "a profile"),
+        stream(form, "/N cs 1 scn 0.137 0.122 0.125 RG 0 0 5 5 re B"),
+        image("FFFFFF918F90231F20"),
+        // This gray is not from the ink, even if some of it could be.
+        image("FFFFFF918F90101010"),
+    ];
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    document("/MediaBox [0 0 600 800]", &[page], &others)
+}
+
+#[test]
+fn fix_black_goes_back_to_the_ink() {
+    let dir = TempDir::new().unwrap();
+    save(&dir, pressed());
+    let run = pdf(&dir, "fix-black", "--dry-run");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.out.contains("full black was (35, 31, 32)"),
+        "{}",
+        run.out
+    );
+    assert_eq!(common::names(dir.path()), ["in.pdf"]);
+    let run = pdf(&dir, "inspect", "");
+    assert!(run.err.contains("stored as a dark RGB"), "{}", run.err);
+    let run = pdf(&dir, "fix-black", "");
+    assert_eq!(run.code, Some(2), "{}", run.err);
+
+    let run = pdf(&dir, "fix-black", "-o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let mut document = Pdf::open_mem_owned(fs::read(dir.path().join("out.pdf")).unwrap()).unwrap();
+    let page = PageDocumentHelper::new(&mut document)
+        .get_all_pages()
+        .unwrap();
+    let get = |object: &flpdf::ObjectHandle, keys: &[&str]| {
+        keys.iter().fold(object.clone(), |object, key| {
+            let about = object.try_get_stream_dict().unwrap_or(object);
+            about.try_get_key(key.as_bytes()).unwrap()
+        })
+    };
+    let content = |stream: &flpdf::ObjectHandle| {
+        let data = stream.get_stream_data(flpdf::DecodeLevel::Generalized);
+        let text = String::from_utf8(data.unwrap().to_vec()).unwrap();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(
+        content(&get(&page[0], &["/Contents"])),
+        // The color space is set again for the red, and text that looks like a color stays.
+        "/K cs 1 scn 0 0 5 5 re f 0 g (0.137 0.122 0.125 rg) Tj /R cs q \
+         0.5 g 1 1 1 1 re f /R cs 0.9 0.1 0.1 scn Q 0.2 0.3 0.9 RG 1 1 1 rg \
+         /F Do /Mine Do /Other Do"
+    );
+    let ink = get(&page[0], &["/Resources", "/ColorSpace", "/K"]);
+    let ink = String::from_utf8(ink.unparse_resolved().unwrap()).unwrap();
+    assert!(ink.contains("/Black /DeviceGray"), "{ink}");
+    let form = get(&page[0], &["/Resources", "/XObject", "/F"]);
+    assert_eq!(content(&form), "/N cs 1 scn 0 G 0 0 5 5 re B");
+    let inks = get(&form, &["/Resources", "/ColorSpace", "/N"])
+        .as_array()
+        .unwrap();
+    assert_eq!(inks.len(), 4);
+    let palette = |name: &str| {
+        let space = get(&page[0], &["/Resources", "/XObject", name, "/ColorSpace"]);
+        space.as_array().unwrap()[3].as_string().unwrap()
+    };
+    assert_eq!(palette("/Mine"), [255, 255, 255, 128, 128, 128, 0, 0, 0]);
+    assert_eq!(palette("/Other")[3], 0x91);
+
+    // There is nothing left to do.
+    fs::rename(dir.path().join("out.pdf"), dir.path().join("in.pdf")).unwrap();
+    let run = pdf(&dir, "fix-black", "-o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("nothing to fix"), "{}", run.err);
+    assert_eq!(common::names(dir.path()), ["in.pdf"]);
+}
+
+#[test]
+fn fix_black_makes_stencil_pages_black() {
+    let dir = TempDir::new().unwrap();
+    let page = |image: u32| format!("/Contents 5 0 R /Resources <</XObject <</I {image} 0 R>>>>");
+    let image = "/Type /XObject /Subtype /Image /Width 8 /Height 1";
+    let others = [
+        stream("", "0.072 0.073 0.036 rg /I Do 0.6 0.6 0.6 rg 0.2 0 0 rg"),
+        stream(&format!("{image} /ImageMask true"), "x"),
+        stream(
+            &format!("{image} /BitsPerComponent 1 /ColorSpace /DeviceGray"),
+            "x",
+        ),
+    ];
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    // The second page has the same content with a normal image, so it stays.
+    save(
+        &dir,
+        document("/MediaBox [0 0 600 800]", &[&page(6), &page(7)], &others),
+    );
+    let run = pdf(&dir, "fix-black", "-o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.out.contains("on 001"), "{}", run.out);
+    let mut document = Pdf::open_mem_owned(fs::read(dir.path().join("out.pdf")).unwrap()).unwrap();
+    let pages = PageDocumentHelper::new(&mut document)
+        .get_all_pages()
+        .unwrap();
+    let contents: Vec<String> = pages
+        .iter()
+        .map(|page| {
+            let content = page.try_get_key(b"/Contents").unwrap();
+            let data = content
+                .get_stream_data(flpdf::DecodeLevel::Generalized)
+                .unwrap();
+            String::from_utf8(data.to_vec()).unwrap()
+        })
+        .collect();
+    assert_eq!(contents[0].trim(), "0 g /I Do 0.6 0.6 0.6 rg 0.2 0 0 rg");
+    assert!(
+        contents[1].starts_with("0.072 0.073 0.036 rg"),
+        "{}",
+        contents[1]
+    );
+}

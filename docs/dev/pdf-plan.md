@@ -7,9 +7,9 @@ What `npdf` and `post-processor` do with PDF files, and what of it fits nmanga. 
 - `npdf` is GPL-3.0 and by the maintainer, who may relicense their own code. Its `tiny-poppler` and
   everything that calls poppler stay out, as poppler is GPL.
 - `post-processor` has no license file. Only take ideas from it, not code.
-- `fix-black` and the image coverage of `npdf` follow `sandbox/pdf_black.py` and `sandbox/pdf_coverage.py`.
-  `post-processor` says that its own are a port of `post_processor/pdf/black.py` and `coverage.py`. Ask who
-  wrote those before that code is moved here.
+- The image coverage of `npdf` follows `sandbox/pdf_coverage.py`, and `post-processor` has a port of a
+  `coverage.py`. Ask who wrote it before that code is moved here.
+- `fix-black` was written for nmanga, not moved here, for the same reason.
 
 Editing is done with `flpdf` and rendering with `hayro`, not with `lopdf` and poppler as they do.
 
@@ -20,25 +20,29 @@ Editing is done with `flpdf` and rendering with `hayro`, not with `lopdf` and po
 | `pdf recrop` | sets the CropBox to another box, or to what all of them share, and can undo it | both | done |
 | `pdf inspect` | the boxes, images, colors and DPI of each page | both | done |
 | `pdf unwatermark` | shows images that repeat on many pages, and removes the ones you pick | both | done |
-| `pdf fix-black` | makes black real black again if it was stored as a dark RGB | both | waits for its license |
+| `pdf fix-black` | makes black real black again if it was stored as a dark RGB, also called prepress black | both | done |
 | `pdf extract` | pages as images: a stored scan is copied out, the others are rendered | both | last, large |
 | spot colors | `hayro` ignores overprint, so a second ink can hide the black under it. A part of `extract` | `post-processor` | with `extract` |
 
-`post-processor` has more, which nobody asked for yet:
-
-| what | note |
-| --- | --- |
-| remove the OutputIntent | drops the color profile meant for the printer, small |
-| read the bookmarks | could fill in the chapters of a book file |
-| advice in `inspect` | reads some pages to suggest options for `extract`, so it comes after that |
-| `dump-page-xref-info` | the raw objects of a page, `qpdf --show-object` does that |
-| options of `extract` | books in reverse order, webtoons, bits per page, a dry run, scaling in linear light |
+The other PDF commands of `post-processor` are left out, as the maintainer does not need them: removing the
+OutputIntent, dumping a page, and advice for `extract`.
 
 `recrop` keeps the old CropBox in the page as `OriginalCropBox`, the same as `npdf`.
 
 `unwatermark` puts an empty form in the place of the image. `npdf` takes the name out of the resources of
 the page, so the page still draws something that is not there, and an image inside a form stays. An image
 that is written into the page itself, one in a pattern or annotation, and a watermark of text are not found.
+
+`fix-black` does what `fix-black` and `fix-color` do in `npdf`:
+
+- A color space with only black ink and an RGB alternative becomes linear gray. Its old function tells which
+  amount of ink an RGB color or a palette came from, so those become the same gray.
+- On a page where every image is a stencil, which is one bit of ink or no ink, almost black colors become
+  black. `fix-color` makes all colors black or white there. This leaves gray and real colors alone.
+- Black ink with a CMYK alternative and the pixels of RGB images are not changed.
+
+When pages are rendered, `hayro` uses color profiles for CMYK and gray, which can also make black lighter.
+`post-processor` takes them out for gray pages. That belongs to `extract`.
 
 ## extracting pages
 

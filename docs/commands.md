@@ -61,6 +61,7 @@ Included in release builds and in source builds with a GPU feature (`vulkan`, `c
 | `pdf wide` | Detect spreads cropped down to a fraction of the MediaBox and expand them back out |
 | `pdf recrop` | Show another box of the pages, such as the TrimBox. `--to original` undoes it |
 | `pdf inspect` | Show the page boxes, and the size, color and DPI of the images on each page |
+| `pdf fix-black` | Make black real black again where it was exported as a dark RGB, such as (35, 31, 32). `--dry-run` only shows what would change |
 | `pdf unwatermark` | Remove an image that is on many pages. Without `--remove` it shows them and asks |
 
 ## release management
