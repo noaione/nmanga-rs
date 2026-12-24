@@ -1,4 +1,4 @@
-//! `pdf expand` and `pdf wide`, on small PDFs made here.
+//! The `pdf` commands, on small PDFs made here.
 
 mod common;
 
@@ -303,5 +303,212 @@ fn wide_shows_the_other_half() {
     assert_eq!(
         fs::read(dir.path().join("same.pdf")).unwrap(),
         fs::read(dir.path().join("in.pdf")).unwrap()
+    );
+}
+
+/// A stream with the given entries in its dictionary.
+fn stream(about: &str, data: &str) -> String {
+    let length = data.len();
+    format!("<<{about} /Length {length}>>\nstream\n{data}\nendstream")
+}
+
+#[test]
+fn recrop_can_be_undone() {
+    let dir = TempDir::new().unwrap();
+    let pages = [
+        "/CropBox [0 0 590 790] /TrimBox [20 20 580 780] /ArtBox [50 10 700 700]",
+        // A box larger than the page, which is inherited, as is no CropBox.
+        "/TrimBox [-10 30 580 780]",
+        // Nothing to use, nothing in common, and already right.
+        "",
+        "/CropBox [0 0 100 100] /TrimBox [200 200 300 300]",
+        "/CropBox [20 20 580 780] /TrimBox [20 20 580 780]",
+    ];
+    save(&dir, document("/MediaBox [0 0 600 800]", &pages, &[]));
+    let crops = |name: &str| -> Vec<Option<Vec<f64>>> { boxes(&dir.path().join(name), "/CropBox") };
+    let before = crops("in.pdf");
+
+    let run = pdf(&dir, "recrop", "--to trim -o trim.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("Cropped 3 pages"), "{}", run.err);
+    assert!(run.err.contains("no usable TrimBox: 003"), "{}", run.err);
+    let trim = [
+        Some(vec![20.0, 20.0, 580.0, 780.0]),
+        Some(vec![0.0, 30.0, 580.0, 780.0]),
+        None,
+        Some(vec![200.0, 200.0, 300.0, 300.0]),
+        Some(vec![20.0, 20.0, 580.0, 780.0]),
+    ];
+    assert_eq!(crops("trim.pdf"), trim);
+
+    let run = pdf(&dir, "recrop", "--to smallest -o small.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("nothing in common: 004"), "{}", run.err);
+    let small = crops("small.pdf");
+    assert_eq!(small[0], Some(vec![50.0, 20.0, 580.0, 700.0]));
+    assert_eq!(
+        small[1..],
+        [trim[1].clone(), None, before[3].clone(), trim[4].clone()]
+    );
+
+    // Cropping again does not lose the first one.
+    fs::rename(dir.path().join("trim.pdf"), dir.path().join("in.pdf")).unwrap();
+    let run = pdf(&dir, "recrop", "--to media -p 1 -o in.pdf -f");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let run = pdf(&dir, "recrop", "--to original -o back.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("not cropped by `recrop`: 003, 005"),
+        "{}",
+        run.err
+    );
+    let mut whole = before;
+    whole[1] = Some(vec![0.0, 0.0, 600.0, 800.0]);
+    assert_eq!(crops("back.pdf"), whole);
+    assert!(
+        boxes(&dir.path().join("back.pdf"), "/OriginalCropBox")
+            .iter()
+            .all(Option::is_none)
+    );
+
+    let run = pdf(&dir, "recrop", "--to trim -p 5 -o no.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(!dir.path().join("no.pdf").exists());
+}
+
+/// Three pages with a scan of their own and the same two images on top. One is drawn by a form
+/// that all pages share, the other is in the file once for each page.
+fn watermarked() -> Vec<u8> {
+    let resources = |scan: u32, copy: u32| {
+        format!("/Contents 6 0 R /Resources <</XObject <</S {scan} 0 R /F 7 0 R /C {copy} 0 R>>>>")
+    };
+    let pages = [resources(9, 12), resources(10, 13), resources(11, 14)];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let image = "/Type /XObject /Subtype /Image /BitsPerComponent 8 /Filter /DCTDecode";
+    let scan = |name: &str| {
+        let about = format!("{image} /Width 1200 /Height 1600 /ColorSpace /DeviceGray");
+        stream(&about, name)
+    };
+    let copy = format!("{image} /Width 50 /Height 50 /ColorSpace /DeviceRGB");
+    let logo = format!("{image} /Width 60 /Height 60 /ColorSpace [/ICCBased 15 0 R] /SMask 9 0 R");
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Matrix [2 0 0 1 0 0] \
+                /Resources <</XObject <</L 8 0 R>>>>";
+    let others = [
+        stream(
+            "",
+            "q 600 0 0 800 0 0 cm /S Do Q Q q 0 60 -60 0 60 0 cm /F Do Q \
+             q 25 0 0 25 0 0 cm /C Do Q \
+             BI /W 1 /H 1 /BPC 8 /CS /G ID x EI",
+        ),
+        stream(form, "/L Do"),
+        stream(&logo, "the logo"),
+        scan("scan 1"),
+        scan("scan 2"),
+        scan("scan 3"),
+        stream(&copy, "the copy"),
+        stream(&copy, "the copy"),
+        stream(&copy, "the copy"),
+        stream("/N 3", "a profile"),
+    ];
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    document("/MediaBox [0 0 600 800]", &pages, &others)
+}
+
+#[test]
+fn inspect_measures_what_is_drawn() {
+    let dir = TempDir::new().unwrap();
+    save(&dir, watermarked());
+    let run = pdf(&dir, "inspect", "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines: Vec<String> = run.out.lines().map(words).collect();
+    for line in [
+        "001-003 600x800 at 0,0",
+        "001-003 1200x1600 gray 8 jpeg 144 100%",
+        // Turned and twice as wide in the form: 60 pixels on 120 and 60 points.
+        "60x60 rgb icc +mask 8 jpeg 36x72 2%",
+        "50x50 rgb 8 jpeg 144 <1%",
+        "1x1 gray 8 raw 72 <1%",
+    ] {
+        assert!(
+            lines.iter().any(|found| found == line),
+            "{line}\n{}",
+            run.out
+        );
+    }
+    let run = pdf(&dir, "inspect", "-p 7");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+}
+
+#[test]
+fn unwatermark_removes_every_copy() {
+    let dir = TempDir::new().unwrap();
+    save(&dir, watermarked());
+    // It cannot ask here, but it still shows what there is.
+    let run = pdf(&dir, "unwatermark", "-o out.pdf");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(run.err.contains("--remove"), "{}", run.err);
+    assert!(
+        run.out.contains("60x60") && run.out.contains("50x50"),
+        "{}",
+        run.out
+    );
+    assert!(!run.out.contains("1200x1600"), "{}", run.out);
+    // A scan is only on one page.
+    let run = pdf(&dir, "unwatermark", "--remove 8,9 -o out.pdf");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(run.err.contains("the number 9"), "{}", run.err);
+    assert_eq!(common::names(dir.path()), ["in.pdf"]);
+
+    // Any copy stands for all of them.
+    let run = pdf(&dir, "unwatermark", "--remove 8,13 -o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("Removed 2 images from 3 pages"),
+        "{}",
+        run.err
+    );
+    let after = fs::read(dir.path().join("out.pdf")).unwrap();
+    let has = |text: &str| after.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(has("scan 1") && has("scan 2") && has("scan 3"));
+    assert!(!has("the logo") && !has("the copy"));
+    // What took their place is a form to other programs too, with nothing in it.
+    let mut document = Pdf::open_mem_owned(after.clone()).unwrap();
+    let objects = document.get_all_objects().unwrap();
+    let is_empty_form = |object: &&flpdf::ObjectHandle| {
+        object.is_form_xobject().unwrap() && object.get_raw_stream_data().unwrap().is_empty()
+    };
+    assert_eq!(objects.iter().filter(is_empty_form).count(), 4);
+
+    fs::rename(dir.path().join("out.pdf"), dir.path().join("in.pdf")).unwrap();
+    let run = pdf(&dir, "inspect", "");
+    assert!(run.out.contains("1200x1600"), "{}", run.out);
+    assert!(
+        !run.out.contains("60x60") && !run.out.contains("50x50"),
+        "{}",
+        run.out
+    );
+    let run = pdf(&dir, "unwatermark", "-o out.pdf");
+    assert!(
+        run.err.contains("no image is on more than one page"),
+        "{}",
+        run.err
+    );
+}
+
+#[test]
+fn a_form_that_draws_itself_ends() {
+    let dir = TempDir::new().unwrap();
+    let page = "/Contents 4 0 R /Resources <</XObject <</F 5 0 R>>>>";
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources <</XObject <</F 5 0 R>>>>";
+    let others = [stream("", "/F Do"), stream(form, "/F Do /F Do")];
+    let others = [others[0].as_str(), others[1].as_str()];
+    save(&dir, document("/MediaBox [0 0 600 800]", &[page], &others));
+    let run = pdf(&dir, "inspect", "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("the content of page 1 cannot be read"),
+        "{}",
+        run.err
     );
 }

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anstyle::{AnsiColor, Style};
 use color_eyre::eyre::WrapErr;
 use inquire::validator::Validation;
-use inquire::{Confirm, InquireError, Select, Text};
+use inquire::{Confirm, InquireError, MultiSelect, Select, Text};
 use nmanga_core::cancel::CancelToken;
 
 use crate::help::terminal_width;
@@ -268,6 +268,21 @@ pub fn select<T: AsRef<str>>(
         .without_filtering()
         .with_help_message("↑↓ to move, enter to select");
     Ok(answer(|| prompt.raw_prompt())?.index)
+}
+
+/// Asks to pick any number of `choices`, and returns their indexes.
+pub fn pick<T: AsRef<str>>(question: &str, choices: &[T]) -> color_eyre::Result<Vec<usize>> {
+    let question = ready(question)?;
+    let choices: Vec<String> = choices
+        .iter()
+        .map(|choice| sanitize(choice.as_ref()))
+        .collect();
+    let prompt = MultiSelect::new(&question, choices)
+        .with_page_size(12)
+        .without_filtering()
+        .with_help_message("↑↓ to move, space to pick, enter when done");
+    let picked = answer(|| prompt.raw_prompt())?;
+    Ok(picked.into_iter().map(|choice| choice.index).collect())
 }
 
 #[cfg(test)]

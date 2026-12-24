@@ -1,7 +1,9 @@
-//! Changing the page boxes of a PDF, from `pdfs.py`.
+//! Looking into a PDF, and changing its page boxes and images.
 //!
 //! `flpdf` writes the whole file again, as `qpdf` does. The data of images and other streams is
 //! copied as it is, and a file that is encrypted but opens without a password stays encrypted.
+
+mod images;
 
 use std::array;
 use std::io::{Cursor, Write};
@@ -11,6 +13,11 @@ use flpdf::{
     DecodeLevel, EncryptedError, Error, ObjectHandle, PageDocumentHelper, PageObjectHelper, Pdf,
     PdfOpenOptions, PdfWriter,
 };
+
+pub use images::{DrawnImage, Repeated};
+
+/// Where `recrop` keeps the CropBox that a page had, as `npdf` does.
+const ORIGINAL: &str = "/OriginalCropBox";
 
 #[derive(Debug, thiserror::Error)]
 pub enum PdfError {
@@ -25,6 +32,8 @@ pub enum PdfError {
     PageTree(#[source] Error),
     #[error("it cannot be written")]
     Write(#[source] Error),
+    #[error("the content of page {0} cannot be read")]
+    Content(u32, #[source] Error),
     #[error("page {0} has no usable {1}")]
     BadBox(u32, &'static str),
     #[error("nothing would be left of page {0}")]
@@ -73,12 +82,45 @@ pub enum Change {
     Widen { side: Side, factor: f64 },
 }
 
+/// Where a new CropBox comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropTo {
+    Box(BoxKind),
+    /// What all boxes of the page share.
+    Smallest,
+    /// The CropBox from before the first [`PdfFile::recrop`].
+    Original,
+}
+
 /// The pages a change was meant for, counted from 1.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub changed: Vec<u32>,
-    /// Pages that have no room left for the change, so they are as they were.
+    /// Pages that have no room left for the change, or not the box it needs. They are as they were.
     pub stuck: Vec<u32>,
+}
+
+/// The boxes that a page has or inherits, as they are written.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Boxes {
+    pub media: Option<Rect>,
+    pub crop: Option<Rect>,
+    pub bleed: Option<Rect>,
+    pub trim: Option<Rect>,
+    pub art: Option<Rect>,
+    /// The CropBox from before a `recrop`.
+    pub original: Option<Rect>,
+    /// How far a viewer turns the page clockwise, in degrees.
+    pub turned: u32,
+}
+
+impl Boxes {
+    /// What a viewer shows. The MediaBox is what limits the CropBox.
+    pub fn visible(&self) -> Option<Rect> {
+        let media = self.media?;
+        let crop = self.crop.and_then(|crop| overlap(crop, media));
+        Some(crop.unwrap_or(media)).filter(|&[x0, y0, x1, y1]| x0 < x1 && y0 < y1)
+    }
 }
 
 /// An opened PDF.
@@ -91,7 +133,7 @@ pub struct PdfFile {
 }
 
 /// `[x0, y0, x1, y1]`, lower left corner first.
-type Rect = [f64; 4];
+pub type Rect = [f64; 4];
 
 impl PdfFile {
     pub fn open(data: Vec<u8>) -> Result<Self, PdfError> {
@@ -145,6 +187,23 @@ impl PdfFile {
             .map_err(PdfError::Read)?;
         let missing = value.try_is_null().map_err(PdfError::Read)?;
         Ok((!missing).then_some(value))
+    }
+
+    /// Boxes that make no sense are left out, as this is for looking at a file.
+    pub fn boxes(&mut self, page: u32) -> Result<Boxes, PdfError> {
+        let page = self.pages[page as usize - 1].clone();
+        let mut read = |key| -> Result<Option<Rect>, PdfError> {
+            Ok(self.attribute(&page, key)?.and_then(|value| rect(&value)))
+        };
+        Ok(Boxes {
+            media: read(BoxKind::Media.key())?,
+            crop: read(BoxKind::Crop.key())?,
+            bleed: read(BoxKind::Bleed.key())?,
+            trim: read(BoxKind::Trim.key())?,
+            art: read(BoxKind::Art.key())?,
+            original: read(ORIGINAL)?,
+            turned: turns(self.attribute(&page, "/Rotate")?.as_ref()) as u32 * 90,
+        })
     }
 
     /// Changes the `kind` box of `pages`, which count from 1 and have to exist.
@@ -238,6 +297,81 @@ impl PdfFile {
             outcome.changed.push(number);
         }
         Ok(outcome)
+    }
+
+    /// The box that a page has or inherits for `key`.
+    fn rect(
+        &mut self,
+        page: &ObjectHandle,
+        number: u32,
+        key: &'static str,
+    ) -> Result<Option<Rect>, PdfError> {
+        self.attribute(page, key)?
+            .map(|value| rect(&value).ok_or(PdfError::BadBox(number, &key[1..])))
+            .transpose()
+    }
+
+    /// Changes what `pages` show to another of their boxes. They count from 1 and have to exist.
+    ///
+    /// The CropBox that a page had stays in the file for [`CropTo::Original`].
+    pub fn recrop(&mut self, pages: &[u32], to: CropTo) -> Result<Outcome, PdfError> {
+        let mut outcome = Outcome::default();
+        for &number in pages {
+            let page = self.pages[number as usize - 1].clone();
+            let media = self
+                .rect(&page, number, BoxKind::Media.key())?
+                .ok_or(PdfError::BadBox(number, "MediaBox"))?;
+            let crop = self
+                .rect(&page, number, BoxKind::Crop.key())?
+                .and_then(|crop| overlap(crop, media))
+                .unwrap_or(media);
+            let original = self.rect(&page, number, ORIGINAL)?;
+            let new = match to {
+                CropTo::Box(BoxKind::Media) => Some(media),
+                CropTo::Box(kind) => self.rect(&page, number, kind.key())?,
+                CropTo::Original => original,
+                CropTo::Smallest => {
+                    let mut shared = Some(crop);
+                    for kind in [BoxKind::Bleed, BoxKind::Trim, BoxKind::Art] {
+                        if let Some(other) = self.rect(&page, number, kind.key())? {
+                            shared = shared.and_then(|shared| overlap(shared, other));
+                        }
+                    }
+                    shared
+                }
+            };
+            let Some(new) = new
+                .and_then(|new| overlap(new, media))
+                .map(|new| new.map(round))
+            else {
+                outcome.stuck.push(number);
+                continue;
+            };
+            let write = |key: &str, rect: Rect| {
+                let rect = ObjectHandle::array(rect.map(ObjectHandle::real).to_vec());
+                page.replace_key(key.as_bytes(), rect)
+            };
+            let written = if to == CropTo::Original {
+                page.remove_key(ORIGINAL.as_bytes())
+            } else if new == crop.map(round) {
+                continue;
+            } else if original.is_none() {
+                write(ORIGINAL, crop.map(round))
+            } else {
+                Ok(())
+            };
+            written
+                .and_then(|()| write(BoxKind::Crop.key(), new))
+                .map_err(PdfError::PageTree)?;
+            self.changed = true;
+            outcome.changed.push(number);
+        }
+        Ok(outcome)
+    }
+
+    /// Whether [`write`](Self::write) writes something else than what was opened.
+    pub fn is_changed(&self) -> bool {
+        self.changed
     }
 
     /// Writes the file, which is the same as before if nothing has changed.

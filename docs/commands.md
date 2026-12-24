@@ -59,6 +59,9 @@ Included in release builds and in source builds with a GPU feature (`vulkan`, `c
 | `epub render` | Draw the pages of an unpacked EPUB with layered text (requires `epub-render`, included in releases). See [setup.md](setup.md#rendering-epub-pages) |
 | `pdf expand` | Expand PDF page bounding boxes by a fixed amount |
 | `pdf wide` | Detect spreads cropped down to a fraction of the MediaBox and expand them back out |
+| `pdf recrop` | Show another box of the pages, such as the TrimBox. `--to original` undoes it |
+| `pdf inspect` | Show the page boxes, and the size, color and DPI of the images on each page |
+| `pdf unwatermark` | Remove an image that is on many pages. Without `--remove` it shows them and asks |
 
 ## release management
 

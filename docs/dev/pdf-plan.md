@@ -1,29 +1,44 @@
 # pdf plan
 
-What `npdf` and `post-processor` do with PDF files, and what of it fits nmanga. Nothing here is built yet.
+What `npdf` and `post-processor` do with PDF files, and what of it fits nmanga. The table says what is built.
 
 ## where ideas come from
 
 - `npdf` is GPL-3.0 and by the maintainer, who may relicense their own code. Its `tiny-poppler` and
   everything that calls poppler stay out, as poppler is GPL.
 - `post-processor` has no license file. Only take ideas from it, not code.
-- `fix-black` and the image coverage of `npdf` follow a reference that is also in `post-processor`. Ask
-  who wrote it before that code is moved here.
+- `fix-black` and the image coverage of `npdf` follow `sandbox/pdf_black.py` and `sandbox/pdf_coverage.py`.
+  `post-processor` says that its own are a port of `post_processor/pdf/black.py` and `coverage.py`. Ask who
+  wrote those before that code is moved here.
 
 Editing is done with `flpdf` and rendering with `hayro`, not with `lopdf` and poppler as they do.
 
 ## what to build
 
-| step | command | what it does | from | size |
-| --- | --- | --- | --- | --- |
-| 1 | `pdf extract` | pages as images: a stored scan is copied out, the others are rendered | both | large |
-| 2 | `pdf recrop` | sets the CropBox to another box, or to the smallest of them, and can undo it | both | small |
-| 3 | `pdf inspect` | the boxes, images, colors and DPI of each page | both | medium |
-| 4 | `pdf unwatermark` | lists images that repeat on many pages, and removes the one you pick | both | medium |
-| 5 | `pdf fix-black` | makes black real black again if it was stored as a dark RGB | both | large |
-| 6 | spot colors | `hayro` ignores overprint, so a second ink can hide the black under it | `post-processor` | large |
+| command | what it does | from | state |
+| --- | --- | --- | --- |
+| `pdf recrop` | sets the CropBox to another box, or to what all of them share, and can undo it | both | done |
+| `pdf inspect` | the boxes, images, colors and DPI of each page | both | done |
+| `pdf unwatermark` | shows images that repeat on many pages, and removes the ones you pick | both | done |
+| `pdf fix-black` | makes black real black again if it was stored as a dark RGB | both | waits for its license |
+| `pdf extract` | pages as images: a stored scan is copied out, the others are rendered | both | last, large |
+| spot colors | `hayro` ignores overprint, so a second ink can hide the black under it. A part of `extract` | `post-processor` | with `extract` |
 
-`recrop` keeps the old CropBox in the page, as `npdf` does with `OriginalCropBox`, so it can be undone.
+`post-processor` has more, which nobody asked for yet:
+
+| what | note |
+| --- | --- |
+| remove the OutputIntent | drops the color profile meant for the printer, small |
+| read the bookmarks | could fill in the chapters of a book file |
+| advice in `inspect` | reads some pages to suggest options for `extract`, so it comes after that |
+| `dump-page-xref-info` | the raw objects of a page, `qpdf --show-object` does that |
+| options of `extract` | books in reverse order, webtoons, bits per page, a dry run, scaling in linear light |
+
+`recrop` keeps the old CropBox in the page as `OriginalCropBox`, the same as `npdf`.
+
+`unwatermark` puts an empty form in the place of the image. `npdf` takes the name out of the resources of
+the page, so the page still draws something that is not there, and an image inside a form stays. An image
+that is written into the page itself, one in a pattern or annotation, and a watermark of text are not found.
 
 ## extracting pages
 

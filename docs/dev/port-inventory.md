@@ -81,6 +81,7 @@ workspace. The verdicts are proposals until the maintainer confirms them.
 | `epub extract`, `merge-images`, `diff` | change | ebook | Mostly path resolving and reference rewriting. |
 | `epub render` | change | ebook | Optional feature. Uses a browser the user already has, or downloads one. |
 | `pdf expand`, `pdf wide` | change | ebook | Edits page boxes with `flpdf`. |
+| `pdf recrop`, `pdf inspect`, `pdf unwatermark` | new | ebook | From ideas of `npdf`, see [pdf-plan.md](pdf-plan.md). |
 
 ### everything else
 
