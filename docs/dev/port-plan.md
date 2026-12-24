@@ -250,7 +250,7 @@ password is refused, and one that is damaged is repaired with a warning. It took
 which is older and slower.
 
 It is pinned to a commit. `flate2` has `zlib-rs` turned on for it, as it leaves that choice to us.
-`hayro` is for rendering.
+`hayro` is for rendering, see [pdf-plan.md](pdf-plan.md).
 
 ### `epub render`
 
