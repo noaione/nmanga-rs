@@ -22,7 +22,8 @@ None known.
 
 - Names over about 225 bytes cannot be tagged. That comes from `prasasti-gambar`.
 - PNG cannot hold CMYK, Lab or XYZ, so an image in one of them cannot be rescaled or chopped.
-- The binary needs dav1d on the machine it runs on. A release has to link it statically.
+- A binary that you build yourself needs dav1d on the machine it runs on. Those of the release workflow
+  have it inside.
 - A second Ctrl+C stops at once, and can leave a hidden `.nmanga-*.tmp` file, half an archive or some
   files renamed. An old archive is then still there as `.old-` with 8 random characters.
 - See the RAR part of [port-plan.md](port-plan.md) for the archives that cannot be read.

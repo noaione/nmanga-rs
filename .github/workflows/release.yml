@@ -1,0 +1,241 @@
+name: Release builds
+
+# Started by hand, on the Actions page or with `gh workflow run release.yml --ref <branch or tag>`. The
+# binaries are kept as artifacts. On a `v` tag they also go into a draft of a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: release-${{ github.ref }}
+
+# There is no cache of the Rust dependencies here. A release is rare, and the copy would push those of
+# the CI out, as GitHub keeps 10 GB. The GPU kernels take long to compile and are small.
+jobs:
+  linux:
+    name: Linux x64 (CUDA, HIP and Vulkan)
+    runs-on: ubuntu-26.04
+    # An old glibc, so that the binary runs on older systems.
+    container: quay.io/pypa/manylinux_2_34_x86_64
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON: /opt/python/cp312-cp312/bin/python
+
+    steps:
+      - name: check out source
+        uses: actions/checkout@v7
+
+      - name: set up rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: install the native dependencies
+        run: |
+          dnf install -y clang cmake gcc-c++ nasm pkgconf-pkg-config
+          "$PYTHON" -m pip install meson ninja
+          PATH="$PATH:$(dirname "$PYTHON")" sh scripts/build-dav1d.sh /opt/dav1d
+          echo "PKG_CONFIG_PATH=/opt/dav1d/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      # Only for the build. The binary looks for CUDA and HIP when it runs, and works without them.
+      - name: install the CUDA and HIP compilers
+        run: |
+          "$PYTHON" -m pip install --no-deps --target /opt/cuda "nvidia-cuda-runtime>=13.4,<13.5" "nvidia-cuda-nvrtc>=13.0.88,<13.1" "nvidia-cuda-crt>=13.4,<13.5" "nvidia-cuda-cccl>=13.3,<14"
+          "$PYTHON" -m pip install --no-cache-dir --index-url https://stable.repo.amd.com/rocm/whl-next/ --extra-index-url https://pypi.org/simple "rocm[devel]==10.2.0"
+          "$PYTHON" -m rocm_sdk init --quiet
+          root="$("$PYTHON" -m rocm_sdk path --root)"
+          test -x "$root/bin/hipcc"
+          {
+            echo "PGRT_CUDA_ROOT=/opt/cuda/nvidia/cu13"
+            echo "PGRT_HIP_ROOT=$root"
+            echo "HIPCXX=$root/bin/hipcc"
+            echo "ROCM_PATH=$root"
+            echo "PGRT_KERNEL_CACHE=$GITHUB_WORKSPACE/.kernel-cache"
+          } >> "$GITHUB_ENV"
+          # The commit of pemulih-gambar-rt, which has the sources of the kernels.
+          echo "KERNELS=$(grep -m1 '^pemulih-gambar-rt ' Cargo.toml | sed 's/.*rev = "\([^"]*\)".*/\1/')" >> "$GITHUB_ENV"
+
+      # The build checks each kernel against its source, so an old cache does no harm.
+      - name: cache the GPU kernels
+        uses: actions/cache@v6
+        with:
+          path: .kernel-cache
+          key: kernels-${{ runner.os }}-${{ env.KERNELS }}-${{ hashFiles('.github/workflows/release.yml') }}
+          restore-keys: kernels-${{ runner.os }}-
+
+      - name: build
+        run: |
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render
+          mkdir dist
+          cp target/release/nmanga dist/nmanga-linux-x64
+
+      - name: check the binary
+        run: |
+          ./dist/nmanga-linux-x64 version
+          backends="$(./dist/nmanga-linux-x64 pgrt backends)"
+          echo "$backends"
+          for backend in cuda hip vulkan; do grep -Eq "^ *$backend +yes" <<< "$backends"; done
+          ldd dist/nmanga-linux-x64
+          if ldd dist/nmanga-linux-x64 | grep -Eq 'dav1d|not found'; then exit 1; fi
+
+      - name: upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: nmanga-linux-x64
+          path: dist/nmanga-linux-x64
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 (CUDA, HIP and Vulkan)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    # Not bash, where `link` is another program than the linker of MSVC.
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: check out source
+        uses: actions/checkout@v7
+
+      - name: set up rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: set up python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: install the native dependencies
+        uses: ./.github/actions/native
+
+      # Only for the build. The binary looks for CUDA and HIP when it runs, and works without them.
+      - name: install the CUDA and HIP compilers
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $cuda = Join-Path $env:RUNNER_TEMP 'cuda'
+          python -m pip install --no-deps --target $cuda "nvidia-cuda-runtime>=13.4,<13.5" "nvidia-cuda-nvrtc>=13.0.88,<13.1" "nvidia-cuda-crt>=13.4,<13.5" "nvidia-cuda-cccl>=13.3,<14"
+          python -m pip install --no-cache-dir --index-url https://stable.repo.amd.com/rocm/whl-next/ --extra-index-url https://pypi.org/simple "rocm[devel]==10.2.0"
+          python -m rocm_sdk init --quiet
+          $root = python -m rocm_sdk path --root
+          if (-not (Test-Path -LiteralPath (Join-Path $root 'bin/hipcc.exe') -PathType Leaf)) {
+            throw "there is no HIP compiler in $root"
+          }
+          "PGRT_CUDA_ROOT=$(Join-Path $cuda 'nvidia/cu13')" >> $env:GITHUB_ENV
+          "PGRT_HIP_ROOT=$root" >> $env:GITHUB_ENV
+          "HIP_PATH=$root" >> $env:GITHUB_ENV
+          "ROCM_PATH=$root" >> $env:GITHUB_ENV
+          "HIP_DEVICE_LIB_PATH=$(Join-Path $root 'lib/llvm/amdgcn/bitcode')" >> $env:GITHUB_ENV
+          "PGRT_KERNEL_CACHE=$(Join-Path $env:GITHUB_WORKSPACE '.kernel-cache')" >> $env:GITHUB_ENV
+          # The commit of pemulih-gambar-rt, which has the sources of the kernels.
+          $line = Select-String -Path Cargo.toml -Pattern '^pemulih-gambar-rt .*rev = "([^"]*)"'
+          "KERNELS=$($line.Matches[0].Groups[1].Value)" >> $env:GITHUB_ENV
+
+      # The build checks each kernel against its source, so an old cache does no harm.
+      - name: cache the GPU kernels
+        uses: actions/cache@v6
+        with:
+          path: .kernel-cache
+          key: kernels-${{ runner.os }}-${{ env.KERNELS }}-${{ hashFiles('.github/workflows/release.yml') }}
+          restore-keys: kernels-${{ runner.os }}-
+
+      - name: build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/nmanga.exe dist/nmanga-windows-x64.exe
+
+      - name: check the binary
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./dist/nmanga-windows-x64.exe version
+          $backends = ./dist/nmanga-windows-x64.exe pgrt backends
+          $backends
+          foreach ($backend in 'cuda', 'hip', 'vulkan') {
+            if (-not ($backends -match "^ *$backend +yes")) { throw "$backend is missing" }
+          }
+          $needs = dumpbin /nologo /dependents dist/nmanga-windows-x64.exe
+          $needs
+          if ($needs -match 'dav1d') { throw 'dav1d is not in the binary' }
+
+      - name: upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: nmanga-windows-x64
+          path: dist/nmanga-windows-x64.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64 (Vulkan)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+
+    steps:
+      - name: check out source
+        uses: actions/checkout@v7
+
+      - name: set up rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: install the native dependencies
+        run: |
+          brew install meson ninja pkgconf
+          sh scripts/build-dav1d.sh "$RUNNER_TEMP/dav1d"
+          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/dav1d/lib/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: build
+        run: |
+          cargo build --release --locked -p nmanga --features vulkan,epub-render
+          mkdir dist
+          cp target/release/nmanga dist/nmanga-macos-arm64
+
+      - name: check the binary
+        run: |
+          ./dist/nmanga-macos-arm64 version
+          ./dist/nmanga-macos-arm64 pgrt backends | tee backends.txt
+          grep -Eq '^ *vulkan +yes' backends.txt
+          otool -L dist/nmanga-macos-arm64
+          # Only what every Mac has.
+          if otool -L dist/nmanga-macos-arm64 | tail -n +2 | grep -Ev '^\s+(/usr/lib|/System)/'; then exit 1; fi
+
+      - name: upload the binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: nmanga-macos-arm64
+          path: dist/nmanga-macos-arm64
+          if-no-files-found: error
+
+  draft:
+    name: draft of the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: check out source
+        uses: actions/checkout@v7
+
+      - name: download the binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: make the draft
+        env:
+          VERSION: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/create_changelog.py
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG-GENERATED.md dist/*
