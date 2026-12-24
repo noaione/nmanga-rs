@@ -86,7 +86,7 @@ impl PageGrid {
         let pages = &loaded.pages;
         ui.add_space(12.0);
         match self.selection.picked.len() {
-            0 => ui.weak("Drag over pages to select them, or double-click one to see it large"),
+            0 => ui.weak(count(pages.len(), "page")),
             picked => ui.label(look::bold(format!("{} selected", count(picked, "page")))),
         };
         let has_focus = ui.memory(|memory| memory.focused().is_some());

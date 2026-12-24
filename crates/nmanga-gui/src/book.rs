@@ -543,7 +543,6 @@ impl BookView {
                 now: facts::spreads_text(&marks.spreads),
                 hint: "such as 4-5, 10-11",
                 unset: "Not listed, so a workflow can look for them",
-                empty: "There are none",
                 read: facts::read_spreads,
             },
         );
@@ -558,7 +557,6 @@ impl BookView {
                 now: facts::pages_text(marks.colors.iter().copied()),
                 hint: "such as 0-3, 8",
                 unset: "Not listed, so a workflow looks at each page",
-                empty: "There are none",
                 read: facts::read_pages,
             },
         );
@@ -566,7 +564,7 @@ impl BookView {
         ui.add_space(10.0);
         ui.heading("Page names");
         if marks.names.is_empty() {
-            ui.weak("None. Select a page and type its name above the pages.");
+            ui.weak("None yet");
         }
         for (name, pages) in &marks.names {
             ui.horizontal(|ui| {
@@ -634,7 +632,6 @@ impl BookView {
                     }
                     _ => {
                         ui.heading("Drop the volumes of a book here");
-                        ui.weak("One folder for each, or a book file to go on with it");
                     }
                 }
             });
@@ -766,7 +763,6 @@ struct PageList {
     now: String,
     hint: &'static str,
     unset: &'static str,
-    empty: &'static str,
     read: fn(&str) -> Result<Value, String>,
 }
 
@@ -782,7 +778,7 @@ fn page_list(ui: &mut Ui, volume: &mut Object, draft: &mut Option<(Id, String)>,
             let button = ui.button(name);
             let hint = match is_set {
                 true => list.unset,
-                false => list.empty,
+                false => "There are none",
             };
             if button.on_hover_text(hint).clicked() {
                 *draft = None;
@@ -801,7 +797,9 @@ fn page_list(ui: &mut Ui, volume: &mut Object, draft: &mut Option<(Id, String)>,
         text => (list.read)(text).err(),
     };
     let edit = TextEdit::singleline(&mut text).desired_width(f32::INFINITY);
-    let response = field(ui, edit.id(id).hint_text(list.hint), mistake.as_deref());
+    // A list that is there and has nothing is not the same as none.
+    let hint = if is_set { "none" } else { list.hint };
+    let response = field(ui, edit.id(id).hint_text(hint), mistake.as_deref());
     name_field(ui, &response, list.name, &text);
     if response.changed() {
         match text.trim() {
@@ -819,16 +817,14 @@ fn page_list(ui: &mut Ui, volume: &mut Object, draft: &mut Option<(Id, String)>,
     if let Some(mistake) = mistake {
         say_in(ui, Level::Error, &mistake);
     } else if !is_set {
-        ui.label(RichText::new(list.unset).small().weak());
-    } else if list.now.is_empty() {
-        ui.label(RichText::new(list.empty).small().weak());
+        response.on_hover_text(list.unset);
     }
 }
 
 /// The chapters, with what is wrong with each. `selected` is the first page that is.
 fn chapters(ui: &mut Ui, volume: &mut Object, mistakes: &[Option<String>], selected: Option<u32>) {
     if mistakes.is_empty() {
-        ui.weak("None yet. Select the first page of each, then choose \"Start a chapter\".");
+        ui.weak("None yet");
         return;
     }
     let mut removed = None;

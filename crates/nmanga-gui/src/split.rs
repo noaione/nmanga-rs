@@ -614,7 +614,7 @@ impl SplitView {
         });
         ui.add_space(4.0);
         if plan.rows.is_empty() {
-            ui.weak("None yet. Select the pages of the first chapter, then add them.");
+            ui.weak("None yet");
         }
 
         let mut change = None;
@@ -642,7 +642,11 @@ impl SplitView {
                         let left = Layout::left_to_right(Align::Center);
                         ui.allocate_ui_with_layout(vec2(width, 16.0), left, |ui| {
                             ui.set_min_width(width);
-                            ui.label(RichText::new(heading).small().weak());
+                            let heading_label = ui.label(RichText::new(heading).small().weak());
+                            if heading == "Pages" {
+                                let hint = "1-20, or 1,5-20, or 21 for all from there to the end";
+                                heading_label.on_hover_text(hint);
+                            }
                         });
                     }
                 });
@@ -705,12 +709,6 @@ impl SplitView {
             .next();
         if let Some((at, (_, text))) = first {
             say_in(ui, Level::Error, &format!("Row {}: {text}", at + 1));
-        } else if !plan.rows.is_empty() {
-            ui.label(
-                RichText::new("Pages: 1-20, or 1,5-20, or 21 for all from there to the end")
-                    .small()
-                    .weak(),
-            );
         }
         if changed {
             self.forget_errors();
@@ -732,7 +730,6 @@ impl SplitView {
                     }
                     (None, None) => {
                         ui.heading("Drop a volume here");
-                        ui.weak("A folder of images, or a zip, rar, 7z or tar archive");
                     }
                 }
             });
