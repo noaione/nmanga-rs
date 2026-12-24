@@ -157,6 +157,13 @@ impl ChapterObserver for Recorder {
     }
 }
 
+fn with_volume(chapter: ChapterRange, text: &str) -> ChapterRange {
+    ChapterRange {
+        volume: Some(volume(text)),
+        ..chapter
+    }
+}
+
 #[test]
 fn page_numbers() {
     for (stem, expected) in [
@@ -253,7 +260,7 @@ fn chapter_archive_names() {
         let range = chapter(number, title, &[1]);
         assert_eq!(build_chapter_archive_name(&range, vol), expected);
     }
-    let own = chapter("1", "Intro", &[1]).with_volume(Some(volume("2")));
+    let own = with_volume(chapter("1", "Intro", &[1]), "2");
     assert_eq!(
         build_chapter_archive_name(&own, Some(volume("3"))),
         "02.001 - Intro"
@@ -497,9 +504,9 @@ fn split_names_files_by_volume() {
     let source = folder(&dir, "source", &["001.png", "002.png", "003.png"]);
     let out = dir.path().join("out");
     let chapters = [
-        chapter("1", "A: B?", &[1]).with_volume(Some(volume("1-2"))),
+        with_volume(chapter("1", "A: B?", &[1]), "1-2"),
         chapter("2", "Extra", &[2]),
-        chapter("3", "Own", &[3]).with_volume(Some(volume("2"))),
+        with_volume(chapter("3", "Own", &[3]), "2"),
     ];
     let report = split_chapters(
         &source,

@@ -162,33 +162,6 @@ pub struct ChapterRange {
     pub volume: Option<Volume>,
 }
 
-impl ChapterRange {
-    /// `001-020`, `021-end`, `005`, or the runs of hand picked pages. Empty without pages.
-    pub fn page_label(&self) -> String {
-        if let (true, Some(first)) = (self.is_single, self.pages.first()) {
-            return format!("{first:03}-end");
-        }
-        format_page_numbers(self.pages.iter().copied(), None)
-    }
-
-    /// The chapter number as used in names, such as `001x1` for `1.5` and `001.1` for `1.1`.
-    pub fn number_label(&self, separator: &str) -> String {
-        format_daiz_like_numbering(self.number, 3, true, separator)
-    }
-
-    pub fn is_omnibus(&self) -> bool {
-        matches!(self.volume, Some(Volume::Omnibus(..)))
-    }
-
-    /// A copy of this chapter range with a different volume.
-    pub fn with_volume(&self, volume: Option<Volume>) -> Self {
-        Self {
-            volume,
-            ..self.clone()
-        }
-    }
-}
-
 /// Appends one `x` or `x-y` part of a chapter range to `pages`.
 fn parse_ch_segment(segment: &str, pages: &mut Vec<u32>) -> Result<(), NumberError> {
     let (start, end) = match segment.split_once('-') {
@@ -527,42 +500,13 @@ mod tests {
     }
 
     #[test]
-    fn page_labels() {
-        let label = |pages, is_single| chapter("1", "", pages, is_single).page_label();
-        assert_eq!(label((0..42).collect(), true), "000-end");
-        assert_eq!(label((0..52).collect(), false), "000-051");
-        assert_eq!(label(vec![1, 5, 6, 7], false), "001, 005-007");
-        assert_eq!(label(vec![7, 1, 5, 6, 5], false), "001, 005-007");
-        assert_eq!(label(vec![5], false), "005");
-        assert_eq!(label(vec![0, u32::MAX], false), "000, 4294967295");
-        assert_eq!(label(vec![], false), "");
-        assert_eq!(label(vec![], true), "");
-    }
-
-    #[test]
     fn chapter_ranges() {
         let first = chapter("1", "Introduction", (0..42).collect(), true);
         let extra = chapter("1.5", "Extra Story", (0..52).collect(), false);
-        let split = chapter("2.1", "Split A", (52..70).collect(), false);
 
         assert!(first != extra);
         assert!(first != chapter("1", "Unknown", (0..42).collect(), true));
         assert_eq!(first.number, n("1"));
-
-        assert_eq!(first.number_label("x"), "001");
-        assert_eq!(extra.number_label("x"), "001x1");
-        assert_eq!(split.number_label("x"), "002.1");
-    }
-
-    #[test]
-    fn chapter_volumes() {
-        let plain = chapter("1", "", vec![1], true);
-        let omnibus = plain.with_volume(Some(volume("1-2").unwrap()));
-        assert_eq!(omnibus.volume, Some(Volume::Omnibus(n("1"), n("2"))));
-        assert!(omnibus.is_omnibus());
-        assert!(!plain.is_omnibus());
-        assert!(!plain.with_volume(Some(Volume::Single(n("1")))).is_omnibus());
-        assert_eq!(omnibus.pages, plain.pages);
     }
 
     #[test]

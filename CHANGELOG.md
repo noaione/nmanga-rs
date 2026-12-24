@@ -51,6 +51,7 @@ These are the differences from the Python version.
   name, or a name is taken, nothing is renamed.
 - Files are written next to their destination first, so a failure does not leave half a file.
 - Completion offers flags such as `-vol`.
+- `config` has no choice for tagging PNG files. Nothing read it, and they are always tagged.
 - `pack` and `packepub` rename an old file of the same name, such as to `T v01.cbz.old-1a2b3c4d`, and
   delete it when the new one is complete. After an error the old file gets its name back.
 - `merge` does not overwrite a file that is not one of its inputs, and deletes the originals only

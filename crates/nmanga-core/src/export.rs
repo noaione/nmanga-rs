@@ -23,7 +23,7 @@ use tempfile::{NamedTempFile, TempPath};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::rename::fold;
+use crate::rename::{dir_of, fold};
 
 pub use unpacked::{PackedFolder, pack_epub_folder};
 
@@ -352,13 +352,6 @@ fn base_name(name: &str) -> Result<&str, ExportError> {
         return Err(ExportError::BadName(name.to_owned()));
     }
     Ok(base)
-}
-
-fn dir_of(path: &Path) -> &Path {
-    match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    }
 }
 
 fn temp_in(dir: &Path) -> io::Result<NamedTempFile> {

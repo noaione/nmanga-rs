@@ -31,12 +31,7 @@ Remove an entry in the commit that fixes it. Add new ones with what you ran and 
 
 ## code to simplify
 
-- `experimentals.png_tag` in the config is read by nothing, here and in Python. PNG files are always
-  tagged.
-- `dir_of` is in both `export.rs` and `rename.rs`, and written out again in `chapters.rs` and
-  `config.rs`. Keep one.
-- Only tests use `FromStr` of `ExportFormat`, and `page_label`, `number_label`, `is_omnibus` and
-  `with_volume` of `ChapterRange`. Delete them, or wait for the GUI if it will use them.
+Nothing known.
 
 ## not tested
 

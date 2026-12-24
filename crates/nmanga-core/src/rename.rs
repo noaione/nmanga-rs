@@ -358,7 +358,8 @@ fn same_entry(from: &Path, to: &Path) -> io::Result<bool> {
     Ok(folded(from) == folded(to) && !names_in(dir_of(to))?.contains(to_name))
 }
 
-fn dir_of(path: &Path) -> &Path {
+/// The folder that `path` is in.
+pub(crate) fn dir_of(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),

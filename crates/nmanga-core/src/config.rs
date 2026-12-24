@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{Map, Serializer, Value, ser::PrettyFormatter};
 
 use crate::naming::MANGA_PUBLICATION_TYPES;
+use crate::rename::dir_of;
 
 /// The `defaults` section.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,17 +42,10 @@ impl Default for Defaults {
     }
 }
 
-/// The `experimentals` section.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Experimentals {
-    pub png_tag: bool,
-}
-
 /// The whole config. [`Config::default`] is what a missing file reads as.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub defaults: Defaults,
-    pub experimentals: Experimentals,
     /// `_is_first_time` in the file: the user has not been through the config menu yet.
     pub is_first_time: bool,
     /// The file as it was read, so unknown keys survive a save.
@@ -62,7 +56,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             defaults: Defaults::default(),
-            experimentals: Experimentals::default(),
             is_first_time: true,
             document: Map::new(),
         }
@@ -187,8 +180,9 @@ impl Config {
         let Value::Object(document) = document else {
             return Err(("the top level".to_owned(), "an object"));
         };
-        // Nothing reads `executables` any more, but the Python version refuses other types.
+        // Nothing reads these any more, but the Python version refuses other types.
         section(&document, "executables")?;
+        section(&document, "experimentals")?;
 
         let mut defaults = Defaults::default();
         let found = ("defaults", section(&document, "defaults")?);
@@ -246,15 +240,6 @@ impl Config {
             }
         }
 
-        let mut experimentals = Experimentals::default();
-        read(
-            ("experimentals", section(&document, "experimentals")?),
-            "png_tag",
-            &mut experimentals.png_tag,
-            "true or false",
-            Value::as_bool,
-        )?;
-
         let is_first_time = match document.get("_is_first_time") {
             Some(value) => value
                 .as_bool()
@@ -263,7 +248,6 @@ impl Config {
         };
         Ok(Self {
             defaults,
-            experimentals,
             is_first_time,
             document,
         })
@@ -297,11 +281,7 @@ impl Config {
             ],
         );
         write(&mut document, "executables", []);
-        write(
-            &mut document,
-            "experimentals",
-            [("png_tag", self.experimentals.png_tag.into())],
-        );
+        write(&mut document, "experimentals", []);
         document.insert("_is_first_time".to_owned(), self.is_first_time.into());
         document
     }
@@ -318,10 +298,7 @@ impl Config {
 
     fn try_save(&self, path: &Path) -> io::Result<()> {
         let target = follow_links(path)?;
-        let folder = match target.parent() {
-            Some(folder) if !folder.as_os_str().is_empty() => folder,
-            _ => Path::new("."),
-        };
+        let folder = dir_of(&target);
         fs::create_dir_all(folder)?;
         let mut file = tempfile::NamedTempFile::new_in(folder)?;
         // Four spaces, as Python writes it.
@@ -380,7 +357,6 @@ mod tests {
             let (_folder, path) = file(text);
             let config = Config::load(&path).unwrap();
             assert_eq!(config.defaults, Defaults::default());
-            assert_eq!(config.experimentals, Experimentals::default());
             assert!(!config.is_first_time);
         }
     }
@@ -401,14 +377,12 @@ mod tests {
                 lq_threshold: 100,
                 hq_threshold: 200,
             },
-            experimentals: Experimentals { png_tag: true },
             is_first_time: false,
             ..Config::default()
         };
         config.save(&path).unwrap();
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.defaults, config.defaults);
-        assert_eq!(loaded.experimentals, config.experimentals);
         assert!(!loaded.is_first_time);
 
         config.is_first_time = true;
@@ -428,7 +402,7 @@ mod tests {
         "magick_path": "/usr/bin/magick"
     },
     "experimentals": {
-        "other": null
+        "png_tag": true
     }
 }"#;
         let (_folder, path) = file(text);
@@ -442,8 +416,7 @@ mod tests {
         ));
         let value: Value = serde_json::from_str(&saved).unwrap();
         assert_eq!(value["executables"]["magick_path"], "/usr/bin/magick");
-        assert_eq!(value["experimentals"]["other"], Value::Null);
-        assert_eq!(value["experimentals"]["png_tag"], false);
+        assert_eq!(value["experimentals"]["png_tag"], true);
         assert_eq!(value["_is_first_time"], false);
     }
 
@@ -481,10 +454,6 @@ mod tests {
             (
                 r#"{"defaults": {"hq_threshold": -1}}"#,
                 "defaults.hq_threshold",
-            ),
-            (
-                r#"{"experimentals": {"png_tag": 0}}"#,
-                "experimentals.png_tag",
             ),
             (r#"{"_is_first_time": 1}"#, "_is_first_time"),
         ] {

@@ -65,16 +65,10 @@ fn to_write(original: &Config, edited: Config, save: bool, broken: bool) -> Opti
 /// Returns whether to save.
 fn menu(config: &mut Config) -> color_eyre::Result<bool> {
     loop {
-        let choices = [
-            "Configure defaults",
-            "Configure experimentals",
-            "Save",
-            "Cancel",
-        ];
+        let choices = ["Configure defaults", "Save", "Cancel"];
         match select("Select what you want to configure", &choices, 0)? {
             0 => defaults(&mut config.defaults)?,
-            1 => experimentals(config)?,
-            choice => return Ok(choice == 2),
+            choice => return Ok(choice == 1),
         }
     }
 }
@@ -201,25 +195,6 @@ fn enabled(value: bool) -> &'static str {
 fn enable(question: &str, current: bool) -> color_eyre::Result<bool> {
     let start = usize::from(!current);
     Ok(select(question, &["Enable", "Disable"], start)? == 0)
-}
-
-fn experimentals(config: &mut Config) -> color_eyre::Result<()> {
-    loop {
-        let picked = select(
-            "Select what you want to do for experimentals section",
-            &["PNG Tagging", "Save"],
-            0,
-        )?;
-        if picked != 0 {
-            return Ok(());
-        }
-        let current = config.experimentals.png_tag;
-        let question = format!(
-            "Enable or disable `PNG Tagging`? [current: {}]",
-            enabled(current)
-        );
-        config.experimentals.png_tag = enable(&question, current)?;
-    }
 }
 
 #[cfg(test)]

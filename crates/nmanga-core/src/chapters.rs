@@ -20,7 +20,7 @@ use crate::naming::{
     release_filename,
 };
 use crate::number::{ChapterRange, Volume, format_volume_text};
-use crate::rename::fold;
+use crate::rename::{dir_of, fold};
 
 const COMPRESSION_LEVEL: u8 = 5;
 
@@ -831,11 +831,7 @@ pub fn merge_archives(
     // folder, and the data itself is synced already, so a failure here is let go.
     #[cfg(unix)]
     {
-        let dir = match output.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir,
-            _ => Path::new("."),
-        };
-        let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+        let _ = fs::File::open(dir_of(&output)).and_then(|dir| dir.sync_all());
     }
 
     let mut not_deleted = Vec::new();
