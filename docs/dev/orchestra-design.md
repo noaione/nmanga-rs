@@ -139,10 +139,11 @@ file, given with `--book`. A workflow with none of these nodes never asks for on
 
 | node | what it reads from the book |
 | --- | --- |
-| `rename` | title, volume and chapters, for names like the ones of `releases` |
-| `tag` | title |
-| `join_spreads` | the pages of each spread |
-| `save_archive` | title and volume, for the file name |
+| `rename` | all but the folder and the spreads, for names like the ones of `releases` |
+| `tag` | what the archive title is made of |
+| `save_archive` | the same, for the file name |
+| `join_spreads` | the spreads, if there are any |
+| `detect_color` | the color pages, if there are any |
 
 ```json
 {
@@ -152,14 +153,48 @@ file, given with `--book`. A workflow with none of these nodes never asks for on
     {
       "number": 1,
       "folder": "v01",
+      "year": 2024,
+      "chapters": [
+        { "number": 1, "title": "The Beginning", "start": 0 },
+        { "number": 2, "title": "The Second One", "start": 59 },
+        { "number": 2.5, "start": 101 }
+      ],
       "spreads": [[4, 5]],
-      "chapters": [{ "number": 1, "start": 0 }, { "number": 2, "start": 59 }]
-    }
+      "color_pages": [0, 1],
+      "page_names": { "Cover": [0], "ToC": [3] }
+    },
+    { "number": [2, 3], "folder": "v02-03", "extra": "Omnibus" }
   ]
 }
 ```
 
-Given a book, the runner does the whole graph once for each volume.
+Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a volume, its `number`
+unless it is a `oneshot`, and the `number` and `start` of a chapter.
+
+| where | key | when it is left out |
+| --- | --- | --- |
+| book | `credit`, `email`, `bracket` | from the nmanga config, as for `releases` |
+| volume | `title` | the title of the book |
+| volume | `year` | this year |
+| volume | `publication` | from the nmanga config, such as `digital` |
+| volume | `quality` | `auto`, or else `LQ` or `HQ` |
+| volume | `revision` | `1` |
+| volume | `extra` | nothing, or a text for the archive title |
+| volume | `oneshot` | `false` |
+| volume | `chapters` | none, which only `rename` needs |
+| volume | `spreads`, `color_pages` | they are detected, if the node is told to |
+| volume | `page_names` | none |
+| chapter | `title` | the chapter has no title |
+
+- A chapter ends before the next one starts, and the last one at the end of the volume.
+- Page numbers are the ones in the file names, such as `p004`, as for `releases`.
+- `folder` counts from the folder of the book file.
+- The book is checked together with the workflow, and all mistakes in both are listed at once.
+
+Given a book, the runner does the whole graph once for each volume. `load_folder` and
+`load_archive` without a `path` read the folder of the volume, and `save_folder` saves into a folder
+of the same name below its `path`. A volume is saved when it is done, so an error in a later one does
+not undo it. The targets of all volumes are checked before the first one starts.
 
 ## what the GUI needs from this
 
