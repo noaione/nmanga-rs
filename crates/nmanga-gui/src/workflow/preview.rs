@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
-    Align2, Button, Color32, ColorImage, Context, CursorIcon, DragValue, Frame, Label, Margin,
-    Panel, Pos2, Rect, RichText, Role, Sense, Spinner, TextureHandle, TextureOptions, Ui, Vec2,
-    WidgetInfo, pos2, vec2,
+    Align2, Button, Color32, ColorImage, ComboBox, Context, CursorIcon, DragValue, Frame, Label,
+    Margin, Panel, Pos2, Rect, RichText, Role, Sense, Spinner, TextureHandle, TextureOptions, Ui,
+    Vec2, WidgetInfo, pos2, vec2,
 };
+use egui_snarl::NodeId;
 use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec;
 use nmanga_image::resize::{ResizeTarget, resize};
@@ -206,6 +207,13 @@ impl Worker {
     }
 }
 
+/// A node that can be looked at.
+pub struct Choice {
+    pub id: NodeId,
+    pub name: String,
+    pub title: &'static str,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Zoom {
     Fit,
@@ -354,29 +362,26 @@ impl PreviewPanel {
         }
     }
 
-    /// `node` has the name and the title of the one that is selected.
+    /// Fills what is left of the window. `selected` is the one of `nodes` that is looked at.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         order: Order,
-        node: Option<(&str, &str)>,
+        nodes: &[Choice],
+        selected: &mut Option<NodeId>,
         is_running: bool,
     ) {
         self.take_answers(ui.ctx());
-        self.controls(ui);
-        let compared = match node {
-            Some((_, title)) => format!("What {title} does"),
-            None => "What the workflow does".to_owned(),
-        };
-        ui.label(look::bold(compared)).on_hover_text(
-            "Select a node to see only what it does, or none for the whole workflow",
-        );
+        let bar = Frame::new().inner_margin(Margin::symmetric(16, 10));
+        Panel::top("preview controls")
+            .frame(bar)
+            .show_separator_line(false)
+            .show(ui, |ui| self.controls(ui, nodes, selected));
         Panel::bottom("preview facts")
-            .frame(Frame::new().inner_margin(Margin {
-                top: 10,
-                ..Margin::ZERO
-            }))
+            .frame(bar)
+            .show_separator_line(false)
             .show(ui, |ui| self.facts(ui));
+        let node = selected.and_then(|id| nodes.iter().find(|node| node.id == id));
 
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let text = format!("preview of page {}", self.place + 1);
@@ -393,7 +398,7 @@ impl PreviewPanel {
         let ask = Ask {
             order,
             place: self.place,
-            node: node.map(|(name, _)| name.to_owned()),
+            node: node.map(|node| node.name.clone()),
             room: (self.zoom == Zoom::Fit).then_some([room.x as u32, room.y as u32]),
             most: ui.input(|input| input.max_texture_side) as u32,
         };
@@ -495,7 +500,7 @@ impl PreviewPanel {
         matches!(self.seen, Some(Err(_)))
     }
 
-    fn controls(&mut self, ui: &mut Ui) {
+    fn controls(&mut self, ui: &mut Ui, nodes: &[Choice], selected: &mut Option<NodeId>) {
         let pages = match &self.seen {
             Some(Ok(seen)) => seen.pages,
             // Not known, so nothing is refused.
@@ -521,8 +526,7 @@ impl PreviewPanel {
                 .labelled_by(label.id);
             self.place = page - 1;
             ui.weak(format!("of {pages}"));
-        });
-        ui.horizontal_wrapped(|ui| {
+            ui.add_space(10.0);
             for (name, line) in [("Before", 1.0), ("Both", 0.5), ("After", 0.0)] {
                 let is_on = match name {
                     "Both" => self.line > 0.0 && self.line < 1.0,
@@ -545,6 +549,24 @@ impl PreviewPanel {
                     self.zoom = zoom;
                 }
             }
+            ui.add_space(10.0);
+            let text = |node: &Choice| format!("{} ({})", node.title, node.name);
+            let whole = "The whole workflow";
+            let now = selected.and_then(|id| nodes.iter().find(|node| node.id == id));
+            let combo = ComboBox::from_id_salt("compared")
+                .width(230.0)
+                .truncate()
+                .selected_text(now.map_or_else(|| whole.to_owned(), text))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(selected, None, whole);
+                    for node in nodes {
+                        ui.selectable_value(selected, Some(node.id), text(node));
+                    }
+                });
+            let is_enabled = ui.is_enabled();
+            combo
+                .response
+                .widget_info(|| WidgetInfo::labeled(Role::ComboBox, is_enabled, "What to compare"));
         });
     }
 
@@ -553,13 +575,18 @@ impl PreviewPanel {
             return;
         };
         ui.spacing_mut().item_spacing.y = 3.0;
-        ui.add(Label::new(&seen.name).truncate());
         let [before, after] = &seen.sides;
-        ui.weak(format!("Before: {}", facts(before)));
-        ui.weak(format!("After: {}", facts(after)));
-        if let Some(output) = seen.output {
-            ui.label(format!("This page goes on as {output}"));
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!("Before: {}", facts(before)));
+            ui.add_space(6.0);
+            ui.weak(format!("After: {}", facts(after)));
+            ui.add_space(6.0);
+            if let Some(output) = seen.output {
+                ui.label(format!("Goes on as {output}"));
+                ui.add_space(6.0);
+            }
+            ui.add(Label::new(&seen.name).truncate());
+        });
         for (level, text) in &seen.notes {
             say_in(ui, *level, text);
         }

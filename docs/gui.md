@@ -76,12 +76,12 @@ that runs.
 
 ## seeing a page before and after
 
-"Preview" shows what the workflow makes of one page, without saving anything. The folder to save to can still
-be empty then.
+"Preview" shows what the workflow makes of one page, without saving anything. It takes the place of the graph
+until it is pressed again. The folder to save to can still be empty then.
 
 - Drag the line over the page to compare. "Before" and "After" show only one of them, in the same place.
-- Select a node to see only what that node does. With none selected it is the whole workflow, from the page as
-  it was loaded to the one that would be saved.
+- The menu above the page has every node, to see only what that one does. Its settings are on the right then.
+  "The whole workflow" goes from the page as it was loaded to the one that would be saved.
 - "100%" and "200%" show the pixels as they are. Drag the page or scroll to move it.
 - The size of the picture and of its file are below the page. There is no file size while a page is not
   encoded.

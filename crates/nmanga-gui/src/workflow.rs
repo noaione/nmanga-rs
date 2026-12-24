@@ -27,7 +27,7 @@ use serde_json::{Map, Number, Value};
 use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
 pub use document::on_one_line;
 use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
-use preview::PreviewPanel;
+use preview::{Choice, PreviewPanel};
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
 use crate::drops::dropped_on;
@@ -368,11 +368,15 @@ impl WorkflowView {
         Panel::top("workflow")
             .frame(side.inner_margin(Margin::symmetric(16, 12)))
             .show(ui, |ui| self.toolbar(ui));
-        Panel::left("nodes")
-            .resizable(false)
-            .exact_size(214.0)
-            .frame(side.inner_margin(Margin::same(16)))
-            .show(ui, |ui| self.list(ui));
+        // A page needs all the room there is, so it takes the place of the graph.
+        let is_preview = self.preview.is_open;
+        if !is_preview {
+            Panel::left("nodes")
+                .resizable(false)
+                .exact_size(214.0)
+                .frame(side.inner_margin(Margin::same(16)))
+                .show(ui, |ui| self.list(ui));
+        }
         Panel::right("settings")
             .resizable(true)
             .default_size(340.0)
@@ -398,24 +402,11 @@ impl WorkflowView {
                 });
             });
 
-        if self.preview.is_open {
-            // Some of the graph stays in view.
-            let most = (ui.available_width() - 120.0).max(260.0);
-            Panel::right("preview")
-                .resizable(true)
-                .default_size((ui.available_width() * 0.6).min(most))
-                .size_range(260.0..=most)
-                .frame(side.inner_margin(Margin::same(16)))
-                .show(ui, |ui| {
-                    let graph = &self.document.graph;
-                    let node = self.selected.and_then(|id| graph.get_node(id));
-                    let node = node.map(|node| (node.name.as_str(), node.kind.title));
-                    let is_running = self.job.is_some();
-                    self.preview.show(ui, order.clone(), node, is_running);
-                });
+        let (by_node, mut others) = self.mistakes();
+        if is_preview {
+            // It does not need the inputs that only a run does.
+            others.retain(|(level, _)| *level != Level::Info);
         }
-
-        let (by_node, others) = self.mistakes();
         if !others.is_empty() || !self.messages.is_empty() {
             Panel::bottom("workflow messages")
                 .frame(side.inner_margin(Margin::symmetric(16, 10)))
@@ -423,7 +414,10 @@ impl WorkflowView {
         }
         CentralPanel::default()
             .frame(Frame::new().fill(palette(ui).canvas))
-            .show(ui, |ui| self.canvas(ui, &by_node));
+            .show(ui, |ui| match is_preview {
+                true => self.show_preview(ui, order.clone()),
+                false => self.canvas(ui, &by_node),
+            });
         self.ask(ui.ctx());
 
         // Not in the middle of a drag.
@@ -449,6 +443,10 @@ impl WorkflowView {
         }
         if let Some(document) = self.history.keys(ui) {
             self.restore(document);
+        }
+        // What is not seen is not removed.
+        if self.preview.is_open {
+            return;
         }
         let delete = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         if delete(Key::Delete) || delete(Key::Backspace) {
@@ -489,10 +487,11 @@ impl WorkflowView {
                 self.restore(document);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button("Show all")
-                    .on_hover_text("Fit every node into the view")
-                    .clicked()
+                if !self.preview.is_open
+                    && ui
+                        .button("Show all")
+                        .on_hover_text("Fit every node into the view")
+                        .clicked()
                 {
                     self.fit = Fit::In(1);
                 }
@@ -504,8 +503,6 @@ impl WorkflowView {
                 {
                     self.preview.is_open = !is_open;
                     self.preview.rest();
-                    // The graph has another room now, once the panel is there.
-                    self.fit = Fit::In(2);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(6.0);
@@ -664,6 +661,23 @@ impl WorkflowView {
         if self.fit != Fit::No {
             ui.ctx().request_repaint();
         }
+    }
+
+    fn show_preview(&mut self, ui: &mut Ui, order: Order) {
+        // As they stand in the graph, from left to right.
+        let mut nodes: Vec<_> = self.document.graph.nodes_pos_ids().collect();
+        nodes.sort_by(|(_, one, _), (_, other, _)| {
+            one.x.total_cmp(&other.x).then(one.y.total_cmp(&other.y))
+        });
+        let nodes = nodes.into_iter().map(|(id, _, node)| Choice {
+            id,
+            name: node.name.clone(),
+            title: node.kind.title,
+        });
+        let nodes: Vec<Choice> = nodes.collect();
+        let is_running = self.job.is_some();
+        self.preview
+            .show(ui, order, &nodes, &mut self.selected, is_running);
     }
 
     /// The button that runs the workflow, or stops it.
@@ -1282,7 +1296,7 @@ mod tests {
         click(&mut harness, "Preview");
         wait(&mut harness, |view| seen(view).is_some());
         assert_eq!(seen(harness.state()), Some([(20, 30), (10, 15)]));
-        harness.get_by_label("What the workflow does");
+        assert!(harness.query_by_label("Nodes").is_none());
         harness.get_by_label("001.jpg");
         harness.get_by_label("of 3");
 
@@ -1292,7 +1306,12 @@ mod tests {
 
         // Only one node, and what it is set to now.
         let small = node(&harness, "small");
-        harness.state_mut().selected = Some(small);
+        harness.get_by_label("What to compare").click();
+        harness.run_steps(3);
+        click(&mut harness, "Resize (small)");
+        assert_eq!(harness.state().selected, Some(small));
+        harness.key_press(Key::Delete);
+        harness.run_steps(3);
         wait(&mut harness, |view| view.preview.is_done("002.png"));
         let document = &mut harness.state_mut().document;
         document.graph[small]
@@ -1314,6 +1333,8 @@ mod tests {
         wait(&mut harness, |view| view.preview.has_failed());
         let names = fs::read_dir(dir.path()).unwrap();
         assert_eq!(names.count(), 2);
+        click(&mut harness, "Preview");
+        harness.get_by_label("Nodes");
     }
 
     #[test]
