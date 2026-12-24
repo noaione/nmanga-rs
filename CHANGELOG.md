@@ -50,7 +50,8 @@ files, and workflows for whole releases.
 
 These are the differences from the Python version.
 
-- Messages have a coloured dot instead of `[INFO]`. The progress bar is thinner.
+- Messages have a coloured dot instead of `[INFO]`. The progress bar is thinner, and has
+  the speed in MPx/s for commands that work on images.
 - The lookups, `spreads detect` and `shiftname --dry-run` print tables.
 - Errors say what was being done, why it failed and whether anything was changed.
 - `releases`, `releasesch` and `shiftname` check every new name first. If two files would get the same

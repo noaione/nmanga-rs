@@ -52,6 +52,7 @@ thinner bar: the count, the speed, the time so far and the time left.
 
 - Jobs on several threads go through `jobs::run`, which draws that line. A long job can add its own
   line below it with `console::progress`.
+- `jobs::open` opens the image of a job and counts its pixels, which adds the speed in MPx/s to the line.
 - A finished line stays below the messages while others run. Once the last one is done, all of them
   stay in the output.
 - Without a known total, the count is `47/?` and a piece of the bar moves.
