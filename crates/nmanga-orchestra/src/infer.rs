@@ -84,7 +84,7 @@ impl Sessions {
             .as_ref()
             .map_err(Clone::clone)?;
         let settings = &infer.pages;
-        let pages = Pages {
+        let mut pages = Pages {
             tiling: TilingOptions {
                 tile_size: settings.tile_size,
                 batch_size: settings.batch_size,
@@ -111,6 +111,13 @@ impl Sessions {
         };
         let _one = (self.opened.len() > 1)
             .then(|| self.gpu.lock().unwrap_or_else(PoisonError::into_inner));
+        if settings.fit_vram {
+            // With `auto`, only an open session says which backend it is.
+            if !backends::reports_vram(session.backend) {
+                return Err("`fit_vram` needs the free VRAM, which Vulkan does not tell".into());
+            }
+            pages.tiling.tile_size = session.fit_tile_size(image, &pages);
+        }
         session.run(image, &pages).map_err(|error| match &error {
             PageError::Gpu(gpu) if session::is_out_of_memory(gpu) => format!(
                 "{error}\nThe GPU ran out of memory, use a smaller `batch_size` or `tile_size`."

@@ -238,6 +238,14 @@ fn nodes_and_parameters() {
     }));
     let overlap = overlap.join("\n");
     assert!(overlap.contains("less than half"), "{overlap}");
+    let fitted = with_load(json!({
+        "node": {"type": "infer", "from": "load",
+                 "params": {"model": "empty.ummodel", "fit_vram": true, "tta": true,
+                            "backend": "vulkan"}},
+    }));
+    let fitted = fitted.join("\n");
+    assert!(fitted.contains("cannot be used with `tta`"), "{fitted}");
+    assert!(fitted.contains("Vulkan does not tell"), "{fitted}");
     let missing = mistakes_of(json!({"a.b": load_in()}));
     assert_one(&missing, &["cannot be empty or have a `.`"]);
     let folder = mistakes_of(json!({"load": {"type": "load_folder", "params": {"path": "file"}}}));

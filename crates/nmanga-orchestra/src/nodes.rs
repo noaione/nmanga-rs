@@ -343,6 +343,11 @@ pub const NODES: &[NodeType] = &[
                 DefaultValue::Word("centered"),
                 "How neighboring tiles blend",
             ),
+            flag(
+                "fit_vram",
+                false,
+                "Raise `tile_size` to 1024 or 768 for pages that fit that in the free VRAM",
+            ),
         ],
     },
     NodeType {
@@ -847,6 +852,7 @@ pub(crate) struct PageSettings {
     pub background: &'static str,
     pub tiling: &'static str,
     pub overlap_method: &'static str,
+    pub fit_vram: bool,
 }
 
 pub(crate) struct Autolevel {
@@ -1085,6 +1091,7 @@ fn infer(args: &Args) -> Result<Infer, Vec<String>> {
             background: args.word("background"),
             tiling: args.word("tiling"),
             overlap_method: args.word("overlap_method"),
+            fit_vram: args.flag("fit_vram"),
         },
     };
     let (session, pages) = (&infer.session, &infer.pages);
@@ -1106,6 +1113,12 @@ fn infer(args: &Args) -> Result<Infer, Vec<String>> {
     }
     if u64::from(pages.tile_overlap) * 2 >= u64::from(pages.tile_size) {
         mistakes.push("`tile_overlap` must be less than half the `tile_size`".into());
+    }
+    if pages.fit_vram && pages.tta {
+        mistakes.push("`fit_vram` cannot be used with `tta`".into());
+    }
+    if pages.fit_vram && session.backend == "vulkan" {
+        mistakes.push("`fit_vram` needs the free VRAM, which Vulkan does not tell".into());
     }
     if session
         .cache_dir

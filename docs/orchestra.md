@@ -358,6 +358,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `infer` | `dll_dir` | a folder |  | Another folder to look in for GPU libraries |
 | `infer` | `tiling` | one of `fixed`, `variable`, `even`, `fewest-even` | `even` | How a page is cut into tiles |
 | `infer` | `overlap_method` | one of `centered`, `linear` | `centered` | How neighboring tiles blend |
+| `infer` | `fit_vram` | `true` or `false` | `false` | Raise `tile_size` to 1024 or 768 for pages that fit that in the free VRAM |
 | `autolevel` | `upper_limit` | a whole number from 1 to 255 | `64` | How far from black and white to look for peaks |
 | `autolevel` | `peak_min_pct` | a number from 0 to 100 | `0.25` | Percentage of pixels that a preferred peak has |
 | `autolevel` | `peak_prominence_pct` | a number from 0 to 100 |  | Percentage of pixels by which a peak stands out |
