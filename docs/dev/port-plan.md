@@ -269,8 +269,15 @@ answers from the folder of the book or refuses.
 A book of 21 pages with text took 5.5 s instead of 23 s with `headless_chrome`, in a debug build, and
 gave the same files. The Chromium of Playwright, both kinds of it, and Vivaldi were tried.
 
-Later, together with a self-update: download a browser when there is none. `find` in
+Later, with the `ureq` of the self-update: download a browser when there is none. `find` in
 `epub/chromium.rs` is where it goes.
+
+### updates
+
+`nmanga update` reads plain files over HTTPS, from an S3 bucket behind a domain. Only the workflow that
+uploads them knows it is S3. The files are signed with minisign, as a checksum from the same server would
+prove nothing. It is a feature for release builds only, and nothing looks for updates by itself. See
+[releasing.md](releasing.md).
 
 ### RAR
 

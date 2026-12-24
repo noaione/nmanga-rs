@@ -269,6 +269,15 @@ fn the_startup_line_gets_a_script() {
     }
 }
 
+#[cfg(not(feature = "self-update"))]
+#[test]
+fn a_build_that_cannot_update_says_so() {
+    let home = TempDir::new().unwrap();
+    let update = run(&home, &["update"]);
+    assert_eq!(update.code, Some(1));
+    assert!(update.err.contains("this build cannot install updates"));
+}
+
 /// The header of a PNG, which is all that packing needs.
 const PNG: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x14\0\0\0\x1e\x08\0\0\0\0\0\0\0\0\0\0\0\0IDAT";

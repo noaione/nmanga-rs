@@ -18,6 +18,8 @@ pgrt = ["dep:nmanga-infer", "nmanga-orchestra/pgrt"]
 cuda = ["pgrt", "nmanga-infer/cuda"]
 hip = ["pgrt", "nmanga-infer/hip"]
 vulkan = ["pgrt", "nmanga-infer/vulkan"]
+# `nmanga update`, for the builds that the release workflow makes. Others are updated with Cargo.
+self-update = ["dep:minisign-verify", "dep:self-replace", "dep:semver", "dep:ureq"]
 
 [dependencies]
 anstream.workspace = true
@@ -30,15 +32,21 @@ ctrlc.workspace = true
 indicatif.workspace = true
 inquire.workspace = true
 jiff.workspace = true
+minisign-verify = { workspace = true, optional = true }
 nmanga-core.workspace = true
 nmanga-ebook.workspace = true
 nmanga-image.workspace = true
 nmanga-infer = { workspace = true, optional = true }
 nmanga-orchestra.workspace = true
+semver = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+ureq = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+self-replace = { workspace = true, optional = true }
 
 [dev-dependencies]
 flpdf.workspace = true

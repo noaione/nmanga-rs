@@ -28,6 +28,7 @@ files, and workflows for whole releases.
 - `lookup colorama`, with a `.mclrpack` model or by comparing the channels.
 - `lookup unsize`. `-t` is how many pages are checked at once.
 - `pgrt backends`, `pgrt infer` and `pgrt peek`, only in builds with inference.
+- `update`, which installs the newest release after checking its signature. `--check` only looks for it.
 - `epub extract`, `epub merge-images` and `epub diff`.
 - `epub render`, only in builds with the `epub-render` feature.
 - `pdf expand` and `pdf wide`.

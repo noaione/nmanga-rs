@@ -91,6 +91,7 @@ program.
 | `manualsplit` | Split a volume into chapters by page numbers you type in. |
 | `merge` | Merge archives into one. This deletes the originals. |
 | `calc` | Work out a DPI or a size in pixels. |
+| `update` | Install the newest release, or only look for it with `--check`. Only in the builds of a release, others are updated with Cargo. |
 
 `nmanga <command> -h` explains the options. Short options can have more than one letter, such as
 `-vol` for `--volume`.

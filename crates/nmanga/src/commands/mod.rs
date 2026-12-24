@@ -33,12 +33,15 @@ pub mod questions;
 pub mod releases;
 #[cfg(feature = "epub-render")]
 pub mod render;
+#[cfg(feature = "self-update")]
+mod self_update;
 pub mod shiftname;
 pub mod simulate;
 pub mod spreads;
 pub mod tag;
 pub mod timewizard;
 pub mod unsize;
+pub mod update;
 pub mod version;
 
 /// How the commands are grouped in the help: the group, what it is for, and its commands. A command
@@ -107,7 +110,7 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "Configuration",
         "Commands for configuring nmanga",
-        &["config", "install-completion", "version"],
+        &["config", "install-completion", "update", "version"],
     ),
 ];
 
@@ -191,15 +194,18 @@ pub enum Command {
     Tag(tag::Tag),
     /// Uh oh, a time wizard is here to modify your file timestamp
     Timewizard(timewizard::Timewizard),
+    /// Update nmanga to the newest release
+    Update(update::Update),
     /// Show nmanga version information
     Version,
 }
 
 impl Command {
     pub fn run(self) -> color_eyre::Result<()> {
-        // `config` is how a broken config gets replaced. Everything else stops, as in the
+        // `config` is how a broken config gets replaced, and an update could be what fixes it.
+        // Everything else stops, as in the
         // Python version, so that no command quietly works with the wrong defaults.
-        if !matches!(self, Self::Config)
+        if !matches!(self, Self::Config | Self::Update(_))
             && let Some(error) = &SETTINGS.error
         {
             let help = format!("{error}\nFix the file, or run `nmanga config` to replace it.");
@@ -295,6 +301,7 @@ impl Command {
             Self::Pgrt(command) => timed(|| command.run()),
             Self::Pdf(command) => timed(|| command.run()),
             Self::Timewizard(command) => timed(|| command.run()),
+            Self::Update(command) => timed(|| command.run()),
             Self::Version => version::run(),
         }
     }
