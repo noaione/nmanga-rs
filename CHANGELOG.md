@@ -40,8 +40,8 @@ files, and workflows for whole releases.
   list at the end shows how long each one took.
 - `--book` for both, to run a workflow once for each volume of a book file with titles, chapters, spreads
   and color pages. `-vol` of `orchestra run` picks single volumes.
-- The nodes `rename`, `tag`, `join_spreads`, `save_archive`, `load_archive`, `level` and `confirm`, which
-  are enough for a whole release.
+- The nodes `shiftname`, `rename`, `tag`, `join_spreads`, `save_archive`, `load_archive`, `level` and
+  `confirm`, which are enough for a whole release.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
 

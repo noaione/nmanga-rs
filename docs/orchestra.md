@@ -111,6 +111,47 @@ ends up in one folder, under its own name.
 nmanga orchestra run cover.json --set folder=./v01 --set cover=1 --set output=./out
 ```
 
+## denoise a volume
+
+Number the pages, join the spreads that are found, denoise everything, level the gray pages and save the
+color pages as JPEG at quality 100. A gray page without a usable black gets the one that most pages
+share.
+
+```json
+{
+  "version": 1,
+  "name": "denoise a volume",
+  "inputs": {
+    "folder": { "type": "folder" },
+    "model": { "type": "file" },
+    "output": { "type": "folder" }
+  },
+  "nodes": {
+    "load": { "type": "load_folder", "params": { "path": "$folder" } },
+    "number": { "type": "shiftname", "from": "load" },
+    "spreads": {
+      "type": "join_spreads",
+      "from": "number",
+      "params": { "detect": true, "reverse": true }
+    },
+    "detect": { "type": "detect_color", "from": "spreads" },
+    "denoise_color": { "type": "infer", "from": "detect.color", "params": { "model": "$model" } },
+    "denoise_gray": { "type": "infer", "from": "detect.gray", "params": { "model": "$model" } },
+    "jpeg": { "type": "encode_jpeg", "from": "denoise_color", "params": { "quality": 100 } },
+    "level": { "type": "autolevel", "from": "denoise_gray" },
+    "png": { "type": "encode_png", "from": "level" },
+    "join": { "type": "join", "from": ["png", "jpeg"] },
+    "save": { "type": "save_folder", "from": "join", "params": { "path": "$output" } }
+  }
+}
+```
+
+```text
+nmanga orchestra run denoise.json --set folder=./v01 --set model=./x.ummodel --set output=./out
+```
+
+Both `infer` nodes use the same model, so it is only opened once.
+
 ## a whole release
 
 Join the spreads, level the gray pages, name everything as `releases` does, then optimize, tag and
@@ -279,7 +320,7 @@ A worker takes one page and carries it as far through the graph as it can, so `-
 pages are in memory. `autolevel` needs the blacks of all pages before it can level one. Its pages
 wait as files in the temporary folder of the system, and are leveled once all of them are measured.
 
-`join_spreads` and `confirm` also wait for all pages, which wait the same way. `load_archive` unpacks
+`join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. `load_archive` unpacks
 the archive there first.
 
 While it runs, the nodes are listed below the progress bar. Those that work right now are highlighted,
@@ -287,7 +328,7 @@ and those that did nothing yet are gray. In a terminal that is too low for all o
 that work are there. The list stays at the end, and its times show which node is slow:
 
 ```text
-● What each node did:
+● Breakdown:
   node    type          pages             time
   load    load_folder   16                0.0s
   detect  detect_color  4 color, 12 gray  0.1s
@@ -307,6 +348,7 @@ The nodes call the same code as `autolevel2`, `posterize`, `rescale`, `optimize`
 `jxlify`, `lookup colorama` and `pgrt infer`, so a page comes out the same. A command copies a page
 that it does not change. In a workflow, an encode node after it encodes the page again.
 
+`shiftname` numbers the pages that reach it from `start`, and takes a page that was joined before as one.
 `rename` names pages as `releases` does, `tag` writes what `tag` writes, `join_spreads` joins as
 `spreads join` does and `save_archive` packs as `pack` does. A format that cannot be tagged goes on
 as it is, with a warning. `join_spreads` decodes every page, so an encode node has to follow it.
@@ -333,6 +375,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `level` | images | images | Stretches the shades between the black and white that are given |
 | `join_spreads` | images | images | Joins the two pages of each spread into one |
 | `confirm` | files or images | what came in | Waits for all pages before it, and asks whether to go on |
+| `shiftname` | files or images | what came in | Numbers pages again in their order, as `shiftname` does |
 | `rename` | files or images | what came in | Names pages as `releases` does, from the book and the page numbers they have |
 | `tag` | files | files | Writes the archive title of the book and the email into pages |
 | `encode_png` | images | files | Encodes pages as PNG |
@@ -403,6 +446,8 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `join_spreads` | `reverse` | `true` or `false` | `false` | Put the page with the higher number on the left, as manga has it |
 | `join_spreads` | `gap` | a whole number from 0 | `0` | Pixels of white on each side of a seam |
 | `confirm` | `text` | a text | `Continue?` | What to ask |
+| `shiftname` | `start` | a whole number from 0 | `0` | The number of the first page |
+| `shiftname` | `title` | a text |  | What comes before the number, such as `Some Manga - v01` |
 | `encode_jpeg` | `quality` | a whole number from 1 to 100 | `98` | The quality |
 | `encode_jpeg` | `progressive_search` | `true` or `false` | `false` | Search for the smallest progressive scan script |
 | `encode_jxl` | `quality` | a whole number from 1 to 100 |  | The quality, instead of a distance |

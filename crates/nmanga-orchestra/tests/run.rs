@@ -215,6 +215,38 @@ fn branches_are_joined_and_the_result_does_not_depend_on_the_threads() {
 }
 
 #[test]
+fn shiftname_numbers_the_pages_that_reach_it() {
+    let dir = work(&[
+        ("p10.png", gray(10)),
+        ("p2.png", gray(2)),
+        ("a.b.PNG", gray(1)),
+    ]);
+    run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "all": {"type": "shiftname", "from": "load"},
+            "rest": {"type": "select", "from": "all", "params": {"pages": "2-3"}},
+            "named": {
+                "type": "shiftname",
+                "from": "rest.match",
+                "params": {"start": 999, "title": "A/B - v01"},
+            },
+            "all_out": save("all", "all"),
+            "named_out": save("named", "named"),
+        }),
+    )
+    .unwrap();
+    let all = files(&dir.path().join("all"));
+    let expected = [("p000.PNG", 1), ("p001.png", 2), ("p002.png", 10)];
+    assert_eq!(all, expected.map(|(name, page)| (name.into(), gray(page))));
+    let named = names(&dir.path().join("named"));
+    assert_eq!(named.len(), 2);
+    assert!(named[0].ends_with(" - v01 - p0999.png"), "{named:?}");
+    assert!(named[1].ends_with(" - v01 - p1000.png"), "{named:?}");
+}
+
+#[test]
 fn pages_keep_their_name_and_come_in_natural_order() {
     let dir = work(&[
         ("p10.png", gray(10)),

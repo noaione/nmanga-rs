@@ -331,7 +331,7 @@ impl Run {
             .iter()
             .map(|node| node.row("", Style::new()))
             .collect();
-        console::table("What each node did:", &NODE_COLUMNS, &rows);
+        console::table("Breakdown:", &NODE_COLUMNS, &rows);
         for target in saved {
             let path = target.path.display();
             match target.pages {

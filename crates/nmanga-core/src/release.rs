@@ -464,28 +464,36 @@ pub fn plan_shift(folder: &Path, options: &ShiftOptions<'_>) -> Result<Vec<Move>
         vec![1; pages.len()]
     };
 
-    let mut next = u64::from(options.start_index);
-    let last = next + counts.iter().sum::<u64>().saturating_sub(1);
-    let width = last.to_string().len().max(3);
     let volume = format_volume_text(options.volume, None, false, "x");
     let head: String = [options.title, volume.as_deref()]
         .into_iter()
         .flatten()
         .map(|part| format!("{part} - "))
         .collect();
+    let stems = shift_stems(&head, options.start_index, &counts);
+    let moves = pages.iter().zip(stems);
+    Ok(moves
+        .map(|(page, stem)| renamed(&page.path, &stem))
+        .collect())
+}
 
-    Ok(pages
+/// The names that `shiftname` gives, without an extension. `counts` has how many numbers each page
+/// takes.
+pub fn shift_stems(head: &str, start: u32, counts: &[u64]) -> Vec<String> {
+    let mut next = u64::from(start);
+    let last = next + counts.iter().sum::<u64>().saturating_sub(1);
+    let width = last.to_string().len().max(3);
+    counts
         .iter()
-        .zip(counts)
-        .map(|(page, count)| {
+        .map(|&count| {
             let mut stem = format!("{head}p{next:0width$}");
             if count > 1 {
                 stem += &format!("-{:0width$}", next + count - 1);
             }
             next += count;
-            renamed(&page.path, &stem)
+            stem
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

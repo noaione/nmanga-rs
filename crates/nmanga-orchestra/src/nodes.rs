@@ -549,6 +549,27 @@ pub const NODES: &[NodeType] = &[
         )],
     },
     NodeType {
+        name: "shiftname",
+        help: "Numbers pages again in their order, as `shiftname` does",
+        takes: Takes::One(None),
+        outputs: &[],
+        gives: Gives::Same,
+        params: &[
+            param(
+                "start",
+                ParamKind::Int(0, MOST),
+                DefaultValue::Int(0),
+                "The number of the first page",
+            ),
+            param(
+                "title",
+                ParamKind::Text,
+                DefaultValue::Unset,
+                "What comes before the number, such as `Some Manga - v01`",
+            ),
+        ],
+    },
+    NodeType {
         name: "rename",
         help: "Names pages as `releases` does, from the book and the page numbers they have",
         takes: Takes::One(None),
@@ -790,6 +811,11 @@ pub(crate) enum Node {
     },
     /// With what it asks.
     Confirm(String),
+    Shiftname {
+        start: u32,
+        /// What comes before the number.
+        head: String,
+    },
     Rename,
     Tag,
     EncodePng,
@@ -982,6 +1008,13 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
             gap: args.int("gap").unwrap_or_default(),
         },
         "confirm" => Node::Confirm(args.text("text").to_owned()),
+        "shiftname" => Node::Shiftname {
+            start: args.int("start").unwrap_or_default(),
+            head: match args.text("title") {
+                "" => String::new(),
+                title => format!("{title} - "),
+            },
+        },
         "rename" => Node::Rename,
         "tag" => Node::Tag,
         "encode_png" => Node::EncodePng,

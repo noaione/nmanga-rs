@@ -690,7 +690,7 @@ fn the_examples_of_the_guide_are_valid() {
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
         .partition(|block| block.contains("\"volumes\""));
-    assert_eq!((books.len(), examples.len()), (1, 4));
+    assert_eq!((books.len(), examples.len()), (1, 5));
 
     let work = Work::new();
     // The book with the folders that it names.
@@ -723,7 +723,7 @@ fn the_examples_of_the_guide_are_valid() {
                 format!("--set {name}={value}")
             })
             .collect();
-        let needs_book = example.contains("join_spreads");
+        let needs_book = parsed["inputs"].get("folder").is_none();
         let mut paths = vec![Path::new("validate"), &file];
         if needs_book {
             paths.extend([Path::new("--book"), &book]);

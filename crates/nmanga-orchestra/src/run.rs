@@ -25,7 +25,7 @@ use nmanga_core::naming::{
     ImageName, PageName, format_daiz_like_filename, parse_comic_name, parse_page_name,
 };
 use nmanga_core::number::Number;
-use nmanga_core::release::{quality_suffix, renamed};
+use nmanga_core::release::{quality_suffix, renamed, shift_stems};
 use nmanga_core::times::set_file_times;
 use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::levels::{self, Levels, PagePeaks};
@@ -322,7 +322,7 @@ enum Job {
 fn needs_all(node: &Node) -> bool {
     matches!(
         node,
-        Node::Autolevel(_) | Node::JoinSpreads { .. } | Node::Confirm(_)
+        Node::Autolevel(_) | Node::JoinSpreads { .. } | Node::Confirm(_) | Node::Shiftname { .. }
     )
 }
 
@@ -1009,6 +1009,16 @@ impl Runner<'_> {
             Node::JoinSpreads {
                 detect, reverse, ..
             } => self.work(at, || self.pairs(at, *detect, *reverse, waiting)),
+            Node::Shiftname { start, head } => {
+                let stems = shift_stems(head, *start, &vec![1; waiting.len()]);
+                let pages = waiting.into_iter().zip(stems);
+                Ok(pages
+                    .map(|(Waiting { mut page, .. }, stem)| {
+                        page.name = renamed(&page.name, &stem).1;
+                        Job::Emit(page, at)
+                    })
+                    .collect())
+            }
             Node::Confirm(text) => {
                 self.options.cancel.check()?;
                 let reason = match self.observer.confirm(&step.name, text) {
