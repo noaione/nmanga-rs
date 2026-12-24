@@ -528,7 +528,7 @@ fn a_failed_run_leaves_targets_as_they_were() {
     assert_eq!(names(&dir.path().join("new/deeper")), ["p1.jpg", "p4.jpg"]);
 }
 
-/// Cancels after some pages, counted over all rounds.
+/// Cancels after some pages, counted over all nodes.
 struct Cancel {
     after: usize,
     pages: AtomicUsize,
@@ -536,7 +536,7 @@ struct Cancel {
 }
 
 impl Observer for Cancel {
-    fn page_done(&self) {
+    fn page_passed(&self, _: usize, _: usize) {
         if self.pages.fetch_add(1, Ordering::SeqCst) + 1 == self.after {
             self.cancel.cancel();
         }
@@ -546,9 +546,9 @@ impl Observer for Cancel {
 #[test]
 fn a_cancelled_run_saves_nothing() {
     let dir = book();
-    // 5 pages in the first round, and 3 that waited. The last one is just before the pages are
+    // 5 pages are loaded before anything else, and `save` takes the last one just before the pages are
     // moved.
-    for after in [1, 5, 6, 8] {
+    for after in [5, 6, 20, 33] {
         let observer = Cancel {
             after,
             pages: AtomicUsize::new(0),

@@ -260,7 +260,9 @@ impl Staging {
             // An archive belongs to one step.
             let step = self.of_step.iter().find(|(_, target)| **target == at);
             if let (Some(_), Some((&step, _))) = (&target.archive, step) {
-                work_of(step, 1, observer, || target.pack(comment, cancel, observer))?;
+                work_of(step, 1, observer, || {
+                    target.pack(step, comment, cancel, observer)
+                })?;
             }
         }
         let mut done = Vec::new();
@@ -368,6 +370,7 @@ impl Target {
     /// Packs the pages of an archive into the temporary folder, in the order that `pack` takes.
     fn pack(
         &self,
+        step: usize,
         comment: &str,
         cancel: &CancelToken,
         observer: &dyn Observer,
@@ -383,11 +386,10 @@ impl Target {
         let packed = self.temp.path().join(file);
         let mut exporter = Exporter::new(packed, archive.format, archive.level, &archive.title)?;
         exporter.set_comment(comment)?;
-        observer.round_started(Some("Packing"), names.len());
         for name in names.iter() {
             cancel.check()?;
             exporter.add_file(&name.to_string_lossy(), &self.staged().join(name))?;
-            observer.page_done();
+            observer.page_packed(step);
         }
         exporter.finish()?;
         Ok(())

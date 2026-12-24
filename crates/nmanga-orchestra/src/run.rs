@@ -48,10 +48,9 @@ use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 pub trait Observer: Sync {
     /// A volume of a book starts, the `at`th of `of`. What follows is about it, until the next.
     fn volume_started(&self, _volume: &str, _at: usize, _of: usize) {}
-    /// A round starts, with so many pages. `label` says what it does, if that is only one thing.
-    /// Without it, the pages go through all nodes up to the next that needs every page.
-    fn round_started(&self, _label: Option<&str>, _pages: usize) {}
-    fn page_done(&self) {}
+    /// How many pages will leave the node at `step`. Told by the nodes that load, and by those that
+    /// wait for all pages when they have them. The others pass on what they get.
+    fn pages_due(&self, _step: usize, _pages: usize) {}
     /// A `confirm` node asks whether to go on. An error says why nobody could be asked.
     fn confirm(&self, _node: &str, _text: &str) -> Result<bool, String> {
         Err("there is nobody to ask".into())
@@ -67,6 +66,8 @@ pub trait Observer: Sync {
     fn node_stopped(&self, _step: usize, _took: Duration) {}
     /// A page left an output of the node at `step`, or was taken by it if it saves.
     fn page_passed(&self, _step: usize, _output: usize) {}
+    /// The node at `step` put a page into its archive, which it does once it has taken all of them.
+    fn page_packed(&self, _step: usize) {}
 }
 
 impl Observer for () {}
@@ -315,18 +316,26 @@ enum Found {
 
 /// What a worker starts with.
 enum Job {
+    /// The page has left this step, which loads.
+    Loaded(Page, usize),
     /// The page leaves this step.
     Emit(Page, usize),
+    Infer(Page, usize),
     Level(Page, usize, Option<Levels>),
     /// The pages of a spread for this step, in the order of their numbers.
     Join(Vec<Page>, usize),
 }
 
-/// Whether a node waits until every page has arrived.
+/// Whether a node waits until every page has arrived. `infer` does not need them all, but what comes
+/// before it then never waits for the GPU, and a model has all of its pages in one go.
 fn needs_all(node: &Node) -> bool {
     matches!(
         node,
-        Node::Autolevel(_) | Node::JoinSpreads { .. } | Node::Confirm(_) | Node::Shiftname { .. }
+        Node::Autolevel(_)
+            | Node::JoinSpreads { .. }
+            | Node::Confirm(_)
+            | Node::Shiftname { .. }
+            | Node::Infer(_)
     )
 }
 
@@ -384,9 +393,8 @@ fn unpack(
     let images = source.images();
     if images.is_empty() {
         observer.warning(&format!("there are no images in {}", archive.display()));
-    } else {
-        observer.round_started(Some("Unpacking"), images.len());
     }
+    observer.pages_due(at, images.len());
     let time = fs::metadata(archive).and_then(|metadata| metadata.modified());
     let time = time.unwrap_or_else(|_| SystemTime::now());
     let pages = images.iter().enumerate().map(|(place, image)| {
@@ -407,7 +415,7 @@ fn unpack(
         fs::write(&path, data)
             .and_then(|()| set_file_times(&path, time).map_err(std::io::Error::other))
             .map_err(|error| failed(error.into()))?;
-        observer.page_done();
+        observer.page_passed(at, 0);
         Ok(Page {
             id: (at, place),
             name: name.into(),
@@ -533,7 +541,7 @@ fn run_volume(
                 unpack(node, folder, stash.path(), &options.cancel, observer)
             })?;
             most = most.max(loaded.len());
-            pages.extend(loaded.into_iter().map(|page| Job::Emit(page, at)));
+            pages.extend(loaded.into_iter().map(|page| Job::Loaded(page, at)));
             continue;
         }
 
@@ -541,6 +549,7 @@ fn run_volume(
         if images.is_empty() {
             observer.warning(&format!("there are no images in {}", folder.display()));
         }
+        observer.pages_due(at, images.len());
         most = most.max(images.len());
         let paths = images.iter().filter_map(|image| image.path.as_ref());
         for (place, path) in paths.enumerate() {
@@ -554,7 +563,8 @@ fn run_volume(
                 trail: Vec::new(),
                 merged: Vec::new(),
             };
-            pages.push(Job::Emit(page, at));
+            observer.page_passed(at, 0);
+            pages.push(Job::Loaded(page, at));
         }
     }
     let total = u32::try_from(most).unwrap_or(u32::MAX);
@@ -627,7 +637,9 @@ impl Runner<'_> {
             let mut jobs = Vec::new();
             for (at, step) in self.workflow.steps.iter().enumerate() {
                 if needs_all(&step.node) && before[at] == round {
-                    jobs.extend(self.resolve(at)?);
+                    let resolved = self.resolve(at)?;
+                    self.observer.pages_due(at, resolved.len());
+                    jobs.extend(resolved);
                 }
             }
             self.round(jobs)?;
@@ -690,7 +702,6 @@ impl Runner<'_> {
             return Ok(());
         }
         let workers = jobs.len().min(self.options.threads.max(1) as usize);
-        self.observer.round_started(None, jobs.len());
         self.workers.store(workers as u32, Ordering::Relaxed);
         let queue = Mutex::new(jobs.into_iter().enumerate());
         // The first page that failed, so that the same one is told whatever finishes first.
@@ -703,17 +714,16 @@ impl Runner<'_> {
                             break;
                         };
                         let result = match job {
+                            Job::Loaded(page, at) => self.send(at, 0, page),
                             Job::Emit(page, at) => self.emit(at, 0, page),
+                            Job::Infer(page, at) => self.infer(at, page),
                             Job::Level(page, at, levels) => self.level(at, page, levels),
                             Job::Join(pages, at) => self.join(at, pages),
                         };
-                        match result {
-                            Ok(()) => self.observer.page_done(),
-                            Err(error) => {
-                                let mut failed = lock(&failed);
-                                if failed.as_ref().is_none_or(|(first, _)| index < *first) {
-                                    *failed = Some((index, error));
-                                }
+                        if let Err(error) = result {
+                            let mut failed = lock(&failed);
+                            if failed.as_ref().is_none_or(|(first, _)| index < *first) {
+                                *failed = Some((index, error));
                             }
                         }
                     }
@@ -727,8 +737,12 @@ impl Runner<'_> {
     }
 
     /// Sends a page out of an output, to every node that reads it.
-    fn emit(&self, at: usize, output: usize, mut page: Page) -> Result<(), RunError> {
+    fn emit(&self, at: usize, output: usize, page: Page) -> Result<(), RunError> {
         self.observer.page_passed(at, output);
+        self.send(at, output, page)
+    }
+
+    fn send(&self, at: usize, output: usize, mut page: Page) -> Result<(), RunError> {
         page.trail.push((at, output));
         if let Some((&last, others)) = self.readers[at][output].split_last() {
             for &next in others {
@@ -972,6 +986,14 @@ impl Runner<'_> {
                 let extension = page.name.extension().unwrap_or_default();
                 Content::File(self.stash(&data, extension)?, Arc::default())
             }
+            // The model takes what a PNG does not hold.
+            // shortcut: these stay in memory, stash them as TIFF if someone has a whole volume.
+            Content::Pixels(image)
+                if matches!(self.workflow.steps[at].node, Node::Infer(_))
+                    && !codec::fits_png(&image) =>
+            {
+                Content::Pixels(image)
+            }
             // PNG keeps the depth, the profile and the Exif.
             // shortcut: PNG holds no CMYK, float samples become 8 bits, and 10 or 12 bits become
             // 16. Only what `rescale` makes of such a file comes here like that.
@@ -1057,8 +1079,20 @@ impl Runner<'_> {
                     reason,
                 })
             }
+            Node::Infer(_) => {
+                let pages = waiting.into_iter();
+                Ok(pages.map(|waiting| Job::Infer(waiting.page, at)).collect())
+            }
             _ => unreachable!("no other node has pages that wait"),
         }
+    }
+
+    fn infer(&self, at: usize, mut page: Page) -> Result<(), RunError> {
+        self.options.cancel.check()?;
+        let output = self
+            .work(at, || self.process(at, &mut page))
+            .map_err(|error| self.failed(at, &page.source, error))?;
+        self.emit(at, output, page)
     }
 
     fn levels(&self, at: usize, autolevel: &Autolevel, waiting: Vec<Waiting>) -> Vec<Job> {

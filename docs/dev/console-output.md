@@ -57,8 +57,8 @@ thinner bar: the count, the speed, the time so far and the time left.
 - Without a known total, the count is `47/?` and a piece of the bar moves.
 - A narrow terminal gets fewer columns, not a shorter bar.
 - Messages are printed above the lines, from any thread.
-- `console::footer` keeps a block of text below all lines and draws it again and again, such as the
-  nodes of `orchestra run`. It is gone when the work ends, so print what should stay.
+- `console::live` keeps a block of text at the bottom and draws it again and again, such as the nodes of
+  `orchestra run`. It is gone when the work ends, so print what should stay.
 - `nmanga simulate-progress` shows all of this. It is not in the help.
 
 ## errors

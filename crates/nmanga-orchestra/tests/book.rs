@@ -147,7 +147,7 @@ impl Observer for Watch {
         self.tell(format!("start {volume}"));
     }
 
-    fn page_done(&self) {
+    fn page_passed(&self, _: usize, _: usize) {
         if self.cancel_in != 0 && *self.volume.lock().unwrap() == self.cancel_in {
             self.cancel.cancel();
         }

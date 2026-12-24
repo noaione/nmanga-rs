@@ -36,8 +36,8 @@ files, and workflows for whole releases.
 - `pdf expand` and `pdf wide`.
 - `orchestra run` and `orchestra validate`, which run a workflow of nodes over the pages of a folder. The
   file format is new, and files of the Python version are not read. See `docs/orchestra.md`.
-- `orchestra run` lists its nodes below the progress bar and highlights those that work right now. The
-  list at the end shows how long each one took.
+- `orchestra run` has a progress line for each node and highlights those that work right now. At the end
+  they show how long each one took.
 - `--book` for both, to run a workflow once for each volume of a book file with titles, chapters, spreads
   and color pages. `-vol` of `orchestra run` picks single volumes.
 - The nodes `shiftname`, `rename`, `tag`, `join_spreads`, `save_archive`, `load_archive`, `level` and

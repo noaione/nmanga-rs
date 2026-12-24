@@ -329,14 +329,20 @@ A worker takes one page and carries it as far through the graph as it can, so `-
 pages are in memory. `autolevel` needs the blacks of all pages before it can level one. Its pages
 wait as files in the temporary folder of the system, and are leveled once all of them are measured.
 
-`join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. `load_archive` unpacks
-the archive there first.
+`join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. So does
+`infer`, which then has all of its pages at once and never holds up the nodes before it. `load_archive`
+unpacks the archive there first.
 
-A new progress bar starts after each node that waits for all pages, such as `autolevel`. It has the name
-of the node that took the most time since the bar before it. While it runs, the nodes are listed below
-the progress bar. Those that work right now are highlighted,
-and those that did nothing yet are gray. In a terminal that is too low for all of them, only the ones
-that work are there. The list stays at the end, and its times show which node is slow:
+They are in a folder named `nmanga-orchestra-…` there, which is `$TMPDIR` on macOS and often `/tmp` on
+Linux. Pages that a save node has taken are in a hidden folder named `.nmanga-….tmp` next to the target,
+and are moved into it at the end. Both folders are removed when the run ends or is stopped. So in the
+`denoise.json` above, color pages are soon next to the target, but gray ones only after `level` has all
+of them.
+
+While it runs, each node has a line. It is highlighted while the node works, and has the count of its
+own pages and the time so far. The time left and the speed are there too once all of its pages have
+arrived. A node that waits for all pages counts those that it has `read` first. The count has no end as
+long as nobody knows how many pages will come, such as for `jpeg` before `detect` has seen all of them:
 
 ```text
   ✓ load           168 pages                                                                 0s
@@ -347,9 +353,14 @@ that work are there. The list stays at the end, and its times show which node is
   · png
 ```
 
-`time` is the part of the run that a node took, so all of them add up to about the whole run, whatever
-`-t` is. Reading a page counts for the first node that looks at its pixels, and packing an archive for
-the node that saves it. The time that a page waits for the GPU counts for `infer`.
+In a terminal that is too low for all of them, those that are done or not started are left out. All of
+them are there at the end, and their times show which node is slow. With a book the numbers start again
+for each volume, and are added up at the end.
+
+The time at the end is the part of the run that a node took, so all of them add up to about the
+whole run, whatever `-t` is. Reading a page counts for the first node that looks at its pixels, and
+packing an archive for the node that saves it. The time that a page waits for the GPU counts for
+`infer`.
 
 `infer` opens the GPU when the first page gets there, once for each model and set of options, and
 runs one page at a time on it. It stays open for the next volume.

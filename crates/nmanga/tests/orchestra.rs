@@ -450,14 +450,12 @@ fn the_command_line() {
 
     let made = orchestra("run", set);
     assert_eq!(made.code, Some(0), "{}", made.err);
+    assert!(made.out.contains("Running small, "), "{}", made.out);
     assert!(
-        made.err.contains("Running small: load, detect, save")
-            || made.out.contains("Running small: load, detect, save"),
-        "{}{}",
-        made.out,
-        made.err
+        made.out.contains("✓ detect  2 color · 8 gray"),
+        "{}",
+        made.out
     );
-    assert!(made.out.contains("2 color, 8 gray"), "{}", made.out);
     assert!(made.err.contains("Saved 8 pages to "), "{}", made.err);
     assert_eq!(names(&work.path("out")).len(), 8);
 

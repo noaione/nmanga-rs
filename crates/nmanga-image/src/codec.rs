@@ -335,6 +335,12 @@ pub fn white_png((width, height): (u32, u32)) -> Result<Vec<u8>, ImageError> {
     encode_png(&image)
 }
 
+/// Whether [`encode_png`] keeps the pixels as they are.
+pub fn fits_png(image: &Image) -> bool {
+    let layout = image.layout();
+    layout.space != Space::Cmyk && layout.sample != SampleType::Float
+}
+
 /// Encode as JPEG, with a quality from 1 to 100. Alpha and Exif are dropped.
 ///
 /// `search` tries every progressive script to find the smallest file.

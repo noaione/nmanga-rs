@@ -25,7 +25,6 @@ static BARS: LazyLock<MultiProgress> =
 static LINES: Mutex<Lines> = Mutex::new(Lines {
     bars: Vec::new(),
     running: 0,
-    footer: None,
 });
 /// The widest label. Not in [`LINES`], which is locked while lines are drawn.
 static LABEL_WIDTH: AtomicUsize = AtomicUsize::new(0);
@@ -33,20 +32,17 @@ static LABEL_WIDTH: AtomicUsize = AtomicUsize::new(0);
 struct Lines {
     bars: Vec<Line>,
     running: usize,
-    footer: Option<ProgressBar>,
 }
 
 #[derive(Clone)]
 struct Line {
-    label: Label,
+    label: Arc<str>,
     bar: ProgressBar,
     end: Arc<End>,
 }
 
-type Label = Arc<dyn Fn() -> String + Send + Sync>;
-
-/// How a line ended, how long it took, and its label then.
-type End = OnceLock<(Outcome, Duration, String)>;
+/// How a line ended, and how long it took.
+type End = OnceLock<(Outcome, Duration)>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome {
@@ -57,20 +53,22 @@ enum Outcome {
 /// A progress line, which ends when this is dropped. It is not drawn outside a terminal.
 pub struct Progress(Line);
 
-/// Lines that stay below all progress lines, until this is dropped.
-pub struct Footer(ProgressBar);
+/// Lines that stay below the messages, until this is dropped.
+pub struct Live(ProgressBar);
 
 /// Lets `print` write above the lines.
 pub(crate) fn suspend(print: impl FnOnce()) {
     BARS.suspend(print);
 }
 
-/// Shows what `draw` makes below the progress lines, again and again. It gets the time since the start,
-/// and how many lines the terminal has. There can be one at a time.
-pub fn footer(draw: impl Fn(Duration, usize) -> String + Clone + Send + Sync + 'static) -> Footer {
+/// Shows what `draw` makes, again and again. It gets the time since the start, and how many lines and
+/// columns the terminal has.
+pub fn live(
+    draw: impl Fn(Duration, (usize, usize)) -> String + Clone + Send + Sync + 'static,
+) -> Live {
     let rows = move |state: &ProgressState, out: &mut dyn std::fmt::Write| {
         let (height, width) = Term::stderr().size();
-        let text = draw(state.elapsed(), height.into());
+        let text = draw(state.elapsed(), (height.into(), width.into()));
         for (at, line) in text.lines().enumerate() {
             let line = truncate_str(line, width.into(), "…");
             let _ = write!(out, "{}{}", if at > 0 { "\n" } else { "" }, colored(&line));
@@ -80,17 +78,13 @@ pub fn footer(draw: impl Fn(Duration, usize) -> String + Clone + Send + Sync + '
         .unwrap_or_else(|_| ProgressStyle::default_bar())
         .with_key("rows", rows);
     let bar = ProgressBar::with_draw_target(None, ProgressDrawTarget::hidden()).with_style(style);
-    let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
     let bar = BARS.add(bar);
-    lines.footer = Some(bar.clone());
     bar.enable_steady_tick(Duration::from_millis(80));
-    Footer(bar)
+    Live(bar)
 }
 
-impl Drop for Footer {
+impl Drop for Live {
     fn drop(&mut self) {
-        let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
-        lines.footer = None;
         self.0.finish_and_clear();
         BARS.remove(&self.0);
     }
@@ -113,25 +107,14 @@ pub fn spinner(elapsed: Duration) -> &'static str {
 
 /// Starts a progress line below those that are there. `total` is `None` when it is not known.
 pub fn start(label: &str, total: Option<u64>) -> Progress {
-    let text = label.to_owned();
-    start_named(label, total, move || text.clone())
-}
-
-/// [`start`] with a label that can change until the line ends. `widest` is as wide as it can get.
-pub fn start_named(
-    widest: &str,
-    total: Option<u64>,
-    label: impl Fn() -> String + Send + Sync + 'static,
-) -> Progress {
-    let clean = |label: &str| sanitize(label).replace('\n', " ");
-    let width = measure_text_width(&clean(widest));
-    let label: Label = Arc::new(move || clean(&label()));
+    let label: Arc<str> = sanitize(label).replace('\n', " ").into();
     let end = Arc::new(End::new());
+    let width = measure_text_width(&label);
     let row = {
         let (label, end) = (label.clone(), end.clone());
         move |state: &ProgressState, out: &mut dyn std::fmt::Write| {
             let row = Row {
-                label: label(),
+                label: &label,
                 label_width: LABEL_WIDTH.load(Ordering::Relaxed),
                 position: state.pos(),
                 total: state.len(),
@@ -150,10 +133,7 @@ pub fn start_named(
     let bar = ProgressBar::with_draw_target(total, ProgressDrawTarget::hidden()).with_style(style);
 
     let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
-    let bar = match &lines.footer {
-        Some(footer) => BARS.insert_before(footer, bar),
-        None => BARS.add(bar),
-    };
+    let bar = BARS.add(bar);
     if LABEL_WIDTH.fetch_max(width, Ordering::Relaxed) < width {
         // The others have to line up with this one.
         lines.bars.iter().for_each(|line| line.bar.tick());
@@ -183,8 +163,8 @@ impl Progress {
     }
 
     fn finish(&self, outcome: Outcome) {
-        let Line { label, bar, end } = &self.0;
-        if end.set((outcome, bar.elapsed(), label())).is_ok() {
+        let Line { bar, end, .. } = &self.0;
+        if end.set((outcome, bar.elapsed())).is_ok() {
             bar.abandon();
         }
     }
@@ -204,7 +184,7 @@ impl Drop for Progress {
             let mut text = String::new();
             for Line { label, bar, end } in lines.bars.drain(..) {
                 let row = Row {
-                    label: label(),
+                    label: &label,
                     label_width: LABEL_WIDTH.load(Ordering::Relaxed),
                     position: bar.position(),
                     total: bar.length(),
@@ -228,8 +208,8 @@ impl Drop for Progress {
     }
 }
 
-struct Row {
-    label: String,
+struct Row<'a> {
+    label: &'a str,
     label_width: usize,
     position: u64,
     total: Option<u64>,
@@ -240,11 +220,10 @@ struct Row {
     outcome: Option<Outcome>,
 }
 
-impl Row {
-    /// With the label, the time and the speed it had when it ended, if it did.
+impl Row<'_> {
+    /// With the time and the speed it had when it ended, if it did.
     fn ended(mut self, end: &End) -> Self {
-        if let Some((outcome, elapsed, label)) = end.get() {
-            self.label.clone_from(label);
+        if let Some((outcome, elapsed)) = end.get() {
             self.outcome = Some(*outcome);
             self.elapsed = *elapsed;
             self.speed = self.position as f64 / elapsed.as_secs_f64().max(0.001);
@@ -269,7 +248,7 @@ impl Row {
             None => paint(color(AnsiColor::Green), spinner(self.elapsed)),
         };
         let label_width = self.label_width.min(width / 3);
-        let label = truncate_str(&self.label, label_width, "…");
+        let label = truncate_str(self.label, label_width, "…");
         let padding = " ".repeat(label_width.saturating_sub(measure_text_width(&label)));
 
         let total = self.total.map_or("?".to_owned(), |total| total.to_string());
@@ -305,49 +284,64 @@ impl Row {
     }
 
     fn bar(&self, width: usize) -> String {
-        let bright = |color: AnsiColor| color.on_default().bold();
-        let rest = Style::new().fg_color(Some(Ansi256Color(239).into()));
-        let paint = |style: Style, text: &str, count: usize| {
-            format!("{style}{}{style:#}", text.repeat(count))
-        };
-        let head = bright(AnsiColor::Yellow);
-        match (self.outcome, self.total) {
-            (Some(Outcome::Complete), _) => paint(bright(AnsiColor::Green), "━", width),
-            (None, None) => {
-                // A piece that moves, and comes back on the left while it leaves on the right.
-                let pulse = (width / 8).max(3).min(width);
-                let speed = pulse.div_ceil(2) as f64;
-                let start = (self.elapsed.as_secs_f64() * speed) as usize % width.max(1);
-                let wrapped = (start + pulse).saturating_sub(width);
-                [
-                    paint(head, "━", wrapped),
-                    paint(rest, "─", start - wrapped),
-                    paint(head, "━", pulse - wrapped),
-                    paint(rest, "─", width - start - (pulse - wrapped)),
-                ]
-                .concat()
-            }
-            (outcome, total) => {
-                let part = self.position as f64 / total.unwrap_or(1).max(1) as f64;
-                let filled = ((width as f64 * part) as usize).min(width);
-                let running = usize::from(outcome.is_none() && filled < width);
-                let color = match outcome {
-                    None => AnsiColor::Cyan,
-                    Some(_) => AnsiColor::Red,
-                };
-                [
-                    paint(bright(color), "━", filled),
-                    paint(head, "╸", running),
-                    paint(rest, "─", width - filled - running),
-                ]
-                .concat()
-            }
+        bar(self.outcome, self.position, self.total, self.elapsed, width)
+    }
+}
+
+/// The bar of something that is running, on its own.
+pub fn running_bar(position: usize, total: usize, width: usize) -> String {
+    let (position, total) = (position as u64, total as u64);
+    bar(None, position, Some(total), Duration::ZERO, width)
+}
+
+fn bar(
+    outcome: Option<Outcome>,
+    position: u64,
+    total: Option<u64>,
+    elapsed: Duration,
+    width: usize,
+) -> String {
+    let bright = |color: AnsiColor| color.on_default().bold();
+    let rest = Style::new().fg_color(Some(Ansi256Color(239).into()));
+    let paint =
+        |style: Style, text: &str, count: usize| format!("{style}{}{style:#}", text.repeat(count));
+    let head = bright(AnsiColor::Yellow);
+    match (outcome, total) {
+        (Some(Outcome::Complete), _) => paint(bright(AnsiColor::Green), "━", width),
+        (None, None) => {
+            // A piece that moves, and comes back on the left while it leaves on the right.
+            let pulse = (width / 8).max(3).min(width);
+            let speed = pulse.div_ceil(2) as f64;
+            let start = (elapsed.as_secs_f64() * speed) as usize % width.max(1);
+            let wrapped = (start + pulse).saturating_sub(width);
+            [
+                paint(head, "━", wrapped),
+                paint(rest, "─", start - wrapped),
+                paint(head, "━", pulse - wrapped),
+                paint(rest, "─", width - start - (pulse - wrapped)),
+            ]
+            .concat()
+        }
+        (outcome, total) => {
+            let part = position as f64 / total.unwrap_or(1).max(1) as f64;
+            let filled = ((width as f64 * part) as usize).min(width);
+            let running = usize::from(outcome.is_none() && filled < width);
+            let color = match outcome {
+                None => AnsiColor::Cyan,
+                Some(_) => AnsiColor::Red,
+            };
+            [
+                paint(bright(color), "━", filled),
+                paint(head, "╸", running),
+                paint(rest, "─", width - filled - running),
+            ]
+            .concat()
         }
     }
 }
 
 /// Such as `0:01:05`.
-fn clock(time: Duration) -> String {
+pub fn clock(time: Duration) -> String {
     let seconds = time.as_secs();
     format!(
         "{}:{:02}:{:02}",
@@ -363,7 +357,7 @@ mod tests {
 
     fn row(position: u64, total: Option<u64>, outcome: Option<Outcome>, width: usize) -> String {
         let row = Row {
-            label: "Packing".into(),
+            label: "Packing",
             label_width: 9,
             position,
             total,

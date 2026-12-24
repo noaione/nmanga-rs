@@ -2,12 +2,9 @@
 
 use std::env;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use ::console::measure_text_width;
-use anstyle::{AnsiColor, Style};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr};
 use nmanga_core::cancel::CancelToken;
@@ -15,10 +12,14 @@ use nmanga_core::number::Volume;
 use nmanga_orchestra::{Observer, Options, RunError, Setup, Workflow, volumes_done};
 
 use super::pack::current_year;
-use super::{elapsed, plural, timed, warn_if_first_time};
-use crate::console::{self, Cell, Footer, Progress};
+use super::{plural, timed, warn_if_first_time};
+use crate::console::{self, Cell, Live};
+use crate::help::terminal_width;
 use crate::options::{ForceArg, ShortThreadsArg, existing_file};
 use crate::settings::defaults;
+
+mod board;
+use board::Board;
 
 #[derive(Debug, Subcommand)]
 pub enum Orchestra {
@@ -132,178 +133,50 @@ impl WorkflowArgs {
     }
 }
 
-/// The time that the pages in a node have spent there, together.
-struct Busy {
-    /// On how many pages it works now.
-    pages: u32,
-    /// Until `since`.
-    time: Duration,
-    since: Instant,
-}
-
-/// What a node has done so far, in all volumes of a book.
-struct NodeState {
-    name: String,
-    kind: &'static str,
-    outputs: &'static [&'static str],
-    busy: Mutex<Busy>,
-    /// The pages that left each output.
-    pages: Vec<AtomicUsize>,
-    /// In nanoseconds, as some nodes take less than a microsecond for a page.
-    took: AtomicU64,
-}
-
-const NODE_COLUMNS: [&str; 4] = ["node", "type", "pages", "time"];
-
-impl NodeState {
-    /// On how many pages it works now, and the time that all of them have taken so far. `change` is for
-    /// pages that come or go.
-    fn busy(&self, change: i32) -> (u32, Duration) {
-        let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        let more = now.duration_since(busy.since) * busy.pages;
-        busy.time += more;
-        busy.since = now;
-        busy.pages = busy.pages.saturating_add_signed(change);
-        (busy.pages, busy.time)
-    }
-
-    fn pages(&self) -> String {
-        let pages = self.pages.iter().map(|pages| pages.load(Relaxed));
-        if self.outputs.is_empty() {
-            return pages.sum::<usize>().to_string();
-        }
-        let each: Vec<String> = pages
-            .zip(self.outputs)
-            .map(|(pages, output)| format!("{pages} {output}"))
-            .collect();
-        each.join(", ")
-    }
-
-    fn row(&self, mark: &str, style: Style) -> Vec<Cell> {
-        let took = elapsed(Duration::from_nanos(self.took.load(Relaxed)));
-        let name = format!("{mark}{}", self.name);
-        [name, self.kind.to_owned(), self.pages(), took]
-            .map(|text| Cell::new(style, text))
-            .into()
-    }
-}
-
-/// The label of a round in which no node has worked yet.
-const UNNAMED: &str = "Processing";
-
-/// The node that took the most time since `before`, which names a round of pages through many nodes.
-fn slowest(nodes: &[NodeState], before: &[Duration]) -> String {
-    nodes
-        .iter()
-        .zip(before)
-        .map(|(node, before)| (node.busy(0).1.saturating_sub(*before), &node.name))
-        .filter(|(time, _)| !time.is_zero())
-        .max_by_key(|(time, _)| *time)
-        .map_or_else(|| UNNAMED.to_owned(), |(_, name)| name.clone())
-}
-
-/// The nodes while they run. Those that work now stand out, and those that did nothing yet are gray.
-fn live(nodes: &[NodeState], time: Duration, height: usize) -> String {
-    // The header, and the progress lines above.
-    let fits = nodes.len() + 5 <= height;
-    let rows: Vec<Vec<Cell>> = nodes
-        .iter()
-        .filter_map(|node| {
-            let passed = || node.pages.iter().any(|pages| pages.load(Relaxed) > 0);
-            let started = node.took.load(Relaxed) > 0 || passed();
-            if node.busy(0).0 > 0 {
-                let mark = format!("{} ", console::spinner(time));
-                Some(node.row(&mark, AnsiColor::Green.on_default().bold()))
-            } else if !fits {
-                None
-            } else if started {
-                Some(node.row("  ", Style::new()))
-            } else {
-                Some(node.row("  ", AnsiColor::BrightBlack.on_default()))
-            }
-        })
-        .collect();
-    let [node, rest @ ..] = NODE_COLUMNS;
-    let node = format!("  {node}");
-    let headers: Vec<&str> = std::iter::once(node.as_str()).chain(rest).collect();
-    crate::table::draw(&headers, &rows, None)
-}
-
 /// Shows what a run reports.
 struct Reporter {
     cancel: CancelToken,
-    progress: Mutex<Option<Progress>>,
-    nodes: Arc<[NodeState]>,
-    footer: Mutex<Option<Footer>>,
+    board: Arc<Mutex<Board>>,
+    live: Mutex<Option<Live>>,
 }
 
 impl Reporter {
     fn new(workflow: &Workflow) -> color_eyre::Result<Self> {
-        let nodes = workflow.steps.iter().map(|step| NodeState {
-            name: step.name.clone(),
-            kind: step.kind.name,
-            outputs: step.kind.outputs,
-            busy: Mutex::new(Busy {
-                pages: 0,
-                time: Duration::ZERO,
-                since: Instant::now(),
-            }),
-            pages: (0..step.kind.outputs.len().max(1))
-                .map(|_| AtomicUsize::new(0))
-                .collect(),
-            took: AtomicU64::new(0),
-        });
         let reporter = Self {
             cancel: console::watch_ctrl_c()?,
-            progress: Mutex::default(),
-            nodes: nodes.collect(),
-            footer: Mutex::default(),
+            board: Arc::new(Mutex::new(Board::new(workflow))),
+            live: Mutex::default(),
         };
-        reporter.show_nodes();
+        reporter.show();
         Ok(reporter)
     }
 
-    fn show_nodes(&self) {
-        let nodes = self.nodes.clone();
-        let footer = console::footer(move |time, height| live(&nodes, time, height));
-        *self.footer.lock().unwrap_or_else(PoisonError::into_inner) = Some(footer);
+    fn board(&self) -> MutexGuard<'_, Board> {
+        self.board.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ends the lines at the bottom, before something else is shown there.
+    fn show(&self) {
+        let board = self.board.clone();
+        let live = console::live(move |time, size| {
+            let board = board.lock().unwrap_or_else(PoisonError::into_inner);
+            board.live(time, size)
+        });
+        *self.live.lock().unwrap_or_else(PoisonError::into_inner) = Some(live);
+    }
+
+    /// Before something else is shown at the bottom.
     fn clear(&self) {
-        *self.footer.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.live.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
 impl Observer for Reporter {
-    fn round_started(&self, label: Option<&str>, pages: usize) {
-        let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        let total = Some(pages as u64);
-        *progress = Some(match label {
-            Some(label) => console::progress(label, total),
-            None => {
-                let nodes = self.nodes.clone();
-                let before: Vec<Duration> = nodes.iter().map(|node| node.busy(0).1).collect();
-                let names = nodes.iter().map(|node| node.name.clone());
-                let widest = names
-                    .chain([UNNAMED.to_owned()])
-                    .max_by_key(|name| measure_text_width(name))
-                    .unwrap_or_default();
-                console::start_named(&widest, total, move || slowest(&nodes, &before))
-            }
-        });
-    }
-
     fn volume_started(&self, volume: &str, at: usize, of: usize) {
-        // The progress lines of the volume before stay above this.
-        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.board().next_volume();
         console::info(&format!("Starting {volume} ({at} of {of})"));
     }
 
     fn confirm(&self, _node: &str, text: &str) -> Result<bool, String> {
-        // The question comes after the progress line, not over it.
         self.clear();
         let answer = console::confirm(text, false).or_else(|error| {
             if error.downcast_ref::<console::Interrupted>().is_none() {
@@ -313,16 +186,9 @@ impl Observer for Reporter {
             Ok(false)
         });
         if answer == Ok(true) {
-            self.show_nodes();
+            self.show();
         }
         answer
-    }
-
-    fn page_done(&self) {
-        let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(progress) = progress.as_ref() {
-            progress.inc();
-        }
     }
 
     fn note(&self, node: &str, text: &str) {
@@ -333,33 +199,34 @@ impl Observer for Reporter {
         console::warn(text);
     }
 
+    fn pages_due(&self, step: usize, pages: usize) {
+        self.board().due(step, pages);
+    }
+
     fn node_started(&self, step: usize) {
-        self.nodes[step].busy(1);
+        self.board().started(step);
     }
 
     fn node_stopped(&self, step: usize, took: Duration) {
-        let node = &self.nodes[step];
-        node.busy(-1);
-        node.took.fetch_add(took.as_nanos() as u64, Relaxed);
+        self.board().stopped(step, took);
     }
 
     fn page_passed(&self, step: usize, output: usize) {
-        self.nodes[step].pages[output].fetch_add(1, Relaxed);
+        self.board().passed(step, output);
+    }
+
+    fn page_packed(&self, step: usize) {
+        self.board().packed(step);
     }
 }
 
 impl Run {
     fn run(self) -> color_eyre::Result<()> {
         let workflow = self.workflow.load(&self.volume)?;
-        let names: Vec<&str> = workflow
-            .steps
-            .iter()
-            .map(|step| step.name.as_str())
-            .collect();
         console::info(&format!(
-            "Running {}: {}",
+            "Running {}, {} at once",
             self.workflow.name(&workflow),
-            names.join(", ")
+            plural(self.threads.threads as usize, "page")
         ));
         let reporter = Reporter::new(&workflow)?;
         let options = Options {
@@ -378,12 +245,9 @@ impl Run {
             Err(error) => return Err(failed(error)),
         };
 
-        let rows: Vec<Vec<Cell>> = reporter
-            .nodes
-            .iter()
-            .map(|node| node.row("", Style::new()))
-            .collect();
-        console::table("Breakdown:", &NODE_COLUMNS, &rows);
+        let board = std::mem::replace(&mut *reporter.board(), Board::new(&workflow));
+        console::info("Breakdown:");
+        console::result(&board.result(terminal_width()));
         for target in saved {
             let path = target.path.display();
             match target.pages {
@@ -430,53 +294,5 @@ fn failed(error: RunError) -> Report {
             };
             Report::new(error).wrap_err(text)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nodes_that_work_stand_out() {
-        let node = |name: &str, outputs, working, pages: &[usize], took| NodeState {
-            name: name.into(),
-            kind: "kind",
-            outputs,
-            busy: Mutex::new(Busy {
-                pages: working,
-                time: Duration::from_nanos(took),
-                since: Instant::now(),
-            }),
-            pages: pages.iter().map(|&pages| AtomicUsize::new(pages)).collect(),
-            took: AtomicU64::new(took),
-        };
-        let nodes = [
-            node("load", &[], 0, &[9], 0),
-            node("detect", &["color", "gray"], 2, &[1, 3], 1_250_000_000),
-            node("save", &[], 0, &[0], 0),
-        ];
-        let text = live(&nodes, Duration::ZERO, 24);
-        assert_eq!(
-            anstream::adapter::strip_str(&text).to_string(),
-            "  node    type  pages            time\n  \
-               load    kind  9                0s\n\
-             ⠋ detect  kind  1 color, 3 gray  1.2s\n  \
-               save    kind  0                0s"
-        );
-        let styles: Vec<&str> = text.lines().skip(1).map(|line| &line[..5]).collect();
-        assert_eq!(styles, ["\x1b[36m", "\x1b[1m\x1b", "\x1b[90m"]);
-        // Only those that work, as the list has to fit.
-        assert_eq!(live(&nodes, Duration::ZERO, 7).lines().count(), 2);
-
-        // What was before the round does not count, and a page that is still in a node does.
-        let second = Duration::from_secs(1);
-        assert_eq!(slowest(&nodes[2..], &[Duration::ZERO]), "Processing");
-        assert_eq!(slowest(&nodes, &[Duration::ZERO; 3]), "detect");
-        nodes[0].busy.lock().unwrap().time = second;
-        assert_eq!(slowest(&nodes, &[Duration::ZERO, second, second]), "load");
-        nodes[2].busy.lock().unwrap().pages = 1;
-        nodes[2].busy.lock().unwrap().since -= 2 * second;
-        assert_eq!(slowest(&nodes, &[Duration::ZERO, second, second]), "save");
     }
 }
