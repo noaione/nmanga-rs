@@ -6,7 +6,6 @@ mod run;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::Duration;
@@ -14,13 +13,12 @@ use std::time::Duration;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
     Align, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, CursorIcon, DragAndDrop,
-    DragValue, Frame, Id, Key, KeyboardShortcut, Label, Layout, Margin, Modal, Modifiers, Panel,
-    PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, vec2,
+    DragValue, Frame, Id, Key, Label, Layout, Margin, Modal, Modifiers, Panel, PopupCloseBehavior,
+    Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, vec2,
 };
 use egui_snarl::NodeId;
 use egui_snarl::ui::get_selected_nodes;
 use nmanga_core::config::default_threads;
-use nmanga_core::export::write_bytes;
 use nmanga_orchestra::{DefaultValue, NODES, NodeType, Param, ParamKind, read};
 use rfd::FileDialog;
 use serde_json::{Map, Number, Value};
@@ -30,6 +28,7 @@ use document::{Document, INPUT_KINDS, Input, add, free_name, on_one_line, to_tex
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
 use crate::drops::dropped_on;
+use crate::files::{Next, Now, OpenFile, SAVE, Step};
 use crate::history::{History, typed_into};
 use crate::look::{self, palette};
 use crate::parts::{Level, field, file_name, say_in, show_folder};
@@ -37,36 +36,13 @@ use crate::plan::count;
 
 const EXAMPLE: &str = include_str!("workflow/example.json");
 
-const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
-
 /// How often a run is looked at.
 const FRAME: Duration = Duration::from_millis(100);
-
-/// What comes once the workflow may be left.
-#[derive(Clone)]
-enum Next {
-    New,
-    /// This file, or one that is asked for.
-    Open(Option<PathBuf>),
-    Close,
-}
-
-enum Question {
-    Unsaved(Next),
-    /// The file is not as it was read. Holds what comes after it is saved.
-    Changed(PathBuf, Option<Next>),
-    /// A `confirm` node asks this.
-    Confirm(String, Sender<bool>),
-}
 
 pub struct WorkflowView {
     document: Document,
     history: History<Document>,
-    path: Option<PathBuf>,
-    /// The file as it was read or written.
-    on_disk: Option<Vec<u8>>,
-    /// The document of that file.
-    saved: Value,
+    pub file: OpenFile,
 
     selected: Option<NodeId>,
     fit: Fit,
@@ -91,9 +67,8 @@ pub struct WorkflowView {
     messages: Vec<(Level, String)>,
     /// Where the last run saved to.
     finished: Option<PathBuf>,
-    question: Option<Question>,
-    /// The window can close without losing anything.
-    pub may_close: bool,
+    /// A `confirm` node asks this.
+    question: Option<(String, Sender<bool>)>,
 }
 
 impl Default for WorkflowView {
@@ -103,11 +78,9 @@ impl Default for WorkflowView {
         let document = example.unwrap_or_default();
         let history = History::new(&document);
         Self {
-            saved: history.key.clone(),
+            file: OpenFile::new("workflow", history.key.clone()),
             document,
             history,
-            path: None,
-            on_disk: None,
             selected: None,
             fit: Fit::In(3),
             view: View::default(),
@@ -126,7 +99,6 @@ impl Default for WorkflowView {
             messages: Vec::new(),
             finished: None,
             question: None,
-            may_close: false,
         }
     }
 }
@@ -179,23 +151,17 @@ impl WorkflowView {
     }
 
     pub fn is_changed(&self) -> bool {
-        self.history.key != self.saved
+        self.history.key != self.file.saved
     }
 
     fn say(&mut self, level: Level, text: impl Into<String>) {
         self.messages.push((level, text.into()));
     }
 
-    fn show_document(
-        &mut self,
-        document: Document,
-        path: Option<PathBuf>,
-        on_disk: Option<Vec<u8>>,
-    ) {
+    fn show_document(&mut self, document: Document, file: Option<(PathBuf, Vec<u8>)>) {
         self.history = History::new(&document);
-        self.saved = self.history.key.clone();
+        self.file.show(self.history.key.clone(), file);
         self.document = document;
-        (self.path, self.on_disk) = (path, on_disk);
         (self.selected, self.draft, self.board, self.finished) = (None, None, None, None);
         self.messages.clear();
         self.checker = Checker::default();
@@ -203,13 +169,13 @@ impl WorkflowView {
     }
 
     fn read(&mut self, path: PathBuf) {
-        let on_disk = fs::read(&path).ok();
+        let on_disk = fs::read(&path).unwrap_or_default();
         let file = match read(&path) {
             Ok(file) => file,
             Err(error) => return self.say(Level::Error, error.to_string()),
         };
         match Document::from_json(&file) {
-            Some(document) => self.show_document(document, Some(path), on_disk),
+            Some(document) => self.show_document(document, Some((path, on_disk))),
             None => {
                 let text = format!(
                     "{} has something that would be lost here, so it was not opened.\n\
@@ -235,76 +201,38 @@ impl WorkflowView {
         if self.job.is_some() {
             return self.say(Level::Warning, "Stop the run first");
         }
-        match self.is_changed() {
-            true => self.question = Some(Question::Unsaved(next)),
-            false => self.go_on(next),
+        let step = self.file.leave(&self.document.to_json(), next);
+        self.follow_file(step);
+    }
+
+    fn follow_file(&mut self, step: Step) {
+        match step {
+            Step::Stay => {}
+            Step::New => self.show_document(Document::default(), None),
+            Step::Read(path) => self.read(path),
+            Step::Failed(text) => self.say(Level::Error, text),
         }
     }
 
-    fn go_on(&mut self, next: Next) {
-        match next {
-            Next::New => self.show_document(Document::default(), None, None),
-            Next::Open(Some(path)) => self.read(path),
-            Next::Open(None) => {
-                let dialog = FileDialog::new().add_filter("Workflows", &["json"]);
-                if let Some(path) = self.start(dialog).pick_file() {
-                    self.read(path);
-                }
-            }
-            Next::Close => self.may_close = true,
-        }
-    }
-
-    /// Dialogs start next to the file.
-    fn start(&self, dialog: FileDialog) -> FileDialog {
-        match self.path.as_deref().and_then(Path::parent) {
-            Some(folder) => dialog.set_directory(folder),
-            None => dialog,
-        }
-    }
-
-    /// Saves to the file, or to one that is asked for, and then goes on.
-    fn save(&mut self, as_other: bool, next: Option<Next>) {
-        let path = match (&self.path, as_other) {
-            (Some(path), false) => path.clone(),
-            _ => {
-                let name = match self.document.name.trim() {
-                    "" => "workflow",
-                    name => name,
-                };
-                let name = format!("{}.json", name.replace(['/', '\\', ':'], " "));
-                let dialog = FileDialog::new().add_filter("Workflows", &["json"]);
-                let Some(path) = self.start(dialog.set_file_name(name)).save_file() else {
-                    return;
-                };
-                // The dialog has asked whether to replace it.
-                return self.write(path, next);
-            }
+    /// Does this with the file and what is in it now.
+    fn with_file(&mut self, what: impl FnOnce(&mut OpenFile, &Now<'_>) -> Step) {
+        let value = self.document.to_json();
+        let now = Now {
+            value: &value,
+            name: &self.document.name,
+            text: to_text,
         };
-        let is_same = match fs::read(&path) {
-            Ok(now) => self.on_disk.as_ref() == Some(&now),
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
-        };
-        match is_same {
-            true => self.write(path, next),
-            false => self.question = Some(Question::Changed(path, next)),
+        let was_saved = value == self.file.saved;
+        let step = what(&mut self.file, &now);
+        if !was_saved && value == self.file.saved {
+            self.messages.retain(|(level, _)| *level != Level::Error);
+            self.history.follow(&self.document, None);
         }
+        self.follow_file(step);
     }
 
-    fn write(&mut self, path: PathBuf, next: Option<Next>) {
-        let file = self.document.to_json();
-        let text = to_text(&file).into_bytes();
-        if let Err(error) = write_bytes(&path, &text) {
-            let text = format!("cannot write {}: {error}", path.display());
-            return self.say(Level::Error, text);
-        }
-        self.messages.retain(|(level, _)| *level != Level::Error);
-        self.history.follow(&self.document, None);
-        self.saved = file;
-        (self.path, self.on_disk) = (Some(path), Some(text));
-        if let Some(next) = next {
-            self.go_on(next);
-        }
+    fn save(&mut self, as_other: bool) {
+        self.with_file(|file, now| file.save(now, as_other, None));
     }
 
     fn restore(&mut self, document: Document) {
@@ -326,7 +254,7 @@ impl WorkflowView {
         });
         Order {
             file,
-            path: self.path.clone(),
+            path: self.file.path.clone(),
             values: values.collect(),
             book: typed_path(&self.book),
             volumes: self.volumes.clone(),
@@ -350,9 +278,7 @@ impl WorkflowView {
         if let Some(job) = &self.job {
             job.cancel.cancel();
             // Without an answer the run goes on to where it sees that.
-            if matches!(self.question, Some(Question::Confirm(..))) {
-                self.question = None;
-            }
+            self.question = None;
         }
     }
 
@@ -373,7 +299,7 @@ impl WorkflowView {
                 Ok(Told::Say(level, text)) => self.say(level, text),
                 Ok(Told::Ask(text, reply)) => {
                     if !job.cancel.is_cancelled() {
-                        self.question = Some(Question::Confirm(text, reply));
+                        self.question = Some((text, reply));
                     }
                 }
                 Ok(Told::Done(done)) => self.end(done),
@@ -484,12 +410,12 @@ impl WorkflowView {
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
-        if self.question.is_some() {
+        if self.question.is_some() || self.file.is_asking() {
             return;
         }
         let pressed = |shortcut| ui.input_mut(|input| input.consume_shortcut(shortcut));
         if pressed(&SAVE) {
-            self.save(false, None);
+            self.save(false);
         }
         // A field has its own, and takes these keys itself.
         if ui.ctx().text_edit_focused() {
@@ -527,10 +453,10 @@ impl WorkflowView {
                 self.leave(Next::Open(None));
             }
             if ui.button("Save").clicked() {
-                self.save(false, None);
+                self.save(false);
             }
             if ui.button("Save as…").clicked() {
-                self.save(true, None);
+                self.save(true);
             }
             ui.add_space(6.0);
             if let Some(document) = self.history.buttons(ui) {
@@ -546,17 +472,7 @@ impl WorkflowView {
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    let (name, state) = match &self.path {
-                        Some(path) => (file_name(path), self.is_changed().then_some("changed")),
-                        None => ("New workflow".to_owned(), Some("not saved")),
-                    };
-                    let name = ui.add(Label::new(look::bold(name)).truncate());
-                    if let Some(path) = &self.path {
-                        name.on_hover_text(path.display().to_string());
-                    }
-                    if let Some(state) = state {
-                        ui.weak(state);
-                    }
+                    self.file.title(ui, self.is_changed());
                 });
             });
         });
@@ -960,60 +876,37 @@ impl WorkflowView {
     }
 
     fn ask(&mut self, context: &Context) {
-        let Some(question) = &self.question else {
+        if self.file.is_asking() {
+            self.with_file(|file, now| file.ask(context, now));
+        }
+        let Some((text, _)) = &self.question else {
             return;
-        };
-        let (title, text, yes) = match question {
-            Question::Unsaved(_) => (
-                "Save the changes?",
-                "They are lost without that.".to_owned(),
-                "Save",
-            ),
-            Question::Changed(path, _) => (
-                "Replace the file?",
-                format!("{} has been changed by something else.", path.display()),
-                "Replace",
-            ),
-            Question::Confirm(text, _) => ("Go on?", text.clone(), "Go on"),
         };
         let frame = Frame::window(&context.global_style()).inner_margin(20);
         let modal = Modal::new(Id::unique("workflow question")).frame(frame);
-        let modal = modal.show(context, |ui| {
-            ui.set_width(460.0);
-            ui.heading(title);
-            ui.add_space(4.0);
-            ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| ui.label(text));
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let size = vec2(0.0, ui.spacing().interact_size.y);
-                let yes = look::primary(ui, true, size, yes).clicked();
-                let is_unsaved = matches!(question, Question::Unsaved(_));
-                let drop = is_unsaved && ui.button("Do not save").clicked();
-                let no = match question {
-                    Question::Confirm(..) => "Stop",
-                    _ => "Go back",
-                };
-                (yes, drop, ui.button(no).clicked())
-            })
-            .inner
-        });
-        let (yes, drop, no) = modal.inner;
         // A click next to it is no answer for a run.
-        let is_left = modal.should_close() && !matches!(question, Question::Confirm(..));
-        if !(yes || drop || no || is_left) {
-            return;
-        }
-        match self.question.take() {
-            Some(Question::Unsaved(next)) if yes => self.save(false, Some(next)),
-            Some(Question::Unsaved(next)) if drop => self.go_on(next),
-            Some(Question::Changed(path, next)) if yes => self.write(path, next),
-            Some(Question::Confirm(_, reply)) => {
-                // The run may have ended meanwhile.
-                let _ = reply.send(yes);
-            }
-            _ => {}
+        let (yes, no) = modal
+            .show(context, |ui| {
+                ui.set_width(460.0);
+                ui.heading("Go on?");
+                ui.add_space(4.0);
+                ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| ui.label(text));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let size = vec2(0.0, ui.spacing().interact_size.y);
+                    let yes = look::primary(ui, true, size, "Go on").clicked();
+                    (yes, ui.button("Stop").clicked())
+                })
+                .inner
+            })
+            .inner;
+        if (yes || no)
+            && let Some((_, reply)) = self.question.take()
+        {
+            // The run may have ended meanwhile.
+            let _ = reply.send(yes);
         }
     }
 }
@@ -1408,7 +1301,7 @@ mod tests {
 
         // Nothing is lost without a question, and the text can be read again.
         click(&mut harness, "New");
-        harness.get_by_label("Save the changes?");
+        harness.get_by_label("Save the changes to the workflow?");
         click(&mut harness, "Go back");
         click(&mut harness, "Save");
         assert!(!harness.state().is_changed());

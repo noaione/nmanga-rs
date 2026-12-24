@@ -6,6 +6,7 @@
 
 mod app;
 mod drops;
+mod files;
 mod history;
 mod look;
 mod pages;

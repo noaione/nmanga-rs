@@ -114,7 +114,7 @@ impl App {
     fn close_safely(&mut self, context: &Context) {
         let is_busy = self.split.is_splitting() || self.workflow.is_running();
         if context.input(|input| input.viewport().close_requested()) {
-            if self.workflow.may_close {
+            if self.workflow.file.may_close {
                 return;
             }
             self.split.stop();
@@ -129,7 +129,7 @@ impl App {
             }
             self.workflow.close();
         }
-        if self.workflow.may_close {
+        if self.workflow.file.may_close {
             context.send_viewport_cmd(ViewportCommand::Close);
         }
     }
