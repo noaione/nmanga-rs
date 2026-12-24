@@ -378,6 +378,14 @@ pub struct PageName<'a> {
     pub last: Option<u32>,
 }
 
+impl PageName<'_> {
+    /// The name of the spread from this page to `last`, as `spreads join` names it, without an
+    /// extension.
+    pub fn joined(&self, last: u32) -> String {
+        format!("{}p{:03}-{last:03}{}", self.prefix, self.first, self.suffix)
+    }
+}
+
 /// The last `p001` or `p001-002` whose leading text passes `lead`.
 fn find_page(name: &str, lead: impl Fn(&str) -> bool) -> Option<PageName<'_>> {
     static PAGE: LazyLock<Regex> =

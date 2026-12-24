@@ -214,7 +214,7 @@ impl Join {
                     [] => problems.push(format!("there is no page {number}")),
                     [(path, page)] => {
                         sources.push(path.to_path_buf());
-                        around.get_or_insert((page.prefix, page.suffix));
+                        around.get_or_insert(*page);
                     }
                     found => problems.push(format!(
                         "page {number} has more than one image: {}",
@@ -222,11 +222,9 @@ impl Join {
                     )),
                 }
             }
-            if let (Some((prefix, suffix)), Some(first), Some(last)) =
-                (around, numbers.first(), numbers.last())
-            {
+            if let (Some(first), Some(&last)) = (around, numbers.last()) {
                 let extension = self.options.extension(&sources);
-                let name = format!("{prefix}p{first:03}-{last:03}{suffix}.{extension}");
+                let name = format!("{}.{extension}", first.joined(last));
                 changes.push(Change {
                     sources,
                     outputs: vec![folder.join(name)],
