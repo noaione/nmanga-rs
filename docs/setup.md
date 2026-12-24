@@ -1,0 +1,141 @@
+# installation and setup
+
+## prebuilt binaries
+
+Standalone binaries are attached to each
+[GitHub release](https://github.com/noaione/nmanga-rs/releases/latest):
+
+| file | system | GPU |
+| --- | --- | --- |
+| `nmanga-windows-x64.exe` | Windows x64 | CUDA, HIP and Vulkan |
+| `nmanga-linux-x64` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
+| `nmanga-macos-arm64` | macOS on Apple silicon | Vulkan |
+
+Rename the file to `nmanga` (or `nmanga.exe` on Windows) and place it in a folder on your `PATH`.
+On Linux and macOS, mark it executable first:
+
+```sh
+chmod +x nmanga
+```
+
+Release binaries link `dav1d` statically and include GPU inference (`pgrt`), EPUB page rendering
+(`epub render`) and self-updating (`update`).
+
+### updating
+
+In a release binary, `nmanga update` downloads and installs the newest release after verifying its
+minisign signature:
+
+```sh
+nmanga update --check
+nmanga update
+```
+
+Binaries built from source do not include `self-update` by default and are updated with Cargo.
+
+## upscaling and denoising (`pgrt`)
+
+`nmanga pgrt` (aliased as `nmanga umzi`) runs `.ummodel` packages on a GPU using
+[pemulih-gambar-rt](https://github.com/noaione/pemulih-gambar-rt). It is included in every release
+binary; from source it requires at least one GPU feature flag.
+
+Check which backends and devices are ready on your machine, then run a package:
+
+```sh
+nmanga pgrt backends
+nmanga pgrt infer ./c012 -o ./c012-2x -m 2x_model.ummodel
+```
+
+Create `.ummodel` packages from `.safetensors` or `.pth` checkpoints with `pemulih-gambar` itself
+(there is no `nmanga pgrt to-ummodel`).
+
+### backend requirements
+
+With `--backend auto` (the default), `nmanga` tries CUDA, then AMD HIP, then Vulkan.
+
+- **CUDA** (Windows and Linux x64): NVIDIA GPU with compute capability 7.5 or newer (RTX 20 series
+  and up), CUDA 13 runtime, cuBLASLt 13 and cuDNN 9 (plus cuFFT 12 for GFISRv2 and FiGSR). Searches
+  `CUDA_PATH`, `CUDA_HOME`, `CUDA_ROOT`, `CUDNN_HOME`, `CUDNN_ROOT`, the OS library path and any
+  folder passed via `--dll-dir`
+- **AMD HIP** (Windows and Linux x64): compatible AMD GPU with the ROCm 10.2 runtime (plus hipFFT
+  for GFISRv2 and FiGSR). Searches `ROCM_PATH`, `HIP_PATH`, `ROCM_HOME` and `--dll-dir`
+- **Vulkan** (Windows, Linux and macOS): any GPU with a Vulkan 1.2 driver; no CUDA or HIP libraries
+  are needed
+
+On macOS, install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) with its system-wide files,
+or install `vulkan-loader` and `molten-vk` with Homebrew:
+
+```sh
+brew install vulkan-loader molten-vk
+```
+
+`nmanga` checks `$VULKAN_SDK/lib`, `/usr/local/lib` and `/opt/homebrew/lib` for `libvulkan.dylib`.
+If you use Homebrew's `molten-vk` without the Vulkan SDK, also point `VK_DRIVER_FILES` at its ICD
+file:
+
+```sh
+export VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
+```
+
+## rendering EPUB pages
+
+Some EPUB files place text on top of their images. `nmanga epub render` draws the pages of an
+unpacked EPUB with that text. It is included in release binaries; from source it requires the
+`epub-render` feature.
+
+`epub render` uses a Chromium, Google Chrome, Microsoft Edge, Vivaldi or Helium that you already
+have. If it does not find yours, or to pick another, set `CHROME` to the path of its program.
+
+Without any of them, it asks in a terminal whether to download Chrome Headless Shell from Google
+(about 100 MB). The browser goes to `~/.cache/nmanga/chromium` on Linux and macOS, or
+`AppData/Local/nmanga/chromium` on Windows, and stays there until you delete that folder. Page
+scripts do not run and nothing outside the book is loaded.
+
+## building from source
+
+You need Rust 1.95 or newer, a C++ compiler, CMake, pkg-config and
+[dav1d](https://code.videolan.org/videolan/dav1d), which is also needed at runtime for self-built
+binaries. x86 machines also need `nasm`.
+
+Install the native dependencies for your system:
+
+- **macOS** (with Xcode Command Line Tools):
+  ```sh
+  brew install cmake dav1d pkg-config
+  ```
+- **Linux** (Debian / Ubuntu):
+  ```sh
+  sudo apt-get install clang cmake libdav1d-dev nasm pkg-config
+  ```
+- **Windows**: MSVC (x64), `clang-cl`, `nasm`, `cmake` and `dav1d` + `pkgconf` (for example via
+  `vcpkg install dav1d:x64-windows-static-md pkgconf:x64-windows`, with `PKG_CONFIG` and
+  `PKG_CONFIG_PATH` pointing to them)
+
+Then install from a copy of the repository:
+
+```sh
+cargo install --path crates/nmanga --locked
+```
+
+### optional Cargo features
+
+Pass any combination with `--features`:
+
+| feature | what it enables |
+| --- | --- |
+| `vulkan` | `nmanga pgrt` and `orchestra`'s `infer` node over Vulkan; shaders are precompiled |
+| `cuda` | `nmanga pgrt` and `infer` over CUDA; needs CUDA 13.2+ headers and NVRTC to build |
+| `hip` | `nmanga pgrt` and `infer` over AMD HIP; needs the ROCm 10.2 SDK to build |
+| `pgrt` | `nmanga pgrt peek` without compiling a GPU backend |
+| `epub-render` | `nmanga epub render` |
+| `self-update` | `nmanga update` (for release builds; source builds are updated with Cargo) |
+
+For example, to build with Vulkan inference and EPUB rendering:
+
+```sh
+cargo install --path crates/nmanga --locked --features vulkan,epub-render
+```
+
+For `cuda` and `hip` build environment variables (`PGRT_CUDA_ROOT`, `PGRT_HIP_ROOT`,
+`PGRT_KERNEL_CACHE` and target architectures), see the
+[pemulih-gambar-rt setup guide](https://github.com/noaione/pemulih-gambar-rt/blob/master/docs/setup.md#building-from-source).

@@ -1,0 +1,150 @@
+# CLI commands
+
+Run `nmanga --help` for the grouped overview, or `nmanga <command> -h` for the full options of any
+command.
+
+Global options:
+
+- `-V`, `--version` — show the version and exit
+- `-v`, `--verbose` — enable debug output
+- `-h`, `--help` — show help and exit
+
+Short options can have more than one letter, such as `-vol` for `--volume`, `-pub` for `--publisher`
+and `-ch` for `--chapter`.
+
+## analyze
+
+| command | what it does |
+| --- | --- |
+| `lookup imagesize` | Show image dimensions inside a folder or archive |
+| `lookup nongray` | Find non-L/LA images in a folder and move them aside |
+| `lookup colorama` | Find color pages in a folder (by channel comparison or a `.mclrpack` model) and move them aside |
+| `lookup broken-images` | Find unreadable or corrupt images in a folder |
+| `lookup peaks` | Find the black and white peaks of each page and write them to JSON |
+| `lookup shades` | Count how many shades each page uses and how many bits they need |
+| `lookup unsize` | Estimate the original size of upscaled images in a folder |
+| `lookup jpeg-quality` | Estimate the JPEG quality of images in a folder |
+| `lookup webp-quality` | Estimate the WebP quality of images in a folder |
+| `lookup avif-quality` | Estimate the AVIF quality of images in a folder |
+| `calc dpi` | Calculate DPI from pixel dimensions and physical page size |
+| `calc size` | Calculate pixel dimensions from DPI and physical page size |
+
+## auto processing
+
+| command | what it does |
+| --- | --- |
+| `orchestra run` | Run a node workflow over a folder, folders (`-r`) or a book file (`--book`). See [orchestra.md](orchestra.md) |
+| `orchestra validate` | Check a workflow and show its execution order without reading pages |
+| `autolevel2` | Stretch the shades of pages so that ink is black and paper is white |
+| `autoposterize` | Reduce gray pages to as few shades as each page allows, for smaller files |
+
+## ML processing
+
+Included in release builds and in source builds with a GPU feature (`vulkan`, `cuda`, `hip`) or
+`pgrt`. Aliased as `umzi`. See [setup.md](setup.md#upscaling-and-denoising-pgrt).
+
+| command | what it does |
+| --- | --- |
+| `pgrt backends` | Show which GPU backends and devices can run on this machine |
+| `pgrt peek` | Inspect what `.ummodel` packages declare |
+| `pgrt infer` | Denoise or upscale images on a GPU with a `.ummodel` package |
+
+## archive processing
+
+| command | what it does |
+| --- | --- |
+| `epub extract` | Extract all referenced images from an EPUB |
+| `epub merge-images` | Merge replacement images into an unpacked EPUB |
+| `epub diff` | Compare two EPUB files and report differences |
+| `epub render` | Draw the pages of an unpacked EPUB with layered text (requires `epub-render`, included in releases). See [setup.md](setup.md#rendering-epub-pages) |
+| `pdf expand` | Expand PDF page bounding boxes by a fixed amount |
+| `pdf wide` | Detect spreads cropped down to a fraction of the MediaBox and expand them back out |
+
+## release management
+
+| command | what it does |
+| --- | --- |
+| `releases` | Rename and tag the pages of a volume |
+| `releasesch` | Rename and tag the pages of a chapter |
+| `tag` | Tag images in a folder with series metadata |
+| `rawtag` | Tag images in a folder with a title and email of your choice |
+| `strip` | Strip all metadata from images in a folder |
+| `shiftname` | Renumber the images in a folder with a padded start number |
+| `timewizard` | Set the timestamp of images in a folder or of an archive |
+
+## packing utilities
+
+| command | what it does |
+| --- | --- |
+| `pack` | Pack a folder into a CBZ, CB7 or EPUB archive |
+| `packepub` | Pack a folder into an EPUB archive |
+| `packcomment` | Set or change the comment of an archive |
+
+## splitting utilities
+
+| command | what it does |
+| --- | --- |
+| `autosplit` | Split volumes into chapters automatically by page filenames |
+| `manualsplit` | Split a volume into chapters by page numbers or regex |
+| `merge` | Merge archives into one, deleting the originals after the result is written |
+
+## image utilities
+
+| command | what it does |
+| --- | --- |
+| `forcegray` | Convert images in a folder to gray PNG |
+| `posterize` | Reduce images to gray with a fixed number of shades |
+| `rescale` | Resize images using a chosen kernel |
+| `rescale2` | Resize images using separate kernels for color and gray pages |
+| `spreads detect` | Detect which consecutive pages form a two-page spread |
+| `spreads join` | Join two-page spreads into single images |
+| `spreads split` | Split joined spreads back into two images |
+| `jpegify` | Convert images in a folder to JPEG |
+| `jxlify` | Convert images in a folder to JPEG XL |
+| `optimize` | Optimize PNG and JPEG files without changing a pixel |
+| `mixmatch` | Take the smaller file of each pair from two folders |
+| `imops chop` | Crop pixels off the sides of images |
+| `imops deblur` | Sharpen soft pages |
+
+## configuration
+
+| command | what it does |
+| --- | --- |
+| `config` | Configure defaults interactively. See [configuration.md](configuration.md) |
+| `install-completion` | Install shell completion for the current shell |
+| `update` | Install the newest release, or check with `--check` (release builds only) |
+| `version` | Show version, working directory and platform |
+
+## examples
+
+Rename the pages of a chapter, then pack them:
+
+```sh
+nmanga releasesch ./c012 -t "Some Series" -pub "Some Publisher" -ch 12 -y 2026
+nmanga pack ./c012 -t "Some Series" -ch 12 -y 2026
+```
+
+See what a rename would do without changing anything:
+
+```sh
+nmanga shiftname ./pages -t "Some Series" -vol 1 --dry-run
+```
+
+Convert the pages of every volume in a folder to JPEG XL:
+
+```sh
+nmanga jxlify ./volumes --recursive -o ./volumes-jxl -d 1.0
+```
+
+Split every volume in a folder into chapters:
+
+```sh
+nmanga autosplit ./volumes -t "Some Series" -pub "Some Publisher"
+```
+
+Check available GPUs and run a `.ummodel` package:
+
+```sh
+nmanga pgrt backends
+nmanga pgrt infer ./c012 -o ./c012-2x -m 2x_model.ummodel
+```
