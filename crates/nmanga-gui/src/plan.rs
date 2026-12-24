@@ -7,6 +7,7 @@ use nmanga_core::chapters::{
     RangeCoverage, SourcePage, find_chapter_for_page, validate_source_coverage,
 };
 use nmanga_core::number::{ChapterRange, Number, format_page_numbers, parse_ch_ranges};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
@@ -16,7 +17,8 @@ pub enum Column {
 }
 
 /// A chapter as it is typed in.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Row {
     pub number: String,
     pub title: String,

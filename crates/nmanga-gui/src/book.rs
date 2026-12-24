@@ -28,6 +28,7 @@ use crate::history::{History, Version, typed_into};
 use crate::look::{chapter_color, palette};
 use crate::pages::{Loaded, MARK, PageGrid};
 use crate::parts::{Level, field, file_name, name_field, say_in};
+use crate::state::BookState;
 
 /// The columns of the chapters. The title gets what they leave.
 const SHORT: f32 = 56.0;
@@ -107,6 +108,22 @@ fn read_pages(path: &Path, context: &Context) -> Result<Loaded, String> {
 }
 
 impl BookView {
+    /// What to remember when the window closes.
+    pub fn state(&self) -> BookState {
+        BookState {
+            file: self.file.path.clone(),
+            volume: self.at,
+        }
+    }
+
+    pub fn restore_state(&mut self, state: BookState) {
+        if let Some(path) = state.file {
+            self.open(path);
+            let last = facts::volumes(&self.book.0).len().saturating_sub(1);
+            self.at = state.volume.min(last);
+        }
+    }
+
     fn say(&mut self, level: Level, text: impl Into<String>) {
         self.messages.push((level, text.into()));
     }

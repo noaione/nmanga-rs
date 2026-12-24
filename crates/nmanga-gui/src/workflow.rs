@@ -36,6 +36,7 @@ use crate::history::{History, typed_into};
 use crate::look::{self, palette};
 use crate::parts::{Level, field, file_name, say_in, show_folder};
 use crate::plan::count;
+use crate::state::WorkflowState;
 
 const EXAMPLE: &str = include_str!("workflow/example.json");
 
@@ -157,6 +158,29 @@ impl WorkflowView {
 
     pub fn is_changed(&self) -> bool {
         self.history.key != self.file.saved
+    }
+
+    /// What to remember when the window closes.
+    pub fn state(&self) -> WorkflowState {
+        let mut inputs = self.values.clone();
+        inputs.retain(|_, value| !value.is_empty());
+        WorkflowState {
+            file: self.file.path.clone(),
+            inputs,
+            book: self.book.clone(),
+            volumes: self.volumes.clone(),
+            is_recursive: self.is_recursive,
+            threads: Some(self.threads),
+        }
+    }
+
+    pub fn restore_state(&mut self, state: WorkflowState) {
+        (self.values, self.book, self.volumes) = (state.inputs, state.book, state.volumes);
+        self.is_recursive = state.is_recursive;
+        self.threads = state.threads.unwrap_or(self.threads).clamp(1, 1024);
+        if let Some(path) = state.file {
+            self.open(path);
+        }
     }
 
     fn say(&mut self, level: Level, text: impl Into<String>) {

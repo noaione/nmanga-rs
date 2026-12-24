@@ -8,17 +8,20 @@ use eframe::egui::{
     CentralPanel, Context, Frame, Margin, Panel, Rect, Response, Role, Sense, TextStyle, Ui,
     ViewportCommand, WidgetInfo, WidgetText, vec2,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::book::{BookView, is_book};
 use crate::drops;
 use crate::look::{self, palette};
 use crate::split::SplitView;
+use crate::state::{Keeper, State, WindowState};
 use crate::workflow::WorkflowView;
 
 /// How many seconds to wait for the place of a drop.
 const LONGEST: f64 = 1.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Tab {
     #[default]
     Workflow,
@@ -45,9 +48,53 @@ pub struct App {
     /// Files that were dropped at this time, until it is known where.
     dropped: Option<(Vec<PathBuf>, f64)>,
     closing: Option<Closing>,
+    window: WindowState,
+    keeper: Keeper,
 }
 
 impl App {
+    /// As it was when it was closed, but with `source` if there is one.
+    pub fn restored(keeper: Keeper, source: Option<PathBuf>, context: &Context) -> Self {
+        let mut state = keeper.state().clone();
+        if let Some(path) = &source
+            && !is_json(path)
+            && state.split.source.as_ref() != Some(path)
+        {
+            // The other one would still be read when this one is opened.
+            (state.split.source, state.split.chapters) = (Some(path.clone()), Vec::new());
+        }
+        let mut app = Self {
+            tab: state.tab,
+            window: state.window,
+            keeper,
+            ..Self::default()
+        };
+        app.workflow.restore_state(state.workflow);
+        app.book.restore_state(state.book);
+        app.split.restore_state(state.split, context);
+        match source {
+            Some(path) if is_json(&path) => app.open(path, context),
+            Some(_) => app.tab = Tab::Split,
+            None => {}
+        }
+        app
+    }
+
+    fn state(&self) -> State {
+        State {
+            window: self.window.clone(),
+            tab: self.tab,
+            workflow: self.workflow.state(),
+            book: self.book.state(),
+            split: self.split.state(),
+        }
+    }
+
+    /// Writes down what is open now.
+    pub fn keep(&mut self) {
+        self.keeper.write(self.state());
+    }
+
     /// Shows a workflow, a book, a folder or an archive in the view that is for it.
     pub fn open(&mut self, path: PathBuf, context: &Context) {
         if is_json(&path) {
@@ -109,6 +156,8 @@ impl App {
             }
             context.request_repaint();
         }
+        self.window.follow(&context);
+        self.keeper.follow(self.state(), &context);
     }
 
     fn pass_on_dropped(&mut self, context: &Context) {
@@ -218,6 +267,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::plan::Row;
+    use crate::state::{BookState, SplitState, WorkflowState};
 
     #[derive(Debug)]
     struct File(PathBuf);
@@ -292,6 +343,103 @@ mod tests {
         drop(&mut harness, &second);
         harness.run_steps(3);
         harness.get_by_label("second");
+    }
+
+    #[test]
+    fn the_next_window_goes_on_where_this_one_ended() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("volume");
+        fs::create_dir(&folder).unwrap();
+        for page in ["001.png", "002.png"] {
+            let page = folder.join(page);
+            fs::write(page, nmanga_image::codec::white_png((20, 30)).unwrap()).unwrap();
+        }
+        let book = dir.path().join("book.json");
+        let text = r#"{"volumes": [{"number": 1, "folder": "a"}, {"number": 2, "folder": "b"}]}"#;
+        fs::write(&book, text).unwrap();
+        let workflow = dir.path().join("flow.json");
+        let text = r#"{"version": 1, "inputs": {"folder": {"type": "folder"}}, "nodes": {}}"#;
+        fs::write(&workflow, text).unwrap();
+        // Its folder is not there yet.
+        let path = dir.path().join("data").join("gui.json");
+        let window = |source: Option<PathBuf>| {
+            let mut source = source;
+            let mut keeper = Some(Keeper::open(Some(path.clone())));
+            let mut app = None;
+            Harness::builder()
+                .with_size([1280.0, 860.0])
+                .with_step_dt(0.1)
+                .with_context_setup(look::apply)
+                .build_ui(move |ui| {
+                    let restored =
+                        || App::restored(keeper.take().unwrap(), source.take(), ui.ctx());
+                    app.get_or_insert_with(restored).show(ui);
+                })
+        };
+        let state = State {
+            tab: Tab::Split,
+            workflow: WorkflowState {
+                file: Some(workflow),
+                inputs: [("folder".to_owned(), "somewhere".to_owned())].into(),
+                volumes: "1-2".to_owned(),
+                threads: Some(3),
+                ..WorkflowState::default()
+            },
+            book: BookState {
+                file: Some(book),
+                volume: 1,
+            },
+            split: SplitState {
+                source: Some(folder.clone()),
+                output: Some("own".to_owned()),
+                chapters: vec![Row {
+                    number: "4".to_owned(),
+                    title: "Home".to_owned(),
+                    pages: "1-2".to_owned(),
+                    volume: String::new(),
+                }],
+                ..SplitState::default()
+            },
+            ..State::default()
+        };
+        Keeper::open(Some(path.clone())).write(state.clone());
+
+        // Nothing of it gets lost by opening it, and a change is written after a moment.
+        let mut harness = window(None);
+        harness.run_steps(5);
+        let start = std::time::Instant::now();
+        while harness
+            .query_by_label_contains("page 001, chapter 4")
+            .is_none()
+        {
+            assert!(start.elapsed().as_secs() < 20, "it takes too long");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        harness.run_steps(20);
+        let kept = || Keeper::open(Some(path.clone())).state().clone();
+        let now = kept();
+        assert_eq!((&now.workflow, &now.book), (&state.workflow, &state.book));
+        assert_eq!((now.tab, &now.split), (Tab::Split, &state.split));
+        harness.get_by_label("Book").click();
+        harness.run_steps(20);
+        assert_eq!(kept().tab, Tab::Book);
+
+        // What the window is started with comes before what it had.
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        window(Some(other.clone())).run_steps(20);
+        let now = kept();
+        assert_eq!((now.tab, now.split.source), (Tab::Split, Some(other)));
+        assert!(now.split.chapters.is_empty());
+        assert_eq!(now.workflow, state.workflow);
+        Keeper::open(Some(path.clone())).write(state);
+
+        // What is gone or broken does not keep the window from opening.
+        fs::remove_dir_all(&folder).unwrap();
+        window(None).run_steps(5);
+        fs::write(&path, "{").unwrap();
+        window(None).run_steps(5);
     }
 
     #[test]

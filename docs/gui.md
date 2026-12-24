@@ -29,6 +29,11 @@ Wayland.
 cargo install --path crates/nmanga-gui --locked --features vulkan,epub-render
 ```
 
+The window remembers what was open for the next time: the tab, the workflow with its inputs, the book, the
+volume to split with its chapters, and its own size. That is in `gui.json`, in `~/.cache/nmanga`, or in
+`%LOCALAPPDATA%\nmanga` on Windows. It can be deleted to start over. Whether files may be replaced is not
+remembered.
+
 ## editing a workflow
 
 The window starts with an example. "Open workflow…" opens a file that `nmanga orchestra` can run, and

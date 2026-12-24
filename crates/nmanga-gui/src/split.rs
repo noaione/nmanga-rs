@@ -22,6 +22,7 @@ use crate::look::{self, chapter_color, palette};
 use crate::pages::{Facts, Loaded, MARK, PageGrid};
 use crate::parts::{Level, field, file_name, name_field, say_in, show_folder};
 use crate::plan::{Column, Plan, Row, count, custom_pages};
+use crate::state::SplitState;
 
 /// The columns of the chapters. The title gets what they leave.
 const SHORT: f32 = 56.0;
@@ -94,6 +95,34 @@ impl ChapterObserver for Teller {
 }
 
 impl SplitView {
+    /// What to remember when the window closes.
+    pub fn state(&self) -> SplitState {
+        SplitState {
+            source: self.source.clone(),
+            output: self.output_is_own.then(|| self.output.clone()),
+            volume: self.volume.clone(),
+            pattern: self.pattern.clone(),
+            custom: self.custom.clone(),
+            chapters: self.plan.rows.clone(),
+        }
+    }
+
+    pub fn restore_state(&mut self, state: SplitState, context: &Context) {
+        self.output_is_own = state.output.is_some();
+        self.output = state.output.unwrap_or_default();
+        (self.volume, self.pattern, self.custom) = (state.volume, state.pattern, state.custom);
+        self.has_rules = !self.pattern.is_empty() || !self.custom.is_empty();
+        if let Some(path) = state.source {
+            self.open(path, context);
+        }
+        if self.source.is_some() {
+            // They get their pages once those are read.
+            self.history = History::new(&state.chapters);
+            self.plan.rows = state.chapters;
+            self.plan.update(&[]);
+        }
+    }
+
     fn say(&mut self, level: Level, text: impl Into<String>) {
         self.messages.push((level, text.into()));
     }
@@ -492,7 +521,7 @@ impl SplitView {
                 }
             });
         });
-        self.state(ui);
+        self.coverage(ui);
         ui.add_space(2.0);
 
         let size = vec2(ui.available_width(), 36.0);
@@ -735,7 +764,7 @@ impl SplitView {
     }
 
     /// Whether the chapters fit the pages.
-    fn state(&self, ui: &mut Ui) {
+    fn coverage(&self, ui: &mut Ui) {
         if self.plan.rows.is_empty() {
             return;
         }
