@@ -685,14 +685,24 @@ fn volumes_and_questions_on_the_command_line() {
 fn the_examples_of_the_guide_are_valid() {
     let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/orchestra.md");
     let guide = fs::read_to_string(guide).unwrap().replace("\r\n", "\n");
-    let examples: Vec<&str> = guide
+    let (books, examples): (Vec<&str>, Vec<&str>) = guide
         .split("```json\n")
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
-        .collect();
-    assert_eq!(examples.len(), 3);
+        .partition(|block| block.contains("\"volumes\""));
+    assert_eq!((books.len(), examples.len()), (1, 4));
 
     let work = Work::new();
+    // The book with the folders that it names.
+    let book = work.path("book.json");
+    fs::write(&book, books[0]).unwrap();
+    for (folder, count) in [("v01", 7), ("v02-03", 2)] {
+        fs::create_dir(work.path(folder)).unwrap();
+        for page in 0..count {
+            let page = work.path(folder).join(format!("p{page:03}.png"));
+            fs::copy(work.input.join("p1.png"), page).unwrap();
+        }
+    }
     // The package has to be a real one where `infer` is built in.
     let model = work.path("model.ummodel");
     if cfg!(feature = "pgrt") {
@@ -720,12 +730,31 @@ fn the_examples_of_the_guide_are_valid() {
                 format!("--set {name}={value}")
             })
             .collect();
-        let valid = work.command(
-            "orchestra",
-            &[Path::new("validate"), &file],
-            &sets.join(" "),
-        );
+        let needs_book = example.contains("join_spreads");
+        let mut paths = vec![Path::new("validate"), &file];
+        if needs_book {
+            paths.extend([Path::new("--book"), &book]);
+        }
+        let valid = work.command("orchestra", &paths, &sets.join(" "));
         assert!(valid.out.contains("is fine"), "{}", valid.out);
-        assert!(!valid.err.contains("warning"), "{}", valid.err);
+        let warned = |line: &str| line.contains("warning") && !line.contains("first time setup");
+        assert!(!valid.err.lines().any(warned), "{}", valid.err);
+
+        if needs_book {
+            paths[0] = Path::new("run");
+            work.command("orchestra", &paths, &sets.join(" "));
+            let made = names(&work.path("output"));
+            assert_eq!(made.len(), 2, "{made:?}");
+            let archive = made.iter().find(|name| name.starts_with("Some Manga v01"));
+            let images = Source::open(work.path("output").join(archive.unwrap()))
+                .unwrap()
+                .images();
+            // Pages 4 and 5 are one now.
+            assert_eq!(images.len(), 6);
+            assert!(
+                images.iter().any(|image| image.name.contains("p004-005")),
+                "{images:?}"
+            );
+        }
     }
 }

@@ -15,8 +15,10 @@ reading a page.
 | option | what it does |
 | --- | --- |
 | `--set NAME=VALUE` | gives an input of the file its value, can be repeated |
+| `--book FILE` | a [book file](#the-book-file), to run the workflow for each of its volumes |
+| `-vol`, `--volume` | only runs this volume of the book, such as `2` or `2-3`, can be repeated, for `run` |
 | `-t`, `--threads` | how many pages are worked on at once, for `run` |
-| `-f`, `--force` | lets `run` save into a folder that has files, and replace those of the same name |
+| `-f`, `--force` | lets `run` save into a folder that has files or over an archive that exists |
 
 ## clean a folder
 
@@ -109,6 +111,116 @@ ends up in one folder, under its own name.
 nmanga orchestra run cover.json --set folder=./v01 --set cover=1 --set output=./out
 ```
 
+## a whole release
+
+Join the spreads, level the gray pages, name everything as `releases` does, then optimize, tag and
+pack each volume of a book into a CBZ.
+
+```json
+{
+  "version": 1,
+  "name": "release",
+  "inputs": { "output": { "type": "folder" } },
+  "nodes": {
+    "load": { "type": "load_folder" },
+    "spreads": { "type": "join_spreads", "from": "load", "params": { "reverse": true } },
+    "detect": { "type": "detect_color", "from": "spreads" },
+    "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
+    "level": { "type": "autolevel", "from": "detect.gray" },
+    "png": { "type": "encode_png", "from": "level" },
+    "join": { "type": "join", "from": ["png", "jpeg"] },
+    "rename": { "type": "rename", "from": "join" },
+    "optimize": { "type": "optimize", "from": "rename" },
+    "tag": { "type": "tag", "from": "optimize" },
+    "pack": { "type": "save_archive", "from": "tag", "params": { "path": "$output" } }
+  }
+}
+```
+
+```text
+nmanga orchestra run release.json --book book.json --set output=./release
+nmanga orchestra run release.json --book book.json --set output=./release -vol 2-3
+```
+
+`optimize` comes before `tag`, as it removes some of the tags. You get a warning the other way
+around.
+
+## the book file
+
+A book holds what only you know about each volume. It is a JSON file of its own, given with
+`--book`, so that one workflow serves every series.
+
+```json
+{
+  "title": "Some Manga",
+  "publisher": "Some Publisher",
+  "volumes": [
+    {
+      "number": 1,
+      "folder": "v01",
+      "year": 2024,
+      "chapters": [
+        { "number": 1, "title": "The Beginning", "start": 0 },
+        { "number": 2, "title": "The Second One", "start": 59 },
+        { "number": 2.5, "start": 101 }
+      ],
+      "spreads": [[4, 5]],
+      "color_pages": [0, 1],
+      "page_names": { "Cover": [0], "ToC": [3] }
+    },
+    {
+      "number": [2, 3],
+      "folder": "v02-03",
+      "extra": "Omnibus",
+      "chapters": [{ "number": 3, "title": "Home", "start": 0 }]
+    }
+  ]
+}
+```
+
+Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a volume, its
+`number` unless it is a `oneshot`, and the `number` and `start` of a chapter.
+
+| where | key | what it is | when it is left out |
+| --- | --- | --- | --- |
+| book | `credit`, `email`, `bracket` | as for `releases` | from the nmanga config |
+| volume | `folder` | the pages of the volume, counted from the folder of the book | |
+| volume | `number` | such as `1`, or `[1, 2]` for an omnibus | |
+| volume | `title` | the title of this volume | the title of the book |
+| volume | `year` | the year of the release | this year |
+| volume | `publication` | such as `digital` or `scan` | from the nmanga config |
+| volume | `quality` | `auto`, `LQ` or `HQ` | `auto`, by the height of each page |
+| volume | `revision` | the revision of the release | `1` |
+| volume | `extra` | a text for the archive title | nothing |
+| volume | `oneshot` | names say `OShot` instead of a volume | `false` |
+| volume | `chapters` | the chapters in reading order | none, which `rename` cannot do without |
+| volume | `spreads` | lists of pages that follow each other, such as `[4, 5]` | none, or detected if `join_spreads` has `detect` |
+| volume | `color_pages` | the pages that are in color | `detect_color` looks at each page |
+| volume | `page_names` | names for single pages | none |
+| chapter | `number` | such as `1`, `2.5` or `"1.10"` | |
+| chapter | `title` | the title of the chapter | the chapter has no title |
+| chapter | `start` | its first page | |
+
+- Page numbers are the ones in the file names, such as `p004`, as for `releases`.
+- A chapter ends before the next one starts, and the last one at the end of the volume.
+- `1.10` comes after `1.9` and is not `1.1`, as everywhere in nmanga. It can also be written as a
+  text, `"1.10"`.
+
+The book is checked together with the workflow, and all mistakes in both are listed at once, each
+with its place, such as `volume 2, chapter 3`.
+
+With a book the whole workflow runs once for each volume:
+
+- `load_folder` and `load_archive` without a `path` read the `folder` of the volume, which may name
+  an archive for `load_archive`.
+- `save_folder` saves into a folder of the same name below its `path`.
+- The targets of all volumes are checked before the first one starts.
+- A volume is saved when it is done. If a later one fails or is stopped, those before it stay, and
+  you are told which ones they are. The ones after it are not started.
+
+`rename`, `tag`, and `save_archive` without a `name`, need a book. So does `join_spreads` without
+`detect`.
+
 ## the file
 
 - `version` is `1`.
@@ -139,17 +251,24 @@ is an error.
 
 ## names, order and saving
 
-- A folder is read in natural order, so `p2` comes before `p10`. `select` counts pages from 1 in that
-  order.
-- A page keeps its name. An encode node changes the extension.
+- A folder or an archive is read in natural order, so `p2` comes before `p10`. `select` counts pages
+  from 1 in that order.
+- A page keeps its name. An encode node changes the extension, and `rename` the rest. A page in no
+  chapter keeps its name, with a warning.
+- A joined spread is named as `spreads join` names it, such as `p004-005`, and takes the place of
+  its first page.
 - A page that no node changed is saved as the file it was, with its time.
 - Two pages with the same name in one folder stop the run, also if only the case differs.
 - Pages wait in a temporary folder next to the target, and are moved in when the whole run has
   worked. A failed or cancelled run, also with Ctrl+C, leaves your folders as they were.
 - `save_folder` refuses a folder that has files. With `-f` it replaces the files of the same name and
   leaves the others alone.
+- `save_archive` refuses an archive that exists. With `-f` it replaces it. The pages are in the order
+  of their names, and the email goes into the comment, as for `pack`.
 - It cannot save into a folder that the workflow reads.
 - A page that fails stops the run.
+- `confirm` asks once all pages before it are done, and once for each volume of a book. A no stops
+  the run as Ctrl+C does. So does a run without a terminal to ask on.
 
 ## speed and memory
 
@@ -157,14 +276,21 @@ A worker takes one page and carries it as far through the graph as it can, so `-
 pages are in memory. `autolevel` needs the blacks of all pages before it can level one. Its pages
 wait as files in the temporary folder of the system, and are leveled once all of them are measured.
 
+`join_spreads` and `confirm` also wait for all pages, which wait the same way. `load_archive` unpacks
+the archive there first.
+
 `infer` opens the GPU when the first page gets there, once for each model and set of options, and
-runs one page at a time on it.
+runs one page at a time on it. It stays open for the next volume.
 
 ## what differs from the commands
 
 The nodes call the same code as `autolevel2`, `posterize`, `rescale`, `optimize`, `jpegify`,
 `jxlify`, `lookup colorama` and `pgrt infer`, so a page comes out the same. A command copies a page
 that it does not change. In a workflow, an encode node after it encodes the page again.
+
+`rename` names pages as `releases` does, `tag` writes what `tag` writes, `join_spreads` joins as
+`spreads join` does and `save_archive` packs as `pack` does. A format that cannot be tagged goes on
+as it is, with a warning. `join_spreads` decodes every page, so an encode node has to follow it.
 
 PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
 
