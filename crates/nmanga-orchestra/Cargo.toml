@@ -1,0 +1,28 @@
+[package]
+name = "nmanga-orchestra"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+publish.workspace = true
+description = "Workflows of nodes that process manga pages for nmanga"
+
+[features]
+# The `infer` node. Without it a workflow that has one can be checked, but not run. The GPU
+# backends are features of `nmanga-infer`.
+pgrt = ["dep:nmanga-infer"]
+
+[dependencies]
+nmanga-core.workspace = true
+nmanga-image.workspace = true
+nmanga-infer = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+lukisan.workspace = true

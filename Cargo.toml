@@ -6,6 +6,7 @@ members = [
     "crates/nmanga-ebook",
     "crates/nmanga-image",
     "crates/nmanga-infer",
+    "crates/nmanga-orchestra",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ nmanga-core = { path = "crates/nmanga-core" }
 nmanga-ebook = { path = "crates/nmanga-ebook" }
 nmanga-image = { path = "crates/nmanga-image" }
 nmanga-infer = { path = "crates/nmanga-infer" }
+nmanga-orchestra = { path = "crates/nmanga-orchestra" }
 
 ## Command line
 # Arguments

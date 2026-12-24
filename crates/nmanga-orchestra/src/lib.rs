@@ -1,0 +1,17 @@
+//! Workflows of nodes that process manga pages, as described in `docs/orchestra.md`.
+//!
+//! Like `nmanga-core`, nothing in here prints, asks questions or reads the config file.
+
+#![forbid(unsafe_code)]
+
+mod graph;
+#[cfg(feature = "pgrt")]
+mod infer;
+mod nodes;
+mod run;
+mod save;
+
+pub use graph::{Link, LoadError, Step, Workflow, load};
+pub use nodes::{DefaultValue, Gives, Kind, NODES, NodeType, Param, ParamKind, Takes};
+pub use run::{Observer, Options, RunError, run};
+pub use save::Saved;

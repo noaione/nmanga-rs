@@ -1,0 +1,467 @@
+//! Running workflows. What the nodes make of a page is compared with the commands in the tests of
+//! `nmanga`.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use lukisan::png::{PngFormat, PngOptions};
+use nmanga_orchestra::{Observer, Options, RunError, Saved, load, run};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const SIZE: usize = 48;
+
+fn png(options: &PngOptions, sample: impl Fn(usize, usize, usize) -> u8) -> Vec<u8> {
+    let channels = options.format.channels();
+    let data: Vec<u8> = (0..SIZE * SIZE * channels)
+        .map(|at| {
+            let (pixel, channel) = (at / channels, at % channels);
+            sample(pixel % SIZE, pixel / SIZE, channel)
+        })
+        .collect();
+    lukisan::encode_png(data.as_slice(), SIZE, SIZE, options).unwrap()
+}
+
+/// Ink of the shade `black`, paper and a gray between.
+fn gray(black: u8) -> Vec<u8> {
+    png(&PngOptions::new(PngFormat::Gray), |x, y, _| match (x, y) {
+        (_, ..16) => black,
+        (..8, _) => 128,
+        _ => 240,
+    })
+}
+
+fn color() -> Vec<u8> {
+    png(&PngOptions::new(PngFormat::Rgb), |x, y, channel| {
+        ((x * 4 + y + channel * 90) % 256) as u8
+    })
+}
+
+/// A folder with `in` holding these pages.
+fn work(pages: &[(&str, Vec<u8>)]) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("in")).unwrap();
+    for (name, data) in pages {
+        fs::write(dir.path().join("in").join(name), data).unwrap();
+    }
+    dir
+}
+
+fn book() -> TempDir {
+    work(&[
+        ("p1.png", color()),
+        ("p2.png", gray(14)),
+        ("p3.png", gray(14)),
+        ("p4.png", color()),
+        ("p10.png", gray(16)),
+    ])
+}
+
+fn run_with(
+    dir: &TempDir,
+    nodes: Value,
+    threads: u32,
+    force: bool,
+    observer: &dyn Observer,
+) -> Result<Vec<Saved>, RunError> {
+    let file = dir.path().join("flow.json");
+    fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
+    let workflow = load(&file, &[], dir.path()).unwrap_or_else(|error| panic!("{error}"));
+    let options = Options {
+        threads,
+        force,
+        cache_dir: None,
+    };
+    run(&workflow, &options, observer)
+}
+
+fn run_in(dir: &TempDir, nodes: Value) -> Result<Vec<Saved>, RunError> {
+    run_with(dir, nodes, 4, false, &())
+}
+
+/// The files of a folder, with their contents.
+fn files(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let data = if path.is_dir() {
+                Vec::new()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            (name, data)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    files(folder).into_iter().map(|(name, _)| name).collect()
+}
+
+fn pixels(path: &Path) -> (&'static str, Vec<u8>) {
+    let image = nmanga_image::codec::open(path).unwrap();
+    (image.mode(), image.tobytes().unwrap())
+}
+
+fn load_in() -> Value {
+    json!({"type": "load_folder", "params": {"path": "in"}})
+}
+
+fn save(from: &str, path: &str) -> Value {
+    json!({"type": "save_folder", "from": from, "params": {"path": path}})
+}
+
+/// The example of the design without `infer`.
+fn clean() -> Value {
+    json!({
+        "load": load_in(),
+        "detect": {"type": "detect_color", "from": "load"},
+        "jpeg": {"type": "encode_jpeg", "from": "detect.color", "params": {"quality": 95}},
+        "level": {"type": "autolevel", "from": "detect.gray"},
+        "png": {"type": "encode_png", "from": "level"},
+        "join": {"type": "join", "from": ["png", "jpeg"]},
+        "optimize": {"type": "optimize", "from": "join"},
+        "save": save("optimize", "out"),
+    })
+}
+
+/// Only the input, the workflow and the targets are left, without temporary folders.
+#[track_caller]
+fn assert_nothing_new(dir: &TempDir) {
+    assert_eq!(names(dir.path()), ["flow.json", "in"]);
+}
+
+#[derive(Default)]
+struct Counting {
+    pages: Mutex<Vec<(usize, Vec<usize>)>>,
+    notes: Mutex<Vec<String>>,
+}
+
+impl Observer for Counting {
+    fn node_finished(&self, step: usize, pages: &[usize]) {
+        self.pages.lock().unwrap().push((step, pages.to_vec()));
+    }
+
+    fn note(&self, node: &str, text: &str) {
+        self.notes.lock().unwrap().push(format!("{node}: {text}"));
+    }
+}
+
+#[test]
+fn branches_are_joined_and_the_result_does_not_depend_on_the_threads() {
+    let dir = book();
+    let observer = Counting::default();
+    let saved = run_with(&dir, clean(), 1, false, &observer).unwrap();
+    assert_eq!((saved.len(), saved[0].pages), (1, 5));
+    let one = files(&dir.path().join("out"));
+    let kept: Vec<&str> = one.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(kept, ["p1.jpg", "p10.png", "p2.png", "p3.png", "p4.jpg"]);
+    // Leveled, so the ink is black.
+    assert_eq!(pixels(&dir.path().join("out/p2.png")).1[0], 0);
+    let pages: Vec<Vec<usize>> = observer
+        .pages
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    let expected: [&[usize]; 8] = [&[5], &[2, 3], &[2], &[3], &[3], &[5], &[5], &[5]];
+    assert_eq!(pages, expected);
+    let notes = observer.notes.into_inner().unwrap().join("\n");
+    assert!(
+        notes.contains("level: most pages have a black of 14"),
+        "{notes}"
+    );
+
+    fs::remove_dir_all(dir.path().join("out")).unwrap();
+    run_with(&dir, clean(), 8, false, &()).unwrap();
+    assert!(files(&dir.path().join("out")) == one);
+}
+
+#[test]
+fn pages_keep_their_name_and_come_in_natural_order() {
+    let dir = work(&[
+        ("p10.png", gray(10)),
+        ("p2.png", gray(2)),
+        ("a.b.PNG", gray(1)),
+    ]);
+    // The second page is `p2` and not `p10`.
+    run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "second": {"type": "select", "from": "load", "params": {"pages": "2,7"}},
+            "match": save("second.match", "match"),
+            "rest": save("second.rest", "rest"),
+        }),
+    )
+    .unwrap();
+    assert_eq!(names(&dir.path().join("match")), ["p2.png"]);
+    assert_eq!(names(&dir.path().join("rest")), ["a.b.PNG", "p10.png"]);
+    // A page that was not changed is its file.
+    assert_eq!(fs::read(dir.path().join("match/p2.png")).unwrap(), gray(2));
+    let modified = |path: &str| {
+        fs::metadata(dir.path().join(path))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    assert_eq!(modified("match/p2.png"), modified("in/p2.png"));
+
+    run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "jpeg": {"type": "encode_jpeg", "from": "load"},
+            "save": save("jpeg", "jpeg"),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        names(&dir.path().join("jpeg")),
+        ["a.b.jpg", "p10.jpg", "p2.jpg"]
+    );
+}
+
+#[test]
+fn select_by_format_and_size() {
+    let small = {
+        let options = PngOptions::new(PngFormat::Gray);
+        lukisan::encode_png([0u8; 6].as_slice(), 3, 2, &options).unwrap()
+    };
+    let dir = work(&[("p1.png", gray(0)), ("p2.png", small)]);
+    for (params, matched) in [
+        (json!({"min_width": 4}), &["p1.png"][..]),
+        (json!({"max_width": 3, "min_height": 2}), &["p2.png"]),
+        (json!({"max_height": 1}), &[]),
+        (json!({"format": "PNG"}), &["p1.png", "p2.png"]),
+        (json!({"format": "jpeg"}), &[]),
+    ] {
+        run_with(
+            &dir,
+            json!({
+                "load": load_in(),
+                "select": {"type": "select", "from": "load", "params": params},
+                "save": save("select.match", "out"),
+            }),
+            2,
+            true,
+            &(),
+        )
+        .unwrap();
+        // Nothing matched makes no folder.
+        let out = dir.path().join("out");
+        let found = if out.exists() {
+            names(&out)
+        } else {
+            Vec::new()
+        };
+        assert_eq!(found, matched, "{params}");
+        let _ = fs::remove_dir_all(out);
+    }
+}
+
+#[test]
+fn pages_wait_without_loss() {
+    let deep = PngOptions::new(PngFormat::Gray).with_bit_depth(16);
+    let samples: Vec<u16> = (0..SIZE * SIZE)
+        .map(|at| if at < SIZE * SIZE / 3 { 15 } else { 240 } * 257)
+        .collect();
+    let mut palette = PngOptions::new(PngFormat::Indexed).with_bit_depth(1);
+    palette.palette = Some(vec![15, 15, 15, 240, 240, 240]);
+    let indices: Vec<u8> = (0..SIZE * SIZE).map(|at| u8::from(at % 3 != 0)).collect();
+    let mut tagged = PngOptions::new(PngFormat::Rgb);
+    tagged.icc_profile = Some(b"a profile that goes along".to_vec());
+    let two_shades = |x: usize, _, _| if x < 20 { 15 } else { 240 };
+    let dir = work(&[
+        (
+            "deep.png",
+            lukisan::encode_png(samples.as_slice(), SIZE, SIZE, &deep).unwrap(),
+        ),
+        (
+            "palette.png",
+            lukisan::encode_png(indices.as_slice(), SIZE, SIZE, &palette).unwrap(),
+        ),
+        ("tagged.png", png(&tagged, two_shades)),
+    ]);
+    let level =
+        |from| json!({"type": "autolevel", "from": from, "params": {"keep_colorspace": true}});
+    // The first one levels the pages. The others find nothing to level, and only make them wait.
+    run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "level": level("load"),
+            "png": {"type": "encode_png", "from": "level"},
+            "direct": save("png", "direct"),
+            "second": level("level"),
+            "third": level("second"),
+            "after": {"type": "encode_png", "from": "third"},
+            "waited": save("after", "waited"),
+        }),
+    )
+    .unwrap();
+    let direct = files(&dir.path().join("direct"));
+    assert!(files(&dir.path().join("waited")) == direct);
+    let kept = |name: &str| fs::read(dir.path().join("waited").join(name)).unwrap();
+    // The depth and the color type in the header.
+    assert_eq!(kept("deep.png")[24..26], [16, 0]);
+    assert_eq!(kept("palette.png")[25], 3);
+    assert!(kept("tagged.png").windows(4).any(|chunk| chunk == b"iCCP"));
+}
+
+#[test]
+fn a_page_that_reaches_a_join_twice_stops_the_run() {
+    let dir = book();
+    let error = run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "low": {"type": "select", "from": "load", "params": {"pages": "1-3"}},
+            "high": {"type": "select", "from": "load", "params": {"pages": "3-5"}},
+            "join": {"type": "join", "from": ["low.match", "high.match"]},
+            "save": save("join", "out"),
+        }),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    for part in [
+        "`join`",
+        "p3.png reaches it twice",
+        "`load > low.match > join`",
+        "`load > high.match > join`",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_nothing_new(&dir);
+}
+
+#[test]
+fn two_pages_with_one_name_stop_the_run() {
+    // The names differ in case, and in an extension that the encoder takes away.
+    let dir = work(&[("A.png", gray(0)), ("a.PNG.png", gray(0))]);
+    fs::rename(dir.path().join("in/a.PNG.png"), dir.path().join("in/a.jpg")).unwrap();
+    let error = run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "png": {"type": "encode_png", "from": "load"},
+            "save": save("png", "out"),
+        }),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    for part in ["two pages would both be saved as", "A.png", "a.jpg"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_nothing_new(&dir);
+
+    // Also from two nodes that save into one folder.
+    let error = run_in(
+        &dir,
+        json!({"load": load_in(), "one": save("load", "out"), "two": save("load", "out")}),
+    );
+    assert!(matches!(error, Err(RunError::SameName { .. })));
+    assert_nothing_new(&dir);
+}
+
+#[test]
+fn a_failed_run_leaves_targets_as_they_were() {
+    let dir = book();
+    fs::write(dir.path().join("in/p3.png"), "no image").unwrap();
+    let mut nodes = clean();
+    nodes["other"] = save("jpeg", "new/deeper");
+    let run = |force| run_with(&dir, nodes.clone(), 4, force, &());
+    let error = run(false).err().unwrap().to_string();
+    assert!(
+        error.contains("`detect`: cannot process") && error.contains("p3.png"),
+        "{error}"
+    );
+    assert_nothing_new(&dir);
+
+    fs::create_dir(dir.path().join("out")).unwrap();
+    fs::write(dir.path().join("out/p1.jpg"), "old").unwrap();
+    fs::write(dir.path().join("out/mine.txt"), "mine").unwrap();
+    let before = files(&dir.path().join("out"));
+    // Refused before any page is read, so the broken one does not show.
+    let full = run(false).err().unwrap();
+    assert!(matches!(full, RunError::NotEmpty(_)), "{full}");
+    assert!(full.to_string().contains("`save`"), "{full}");
+    assert!(run(true).is_err());
+    assert_eq!(names(dir.path()), ["flow.json", "in", "out"]);
+    assert_eq!(files(&dir.path().join("out")), before);
+
+    // With `force` the files that the run makes are replaced, and the others stay.
+    fs::write(dir.path().join("in/p3.png"), gray(14)).unwrap();
+    run(true).unwrap();
+    assert_eq!(
+        names(&dir.path().join("out")),
+        [
+            "mine.txt", "p1.jpg", "p10.png", "p2.png", "p3.png", "p4.jpg"
+        ]
+    );
+    assert_ne!(fs::read(dir.path().join("out/p1.jpg")).unwrap(), b"old");
+    assert_eq!(names(&dir.path().join("new/deeper")), ["p1.jpg", "p4.jpg"]);
+}
+
+/// Cancels after some pages, counted over all rounds.
+struct Cancel {
+    after: usize,
+    pages: AtomicUsize,
+    cancelled: AtomicBool,
+}
+
+impl Observer for Cancel {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn page_done(&self) {
+        if self.pages.fetch_add(1, Ordering::SeqCst) + 1 == self.after {
+            self.cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_run_saves_nothing() {
+    let dir = book();
+    // 5 pages in the first round, and 3 that waited. The last one is just before the pages are
+    // moved.
+    for after in [1, 5, 6, 8] {
+        let observer = Cancel {
+            after,
+            pages: AtomicUsize::new(0),
+            cancelled: AtomicBool::new(false),
+        };
+        let result = run_with(&dir, clean(), 1, false, &observer);
+        assert!(matches!(result, Err(RunError::Cancelled)), "{after}");
+        assert_eq!(observer.pages.into_inner(), after);
+        assert_nothing_new(&dir);
+    }
+}
+
+#[test]
+fn a_build_without_a_gpu_says_so_before_reading() {
+    if cfg!(feature = "pgrt") {
+        return;
+    }
+    let dir = work(&[("p1.png", b"no image".to_vec())]);
+    fs::write(dir.path().join("model.ummodel"), "no package").unwrap();
+    let error = run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "denoise": {"type": "infer", "from": "load", "params": {"model": "model.ummodel"}},
+        }),
+    );
+    assert!(matches!(error, Err(RunError::NoInference { .. })));
+}

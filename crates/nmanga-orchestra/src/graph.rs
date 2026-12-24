@@ -1,0 +1,805 @@
+//! Reading a workflow file and finding every mistake in it, before any page is read.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Number, Value};
+
+use crate::nodes::{self, Args, Gives, Kind, NODES, Node, NodeType, ParamKind, Takes};
+
+/// Why a workflow cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("cannot read {}: {error}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        error: io::Error,
+    },
+    #[error("{} is not a workflow: {error}", path.display())]
+    Json {
+        path: PathBuf,
+        #[source]
+        error: serde_json::Error,
+    },
+    /// Everything that is wrong with it, each with the name of its node.
+    #[error("{}", report(path, mistakes))]
+    Mistakes {
+        path: PathBuf,
+        mistakes: Vec<String>,
+    },
+}
+
+fn report(path: &Path, mistakes: &[String]) -> String {
+    let count = mistakes.len();
+    let s = if count == 1 { "" } else { "s" };
+    let mut text = format!("{count} mistake{s} in {}", path.display());
+    for mistake in mistakes {
+        text.push_str("\n- ");
+        text.push_str(mistake);
+    }
+    text
+}
+
+/// A checked workflow.
+pub struct Workflow {
+    pub name: Option<String>,
+    /// The nodes, in the order they run.
+    pub steps: Vec<Step>,
+    pub warnings: Vec<String>,
+}
+
+pub struct Step {
+    pub name: String,
+    pub kind: &'static NodeType,
+    pub(crate) node: Node,
+    /// Where its pages come from.
+    pub from: Vec<Link>,
+    /// What leaves it.
+    pub gives: Option<Kind>,
+}
+
+/// An output of an earlier step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Link {
+    pub step: usize,
+    pub output: usize,
+}
+
+impl Workflow {
+    /// Such as `detect.color`, or `load` for a node with one output.
+    pub fn link_name(&self, link: Link) -> String {
+        let step = &self.steps[link.step];
+        output_name(&step.name, step.kind, link.output)
+    }
+}
+
+fn output_name(node: &str, kind: &NodeType, output: usize) -> String {
+    match kind.outputs.get(output) {
+        Some(output) => format!("{node}.{output}"),
+        None => node.to_owned(),
+    }
+}
+
+/// A node while it is checked. Those with mistakes miss some of it.
+struct Draft {
+    name: String,
+    kind: Option<&'static NodeType>,
+    node: Option<Node>,
+    from: Vec<String>,
+    links: Vec<Link>,
+}
+
+/// Reads `file`, and fills its inputs with `sets`, which are names with values. Relative paths in
+/// the file count from its folder, and those in `sets` from `current`.
+pub fn load(file: &Path, sets: &[(String, String)], current: &Path) -> Result<Workflow, LoadError> {
+    let path = file.to_path_buf();
+    let text = fs::read(file).map_err(|error| LoadError::Read {
+        path: path.clone(),
+        error,
+    })?;
+    let value = serde_json::from_slice::<Unique>(&text)
+        .and_then(|Unique| serde_json::from_slice::<Value>(&text))
+        .map_err(|error| LoadError::Json {
+            path: path.clone(),
+            error,
+        })?;
+    let base = current.join(file);
+    let base = base.parent().unwrap_or(current);
+    let mut mistakes = Vec::new();
+    let workflow = check(&value, sets, base, current, &mut mistakes);
+    match workflow {
+        Some(workflow) if mistakes.is_empty() => Ok(workflow),
+        _ => Err(LoadError::Mistakes { path, mistakes }),
+    }
+}
+
+fn check(
+    value: &Value,
+    sets: &[(String, String)],
+    base: &Path,
+    current: &Path,
+    mistakes: &mut Vec<String>,
+) -> Option<Workflow> {
+    let Some(file) = value.as_object() else {
+        mistakes.push("the file is not an object".into());
+        return None;
+    };
+    unknown_keys(
+        file,
+        &["version", "name", "inputs", "nodes", "layout"],
+        "the file",
+        mistakes,
+    );
+    if file.get("version").and_then(Value::as_u64) != Some(1) {
+        mistakes.push("`version` has to be 1".into());
+    }
+    let name = match file.get("name") {
+        None => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        Some(_) => {
+            mistakes.push("`name` has to be a text".into());
+            None
+        }
+    };
+    let inputs = inputs(file.get("inputs"), sets, mistakes);
+
+    let Some(nodes) = file.get("nodes").and_then(Value::as_object) else {
+        mistakes.push("`nodes` has to be an object with the nodes by their names".into());
+        return None;
+    };
+    if nodes.is_empty() {
+        mistakes.push("there are no nodes".into());
+    }
+    let mut drafts: Vec<Draft> = nodes
+        .iter()
+        .map(|(name, node)| draft(name, node, &inputs, base, current, mistakes))
+        .collect();
+    link(&mut drafts, mistakes);
+    let order = order(&drafts, mistakes)?;
+
+    // In the order they run, with the links pointing at the new places.
+    let mut place = vec![0; drafts.len()];
+    for (new, &old) in order.iter().enumerate() {
+        place[old] = new;
+    }
+    let mut slots: Vec<Option<Draft>> = drafts.into_iter().map(Some).collect();
+    let mut drafts: Vec<Draft> = order.iter().filter_map(|&old| slots[old].take()).collect();
+    for draft in &mut drafts {
+        for link in &mut draft.links {
+            link.step = place[link.step];
+        }
+    }
+
+    let gives = kinds(&drafts, mistakes);
+    joins(&drafts, mistakes);
+    folders(&drafts, mistakes);
+    let warnings = unread(&drafts);
+    let steps = drafts.into_iter().zip(gives).map(|(draft, gives)| {
+        Some(Step {
+            name: draft.name,
+            kind: draft.kind?,
+            node: draft.node?,
+            from: draft.links,
+            gives,
+        })
+    });
+    Some(Workflow {
+        name,
+        // A node that could not be built has a mistake, so this list is not used then.
+        steps: steps.collect::<Option<_>>()?,
+        warnings,
+    })
+}
+
+fn unknown_keys(
+    object: &Map<String, Value>,
+    known: &[&str],
+    what: &str,
+    mistakes: &mut Vec<String>,
+) {
+    for key in object.keys().filter(|key| !known.contains(&key.as_str())) {
+        mistakes.push(format!(
+            "{what} has no `{key}`, it has `{}`",
+            known.join("`, `")
+        ));
+    }
+}
+
+/// An input of a file, with what was given for it.
+struct Input {
+    kind: &'static str,
+    value: Option<String>,
+}
+
+const INPUT_KINDS: [&str; 3] = ["folder", "file", "text"];
+
+fn inputs<'a>(
+    declared: Option<&'a Value>,
+    sets: &[(String, String)],
+    mistakes: &mut Vec<String>,
+) -> BTreeMap<&'a str, Input> {
+    let mut inputs = BTreeMap::new();
+    let declared = match declared.map(Value::as_object) {
+        None => None,
+        Some(Some(declared)) => Some(declared),
+        Some(None) => {
+            mistakes.push("`inputs` has to be an object".into());
+            None
+        }
+    };
+    for (name, input) in declared.into_iter().flatten() {
+        let what = format!("the input `{name}`");
+        let kind = input.as_object().and_then(|input| {
+            unknown_keys(input, &["type"], &what, mistakes);
+            let kind = input.get("type")?.as_str()?;
+            INPUT_KINDS.into_iter().find(|known| *known == kind)
+        });
+        if kind.is_none() {
+            mistakes.push(format!(
+                "{what} needs a `type`, one of `{}`",
+                INPUT_KINDS.join("`, `")
+            ));
+        }
+        let value = sets.iter().rev().find(|(set, _)| set == name);
+        inputs.insert(
+            name.as_str(),
+            Input {
+                kind: kind.unwrap_or("text"),
+                value: value.map(|(_, value)| value.clone()),
+            },
+        );
+    }
+    let unknown: BTreeSet<&str> = sets
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !inputs.contains_key(name))
+        .collect();
+    for name in unknown {
+        let known: Vec<&str> = inputs.keys().copied().collect();
+        mistakes.push(match known[..] {
+            [] => format!("`--set {name}`: the file has no inputs"),
+            _ => format!(
+                "`--set {name}`: there is no such input, the file has `{}`",
+                known.join("`, `")
+            ),
+        });
+    }
+    let missing: Vec<&str> = inputs
+        .iter()
+        .filter(|(_, input)| input.value.is_none())
+        .map(|(name, _)| *name)
+        .collect();
+    if !missing.is_empty() {
+        mistakes.push(format!(
+            "no value for the inputs `{}`, give each with `--set NAME=VALUE`",
+            missing.join("`, `")
+        ));
+    }
+    inputs
+}
+
+/// A node on its own: its type and its parameters.
+fn draft(
+    name: &str,
+    value: &Value,
+    inputs: &BTreeMap<&str, Input>,
+    base: &Path,
+    current: &Path,
+    mistakes: &mut Vec<String>,
+) -> Draft {
+    let mut draft = Draft {
+        name: name.to_owned(),
+        kind: None,
+        node: None,
+        from: Vec::new(),
+        links: Vec::new(),
+    };
+    let mut wrong = |text: String| mistakes.push(format!("`{name}`: {text}"));
+    if name.is_empty() || name.contains('.') {
+        wrong("a node name cannot be empty or have a `.`".into());
+    }
+    let Some(node) = value.as_object() else {
+        wrong("a node has to be an object".into());
+        return draft;
+    };
+    for key in node.keys() {
+        if !["type", "from", "params"].contains(&key.as_str()) {
+            wrong(format!(
+                "a node has no `{key}`, it has `type`, `from`, `params`"
+            ));
+        }
+    }
+    let typed = node.get("type").and_then(Value::as_str);
+    let Some(kind) = NODES.iter().find(|kind| Some(kind.name) == typed) else {
+        let known: Vec<&str> = NODES.iter().map(|kind| kind.name).collect();
+        let known = known.join("`, `");
+        wrong(match typed {
+            Some(typed) => format!("there is no type `{typed}`, there are `{known}`"),
+            None => format!("it needs a `type`, one of `{known}`"),
+        });
+        return draft;
+    };
+    draft.kind = Some(kind);
+
+    let from = node.get("from");
+    match (kind.takes, from) {
+        (Takes::Nothing, None) => {}
+        (Takes::Nothing, Some(_)) => wrong(format!("`{}` takes no `from`", kind.name)),
+        (_, None) => wrong("it needs a `from`".into()),
+        (_, Some(Value::String(from))) => draft.from = vec![from.clone()],
+        (Takes::Many, Some(Value::Array(from))) if !from.is_empty() => {
+            match from
+                .iter()
+                .map(|from| from.as_str().map(str::to_owned))
+                .collect()
+            {
+                Some(from) => draft.from = from,
+                None => wrong("`from` has to be a list of links".into()),
+            }
+        }
+        (Takes::Many, Some(_)) => wrong("`from` has to be a list of links".into()),
+        (_, Some(_)) => wrong("`from` has to be one link, only `join` takes several".into()),
+    }
+
+    let params = match node.get("params") {
+        None => &Map::new(),
+        Some(Value::Object(params)) => params,
+        Some(_) => {
+            wrong("`params` has to be an object".into());
+            return draft;
+        }
+    };
+    let mut args = Args::default();
+    let mut complete = true;
+    for (key, value) in params {
+        let Some(param) = kind.params.iter().find(|param| param.name == key) else {
+            let known: Vec<&str> = kind.params.iter().map(|param| param.name).collect();
+            wrong(match known[..] {
+                [] => format!("`{}` takes no parameters, not `{key}`", kind.name),
+                _ => format!(
+                    "`{}` has no parameter `{key}`, it has `{}`",
+                    kind.name,
+                    known.join("`, `")
+                ),
+            });
+            complete = false;
+            continue;
+        };
+        args.given.insert(param.name);
+        let checked = match value.as_str().and_then(|text| text.strip_prefix('$')) {
+            None => param.check(value, base),
+            Some(input) => match inputs.get(input) {
+                None => Err(format!("there is no input `{input}`")),
+                // Already a mistake of the whole file.
+                Some(Input { value: None, .. }) => {
+                    complete = false;
+                    continue;
+                }
+                Some(Input {
+                    kind: input_kind,
+                    value: Some(set),
+                }) => {
+                    let fits = match *input_kind {
+                        "folder" => matches!(param.kind, ParamKind::Folder),
+                        "file" => matches!(param.kind, ParamKind::File),
+                        _ => true,
+                    };
+                    if fits {
+                        param.check(&typed_value(set, param.kind), current)
+                    } else {
+                        Err(format!(
+                            "`{key}` takes {}, and the input `{input}` is a {input_kind}",
+                            param.kind.takes()
+                        ))
+                    }
+                }
+            },
+        };
+        match checked {
+            Ok(value) => {
+                args.values.insert(param.name, value);
+            }
+            Err(text) => {
+                wrong(text);
+                complete = false;
+            }
+        }
+    }
+    for param in kind.params {
+        if args.given.contains(param.name) {
+            continue;
+        }
+        match param.unset() {
+            Some(value) => {
+                args.values.insert(param.name, value);
+            }
+            None if matches!(param.default, nodes::DefaultValue::Required) => {
+                wrong(format!("it needs the parameter `{}`", param.name));
+                complete = false;
+            }
+            None => {}
+        }
+    }
+    if complete {
+        match nodes::build(kind.name, &args) {
+            Ok(node) => draft.node = Some(node),
+            Err(texts) => texts.into_iter().for_each(wrong),
+        }
+    }
+    draft
+}
+
+/// The value of `--set`, as the file would have it.
+fn typed_value(text: &str, kind: ParamKind) -> Value {
+    let value = match kind {
+        ParamKind::Int(..) => text.parse::<i64>().ok().map(Value::from),
+        ParamKind::Float(..) | ParamKind::Positive => text
+            .parse()
+            .ok()
+            .and_then(Number::from_f64)
+            .map(Value::Number),
+        ParamKind::Bool => text.parse::<bool>().ok().map(Value::from),
+        _ => None,
+    };
+    value.unwrap_or_else(|| Value::from(text))
+}
+
+/// Turns the names in `from` into links.
+fn link(drafts: &mut [Draft], mistakes: &mut Vec<String>) {
+    let names: BTreeMap<String, usize> = drafts
+        .iter()
+        .enumerate()
+        .map(|(at, draft)| (draft.name.clone(), at))
+        .collect();
+    for at in 0..drafts.len() {
+        let mut links = Vec::new();
+        for from in &drafts[at].from {
+            let (node, output) = match from.split_once('.') {
+                Some((node, output)) => (node, Some(output)),
+                None => (from.as_str(), None),
+            };
+            let mut wrong = |text: String| mistakes.push(format!("`{}`: {text}", drafts[at].name));
+            let Some(&step) = names.get(node) else {
+                wrong(format!("`from` names `{node}`, which is no node"));
+                continue;
+            };
+            let Some(kind) = drafts[step].kind else {
+                continue;
+            };
+            let found = match output {
+                _ if kind.gives == Gives::Nothing => {
+                    wrong(format!("`{node}` saves its pages and gives none on"));
+                    continue;
+                }
+                None if kind.outputs.is_empty() => Some(0),
+                Some(output) => kind.outputs.iter().position(|known| *known == output),
+                None => None,
+            };
+            match found {
+                Some(output) => links.push(Link { step, output }),
+                None if kind.outputs.is_empty() => wrong(format!(
+                    "`{node}` has one output, write `{node}` instead of `{from}`"
+                )),
+                None => {
+                    let outputs: Vec<String> = (0..kind.outputs.len())
+                        .map(|output| output_name(node, kind, output))
+                        .collect();
+                    wrong(format!(
+                        "`{node}` has several outputs, name one of `{}` instead of `{from}`",
+                        outputs.join("`, `")
+                    ));
+                }
+            }
+        }
+        drafts[at].links = links;
+    }
+}
+
+/// The order the nodes run in, which keeps that of the file where it can. A loop is a mistake.
+fn order(drafts: &[Draft], mistakes: &mut Vec<String>) -> Option<Vec<usize>> {
+    let mut placed = vec![false; drafts.len()];
+    let mut order = Vec::with_capacity(drafts.len());
+    let ready = |at: usize, placed: &[bool]| {
+        !placed[at] && drafts[at].links.iter().all(|link| placed[link.step])
+    };
+    while let Some(at) = (0..drafts.len()).find(|&at| ready(at, &placed)) {
+        placed[at] = true;
+        order.push(at);
+    }
+    let Some(mut at) = placed.iter().position(|placed| !placed) else {
+        return Some(order);
+    };
+    // Every node that is left has a link from one that is left, so going back finds a loop.
+    let mut walked = Vec::new();
+    while !walked.contains(&at) {
+        walked.push(at);
+        let back = drafts[at].links.iter().find(|link| !placed[link.step])?;
+        at = back.step;
+    }
+    let start = walked.iter().position(|&seen| seen == at)?;
+    let names: Vec<&str> = walked[start..]
+        .iter()
+        .rev()
+        .map(|&at| drafts[at].name.as_str())
+        .collect();
+    mistakes.push(format!(
+        "`{}`: the links go in a circle, {} > {}",
+        names[0],
+        names.join(" > "),
+        names[0]
+    ));
+    None
+}
+
+/// What leaves each node, and whether its links fit.
+fn kinds(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<Option<Kind>> {
+    let mut gives: Vec<Option<Kind>> = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let Some(kind) = draft.kind else {
+            gives.push(None);
+            continue;
+        };
+        let inputs: Vec<(usize, Kind)> = draft
+            .links
+            .iter()
+            .filter_map(|link| Some((link.step, gives[link.step]?)))
+            .collect();
+        let first = inputs.first().copied();
+        if let (Takes::One(Some(Kind::Files)), Some((step, Kind::Images))) = (kind.takes, first) {
+            mistakes.push(format!(
+                "`{}`: it takes files and `{}` gives images, put an encode node in between",
+                draft.name, drafts[step].name
+            ));
+        }
+        if let Some((step, one)) = first
+            && kind.takes == Takes::Many
+            && let Some((other, another)) = inputs.iter().find(|(_, kind)| *kind != one)
+        {
+            mistakes.push(format!(
+                "`{}`: `{}` gives {} and `{}` gives {}, both have to be the same",
+                draft.name,
+                drafts[step].name,
+                one.name(),
+                drafts[*other].name,
+                another.name()
+            ));
+        }
+        gives.push(match kind.gives {
+            Gives::Nothing => None,
+            Gives::Kind(kind) => Some(kind),
+            Gives::Same => first.map(|(_, kind)| kind),
+        });
+    }
+    gives
+}
+
+/// One way that pages can get to a node.
+#[derive(Clone)]
+struct Way {
+    /// The node the pages come from.
+    source: usize,
+    /// Which output they have to take at the nodes that split them.
+    taken: BTreeMap<usize, usize>,
+    path: String,
+}
+
+impl Way {
+    /// Whether every page that goes the one way also goes the other.
+    fn covers(&self, other: &Way) -> bool {
+        self.source == other.source
+            && self
+                .taken
+                .iter()
+                .all(|(node, output)| other.taken.get(node) == Some(output))
+    }
+}
+
+/// Finds the joins that some page surely reaches twice. Whether two `select` nodes overlap only
+/// shows while running.
+fn joins(drafts: &[Draft], mistakes: &mut Vec<String>) {
+    let mut ways: Vec<Vec<Way>> = Vec::with_capacity(drafts.len());
+    for (at, draft) in drafts.iter().enumerate() {
+        let inputs: Vec<Vec<Way>> = draft
+            .links
+            .iter()
+            .map(|link| {
+                let from = &drafts[link.step];
+                let split = from.kind.filter(|kind| !kind.outputs.is_empty());
+                ways[link.step]
+                    .iter()
+                    .map(|way| {
+                        let mut way = way.clone();
+                        if split.is_some() {
+                            way.taken.insert(link.step, link.output);
+                        }
+                        if let Some(kind) = from.kind {
+                            let output = output_name(&from.name, kind, link.output);
+                            // The path so far ends with the bare name of the node.
+                            let before = way.path.strip_suffix(&from.name).unwrap_or(&way.path);
+                            way.path = format!("{before}{output} > {}", draft.name);
+                        }
+                        way
+                    })
+                    .collect()
+            })
+            .collect();
+        let twice = inputs.iter().enumerate().find_map(|(first, ways)| {
+            let later = inputs[first + 1..].iter().flatten();
+            ways.iter().find_map(|way| {
+                let other = later
+                    .clone()
+                    .find(|other| way.covers(other) || other.covers(way))?;
+                Some((way, other))
+            })
+        });
+        let mut all: Vec<Way> = Vec::new();
+        if let Some((first, second)) = twice {
+            mistakes.push(format!(
+                "`{}`: pages reach it twice, by `{}` and by `{}`",
+                draft.name, first.path, second.path
+            ));
+            // One of them is enough for what comes after.
+            all.push(first.clone());
+        } else if draft.links.is_empty() {
+            all.push(Way {
+                source: at,
+                taken: BTreeMap::new(),
+                path: draft.name.clone(),
+            });
+        } else {
+            all = inputs.into_iter().flatten().collect();
+            merge(&mut all, drafts);
+        }
+        ways.push(all);
+    }
+}
+
+/// Puts together ways that differ only in the output of one node and cover both, so that splitting
+/// and joining again and again does not double them each time.
+fn merge(ways: &mut Vec<Way>, drafts: &[Draft]) {
+    let both = |a: &Way, b: &Way| {
+        if a.source != b.source || a.taken.len() != b.taken.len() {
+            return None;
+        }
+        let mut differ = a
+            .taken
+            .iter()
+            .filter(|(node, output)| b.taken.get(node) != Some(output));
+        let (&node, _) = differ.next()?;
+        let outputs = drafts[node].kind?.outputs.len();
+        (differ.next().is_none() && b.taken.contains_key(&node) && outputs == 2).then_some(node)
+    };
+    loop {
+        let found = (0..ways.len()).find_map(|a| {
+            (a + 1..ways.len()).find_map(|b| Some((a, b, both(&ways[a], &ways[b])?)))
+        });
+        let Some((a, b, node)) = found else {
+            return;
+        };
+        ways.remove(b);
+        ways[a].taken.remove(&node);
+    }
+}
+
+/// Refuses to save into a folder that is read.
+fn folders(drafts: &[Draft], mistakes: &mut Vec<String>) {
+    for save in drafts {
+        let Some(Node::SaveFolder(target)) = &save.node else {
+            continue;
+        };
+        for load in drafts {
+            if let Some(Node::LoadFolder(source)) = &load.node
+                && same_folder(source, target)
+            {
+                mistakes.push(format!(
+                    "`{}`: it would save into the folder that `{}` reads",
+                    save.name, load.name
+                ));
+            }
+        }
+    }
+}
+
+/// Also when the two are spelled with another case on a disk that does not mind, or one is a link.
+#[cfg(unix)]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!(
+        (fs::metadata(a), fs::metadata(b)),
+        (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
+    )
+}
+
+/// Windows gives the name as it is on the disk.
+#[cfg(not(unix))]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn unread(drafts: &[Draft]) -> Vec<String> {
+    let read: BTreeSet<(usize, usize)> = drafts
+        .iter()
+        .flat_map(|draft| &draft.links)
+        .map(|link| (link.step, link.output))
+        .collect();
+    let mut warnings = Vec::new();
+    for (at, draft) in drafts.iter().enumerate() {
+        let Some(kind) = draft.kind.filter(|kind| kind.gives != Gives::Nothing) else {
+            continue;
+        };
+        for output in 0..kind.outputs.len().max(1) {
+            if !read.contains(&(at, output)) {
+                let name = output_name(&draft.name, kind, output);
+                warnings.push(format!(
+                    "nothing reads `{name}`, so its pages are not saved"
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+/// Only looks for an object with a key twice, as `serde_json` would drop a node without a word.
+/// The value is read on its own, as numbers do not survive a visitor with `arbitrary_precision`.
+struct Unique;
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Keys;
+
+        impl<'de> Visitor<'de> for Keys {
+            type Value = Unique;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON value")
+            }
+
+            fn visit_unit<E>(self) -> Result<Unique, E> {
+                Ok(Unique)
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Unique, E> {
+                Ok(Unique)
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Unique, E> {
+                Ok(Unique)
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Unique, E> {
+                Ok(Unique)
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Unique, E> {
+                Ok(Unique)
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Unique, E> {
+                Ok(Unique)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Unique, A::Error> {
+                while seq.next_element::<Unique>()?.is_some() {}
+                Ok(Unique)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Unique, A::Error> {
+                let mut keys = BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    map.next_value::<Unique>()?;
+                    if let Some(key) = keys.replace(key) {
+                        return Err(A::Error::custom(format!("`{key}` is there twice")));
+                    }
+                }
+                Ok(Unique)
+            }
+        }
+
+        deserializer.deserialize_any(Keys)
+    }
+}

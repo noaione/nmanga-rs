@@ -1,0 +1,885 @@
+//! The node types: what each one takes, gives and can be set to, and a node whose parameters have
+//! been checked.
+//!
+//! Each type is described once, here. The checks and the guide both go by these descriptions.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use nmanga_core::number::PageSelection;
+use nmanga_image::codec::JxlTarget;
+use nmanga_image::color::Model;
+use nmanga_image::levels::PeakOptions;
+use nmanga_image::posterize::Method;
+use nmanga_image::resize::{KERNELS, Mode, ResizeTarget};
+use serde_json::Value;
+
+/// What travels along a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Encoded files.
+    Files,
+    /// Decoded pixels.
+    Images,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Images => "images",
+        }
+    }
+}
+
+/// What the `from` of a node is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    Nothing,
+    /// One link of this kind, or of any. Files are decoded on the way into images.
+    One(Option<Kind>),
+    /// Several links of one kind.
+    Many,
+}
+
+/// What leaves a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gives {
+    Nothing,
+    Kind(Kind),
+    /// What came in.
+    Same,
+}
+
+#[derive(Debug)]
+pub struct NodeType {
+    pub name: &'static str,
+    pub help: &'static str,
+    pub takes: Takes,
+    /// The names of the outputs, if there are several.
+    pub outputs: &'static [&'static str],
+    pub gives: Gives,
+    pub params: &'static [Param],
+}
+
+#[derive(Debug)]
+pub struct Param {
+    pub name: &'static str,
+    pub kind: ParamKind,
+    pub default: DefaultValue,
+    pub help: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ParamKind {
+    Folder,
+    File,
+    Bool,
+    /// A whole number in this range.
+    Int(i64, i64),
+    /// A number in this range.
+    Float(f64, f64),
+    /// A number above 0.
+    Positive,
+    /// One of these words, whatever its case.
+    Choice(&'static [&'static str]),
+    /// Such as `1,3-5,odd`.
+    Pages,
+    /// Whole numbers with names.
+    Options,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum DefaultValue {
+    Required,
+    /// Nothing, unless it is given.
+    Unset,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Word(&'static str),
+}
+
+const fn param(
+    name: &'static str,
+    kind: ParamKind,
+    default: DefaultValue,
+    help: &'static str,
+) -> Param {
+    Param {
+        name,
+        kind,
+        default,
+        help,
+    }
+}
+
+const fn flag(name: &'static str, on: bool, help: &'static str) -> Param {
+    param(name, ParamKind::Bool, DefaultValue::Bool(on), help)
+}
+
+const MOST: i64 = u32::MAX as i64;
+const SIZE: ParamKind = ParamKind::Int(1, MOST);
+
+const FORMATS: &[&str] = &[
+    "png", "jpg", "jpeg", "jxl", "webp", "avif", "gif", "bmp", "tiff", "tif",
+];
+
+/// Every node type.
+pub const NODES: &[NodeType] = &[
+    NodeType {
+        name: "load_folder",
+        help: "The images of a folder, in natural order",
+        takes: Takes::Nothing,
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[param(
+            "path",
+            ParamKind::Folder,
+            DefaultValue::Required,
+            "The folder to read",
+        )],
+    },
+    NodeType {
+        name: "save_folder",
+        help: "Puts the pages into a folder when the whole run has worked",
+        takes: Takes::One(Some(Kind::Files)),
+        outputs: &[],
+        gives: Gives::Nothing,
+        params: &[param(
+            "path",
+            ParamKind::Folder,
+            DefaultValue::Required,
+            "The folder to save into",
+        )],
+    },
+    NodeType {
+        name: "detect_color",
+        help: "Sends color pages one way and the others another",
+        takes: Takes::One(None),
+        outputs: &["color", "gray"],
+        gives: Gives::Same,
+        params: &[param(
+            "color_model",
+            ParamKind::File,
+            DefaultValue::Unset,
+            "A `.mclrpack` model that says what is in color",
+        )],
+    },
+    NodeType {
+        name: "select",
+        help: "Splits off pages by number, format or size",
+        takes: Takes::One(None),
+        outputs: &["match", "rest"],
+        gives: Gives::Same,
+        params: &[
+            param(
+                "pages",
+                ParamKind::Pages,
+                DefaultValue::Unset,
+                "Page numbers from 1, such as `1,3-5,odd`",
+            ),
+            param(
+                "format",
+                ParamKind::Choice(FORMATS),
+                DefaultValue::Unset,
+                "The format that the extension names",
+            ),
+            param("min_width", SIZE, DefaultValue::Unset, "The least width"),
+            param("max_width", SIZE, DefaultValue::Unset, "The most width"),
+            param("min_height", SIZE, DefaultValue::Unset, "The least height"),
+            param("max_height", SIZE, DefaultValue::Unset, "The most height"),
+        ],
+    },
+    NodeType {
+        name: "join",
+        help: "Puts branches back together",
+        takes: Takes::Many,
+        outputs: &[],
+        gives: Gives::Same,
+        params: &[],
+    },
+    NodeType {
+        name: "infer",
+        help: "Denoises or upscales with a `.ummodel` package, on a GPU",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Images),
+        params: &[
+            param(
+                "model",
+                ParamKind::File,
+                DefaultValue::Required,
+                "The `.ummodel` package to run",
+            ),
+            param(
+                "backend",
+                ParamKind::Choice(&["auto", "cuda", "hip", "vulkan"]),
+                DefaultValue::Word("auto"),
+                "The GPU backend",
+            ),
+            param(
+                "device",
+                ParamKind::Int(0, i32::MAX as i64),
+                DefaultValue::Int(0),
+                "The GPU in that backend",
+            ),
+            param(
+                "batch_size",
+                SIZE,
+                DefaultValue::Int(1),
+                "Tiles in one call",
+            ),
+            param(
+                "tile_size",
+                SIZE,
+                DefaultValue::Int(512),
+                "The largest tile edge",
+            ),
+            param(
+                "tile_overlap",
+                ParamKind::Int(0, MOST),
+                DefaultValue::Int(0),
+                "Overlap of two tiles, less than half a tile",
+            ),
+            flag(
+                "contrast_stretch",
+                false,
+                "Stretch the contrast of a page first",
+            ),
+            flag("tta", false, "Average the 8 flips and rotations of a page"),
+            param(
+                "background",
+                ParamKind::Choice(&["black", "white"]),
+                DefaultValue::Word("black"),
+                "The color of padding",
+            ),
+            param(
+                "precision",
+                ParamKind::Choice(&["mixed", "fp16", "fp32"]),
+                DefaultValue::Word("fp16"),
+                "The precision to run at",
+            ),
+            param(
+                "cache_dir",
+                ParamKind::Folder,
+                DefaultValue::Unset,
+                "Where GPU plans and shaders are kept, if not with those of `pgrt infer`",
+            ),
+            flag("no_cache", false, "Build GPU plans and shaders every time"),
+            flag("cuda_graph", true, "Capture the model in a CUDA graph"),
+            param(
+                "kernel_option",
+                ParamKind::Options,
+                DefaultValue::Unset,
+                "Kernel switches, such as `{\"fp16_accumulation\": 0}`",
+            ),
+            param(
+                "dll_dir",
+                ParamKind::Folder,
+                DefaultValue::Unset,
+                "Another folder to look in for GPU libraries",
+            ),
+            param(
+                "tiling",
+                ParamKind::Choice(&["fixed", "variable", "even", "fewest-even"]),
+                DefaultValue::Word("even"),
+                "How a page is cut into tiles",
+            ),
+            param(
+                "overlap_method",
+                ParamKind::Choice(&["centered", "linear"]),
+                DefaultValue::Word("centered"),
+                "How neighboring tiles blend",
+            ),
+        ],
+    },
+    NodeType {
+        name: "autolevel",
+        help: "Stretches shades so that ink is black and paper is white, as `autolevel2` does",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Images),
+        params: &[
+            param(
+                "upper_limit",
+                ParamKind::Int(1, 255),
+                DefaultValue::Int(64),
+                "How far from black and white to look for peaks",
+            ),
+            param(
+                "peak_min_pct",
+                ParamKind::Float(0.0, 100.0),
+                DefaultValue::Float(0.25),
+                "Percentage of pixels that a preferred peak has",
+            ),
+            param(
+                "peak_prominence_pct",
+                ParamKind::Float(0.0, 100.0),
+                DefaultValue::Unset,
+                "Percentage of pixels by which a peak stands out",
+            ),
+            param(
+                "peak_offset",
+                ParamKind::Int(-100, 100),
+                DefaultValue::Int(0),
+                "Added to the black that was found",
+            ),
+            flag("no_white", false, "Only look for black"),
+            flag(
+                "no_book_peak_fallback",
+                false,
+                "Level each page only by its own black",
+            ),
+            param(
+                "book_peak_tolerance",
+                ParamKind::Int(0, 127),
+                DefaultValue::Int(6),
+                "How far above the book's black a page's black may be",
+            ),
+            flag(
+                "force_gray",
+                false,
+                "Turn pages that are not leveled gray too",
+            ),
+            flag("keep_colorspace", false, "Keep the colors of leveled pages"),
+        ],
+    },
+    NodeType {
+        name: "rescale",
+        help: "Changes the size of pages",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Images),
+        params: &[
+            param(
+                "kernel",
+                ParamKind::Choice(&KERNELS),
+                DefaultValue::Required,
+                "The rescaling kernel, one of those of `rescale -h`",
+            ),
+            param(
+                "mode",
+                ParamKind::Choice(&["exact", "height", "width", "fit", "multiply"]),
+                DefaultValue::Word("fit"),
+                "How the new size is found",
+            ),
+            param("width", SIZE, DefaultValue::Unset, "The target width"),
+            param("height", SIZE, DefaultValue::Unset, "The target height"),
+            param(
+                "factor",
+                ParamKind::Positive,
+                DefaultValue::Unset,
+                "The factor for `multiply`",
+            ),
+        ],
+    },
+    NodeType {
+        name: "posterize",
+        help: "Turns pages gray with a few shades",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Images),
+        params: &[
+            param(
+                "bits",
+                ParamKind::Int(1, 8),
+                DefaultValue::Int(4),
+                "Bits that the shades fit in",
+            ),
+            param(
+                "method",
+                ParamKind::Choice(&["even", "lloyd"]),
+                DefaultValue::Word("lloyd"),
+                "Evenly spaced shades, or the closest to those of the page",
+            ),
+            flag(
+                "use_ssimulacra2",
+                false,
+                "Leave pages alone that would look too different",
+            ),
+            param(
+                "ssim_min",
+                ParamKind::Float(0.0, 100.0),
+                DefaultValue::Float(80.0),
+                "The lowest SSIMULACRA2 score that is good enough",
+            ),
+        ],
+    },
+    NodeType {
+        name: "optimize",
+        help: "Makes PNG and JPEG files smaller",
+        takes: Takes::One(Some(Kind::Files)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[
+            flag(
+                "aggressive",
+                false,
+                "Spend more on PNG, and re-encode a JPEG at quality 97 if smaller",
+            ),
+            param(
+                "level",
+                ParamKind::Int(0, 6),
+                DefaultValue::Int(2),
+                "The oxipng preset for PNG",
+            ),
+        ],
+    },
+    NodeType {
+        name: "encode_png",
+        help: "Encodes pages as PNG",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[],
+    },
+    NodeType {
+        name: "encode_jpeg",
+        help: "Encodes pages as JPEG",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[
+            param(
+                "quality",
+                ParamKind::Int(1, 100),
+                DefaultValue::Int(98),
+                "The quality",
+            ),
+            flag(
+                "progressive_search",
+                false,
+                "Search for the smallest progressive scan script",
+            ),
+        ],
+    },
+    NodeType {
+        name: "encode_jxl",
+        help: "Encodes pages as JPEG XL",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[
+            param(
+                "quality",
+                ParamKind::Int(1, 100),
+                DefaultValue::Unset,
+                "The quality, instead of a distance",
+            ),
+            param(
+                "distance",
+                ParamKind::Float(0.0, 25.0),
+                DefaultValue::Float(1.0),
+                "The visual distance, where 0 is lossless",
+            ),
+            param(
+                "effort",
+                ParamKind::Int(1, 10),
+                DefaultValue::Int(9),
+                "Higher is slower and smaller",
+            ),
+        ],
+    },
+];
+
+/// The value of a parameter.
+#[derive(Debug)]
+pub(crate) enum Arg {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Word(&'static str),
+    Path(PathBuf),
+    Pages(PageSelection),
+    Options(BTreeMap<String, i64>),
+}
+
+impl Param {
+    /// The value that `json` stands for, or what is wrong with it. A relative path counts from
+    /// `base`.
+    pub(crate) fn check(&self, json: &Value, base: &Path) -> Result<Arg, String> {
+        let text = || json.as_str().filter(|text| !text.is_empty());
+        let checked = match self.kind {
+            ParamKind::Folder | ParamKind::File => text().map(|path| Arg::Path(base.join(path))),
+            ParamKind::Bool => json.as_bool().map(Arg::Bool),
+            ParamKind::Int(low, high) => json
+                .as_i64()
+                .filter(|number| (low..=high).contains(number))
+                .map(Arg::Int),
+            ParamKind::Float(low, high) => json
+                .as_f64()
+                .filter(|number| (low..=high).contains(number))
+                .map(Arg::Float),
+            ParamKind::Positive => json.as_f64().filter(|number| *number > 0.0).map(Arg::Float),
+            ParamKind::Choice(words) => text()
+                .and_then(|text| words.iter().find(|word| word.eq_ignore_ascii_case(text)))
+                .map(|word| Arg::Word(word)),
+            ParamKind::Pages => text().and_then(|text| text.parse().ok()).map(Arg::Pages),
+            ParamKind::Options => json.as_object().and_then(|options| {
+                let numbers = options
+                    .iter()
+                    .map(|(name, value)| Some((name.clone(), value.as_i64()?)));
+                numbers.collect::<Option<_>>().map(Arg::Options)
+            }),
+        };
+        checked.ok_or_else(|| format!("`{}` takes {}, not {json}", self.name, self.kind.takes()))
+    }
+
+    /// The value it has when it is not given.
+    pub(crate) fn unset(&self) -> Option<Arg> {
+        Some(match self.default {
+            DefaultValue::Required | DefaultValue::Unset => return None,
+            DefaultValue::Bool(on) => Arg::Bool(on),
+            DefaultValue::Int(number) => Arg::Int(number),
+            DefaultValue::Float(number) => Arg::Float(number),
+            DefaultValue::Word(word) => Arg::Word(word),
+        })
+    }
+}
+
+impl ParamKind {
+    /// What it takes, in words.
+    pub fn takes(self) -> String {
+        match self {
+            Self::Folder => "a folder".into(),
+            Self::File => "a file".into(),
+            Self::Bool => "`true` or `false`".into(),
+            Self::Int(low, MOST) => format!("a whole number from {low}"),
+            Self::Int(low, high) => format!("a whole number from {low} to {high}"),
+            Self::Float(low, high) => format!("a number from {low} to {high}"),
+            Self::Positive => "a number above 0".into(),
+            Self::Choice(words) if words.len() > 10 => "a name".into(),
+            Self::Choice(words) => format!("one of `{}`", words.join("`, `")),
+            Self::Pages => "page numbers".into(),
+            Self::Options => "names with whole numbers".into(),
+        }
+    }
+}
+
+/// The parameters of a node in a file.
+#[derive(Debug, Default)]
+pub(crate) struct Args {
+    pub values: BTreeMap<&'static str, Arg>,
+    /// Those that the file has, and not only their default.
+    pub given: BTreeSet<&'static str>,
+}
+
+impl Args {
+    fn flag(&self, name: &str) -> bool {
+        matches!(self.values.get(name), Some(Arg::Bool(true)))
+    }
+
+    fn int<T: TryFrom<i64>>(&self, name: &str) -> Option<T> {
+        match self.values.get(name) {
+            Some(Arg::Int(number)) => T::try_from(*number).ok(),
+            _ => None,
+        }
+    }
+
+    fn float(&self, name: &str) -> Option<f64> {
+        match self.values.get(name) {
+            Some(Arg::Float(number)) => Some(*number),
+            _ => None,
+        }
+    }
+
+    fn word(&self, name: &str) -> &'static str {
+        match self.values.get(name) {
+            Some(Arg::Word(word)) => word,
+            _ => "",
+        }
+    }
+
+    fn path(&self, name: &str) -> Option<PathBuf> {
+        match self.values.get(name) {
+            Some(Arg::Path(path)) => Some(path.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// A node that is ready to run.
+pub(crate) enum Node {
+    LoadFolder(PathBuf),
+    SaveFolder(PathBuf),
+    DetectColor(Option<Box<Model>>),
+    Select(Select),
+    Join,
+    Infer(Box<Infer>),
+    Autolevel(Autolevel),
+    Rescale {
+        kernel: &'static str,
+        target: ResizeTarget,
+    },
+    Posterize {
+        bits: u8,
+        method: Method,
+        min_score: Option<f64>,
+    },
+    Optimize {
+        aggressive: bool,
+        level: u8,
+    },
+    EncodePng,
+    EncodeJpeg {
+        quality: u8,
+        search: bool,
+    },
+    EncodeJxl {
+        target: JxlTarget,
+        effort: u8,
+    },
+}
+
+pub(crate) enum Select {
+    Pages(PageSelection),
+    /// The extension, in the spelling of [`format_of`].
+    Format(&'static str),
+    Size {
+        width: (u32, u32),
+        height: (u32, u32),
+    },
+}
+
+/// One spelling for each format.
+pub(crate) fn format_of(extension: &str) -> &str {
+    match extension {
+        "jpeg" | "jpe" => "jpg",
+        "tif" => "tiff",
+        other => other,
+    }
+}
+
+pub(crate) struct Infer {
+    pub session: SessionSettings,
+    pub pages: PageSettings,
+}
+
+/// What a session is opened with. Nodes with the same share one.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SessionSettings {
+    pub model: PathBuf,
+    pub backend: &'static str,
+    pub device: i32,
+    pub precision: &'static str,
+    pub cache_dir: Option<PathBuf>,
+    pub no_cache: bool,
+    pub cuda_graph: bool,
+    pub kernel_options: BTreeMap<String, i64>,
+    pub dll_dir: Option<PathBuf>,
+}
+
+/// How a node cuts up and prepares its pages.
+#[derive(PartialEq)]
+pub(crate) struct PageSettings {
+    pub batch_size: u32,
+    pub tile_size: u32,
+    pub tile_overlap: u32,
+    pub contrast_stretch: bool,
+    pub tta: bool,
+    pub background: &'static str,
+    pub tiling: &'static str,
+    pub overlap_method: &'static str,
+}
+
+pub(crate) struct Autolevel {
+    pub peaks: PeakOptions,
+    pub offset: i64,
+    /// `None` to level each page only by its own black.
+    pub tolerance: Option<u8>,
+    pub force_gray: bool,
+    pub keep_colorspace: bool,
+}
+
+/// Puts the node of type `name` together from its checked parameters, or says what is wrong with
+/// how they go together. Those that are required are there.
+pub(crate) fn build(name: &str, args: &Args) -> Result<Node, Vec<String>> {
+    let path = |name| args.path(name).unwrap_or_default();
+    let node = match name {
+        "load_folder" => {
+            let folder = path("path");
+            if !folder.is_dir() {
+                return Err(vec![format!("{} is not a folder", folder.display())]);
+            }
+            Node::LoadFolder(folder)
+        }
+        "save_folder" => {
+            let folder = path("path");
+            if folder.exists() && !folder.is_dir() {
+                return Err(vec![format!("{} is not a folder", folder.display())]);
+            }
+            Node::SaveFolder(folder)
+        }
+        "detect_color" => {
+            let model = args.path("color_model").map(|path| {
+                Model::from_file(&path).map(Box::new).map_err(|error| {
+                    let path = path.display();
+                    vec![format!("{path} is not a `.mclrpack` color model: {error}")]
+                })
+            });
+            Node::DetectColor(model.transpose()?)
+        }
+        "select" => Node::Select(select(args)?),
+        "join" => Node::Join,
+        "infer" => Node::Infer(Box::new(infer(args)?)),
+        "autolevel" => Node::Autolevel(Autolevel {
+            peaks: PeakOptions {
+                upper_limit: args.int("upper_limit").unwrap_or_default(),
+                peak_percentage: args.float("peak_min_pct"),
+                peak_prominence: args.float("peak_prominence_pct"),
+                skip_white: args.flag("no_white"),
+            },
+            offset: args.int("peak_offset").unwrap_or_default(),
+            tolerance: args
+                .int("book_peak_tolerance")
+                .filter(|_| !args.flag("no_book_peak_fallback")),
+            force_gray: args.flag("force_gray"),
+            keep_colorspace: args.flag("keep_colorspace"),
+        }),
+        "rescale" => {
+            let mode = args.word("mode");
+            let (kind, needs) = match mode {
+                "exact" => (Mode::Exact, "`width` and `height`"),
+                "height" => (Mode::Height, "`height`"),
+                "width" => (Mode::Width, "`width`"),
+                "multiply" => (Mode::Multiply, "`factor`"),
+                _ => (Mode::Fit, "`width` and `height`"),
+            };
+            let target = kind.target(args.int("width"), args.int("height"), args.float("factor"));
+            Node::Rescale {
+                kernel: args.word("kernel"),
+                target: target.ok_or_else(|| vec![format!("`mode` `{mode}` needs {needs}")])?,
+            }
+        }
+        "posterize" => Node::Posterize {
+            bits: args.int("bits").unwrap_or_default(),
+            method: match args.word("method") {
+                "even" => Method::Even,
+                _ => Method::Lloyd,
+            },
+            min_score: args
+                .float("ssim_min")
+                .filter(|_| args.flag("use_ssimulacra2")),
+        },
+        "optimize" => Node::Optimize {
+            aggressive: args.flag("aggressive"),
+            level: args.int("level").unwrap_or_default(),
+        },
+        "encode_png" => Node::EncodePng,
+        "encode_jpeg" => Node::EncodeJpeg {
+            quality: args.int("quality").unwrap_or_default(),
+            search: args.flag("progressive_search"),
+        },
+        "encode_jxl" => {
+            let target = match args.int("quality") {
+                Some(_) if args.given.contains("distance") => {
+                    return Err(vec!["give `quality` or `distance`, not both".into()]);
+                }
+                Some(quality) => JxlTarget::Quality(quality),
+                None => JxlTarget::Distance(args.float("distance").unwrap_or_default() as f32),
+            };
+            Node::EncodeJxl {
+                target,
+                effort: args.int("effort").unwrap_or_default(),
+            }
+        }
+        other => return Err(vec![format!("`{other}` cannot be built")]),
+    };
+    Ok(node)
+}
+
+fn select(args: &Args) -> Result<Select, Vec<String>> {
+    let pages = match args.values.get("pages") {
+        Some(Arg::Pages(pages)) => Some(pages.clone()),
+        _ => None,
+    };
+    let format = args.values.get("format").map(|_| args.word("format"));
+    let sizes =
+        ["min_width", "max_width", "min_height", "max_height"].map(|name| args.int::<u32>(name));
+    let by_size = sizes.iter().any(Option::is_some);
+    if usize::from(pages.is_some()) + usize::from(format.is_some()) + usize::from(by_size) != 1 {
+        return Err(vec![
+            "give one of `pages`, `format`, or size limits such as `min_width`".into(),
+        ]);
+    }
+    if let Some(pages) = pages {
+        return Ok(Select::Pages(pages));
+    }
+    if let Some(format) = format {
+        return Ok(Select::Format(format_of(format)));
+    }
+    let [min_width, max_width, min_height, max_height] = sizes;
+    let width = (min_width.unwrap_or(0), max_width.unwrap_or(u32::MAX));
+    let height = (min_height.unwrap_or(0), max_height.unwrap_or(u32::MAX));
+    if width.0 > width.1 || height.0 > height.1 {
+        return Err(vec!["a least size is above the most".into()]);
+    }
+    Ok(Select::Size { width, height })
+}
+
+fn infer(args: &Args) -> Result<Infer, Vec<String>> {
+    let model = args.path("model").unwrap_or_default();
+    let infer = Infer {
+        session: SessionSettings {
+            // The same file under another path is the same session.
+            model: model.canonicalize().unwrap_or(model),
+            backend: args.word("backend"),
+            device: args.int("device").unwrap_or_default(),
+            precision: args.word("precision"),
+            cache_dir: args.path("cache_dir"),
+            no_cache: args.flag("no_cache"),
+            cuda_graph: args.flag("cuda_graph"),
+            kernel_options: match args.values.get("kernel_option") {
+                Some(Arg::Options(options)) => options.clone(),
+                _ => BTreeMap::new(),
+            },
+            dll_dir: args.path("dll_dir"),
+        },
+        pages: PageSettings {
+            batch_size: args.int("batch_size").unwrap_or_default(),
+            tile_size: args.int("tile_size").unwrap_or_default(),
+            tile_overlap: args.int("tile_overlap").unwrap_or_default(),
+            contrast_stretch: args.flag("contrast_stretch"),
+            tta: args.flag("tta"),
+            background: args.word("background"),
+            tiling: args.word("tiling"),
+            overlap_method: args.word("overlap_method"),
+        },
+    };
+    let (session, pages) = (&infer.session, &infer.pages);
+    let mut mistakes = Vec::new();
+    let model = session.model.display();
+    let package = session
+        .model
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ummodel"));
+    if !session.model.is_file() {
+        mistakes.push(format!("{model} is not a file"));
+    } else if !package {
+        mistakes.push(format!(
+            "{model} is not a `.ummodel` package, pack it first with `nmanga pgrt to-ummodel`"
+        ));
+    } else {
+        #[cfg(feature = "pgrt")]
+        mistakes.extend(crate::infer::check(session).err());
+    }
+    if u64::from(pages.tile_overlap) * 2 >= u64::from(pages.tile_size) {
+        mistakes.push("`tile_overlap` must be less than half the `tile_size`".into());
+    }
+    if session
+        .cache_dir
+        .as_ref()
+        .is_some_and(|path| path.is_file())
+    {
+        mistakes.push("`cache_dir` is a file, not a folder".into());
+    }
+    if let Some(folder) = session.dll_dir.as_ref().filter(|path| !path.is_dir()) {
+        mistakes.push(format!("{} is not a folder", folder.display()));
+    }
+    if mistakes.is_empty() {
+        Ok(infer)
+    } else {
+        Err(mistakes)
+    }
+}

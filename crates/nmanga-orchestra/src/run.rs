@@ -1,0 +1,674 @@
+//! The runner.
+//!
+//! A worker takes one page and carries it as far through the graph as it can, so there are never
+//! more pages in memory than workers. A node that needs every page, such as `autolevel`, keeps what
+//! it needs to know of a page, and the page waits as a file. Once all of them are there, the next
+//! round carries them on.
+
+use std::collections::HashMap;
+use std::error::Error;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::available_parallelism;
+
+use nmanga_core::archive::{ArchiveError, Source};
+use nmanga_image::codec::{self, Image, ImageError};
+use nmanga_image::levels::{self, Levels, PagePeaks};
+use nmanga_image::optimize::{Kind as Optimizable, optimize};
+use nmanga_image::resize::resize;
+use nmanga_image::{color, posterize};
+use tempfile::TempDir;
+
+use crate::graph::Workflow;
+use crate::nodes::{Autolevel, Node, Select, format_of};
+use crate::save::{Saved, Staging};
+
+/// What a run tells its caller, and how the caller cancels it. Every method is optional, can be
+/// called from any thread, and `()` does nothing at all.
+pub trait Observer: Sync {
+    /// Asked before every step of a page. A run can no longer be cancelled once its pages are
+    /// being moved into the targets.
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    /// A round starts, with so many pages. `label` says what it does.
+    fn round_started(&self, _label: &str, _pages: usize) {}
+    fn page_done(&self) {}
+    /// Something about one node, such as the black that most pages share.
+    fn note(&self, _node: &str, _text: &str) {}
+    fn warning(&self, _text: &str) {}
+    /// How many pages left each output of the node at `step`. For a save node, how many it took.
+    /// Told for every node when the run has worked.
+    fn node_finished(&self, _step: usize, _pages: &[usize]) {}
+}
+
+impl Observer for () {}
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// How many pages are worked on at once.
+    pub threads: u32,
+    /// Replace files in the targets.
+    pub force: bool,
+    /// Where `infer` keeps GPU plans and shaders, for the nodes that do not say.
+    pub cache_dir: Option<PathBuf>,
+}
+
+/// Why a run did not happen, or did not finish. Nothing has been saved then.
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error(
+        "`{node}`: this build of nmanga cannot run `infer`\n\
+         It needs to be built with the `vulkan`, `cuda` or `hip` feature."
+    )]
+    NoInference { node: String },
+    #[error("{}\nUse another folder, or `-f` to replace files of the same name.", full(.0))]
+    NotEmpty(Vec<(String, PathBuf)>),
+    #[error(transparent)]
+    Source(#[from] ArchiveError),
+    #[error("`{node}`: cannot process {}: {error}", page.display())]
+    Page {
+        node: String,
+        page: PathBuf,
+        #[source]
+        error: Box<dyn Error + Send + Sync>,
+    },
+    #[error(
+        "`{node}`: {} reaches it twice, by `{first}` and by `{second}`",
+        page.display()
+    )]
+    Twice {
+        node: String,
+        page: PathBuf,
+        first: String,
+        second: String,
+    },
+    #[error(
+        "two pages would both be saved as {}\nfirst:  {}\nsecond: {}",
+        name.display(),
+        first.display(),
+        second.display()
+    )]
+    SameName {
+        name: PathBuf,
+        first: PathBuf,
+        second: PathBuf,
+    },
+    #[error("cannot write {}: {error}", path.display())]
+    Write {
+        path: PathBuf,
+        #[source]
+        error: io::Error,
+    },
+    #[error("cancelled")]
+    Cancelled,
+}
+
+fn full(targets: &[(String, PathBuf)]) -> String {
+    let lines: Vec<String> = targets
+        .iter()
+        .map(|(node, folder)| format!("`{node}`: {} already has files", folder.display()))
+        .collect();
+    lines.join("\n")
+}
+
+/// An encoded file.
+#[derive(Debug, Clone)]
+pub(crate) enum File {
+    /// A source file, or one that waited. It is never written to.
+    Path(PathBuf),
+    Bytes(Arc<[u8]>),
+}
+
+impl File {
+    fn open(&self) -> Result<Image, ImageError> {
+        match self {
+            Self::Path(path) => codec::open(path),
+            Self::Bytes(data) => codec::open_bytes(data.to_vec()),
+        }
+    }
+
+    fn read(&self) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Path(path) => fs::read(path),
+            Self::Bytes(data) => Ok(data.to_vec()),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Content {
+    /// A file, with its image once something has looked at it. Branches share that, so that they
+    /// do not each decode the file.
+    File(File, Arc<OnceLock<Image>>),
+    /// An image that was changed, so there is no file of it. Boxed, as it is large.
+    Pixels(Box<Image>),
+}
+
+#[derive(Clone)]
+struct Page {
+    /// The `load_folder` step and the place in its folder, which is the source order.
+    id: (usize, usize),
+    /// The name it would be saved as.
+    name: PathBuf,
+    /// The file it came from, for messages.
+    source: Arc<Path>,
+    content: Content,
+    /// The links it has taken.
+    trail: Trail,
+}
+
+impl Page {
+    fn image(&self) -> Result<Image, ImageError> {
+        match &self.content {
+            Content::Pixels(image) => Ok((**image).clone()),
+            Content::File(file, decoded) => match decoded.get() {
+                Some(image) => Ok(image.clone()),
+                None => {
+                    let image = file.open()?;
+                    Ok(decoded.get_or_init(|| image).clone())
+                }
+            },
+        }
+    }
+
+    fn changed(&mut self, image: Image) {
+        self.content = Content::Pixels(Box::new(image));
+    }
+
+    fn encoded(&mut self, data: Vec<u8>) {
+        self.content = Content::File(File::Bytes(data.into()), Arc::default());
+    }
+}
+
+/// The links that a page took, as the step and output of each.
+type Trail = Vec<(usize, usize)>;
+
+/// A page that waits for the others.
+struct Waiting {
+    page: Page,
+    peaks: PagePeaks,
+}
+
+/// What a worker starts with.
+enum Job {
+    Load(Page, usize),
+    Level(Page, usize, Option<Levels>),
+}
+
+struct Runner<'a> {
+    workflow: &'a Workflow,
+    options: &'a Options,
+    observer: &'a dyn Observer,
+    /// For each step and output, the steps that read it.
+    readers: Vec<Vec<Vec<usize>>>,
+    counts: Vec<Vec<AtomicUsize>>,
+    /// Pages that a step passed on without changing them.
+    unchanged: Vec<AtomicUsize>,
+    waiting: Vec<Mutex<Vec<Waiting>>>,
+    /// The pages that each `join` has seen, with the way they came.
+    joined: Vec<Mutex<HashMap<(usize, usize), Trail>>>,
+    staging: Staging,
+    stash: TempDir,
+    stashed: AtomicUsize,
+    /// How many threads one encoder may use.
+    share: usize,
+    #[cfg(feature = "pgrt")]
+    sessions: crate::infer::Sessions,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs a workflow that was checked. Nothing is saved unless all of it works.
+pub fn run(
+    workflow: &Workflow,
+    options: &Options,
+    observer: &dyn Observer,
+) -> Result<Vec<Saved>, RunError> {
+    #[cfg(feature = "pgrt")]
+    let mut sessions = crate::infer::Sessions::default();
+    for step in &workflow.steps {
+        if let Node::Infer(_infer) = &step.node {
+            #[cfg(feature = "pgrt")]
+            if !nmanga_infer::backends::get_providers().is_empty() {
+                sessions.add(_infer);
+                continue;
+            }
+            return Err(RunError::NoInference {
+                node: step.name.clone(),
+            });
+        }
+    }
+
+    let mut pages = Vec::new();
+    let mut most = 0;
+    for (at, step) in workflow.steps.iter().enumerate() {
+        let Node::LoadFolder(folder) = &step.node else {
+            continue;
+        };
+        let images = Source::open(folder)?.images();
+        if images.is_empty() {
+            observer.warning(&format!("there are no images in {}", folder.display()));
+        }
+        most = most.max(images.len());
+        let paths = images.iter().filter_map(|image| image.path.as_ref());
+        for (place, path) in paths.enumerate() {
+            let page = Page {
+                id: (at, place),
+                name: path.file_name().unwrap_or_default().into(),
+                source: path.as_path().into(),
+                content: Content::File(File::Path(path.clone()), Arc::default()),
+                trail: Vec::new(),
+            };
+            pages.push(Job::Load(page, at));
+        }
+    }
+    let total = u32::try_from(most).unwrap_or(u32::MAX);
+    for step in &workflow.steps {
+        if let Node::Select(Select::Pages(selection)) = &step.node {
+            let beyond: Vec<String> = selection.beyond(total).map(|p| p.to_string()).collect();
+            if !beyond.is_empty() {
+                observer.warning(&format!(
+                    "`{}`: there is no page {}, there are {total}",
+                    step.name,
+                    beyond.join(", ")
+                ));
+            }
+        }
+    }
+
+    let saves: Vec<(usize, &str, &Path)> = workflow
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(at, step)| match &step.node {
+            Node::SaveFolder(folder) => Some((at, step.name.as_str(), folder.as_path())),
+            _ => None,
+        })
+        .collect();
+    let staging = Staging::new(&saves, options.force)?;
+    let stash = tempfile::Builder::new()
+        .prefix("nmanga-orchestra-")
+        .tempdir()
+        .map_err(|error| RunError::Write {
+            path: std::env::temp_dir(),
+            error,
+        })?;
+
+    let mut readers: Vec<Vec<Vec<usize>>> = workflow
+        .steps
+        .iter()
+        .map(|step| vec![Vec::new(); step.kind.outputs.len().max(1)])
+        .collect();
+    for (at, step) in workflow.steps.iter().enumerate() {
+        for link in &step.from {
+            readers[link.step][link.output].push(at);
+        }
+    }
+    let threads = options.threads.max(1) as usize;
+    let cores = available_parallelism().map_or(1, |cores| cores.get());
+    let runner = Runner {
+        workflow,
+        options,
+        observer,
+        counts: readers
+            .iter()
+            .map(|outputs| outputs.iter().map(|_| AtomicUsize::new(0)).collect())
+            .collect(),
+        unchanged: workflow.steps.iter().map(|_| AtomicUsize::new(0)).collect(),
+        waiting: workflow.steps.iter().map(|_| Mutex::default()).collect(),
+        joined: workflow.steps.iter().map(|_| Mutex::default()).collect(),
+        readers,
+        staging,
+        stash,
+        stashed: AtomicUsize::new(0),
+        share: (cores / pages.len().min(threads).max(1)).max(1),
+        #[cfg(feature = "pgrt")]
+        sessions,
+    };
+    runner.run(pages)
+}
+
+impl Runner<'_> {
+    fn run(self, pages: Vec<Job>) -> Result<Vec<Saved>, RunError> {
+        self.round("Processing", pages)?;
+
+        // For each step, how many nodes that need every page are on the longest way to it.
+        let mut before: Vec<usize> = Vec::with_capacity(self.workflow.steps.len());
+        for step in &self.workflow.steps {
+            let steps = step.from.iter().map(|link| {
+                let whole = matches!(self.workflow.steps[link.step].node, Node::Autolevel(_));
+                before[link.step] + usize::from(whole)
+            });
+            before.push(steps.max().unwrap_or(0));
+        }
+        // All that can reach such a node have done so once the rounds before its own are over.
+        for round in 0..self.workflow.steps.len() {
+            let mut jobs = Vec::new();
+            for (at, step) in self.workflow.steps.iter().enumerate() {
+                if let Node::Autolevel(autolevel) = &step.node
+                    && before[at] == round
+                {
+                    jobs.extend(self.resolve(at, autolevel));
+                }
+            }
+            self.round("Leveling", jobs)?;
+        }
+
+        if self.observer.is_cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        for (at, step) in self.workflow.steps.iter().enumerate() {
+            self.tell_unchanged(
+                &step.name,
+                &step.node,
+                self.unchanged[at].load(Ordering::Relaxed),
+            );
+        }
+        let saved = self.staging.commit()?;
+        for (at, counts) in self.counts.iter().enumerate() {
+            let counts: Vec<usize> = counts.iter().map(|n| n.load(Ordering::Relaxed)).collect();
+            self.observer.node_finished(at, &counts);
+        }
+        Ok(saved)
+    }
+
+    fn tell_unchanged(&self, name: &str, node: &Node, pages: usize) {
+        if pages == 0 {
+            return;
+        }
+        let s = if pages == 1 { "" } else { "s" };
+        match node {
+            Node::Optimize { .. } => self.observer.warning(&format!(
+                "`{name}`: did not optimize {pages} page{s}, only PNG and JPEG can be"
+            )),
+            Node::Posterize { .. } => self.observer.note(
+                name,
+                &format!("kept {pages} page{s} that would look too different"),
+            ),
+            _ => self
+                .observer
+                .note(name, &format!("did not level {pages} page{s}")),
+        }
+    }
+
+    /// Calls the runner for each job on the workers. After an error, no more are started.
+    fn round(&self, label: &str, jobs: Vec<Job>) -> Result<(), RunError> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let workers = jobs.len().min(self.options.threads.max(1) as usize);
+        self.observer.round_started(label, jobs.len());
+        let queue = Mutex::new(jobs.into_iter().enumerate());
+        // The first page that failed, so that the same one is told whatever finishes first.
+        let failed: Mutex<Option<(usize, RunError)>> = Mutex::new(None);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while !self.observer.is_cancelled() && lock(&failed).is_none() {
+                        let Some((index, job)) = lock(&queue).next() else {
+                            break;
+                        };
+                        let result = match job {
+                            Job::Load(page, at) => self.emit(at, 0, page),
+                            Job::Level(page, at, levels) => self.level(at, page, levels),
+                        };
+                        match result {
+                            Ok(()) => self.observer.page_done(),
+                            Err(error) => {
+                                let mut failed = lock(&failed);
+                                if failed.as_ref().is_none_or(|(first, _)| index < *first) {
+                                    *failed = Some((index, error));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if self.observer.is_cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
+        failed.map_or(Ok(()), |(_, error)| Err(error))
+    }
+
+    /// Sends a page out of an output, to every node that reads it.
+    fn emit(&self, at: usize, output: usize, mut page: Page) -> Result<(), RunError> {
+        self.counts[at][output].fetch_add(1, Ordering::Relaxed);
+        page.trail.push((at, output));
+        if let Some((&last, others)) = self.readers[at][output].split_last() {
+            for &next in others {
+                self.enter(next, page.clone())?;
+            }
+            self.enter(last, page)?;
+        }
+        Ok(())
+    }
+
+    /// A page arrives at a node.
+    fn enter(&self, at: usize, mut page: Page) -> Result<(), RunError> {
+        if self.observer.is_cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        let step = &self.workflow.steps[at];
+        let output = match &step.node {
+            Node::Join => {
+                self.arrive(at, &page)?;
+                0
+            }
+            Node::SaveFolder(_) => {
+                // The checks only let files into a node that saves.
+                let Content::File(file, _) = &page.content else {
+                    unreachable!("pixels reached a save node")
+                };
+                self.staging.add(at, &page.name, &page.source, file)?;
+                self.counts[at][0].fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+            Node::Autolevel(autolevel) => {
+                let source = page.source.clone();
+                return self
+                    .wait(at, autolevel, page)
+                    .map_err(|error| self.failed(at, &source, error));
+            }
+            _ => self
+                .process(at, &mut page)
+                .map_err(|error| self.failed(at, &page.source, error))?,
+        };
+        self.emit(at, output, page)
+    }
+
+    fn failed(&self, at: usize, page: &Path, error: Box<dyn Error + Send + Sync>) -> RunError {
+        RunError::Page {
+            node: self.workflow.steps[at].name.clone(),
+            page: page.to_path_buf(),
+            error,
+        }
+    }
+
+    /// Refuses a page that a `join` has had already.
+    fn arrive(&self, at: usize, page: &Page) -> Result<(), RunError> {
+        let Some(first) = lock(&self.joined[at]).insert(page.id, page.trail.clone()) else {
+            return Ok(());
+        };
+        let node = &self.workflow.steps[at].name;
+        let way = |trail: &[(usize, usize)]| {
+            let mut names: Vec<String> = trail
+                .iter()
+                .map(|&(step, output)| self.workflow.link_name(crate::graph::Link { step, output }))
+                .collect();
+            names.push(node.clone());
+            names.join(" > ")
+        };
+        Err(RunError::Twice {
+            node: node.clone(),
+            page: page.source.to_path_buf(),
+            first: way(&first),
+            second: way(&page.trail),
+        })
+    }
+
+    /// What a node does with one page, and the output it leaves through.
+    fn process(&self, at: usize, page: &mut Page) -> Result<usize, Box<dyn Error + Send + Sync>> {
+        match &self.workflow.steps[at].node {
+            Node::DetectColor(model) => {
+                let (color, _) = color::detect(&page.image()?, model.as_deref())?;
+                return Ok(usize::from(!color));
+            }
+            Node::Select(select) => {
+                let matches = match select {
+                    Select::Pages(pages) => {
+                        let number = u32::try_from(page.id.1 + 1)?;
+                        pages.contains(number)
+                    }
+                    Select::Format(format) => page.name.extension().is_some_and(|extension| {
+                        format_of(&extension.to_string_lossy().to_ascii_lowercase()) == *format
+                    }),
+                    Select::Size { width, height } => {
+                        let size = page.image()?.size();
+                        (width.0..=width.1).contains(&size.0)
+                            && (height.0..=height.1).contains(&size.1)
+                    }
+                };
+                return Ok(usize::from(!matches));
+            }
+            #[cfg(feature = "pgrt")]
+            Node::Infer(infer) => {
+                let made = self.sessions.run(
+                    &self.workflow.steps[at].name,
+                    infer,
+                    self.options.cache_dir.as_ref(),
+                    &page.image()?,
+                    self.observer,
+                )?;
+                page.changed(made);
+            }
+            Node::Rescale { kernel, target } => {
+                page.changed(resize(&page.image()?, *target, kernel)?);
+            }
+            Node::Posterize {
+                bits,
+                method,
+                min_score,
+            } => {
+                let image = page.image()?;
+                let made = posterize::by_bits(&image, *bits, *method)?;
+                match min_score {
+                    Some(least) if posterize::similarity(&image, &made)? < *least => {
+                        self.unchanged[at].fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => page.changed(made),
+                }
+            }
+            Node::Optimize { aggressive, level } => {
+                let Content::File(file, _) = &page.content else {
+                    unreachable!("pixels reached `optimize`")
+                };
+                let Some(kind) = Optimizable::of(&page.name) else {
+                    self.unchanged[at].fetch_add(1, Ordering::Relaxed);
+                    return Ok(0);
+                };
+                let data = file.read()?;
+                let before = data.len();
+                let best = optimize(data, kind, *aggressive, *level)?;
+                if best.len() < before {
+                    page.encoded(best);
+                }
+            }
+            Node::EncodePng => {
+                let data = codec::encode_png(&page.image()?)?;
+                page.encoded(data);
+                page.name.set_extension("png");
+            }
+            Node::EncodeJpeg { quality, search } => {
+                let data = codec::encode_jpeg(&page.image()?, *quality, *search)?;
+                page.encoded(data);
+                page.name.set_extension("jpg");
+            }
+            Node::EncodeJxl { target, effort } => {
+                let data = codec::encode_jxl(&page.image()?, *target, *effort, self.share)?;
+                page.encoded(data);
+                page.name.set_extension("jxl");
+            }
+            _ => unreachable!("handled by the caller, or refused before the run"),
+        }
+        Ok(0)
+    }
+
+    /// Measures a page, and keeps it as a file until the others are measured.
+    fn wait(
+        &self,
+        at: usize,
+        autolevel: &Autolevel,
+        mut page: Page,
+    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let peaks = levels::measure(&page.image()?, &autolevel.peaks)?;
+        page.content = match page.content {
+            Content::File(File::Path(path), _) => Content::File(File::Path(path), Arc::default()),
+            Content::File(File::Bytes(data), _) => {
+                let extension = page.name.extension().unwrap_or_default();
+                Content::File(self.stash(&data, extension)?, Arc::default())
+            }
+            // PNG keeps the depth, the profile and the Exif.
+            // shortcut: PNG holds no CMYK, float samples become 8 bits, and 10 or 12 bits become
+            // 16. Only what `rescale` makes of such a file comes here like that.
+            Content::Pixels(image) => {
+                let data = codec::encode_png(&image)?;
+                Content::File(self.stash(&data, "png".as_ref())?, Arc::default())
+            }
+        };
+        lock(&self.waiting[at]).push(Waiting { page, peaks });
+        Ok(())
+    }
+
+    fn stash(&self, data: &[u8], extension: &std::ffi::OsStr) -> io::Result<File> {
+        let number = self.stashed.fetch_add(1, Ordering::Relaxed);
+        let path = self.stash.path().join(number.to_string());
+        let path = path.with_extension(extension);
+        fs::write(&path, data)?;
+        Ok(File::Path(path))
+    }
+
+    /// The levels of the pages that waited, now that all are there.
+    fn resolve(&self, at: usize, autolevel: &Autolevel) -> Vec<Job> {
+        let mut waiting = std::mem::take(&mut *lock(&self.waiting[at]));
+        waiting.sort_by_key(|waiting| waiting.page.id);
+        let peaks: Vec<PagePeaks> = waiting.iter().map(|waiting| waiting.peaks).collect();
+        let (shared, levels) = levels::of_pages(&peaks, autolevel.offset, autolevel.tolerance);
+        if let Some(black) = shared {
+            let node = &self.workflow.steps[at].name;
+            self.observer.note(
+                node,
+                &format!("most pages have a black of {black}, used for those without a usable one"),
+            );
+        }
+        waiting
+            .into_iter()
+            .zip(levels)
+            .map(|(waiting, levels)| Job::Level(waiting.page, at, levels))
+            .collect()
+    }
+
+    fn level(&self, at: usize, mut page: Page, levels: Option<Levels>) -> Result<(), RunError> {
+        let Node::Autolevel(autolevel) = &self.workflow.steps[at].node else {
+            unreachable!("only `autolevel` has pages that wait")
+        };
+        if levels.is_none() {
+            self.unchanged[at].fetch_add(1, Ordering::Relaxed);
+        }
+        if levels.is_some() || autolevel.force_gray {
+            let made = page
+                .image()
+                .and_then(|image| levels::level(&image, levels, autolevel.keep_colorspace))
+                .map_err(|error| self.failed(at, &page.source, error.into()))?;
+            page.changed(made);
+        }
+        self.emit(at, 0, page)
+    }
+}
