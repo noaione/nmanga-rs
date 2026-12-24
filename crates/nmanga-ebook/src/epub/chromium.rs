@@ -235,8 +235,10 @@ impl Browser {
             _process: process,
         };
         let mut page = target::CreateTargetParams::new("about:blank");
-        // Vivaldi never shows a tab that its own interface did not open, and would draw nothing.
-        page.hidden = Some(true);
+        // Vivaldi never shows a tab that its own interface did not open, and would draw nothing. Not
+        // for the others: Chrome on Linux and Windows stopped answering on the CI with a hidden one.
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        page.hidden = Some(name.to_lowercase().contains("vivaldi"));
         let page = browser.call(page)?;
         let mut attach = target::AttachToTargetParams::new(page.target_id);
         attach.flatten = Some(true);
@@ -250,7 +252,12 @@ impl Browser {
         let id = self.send(&command)?;
         let end = Instant::now() + TIMEOUT;
         loop {
-            match self.read(end)? {
+            let answer = self.read(end)?;
+            let answer = answer.ok_or_else(|| {
+                let name = command.identifier();
+                format!("the browser takes too long to answer to {name}")
+            })?;
+            match answer {
                 Answer::Response(Response {
                     id: of,
                     result,
@@ -282,16 +289,19 @@ impl Browser {
         Ok(id)
     }
 
-    fn read(&mut self, end: Instant) -> Result<Answer, String> {
+    /// The next message, or `None` if there is none until `end`.
+    fn read(&mut self, end: Instant) -> Result<Option<Answer>, String> {
         loop {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err("the browser takes too long to answer".into());
+                return Ok(None);
             }
             let stream = self.socket.get_ref();
             stream.set_read_timeout(Some(left)).map_err(say)?;
             match self.socket.read() {
-                Ok(Message::Text(text)) => return serde_json::from_str(&text).map_err(say),
+                Ok(Message::Text(text)) => {
+                    return serde_json::from_str(&text).map(Some).map_err(say);
+                }
                 Ok(Message::Close(_)) => return Err("the browser was closed".into()),
                 Ok(_) => {}
                 Err(Error::Io(error))
