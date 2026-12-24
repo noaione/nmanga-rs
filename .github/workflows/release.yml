@@ -17,7 +17,7 @@ concurrency:
 # There is no cache of the Rust dependencies here. A release is rare, and the copy would push those of
 # the CI out, as GitHub keeps 10 GB. The GPU kernels take long to compile and are small.
 jobs:
-  # A binary without the key could never update itself.
+  # A binary without the key could never update itself. It has to be one for SLH-DSA, not for Ed25519.
   key:
     name: check the key for updates
     runs-on: ubuntu-26.04
@@ -26,7 +26,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: look for the key
-        run: sed -n 2p crates/nmanga/update.pub | grep -Eq '^[A-Za-z0-9+/]{56}$'
+        run: sed -n 2p crates/nmanga/update.pub | grep -Eq '^U0[w-z][A-Za-z0-9+/]{53}$'
 
   linux:
     name: Linux x64 (CUDA, HIP and Vulkan)

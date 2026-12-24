@@ -254,22 +254,11 @@ mod tests {
     use super::*;
 
     /// A key of `minisign` that signed the two programs below, both as `nmanga 9.9.9 test`.
-    const TEST_KEY: &str = "untrusted comment: minisign public key B66129EC7866C8DE\n\
-        RWTeyGZ47ClhtoNJ6YDvVw+FrBWKUGZDeuI+jB/GBdy2IkLRCKi1/pLi\n";
+    const TEST_KEY: &str = include_str!("../../tests/data/update.pub");
     const GOOD: &[u8] = b"#!/bin/sh\necho nmanga v9.9.9 - test\n";
-    const GOOD_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\n\
-        RUTeyGZ47ClhtlhfHaNf4g5NkndlQSt1dBrlOLecHevM7oNVOsLLAi6THcybWthFVLiakTZOJI/WXjzgqtn3\
-        z2QUfRW/xSMeRwQ=\n\
-        trusted comment: nmanga 9.9.9 test\n\
-        KMs5jP03mYN6bXcv9G7ogatZhIHL3BSnBTOwcYN+y0cAzRAxCHGoFW4QfhisVy6726oLOBtKhSt3QEYzZVKI\
-        Cg==\n";
+    const GOOD_SIGNATURE: &str = include_str!("../../tests/data/update-good.minisig");
     const BROKEN: &[u8] = b"#!/bin/sh\nexit 3\n";
-    const BROKEN_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\n\
-        RUTeyGZ47ClhtvRRYmSrj8caEYPKbQu/q6Ehy9ffe/7AGK//ItZZC1lWXBldJSxREzt7xDae+PfWtOhryYvE\
-        f5Dk7F66XXT3VAQ=\n\
-        trusted comment: nmanga 9.9.9 test\n\
-        E6/TSwyGEyLuhVprl2PrTVQ9UJqyTRyi8UtLrh3W6KL9HAWEHP7aeO0y/XtUUA6fbm1f1T8dtQDfmlMyvodH\
-        Bg==\n";
+    const BROKEN_SIGNATURE: &str = include_str!("../../tests/data/update-broken.minisig");
 
     /// Gives these files until the test ends, and gives its address.
     fn serve(files: HashMap<String, Vec<u8>>) -> String {

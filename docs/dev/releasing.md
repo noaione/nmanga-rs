@@ -41,12 +41,14 @@ This is needed once.
 With [minisign](https://jedisct1.github.io/minisign/) 2.0 or newer, in a folder outside of the repository:
 
 ```sh
-minisign -G -E -W -p update.pub -s update.key
+minisign -G -W -p update.pub -s update.key
 ```
 
-`-E` makes a key whose signatures are short. `-W` leaves out the password, which would have to be stored
-next to the key anyway. Commit `update.pub` as `crates/nmanga/update.pub`, and keep a copy of
-`update.key` somewhere safe and offline. Without it, nobody who has nmanga can update again.
+This makes a key for SLH-DSA, which quantum computers are not expected to break. Do not add `-E`, which
+makes one for Ed25519. `-W` leaves out the password, which would have to be stored next to the key anyway.
+
+Commit `update.pub` as `crates/nmanga/update.pub`, and keep a copy of `update.key` somewhere safe and
+offline. Without it, nobody who has nmanga can update again.
 
 ### the bucket
 
