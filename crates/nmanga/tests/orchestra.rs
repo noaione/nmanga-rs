@@ -2,11 +2,17 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{Run, names, on};
+use common::{Run, in_child, names, on};
 use lukisan::png::{PngFormat, PngOptions};
+use nmanga::commands::releases::{Finish, release_volume};
+use nmanga_core::archive::Source;
+use nmanga_core::naming::{BracketType, MANGA_PUBLICATION_TYPES};
+use nmanga_core::number::ChapterRange;
+use nmanga_core::release::{Quality, QualityMapping, Release, VolumeRelease};
 use nmanga_image::codec;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -463,6 +469,216 @@ fn the_command_line() {
     }
     let forced = orchestra("run", &format!("{set} -f"));
     assert_eq!(forced.code, Some(0), "{}", forced.err);
+}
+
+/// The text and Exif chunks of a PNG, without the dates.
+fn tags(data: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut at = 8;
+    let mut tags = Vec::new();
+    while at < data.len() {
+        let length = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let kind = String::from_utf8_lossy(&data[at + 4..at + 8]).into_owned();
+        let body = &data[at + 8..at + 8 + length];
+        let keyword = body.split(|&byte| byte == 0).next().unwrap_or_default();
+        // Such as `create-date`, which differs from one run to the next.
+        let keyword = String::from_utf8_lossy(keyword).to_ascii_lowercase();
+        let dated = keyword.contains("date") || keyword.contains("time");
+        if ["tEXt", "iTXt", "zTXt", "eXIf"].contains(&kind.as_str()) && !dated {
+            tags.push((kind, body.to_vec()));
+        }
+        at += length + 12;
+    }
+    tags.sort();
+    tags
+}
+
+/// The comment of an archive, and the name, pixels and tags of each page.
+type Packed = (
+    Option<String>,
+    Vec<(String, (u32, u32), Vec<u8>, Vec<(String, Vec<u8>)>)>,
+);
+
+fn packed(path: &Path) -> Packed {
+    let mut source = Source::open(path).unwrap();
+    let comment = source.comment().unwrap();
+    let images = source.images();
+    let pages = images
+        .iter()
+        .map(|image| {
+            let data = source.read(image).unwrap();
+            let pixels = codec::open_bytes(data.clone()).unwrap();
+            let samples = pixels.tobytes().unwrap();
+            (image.name.clone(), pixels.size(), samples, tags(&data))
+        })
+        .collect();
+    (comment, pages)
+}
+
+#[test]
+fn a_release_is_the_commands() {
+    // `releases` asks its chapters in a terminal, so what it does with the answers is called here.
+    if in_child("a_release_is_the_commands").is_some() {
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let (source, commands) = (home.path().join("src"), home.path().join("cmd"));
+    for folder in [&source, &commands] {
+        fs::create_dir(folder).unwrap();
+        for page in 0..6u8 {
+            let data = png(&PngOptions::new(PngFormat::Gray), inked(10 + page));
+            fs::write(folder.join(format!("T - v01 - p{page:03}.png")), data).unwrap();
+        }
+    }
+    let run = |command: &str, paths: &[&Path], options: &str| {
+        let run = on(&home, command, paths, options);
+        assert_eq!(run.code, Some(0), "{command} {options}: {}", run.err);
+    };
+
+    run("spreads", &[Path::new("join"), &commands], "-s 2-3 -r -g 1");
+    let chapter = |number: &str, name: &str, pages: std::ops::Range<u32>| ChapterRange {
+        number: number.parse().unwrap(),
+        name: Some(name.to_owned()),
+        pages: pages.collect(),
+        is_single: false,
+        volume: None,
+    };
+    let release = Release {
+        title: "T",
+        publisher: "P",
+        year: 2024,
+        publication: &MANGA_PUBLICATION_TYPES[0],
+        ripper_credit: "nao",
+        bracket_type: BracketType::Round,
+        revision: Some(1),
+        extra_metadata: None,
+        quality: Quality::Auto,
+        quality_mapping: QualityMapping::default(),
+        chapter_c_prefix: false,
+        chapter_separator: "x",
+    };
+    let chapters = [chapter("1", "One", 0..4), chapter("2", "Two", 4..6)];
+    let special = HashMap::from([(0, "Cover".to_owned())]);
+    let options = VolumeRelease {
+        chapters: &chapters,
+        special_names: &special,
+        oneshot: false,
+        omnibus: false,
+    };
+    let finish = Finish {
+        optimize: false,
+        tag: false,
+        email: "",
+        threads: 2,
+    };
+    release_volume(&commands, &release, &options, finish).unwrap();
+    run("tag", &[&commands], "-t T -y 2024 -vol 1");
+    run("pack", &[&commands], "-t T -y 2024 -vol 1");
+
+    let book = json!({"title": "T", "publisher": "P", "volumes": [{
+        "number": 1, "folder": "src", "year": 2024, "spreads": [[2, 3]],
+        "chapters": [
+            {"number": 1, "title": "One", "start": 0},
+            {"number": 2, "title": "Two", "start": 4},
+        ],
+        "page_names": {"Cover": [0]},
+    }]});
+    fs::write(home.path().join("book.json"), book.to_string()).unwrap();
+    let flow = json!({"version": 1, "nodes": {
+        "load": {"type": "load_folder"},
+        "spreads": {"type": "join_spreads", "from": "load",
+                    "params": {"reverse": true, "gap": 1}},
+        "png": {"type": "encode_png", "from": "spreads"},
+        "rename": {"type": "rename", "from": "png"},
+        "tag": {"type": "tag", "from": "rename"},
+        "pack": {"type": "save_archive", "from": "tag", "params": {"path": "out"}},
+    }});
+    fs::write(home.path().join("flow.json"), flow.to_string()).unwrap();
+    run(
+        "orchestra",
+        &[Path::new("run"), &home.path().join("flow.json")],
+        "--book book.json",
+    );
+
+    let title = "T v01 (2024) (Digital) (nao).cbz";
+    assert_eq!(names(&home.path().join("out")), [title]);
+    let (ours, theirs) = (
+        packed(&home.path().join("out").join(title)),
+        packed(&home.path().join(title)),
+    );
+    assert_eq!(ours.0, theirs.0);
+    let of = |pages: &Packed| -> Vec<String> { pages.1.iter().map(|p| p.0.clone()).collect() };
+    assert_eq!(of(&ours), of(&theirs));
+    assert!(of(&ours)[2].contains("p002-003"), "{:?}", of(&ours));
+    assert!(ours.1.iter().all(|page| !page.3.is_empty()));
+    for (ours, theirs) in ours.1.iter().zip(&theirs.1) {
+        assert_eq!(ours.1, theirs.1, "{}", ours.0);
+        assert!(ours.2 == theirs.2, "pixels of {}", ours.0);
+        assert_eq!(ours.3, theirs.3, "{}", ours.0);
+    }
+}
+
+#[test]
+fn volumes_and_questions_on_the_command_line() {
+    let work = Work::new();
+    for folder in ["v01", "v02"] {
+        fs::create_dir(work.path(folder)).unwrap();
+        fs::copy(
+            work.input.join("p1.png"),
+            work.path(folder).join("p000.png"),
+        )
+        .unwrap();
+    }
+    let book = json!({"title": "T", "publisher": "P", "volumes": [
+        {"number": 1, "folder": "v01"}, {"number": 2, "folder": "v02"},
+    ]});
+    fs::write(work.path("book.json"), book.to_string()).unwrap();
+    let flow = |nodes: Value| {
+        let file = work.path("flow.json");
+        fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
+        file
+    };
+    let file = flow(json!({
+        "load": {"type": "load_folder"},
+        "save": {"type": "save_folder", "from": "load", "params": {"path": "out"}},
+    }));
+    let orchestra =
+        |verb: &str, options: &str| on(&work.home, "orchestra", &[Path::new(verb), &file], options);
+
+    let valid = orchestra("validate", "--book book.json");
+    assert!(
+        valid.out.contains("is fine for 2 volumes"),
+        "{}{}",
+        valid.out,
+        valid.err
+    );
+    assert_eq!(orchestra("run", "-vol 2").code, Some(2));
+    let unknown = orchestra("run", "--book book.json -vol 9");
+    assert_eq!(unknown.code, Some(1), "{}", unknown.err);
+    assert!(
+        unknown.err.contains("the book has no volume 9"),
+        "{}",
+        unknown.err
+    );
+    let one = orchestra("run", "--book book.json -vol 2");
+    assert_eq!(one.code, Some(0), "{}", one.err);
+    assert_eq!(names(&work.path("out")), ["v02"]);
+
+    flow(json!({
+        "load": {"type": "load_folder"},
+        "ask": {"type": "confirm", "from": "load"},
+        "save": {"type": "save_folder", "from": "ask", "params": {"path": "asked"}},
+    }));
+    let asked = orchestra("run", "--book book.json");
+    assert_ne!(asked.code, Some(0));
+    let told = format!("{}{}", asked.out, asked.err);
+    for part in [
+        "only asked in a terminal",
+        "nothing of volume 1 was saved",
+        "Not started: volume 2.",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(!work.path("asked").exists());
 }
 
 #[test]
