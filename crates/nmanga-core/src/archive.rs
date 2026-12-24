@@ -323,7 +323,8 @@ pub fn is_archive(path: &Path) -> bool {
     path.is_file() && matches!(sniff(path), Ok(Some(_)))
 }
 
-/// The folders and the archives in `folder`, in natural order.
+/// The folders and the archives in `folder`, in natural order. Without the `.nmanga-` folders, where a
+/// run of a workflow keeps its pages until it is done.
 pub fn collect_all_comics(folder: &Path) -> Result<Vec<PathBuf>, ArchiveError> {
     let failed = |error| ArchiveError::Open {
         path: folder.to_path_buf(),
@@ -331,7 +332,11 @@ pub fn collect_all_comics(folder: &Path) -> Result<Vec<PathBuf>, ArchiveError> {
     };
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).map_err(failed)? {
-        let path = entry.map_err(failed)?.path();
+        let entry = entry.map_err(failed)?;
+        if entry.file_name().to_string_lossy().starts_with(".nmanga-") {
+            continue;
+        }
+        let path = entry.path();
         let comic = path.extension().is_some_and(|extension| {
             ARCHIVE_EXTENSIONS
                 .iter()
@@ -1318,7 +1323,9 @@ mod tests {
             save_as(&dir, name, &zip);
         }
         save_as(&dir, "v5.cbz", b"not an archive");
-        fs::create_dir(dir.path().join("v1")).unwrap();
+        for name in ["v1", ".nmanga-waiting-a1B2c3.tmp"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
 
         let found = collect_all_comics(dir.path()).unwrap();
         let expected =

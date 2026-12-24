@@ -306,6 +306,8 @@ is an error.
 
 - A folder or an archive is read in natural order, so `p2` comes before `p10`. `select` counts pages
   from 1 in that order.
+- Only the images right in a folder are read, not those in folders inside of it. Run several volumes
+  with a book. An archive is read with all of its folders.
 - A page keeps its name. An encode node changes the extension, and `rename` the rest. A page in no
   chapter keeps its name, with a warning.
 - A joined spread is named as `spreads join` names it, such as `p004-005`, and takes the place of
