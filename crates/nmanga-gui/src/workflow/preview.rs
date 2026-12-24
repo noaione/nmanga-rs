@@ -1,0 +1,575 @@
+//! One page before and after the workflow, or one of its nodes.
+
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use eframe::egui::emath::GuiRounding;
+use eframe::egui::{
+    Align2, Button, Color32, ColorImage, Context, CursorIcon, DragValue, Frame, Label, Margin,
+    Panel, Pos2, Rect, RichText, Role, Sense, Spinner, TextureHandle, TextureOptions, Ui, Vec2,
+    WidgetInfo, pos2, vec2,
+};
+use nmanga_core::cancel::CancelToken;
+use nmanga_image::codec;
+use nmanga_image::resize::{ResizeTarget, resize};
+use nmanga_orchestra::{Observer, Options, Picture, Preview, Previewer, RunError};
+
+use super::run::{GONE, Order, cache_dir, in_window};
+use crate::look::{self, palette};
+use crate::parts::{Level, say_in};
+
+/// How long a workflow stays the same before a page is made with it, in seconds.
+const REST: f64 = 0.3;
+/// How near to the line it can be taken.
+const NEAR: f32 = 10.0;
+
+/// What is to be seen.
+#[derive(Clone, PartialEq)]
+struct Ask {
+    order: Order,
+    place: usize,
+    /// Only what this node does.
+    node: Option<String>,
+    /// The pixels to fit the page into, or `None` for all of its own.
+    room: Option<[u32; 2]>,
+    /// The most pixels that a side can have.
+    most: u32,
+}
+
+/// The page on one side of the line.
+struct Side<T> {
+    picture: T,
+    /// Of the page itself.
+    size: (u32, u32),
+    file_size: Option<u64>,
+}
+
+struct Seen<T> {
+    pages: usize,
+    name: String,
+    output: Option<&'static str>,
+    sides: [Side<T>; 2],
+    notes: Vec<(Level, String)>,
+}
+
+type Answer = Result<Seen<ColorImage>, String>;
+
+struct Worker {
+    asks: Sender<(Ask, CancelToken)>,
+    answers: Receiver<(Ask, Answer)>,
+}
+
+/// Keeps what is said about a page.
+#[derive(Default)]
+struct Notes(Mutex<Vec<(Level, String)>>);
+
+impl Notes {
+    fn add(&self, level: Level, text: String) {
+        let mut notes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        notes.push((level, in_window(&text)));
+    }
+}
+
+impl Observer for Notes {
+    fn note(&self, node: &str, text: &str) {
+        self.add(Level::Info, format!("`{node}`: {text}"));
+    }
+
+    fn warning(&self, text: &str) {
+        self.add(Level::Warning, text.to_owned());
+    }
+
+    #[cfg(feature = "epub-render")]
+    fn find_browser(&self) -> Result<Option<std::path::PathBuf>, String> {
+        Ok(super::run::browser())
+    }
+}
+
+/// The last page that was made. Another node of it can be looked at without making it again.
+struct Made {
+    order: Order,
+    place: usize,
+    names: Vec<String>,
+    preview: Preview,
+    notes: Vec<(Level, String)>,
+}
+
+/// `None` if it was cancelled.
+fn make(
+    previewer: &mut Previewer,
+    ask: &Ask,
+    cancel: &CancelToken,
+) -> Option<Result<Made, String>> {
+    let workflow = match ask.order.clone().without_targets().load() {
+        Ok(workflow) => workflow,
+        Err(mistakes) => return Some(Err(mistakes.join("\n"))),
+    };
+    let options = Options {
+        threads: 1,
+        force: false,
+        cache_dir: cache_dir(),
+        cancel: cancel.clone(),
+    };
+    let notes = Notes::default();
+    let preview = match previewer.show(&workflow, ask.place, &options, &notes) {
+        Ok(preview) => preview,
+        Err(RunError::Cancelled(_)) => return None,
+        Err(error) => return Some(Err(in_window(&error.to_string()))),
+    };
+    Some(Ok(Made {
+        order: ask.order.clone(),
+        place: ask.place,
+        names: workflow.steps.into_iter().map(|step| step.name).collect(),
+        preview,
+        notes: notes.0.into_inner().unwrap_or_else(PoisonError::into_inner),
+    }))
+}
+
+fn side(picture: &Picture, ask: &Ask) -> Result<Side<ColorImage>, String> {
+    let failed = |error: codec::ImageError| format!("This page cannot be shown: {error}");
+    let mut image = picture.image().map_err(failed)?;
+    let size = image.size();
+    let [width, height] = ask.room.unwrap_or([ask.most; 2]);
+    let target = ResizeTarget::Fit { width, height };
+    if target.size(size).0 < size.0 {
+        image = resize(&image, target, "area").map_err(failed)?;
+    }
+    let (pixels, (width, height)) = codec::rgb8(&image).map_err(failed)?;
+    Ok(Side {
+        picture: ColorImage::from_rgb([width as usize, height as usize], &pixels),
+        size,
+        file_size: picture.file_size(),
+    })
+}
+
+fn look_at(made: &Made, ask: &Ask) -> Answer {
+    let shown = &made.preview.shown;
+    let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
+        return Err("There are no pages to show".to_owned());
+    };
+    let (first, last) = match &ask.node {
+        None => (first, last),
+        Some(node) => {
+            let found = shown.iter().find(|shown| made.names[shown.step] == *node);
+            let found = found.ok_or("This page does not come to this node")?;
+            (found, found)
+        }
+    };
+    Ok(Seen {
+        pages: made.preview.pages,
+        name: last.name.display().to_string(),
+        output: last.output.filter(|_| ask.node.is_some()),
+        sides: [side(&first.before, ask)?, side(&last.after, ask)?],
+        notes: match &ask.node {
+            None => made.notes.clone(),
+            Some(node) => {
+                let start = format!("`{node}`: ");
+                let notes = made.notes.iter();
+                let notes = notes.filter(|(_, text)| text.starts_with(&start));
+                notes.cloned().collect()
+            }
+        },
+    })
+}
+
+impl Worker {
+    fn start(context: &Context) -> Self {
+        let (asks, asked) = channel::<(Ask, CancelToken)>();
+        let (answer, answers) = channel();
+        let context = context.clone();
+        thread::spawn(move || {
+            let mut previewer = Previewer::default();
+            let mut made: Option<Made> = None;
+            while let Ok(mut next) = asked.recv() {
+                while let Ok(newer) = asked.try_recv() {
+                    next = newer;
+                }
+                let (ask, cancel) = next;
+                let is_same = |made: &Made| made.order == ask.order && made.place == ask.place;
+                let seen = match made.take().filter(is_same) {
+                    Some(same) => Ok(same),
+                    None => match make(&mut previewer, &ask, &cancel) {
+                        Some(new) => new,
+                        None => continue,
+                    },
+                };
+                let seen = seen.and_then(|new| look_at(made.insert(new), &ask));
+                if answer.send((ask, seen)).is_err() {
+                    return;
+                }
+                context.request_repaint();
+            }
+        });
+        Self { asks, answers }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Zoom {
+    Fit,
+    /// So many pixels of the screen for each of the page.
+    Times(u8),
+}
+
+pub struct PreviewPanel {
+    pub is_open: bool,
+    place: usize,
+    zoom: Zoom,
+    /// Where the line is, from 0 to 1. What is left of it is before.
+    line: f32,
+    /// What is in the middle of a page that is larger than its room, from 0 to 1.
+    middle: Pos2,
+    is_line_held: bool,
+
+    worker: Option<Worker>,
+    asked: Option<(Ask, CancelToken)>,
+    /// What to ask for, and since when.
+    wanted: Option<(Ask, f64)>,
+    is_waiting: bool,
+    seen: Option<Result<Seen<TextureHandle>, String>>,
+}
+
+impl Default for PreviewPanel {
+    fn default() -> Self {
+        Self {
+            is_open: false,
+            place: 0,
+            zoom: Zoom::Fit,
+            line: 0.5,
+            middle: pos2(0.5, 0.5),
+            is_line_held: false,
+            worker: None,
+            asked: None,
+            wanted: None,
+            is_waiting: false,
+            seen: None,
+        }
+    }
+}
+
+impl Drop for PreviewPanel {
+    fn drop(&mut self) {
+        self.rest();
+    }
+}
+
+/// `640 KB`, or `1.4 MB`.
+fn size_text(bytes: u64) -> String {
+    match bytes as f64 / 1000.0 {
+        kilo if kilo < 1000.0 => format!("{kilo:.0} KB"),
+        kilo => format!("{:.1} MB", kilo / 1000.0),
+    }
+}
+
+fn facts<T>(side: &Side<T>) -> String {
+    let (width, height) = side.size;
+    let size = side
+        .file_size
+        .map(|bytes| format!(", {}", size_text(bytes)));
+    format!("{width} × {height}{}", size.unwrap_or_default())
+}
+
+impl PreviewPanel {
+    /// Stops what is being made, and frees the memory of the models.
+    pub fn rest(&mut self) {
+        if let Some((_, cancel)) = self.asked.take() {
+            cancel.cancel();
+        }
+        (self.worker, self.wanted, self.is_waiting) = (None, None, false);
+    }
+
+    /// For another workflow.
+    pub fn forget(&mut self) {
+        self.rest();
+        (self.place, self.seen) = (0, None);
+    }
+
+    fn take_answers(&mut self, context: &Context) {
+        while let Some(worker) = &self.worker {
+            let (ask, answer) = match worker.answers.try_recv() {
+                Ok(answer) => answer,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    // What was asked stays, so that it is not tried again right away.
+                    (self.worker, self.is_waiting) = (None, false);
+                    self.seen = Some(Err(GONE.to_owned()));
+                    return;
+                }
+            };
+            if self.asked.as_ref().is_none_or(|(asked, _)| *asked != ask) {
+                continue;
+            }
+            self.is_waiting = false;
+            let options = match ask.room {
+                Some(_) => TextureOptions::LINEAR,
+                None => TextureOptions::NEAREST,
+            };
+            self.seen = Some(answer.map(|seen| Seen {
+                pages: seen.pages,
+                name: seen.name,
+                output: seen.output,
+                sides: seen.sides.map(|side| Side {
+                    picture: context.load_texture("preview", side.picture, options),
+                    size: side.size,
+                    file_size: side.file_size,
+                }),
+                notes: seen.notes,
+            }));
+        }
+    }
+
+    /// Asks for a page once nothing has changed for a moment.
+    fn follow(&mut self, ask: Ask, ui: &Ui) {
+        if self.asked.as_ref().is_some_and(|(asked, _)| *asked == ask) {
+            self.wanted = None;
+            return;
+        }
+        let (now, is_held) = ui.input(|input| (input.time, input.pointer.any_down()));
+        let since = match &self.wanted {
+            Some((wanted, since)) if *wanted == ask => *since,
+            _ => now,
+        };
+        // The first one has nothing to wait for.
+        if self.asked.is_some() && (is_held || now - since < REST) {
+            self.wanted = Some((ask, since));
+            let rest = Duration::from_secs_f64(REST);
+            return ui.ctx().request_repaint_after(rest);
+        }
+        self.rest_for(&ask);
+        let worker = self.worker.get_or_insert_with(|| Worker::start(ui.ctx()));
+        let cancel = CancelToken::default();
+        // If it is gone, the next frame tells that.
+        let _ = worker.asks.send((ask.clone(), cancel.clone()));
+        (self.asked, self.wanted, self.is_waiting) = (Some((ask, cancel)), None, true);
+    }
+
+    /// Stops the page that is being made, unless `next` is about the same one.
+    fn rest_for(&self, next: &Ask) {
+        if let Some((ask, cancel)) = &self.asked
+            && (ask.order != next.order || ask.place != next.place)
+        {
+            cancel.cancel();
+        }
+    }
+
+    /// `node` has the name and the title of the one that is selected.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        order: Order,
+        node: Option<(&str, &str)>,
+        is_running: bool,
+    ) {
+        self.take_answers(ui.ctx());
+        self.controls(ui);
+        let compared = match node {
+            Some((_, title)) => format!("What {title} does"),
+            None => "What the workflow does".to_owned(),
+        };
+        ui.label(look::bold(compared)).on_hover_text(
+            "Select a node to see only what it does, or none for the whole workflow",
+        );
+        Panel::bottom("preview facts")
+            .frame(Frame::new().inner_margin(Margin {
+                top: 10,
+                ..Margin::ZERO
+            }))
+            .show(ui, |ui| self.facts(ui));
+
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let text = format!("preview of page {}", self.place + 1);
+        response.widget_info(|| WidgetInfo::labeled(Role::Image, ui.is_enabled(), &text));
+        if is_running {
+            ui.put(
+                rect,
+                Label::new("No preview while the workflow runs").wrap(),
+            );
+            return;
+        }
+        let pixels = ui.pixels_per_point();
+        let room = (rect.size() * pixels).floor().max(Vec2::splat(1.0));
+        let ask = Ask {
+            order,
+            place: self.place,
+            node: node.map(|(name, _)| name.to_owned()),
+            room: (self.zoom == Zoom::Fit).then_some([room.x as u32, room.y as u32]),
+            most: ui.input(|input| input.max_texture_side) as u32,
+        };
+        self.follow(ask, ui);
+
+        match &self.seen {
+            None => {}
+            Some(Err(text)) => {
+                let text = RichText::new(text).color(palette(ui).error);
+                ui.put(rect, Label::new(text).wrap());
+            }
+            Some(Ok(seen)) => {
+                let [before, after] = &seen.sides;
+                let size = vec2(after.size.0 as f32, after.size.1 as f32);
+                let size = match self.zoom {
+                    Zoom::Fit => size * (room / size).min_elem(),
+                    Zoom::Times(times) => size * f32::from(times),
+                } / pixels;
+                let moved = match self.zoom {
+                    Zoom::Fit => Vec2::ZERO,
+                    Zoom::Times(_) => response.drag_delta() + scrolled(ui, rect),
+                };
+                // As far as its edges, or centered if all of it fits.
+                let most = ((size - rect.size()) / size / 2.0).max(Vec2::ZERO);
+                if !self.is_line_held {
+                    self.middle -= moved / size;
+                }
+                let center = pos2(0.5, 0.5);
+                self.middle = self.middle.clamp(center - most, center + most);
+                let from = rect.center() - self.middle.to_vec2() * size;
+                let page = Rect::from_min_size(from.round_to_pixels(pixels), size);
+                let visible = page.intersect(rect);
+
+                let mut line = visible.left() + self.line * visible.width();
+                let pointer = ui.input(|input| input.pointer.latest_pos());
+                let is_near = |at: Pos2| (at.x - line).abs() <= NEAR && visible.contains(at);
+                if response.drag_started() {
+                    let from = ui.input(|input| input.pointer.press_origin());
+                    self.is_line_held = self.zoom == Zoom::Fit || from.is_some_and(is_near);
+                }
+                let is_over = response.hovered() && pointer.is_some_and(is_near);
+                if self.is_line_held || is_over {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                }
+                if !ui.input(|input| input.pointer.primary_down()) {
+                    self.is_line_held = false;
+                }
+                if let Some(at) = pointer.filter(|_| self.is_line_held) {
+                    self.line = ((at.x - visible.left()) / visible.width()).clamp(0.0, 1.0);
+                    line = visible.left() + self.line * visible.width();
+                }
+
+                let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                let (left, right) = visible.split_left_right_at_x(line);
+                for (side, part) in [(before, left), (after, right)] {
+                    let painter = ui.painter().with_clip_rect(part.intersect(ui.clip_rect()));
+                    painter.image(side.picture.id(), page, whole, Color32::WHITE);
+                }
+                let palette = palette(ui);
+                if self.line > 0.0 && self.line < 1.0 {
+                    let line = Rect::from_x_y_ranges(line - 1.0..=line + 1.0, visible.y_range());
+                    ui.painter().rect_filled(line, 0.0, palette.accent);
+                }
+                for (name, part, corner) in [
+                    ("Before", left, Align2::LEFT_TOP),
+                    ("After", right, Align2::RIGHT_TOP),
+                ] {
+                    let font = look::bold_font(11.0);
+                    let color = ui.visuals().text_color();
+                    let text = ui.painter().layout_no_wrap(name.to_owned(), font, color);
+                    let chip = corner.align_size_within_rect(text.size() + vec2(12.0, 6.0), part);
+                    if chip.width() <= part.width() {
+                        ui.painter().rect_filled(chip, 0.0, ui.visuals().panel_fill);
+                        ui.painter().galley(chip.min + vec2(6.0, 3.0), text, color);
+                    }
+                }
+            }
+        }
+        if self.is_waiting {
+            let place = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+            ui.put(place, Spinner::new().size(28.0));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn sizes(&self) -> Option<[(u32, u32); 2]> {
+        let seen = self.seen.as_ref()?.as_ref().ok()?;
+        Some([seen.sides[0].size, seen.sides[1].size])
+    }
+
+    #[cfg(test)]
+    pub fn is_done(&self, name: &str) -> bool {
+        let seen = self.seen.as_ref().and_then(|seen| seen.as_ref().ok());
+        !self.is_waiting && self.wanted.is_none() && seen.is_some_and(|seen| seen.name == name)
+    }
+
+    #[cfg(test)]
+    pub fn has_failed(&self) -> bool {
+        matches!(self.seen, Some(Err(_)))
+    }
+
+    fn controls(&mut self, ui: &mut Ui) {
+        let pages = match &self.seen {
+            Some(Ok(seen)) => seen.pages,
+            // Not known, so nothing is refused.
+            _ => self.place + 1,
+        };
+        self.place = self.place.min(pages.saturating_sub(1));
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.place > 0, Button::new("Previous"))
+                .clicked()
+            {
+                self.place -= 1;
+            }
+            if ui
+                .add_enabled(self.place + 1 < pages, Button::new("Next"))
+                .clicked()
+            {
+                self.place += 1;
+            }
+            let mut page = self.place + 1;
+            let label = ui.label("Page");
+            ui.add(DragValue::new(&mut page).range(1..=pages.max(1)))
+                .labelled_by(label.id);
+            self.place = page - 1;
+            ui.weak(format!("of {pages}"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (name, line) in [("Before", 1.0), ("Both", 0.5), ("After", 0.0)] {
+                let is_on = match name {
+                    "Both" => self.line > 0.0 && self.line < 1.0,
+                    _ => self.line == line,
+                };
+                if ui.add(Button::new(name).selected(is_on)).clicked() && !is_on {
+                    self.line = line;
+                }
+            }
+            ui.add_space(6.0);
+            for (name, zoom) in [
+                ("Fit", Zoom::Fit),
+                ("100%", Zoom::Times(1)),
+                ("200%", Zoom::Times(2)),
+            ] {
+                if ui
+                    .add(Button::new(name).selected(self.zoom == zoom))
+                    .clicked()
+                {
+                    self.zoom = zoom;
+                }
+            }
+        });
+    }
+
+    fn facts(&self, ui: &mut Ui) {
+        let Some(Ok(seen)) = &self.seen else {
+            return;
+        };
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.add(Label::new(&seen.name).truncate());
+        let [before, after] = &seen.sides;
+        ui.weak(format!("Before: {}", facts(before)));
+        ui.weak(format!("After: {}", facts(after)));
+        if let Some(output) = seen.output {
+            ui.label(format!("This page goes on as {output}"));
+        }
+        for (level, text) in &seen.notes {
+            say_in(ui, *level, text);
+        }
+    }
+}
+
+/// How far the page is scrolled, if the pointer is on it.
+fn scrolled(ui: &Ui, rect: Rect) -> Vec2 {
+    match ui.rect_contains_pointer(rect) {
+        true => ui.input(|input| input.smooth_scroll_delta()),
+        false => Vec2::ZERO,
+    }
+}

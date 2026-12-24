@@ -2,6 +2,7 @@
 
 mod canvas;
 mod document;
+mod preview;
 mod run;
 
 use std::collections::BTreeMap;
@@ -26,6 +27,7 @@ use serde_json::{Map, Number, Value};
 use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
 pub use document::on_one_line;
 use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
+use preview::PreviewPanel;
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
 use crate::drops::dropped_on;
@@ -70,6 +72,7 @@ pub struct WorkflowView {
     finished: Option<PathBuf>,
     /// A `confirm` node asks this.
     question: Option<(String, Sender<bool>)>,
+    preview: PreviewPanel,
 }
 
 impl Default for WorkflowView {
@@ -100,6 +103,7 @@ impl Default for WorkflowView {
             messages: Vec::new(),
             finished: None,
             question: None,
+            preview: PreviewPanel::default(),
         }
     }
 }
@@ -166,6 +170,7 @@ impl WorkflowView {
         (self.selected, self.draft, self.board, self.finished) = (None, None, None, None);
         self.messages.clear();
         self.checker = Checker::default();
+        self.preview.forget();
         self.fit = Fit::In(3);
     }
 
@@ -272,6 +277,8 @@ impl WorkflowView {
     fn run(&mut self, context: &Context) {
         self.messages.clear();
         (self.board, self.finished) = (None, None);
+        // The run needs the memory of the GPU.
+        self.preview.rest();
         self.job = Some(Job::start(self.order(), self.threads, self.force, context));
     }
 
@@ -368,7 +375,7 @@ impl WorkflowView {
             .show(ui, |ui| self.list(ui));
         Panel::right("settings")
             .resizable(true)
-            .default_size(320.0)
+            .default_size(340.0)
             .size_range(280.0..=560.0)
             .frame(side.inner_margin(Margin::same(16)))
             .show(ui, |ui| {
@@ -390,6 +397,23 @@ impl WorkflowView {
                     }
                 });
             });
+
+        if self.preview.is_open {
+            // Some of the graph stays in view.
+            let most = (ui.available_width() - 120.0).max(260.0);
+            Panel::right("preview")
+                .resizable(true)
+                .default_size((ui.available_width() * 0.6).min(most))
+                .size_range(260.0..=most)
+                .frame(side.inner_margin(Margin::same(16)))
+                .show(ui, |ui| {
+                    let graph = &self.document.graph;
+                    let node = self.selected.and_then(|id| graph.get_node(id));
+                    let node = node.map(|node| (node.name.as_str(), node.kind.title));
+                    let is_running = self.job.is_some();
+                    self.preview.show(ui, order.clone(), node, is_running);
+                });
+        }
 
         let (by_node, others) = self.mistakes();
         if !others.is_empty() || !self.messages.is_empty() {
@@ -471,6 +495,17 @@ impl WorkflowView {
                     .clicked()
                 {
                     self.fit = Fit::In(1);
+                }
+                let is_open = self.preview.is_open;
+                if ui
+                    .add(Button::new("Preview").selected(is_open))
+                    .on_hover_text("See a page before and after, without saving anything")
+                    .clicked()
+                {
+                    self.preview.is_open = !is_open;
+                    self.preview.rest();
+                    // The graph has another room now, once the panel is there.
+                    self.fit = Fit::In(2);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(6.0);
@@ -695,7 +730,6 @@ impl WorkflowView {
         let kind = self.document.graph[id].kind;
         let mut is_removed = false;
         ui.horizontal(|ui| {
-            ui.heading(kind.title);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .button("Close")
@@ -705,6 +739,10 @@ impl WorkflowView {
                     self.selected = None;
                 }
                 is_removed = ui.button("Remove").clicked();
+                // The rest of the row is for the title, which can be long.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(Label::new(RichText::new(kind.title).heading()).truncate());
+                });
             });
         });
         if is_removed {
@@ -1227,6 +1265,55 @@ mod tests {
             "{}",
             messages(&harness)
         );
+    }
+
+    #[test]
+    fn a_page_is_seen_before_and_after() {
+        let dir = TempDir::new().unwrap();
+        let between = json!({
+            "small": {"type": "rescale", "from": "load", "params": {"kernel": "area", "mode": "width", "width": 10}},
+            "last": {"type": "encode_jpeg", "from": "small"},
+        });
+        let mut harness = window();
+        harness.state_mut().open(write_flow(&dir, between));
+        harness.run_steps(3);
+        let seen = |view: &WorkflowView| view.preview.sizes();
+        // Where to save is not known yet, and does not matter.
+        click(&mut harness, "Preview");
+        wait(&mut harness, |view| seen(view).is_some());
+        assert_eq!(seen(harness.state()), Some([(20, 30), (10, 15)]));
+        harness.get_by_label("What the workflow does");
+        harness.get_by_label("001.jpg");
+        harness.get_by_label("of 3");
+
+        click(&mut harness, "Next");
+        harness.get_by_label("preview of page 2");
+        wait(&mut harness, |view| view.preview.is_done("002.jpg"));
+
+        // Only one node, and what it is set to now.
+        let small = node(&harness, "small");
+        harness.state_mut().selected = Some(small);
+        wait(&mut harness, |view| view.preview.is_done("002.png"));
+        let document = &mut harness.state_mut().document;
+        document.graph[small]
+            .params
+            .insert("width".into(), 12.into());
+        wait(&mut harness, |view| {
+            seen(view) == Some([(20, 30), (12, 18)])
+        });
+
+        click(&mut harness, "100%");
+        click(&mut harness, "After");
+        wait(&mut harness, |view| view.preview.is_done("002.png"));
+
+        // A mistake is told instead, and nothing was saved by any of it.
+        let document = &mut harness.state_mut().document;
+        document.graph[small]
+            .params
+            .insert("width".into(), "a".into());
+        wait(&mut harness, |view| view.preview.has_failed());
+        let names = fs::read_dir(dir.path()).unwrap();
+        assert_eq!(names.count(), 2);
     }
 
     #[test]

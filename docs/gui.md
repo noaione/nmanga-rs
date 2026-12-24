@@ -74,6 +74,30 @@ Click the background to see the inputs and options on the right. They are not pa
 Changes during a run count from the next one. "Stop", or closing the window, saves nothing of the volume
 that runs.
 
+## seeing a page before and after
+
+"Preview" shows what the workflow makes of one page, without saving anything. The folder to save to can still
+be empty then.
+
+- Drag the line over the page to compare. "Before" and "After" show only one of them, in the same place.
+- Select a node to see only what that node does. With none selected it is the whole workflow, from the page as
+  it was loaded to the one that would be saved.
+- "100%" and "200%" show the pixels as they are. Drag the page or scroll to move it.
+- The size of the picture and of its file are below the page. There is no file size while a page is not
+  encoded.
+
+The page is made again a moment after something is changed. With a book, or with "Once for each folder inside",
+the pages are those of the first volume.
+
+A page is on its own here, so nodes that need all pages do less than in a run:
+
+| node | in the preview |
+| --- | --- |
+| Auto level | goes by the black of this page, and not by the one that most pages share |
+| Join spreads | does not join pages |
+| Renumber pages | keeps the name |
+| Ask to go on | does not ask |
+
 ## making a book file
 
 1. Drop the folders of the volumes on the tab, or choose "Add folders…". "Add files…" is for archives, PDFs

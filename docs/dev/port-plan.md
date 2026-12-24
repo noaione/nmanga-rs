@@ -196,9 +196,8 @@ runner and the one for book files are done, see [gui.md](../gui.md).
 
 Ideas the maintainer wants, in about this order:
 
-1. One page before and after a workflow, to tune `autolevel` or `infer`.
-2. A queue: several volumes that run one after another.
-3. Remembering recent files, the size of the window and the last output folder.
+1. A queue: several volumes that run one after another.
+2. Remembering recent files, the size of the window and the last output folder.
 
 It also needs a place in the releases.
 

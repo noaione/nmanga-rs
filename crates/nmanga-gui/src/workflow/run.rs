@@ -17,7 +17,7 @@ use nmanga_orchestra::{
     Goal, LoadError, NodeProgress, Observer, Options, Progress, RunError, Saved, Setup, Workflow,
     check_file, run,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::parts::Level;
 use crate::plan::count;
@@ -58,7 +58,36 @@ pub fn in_window(text: &str) -> String {
 }
 
 impl Order {
-    fn load(&self) -> Result<Workflow, Vec<String>> {
+    /// For a look at one page. Nothing is saved then, so it does not matter where to.
+    pub fn without_targets(mut self) -> Self {
+        let nowhere = env::temp_dir().join("nmanga-preview").display().to_string();
+        let mut used = Vec::new();
+        let nodes = self.file.get_mut("nodes").and_then(Value::as_object_mut);
+        for node in nodes.into_iter().flat_map(|nodes| nodes.values_mut()) {
+            let kind = node.get("type").and_then(Value::as_str);
+            if kind.is_some_and(|kind| kind.starts_with("save_"))
+                && let Some(node) = node.as_object_mut()
+            {
+                let params = node.entry("params").or_insert_with(|| Map::new().into());
+                if let Some(params) = params.as_object_mut() {
+                    params.insert("path".into(), nowhere.clone().into());
+                }
+            }
+            let params = node.get("params").and_then(Value::as_object);
+            let params = params.into_iter().flat_map(Map::values);
+            let inputs = params.filter_map(|value| value.as_str()?.strip_prefix('$'));
+            used.extend(inputs.map(str::to_owned));
+        }
+        let inputs = self.file.get("inputs").and_then(Value::as_object);
+        for name in inputs.into_iter().flat_map(Map::keys) {
+            if !used.contains(name) && !self.values.iter().any(|(given, _)| given == name) {
+                self.values.push((name.clone(), nowhere.clone()));
+            }
+        }
+        self
+    }
+
+    pub fn load(&self) -> Result<Workflow, Vec<String>> {
         let one = |text: String| vec![in_window(&text)];
         let volumes = self.volumes.split(',').map(str::trim);
         let volumes: Vec<Volume> = volumes
@@ -192,6 +221,19 @@ impl Teller {
     }
 }
 
+#[cfg(feature = "epub-render")]
+pub fn browser() -> Option<PathBuf> {
+    use nmanga_ebook::epub::render::{downloaded_browser, find_browser};
+
+    let folder = config::local_folder().map(|folder| folder.join("chromium"));
+    find_browser().or_else(|| downloaded_browser(&folder?))
+}
+
+/// Where models keep what they made for the GPU.
+pub fn cache_dir() -> Option<PathBuf> {
+    config::local_folder().map(|folder| folder.join("pgrt"))
+}
+
 /// The window looks at the progress itself from time to time, so that is not told.
 impl Observer for Teller {
     fn volume_started(&self, volume: &str, at: usize, of: usize) {
@@ -208,10 +250,7 @@ impl Observer for Teller {
 
     #[cfg(feature = "epub-render")]
     fn find_browser(&self) -> Result<Option<PathBuf>, String> {
-        use nmanga_ebook::epub::render::{downloaded_browser, find_browser};
-
-        let folder = config::local_folder().map(|folder| folder.join("chromium"));
-        Ok(find_browser().or_else(|| downloaded_browser(&folder?)))
+        Ok(browser())
     }
 
     fn note(&self, node: &str, text: &str) {
@@ -253,7 +292,7 @@ impl Job {
         let options = Options {
             threads,
             force,
-            cache_dir: config::local_folder().map(|folder| folder.join("pgrt")),
+            cache_dir: cache_dir(),
             cancel: cancel.clone(),
         };
         let (sender, told) = channel();
