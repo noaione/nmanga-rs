@@ -246,6 +246,9 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: collect the licenses of what is in the binaries
+        run: python3 scripts/third_party_licenses.py dist/THIRD-PARTY-LICENSES.txt
+
       - name: make the draft
         env:
           VERSION: ${{ github.ref }}

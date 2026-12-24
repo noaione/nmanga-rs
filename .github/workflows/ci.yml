@@ -53,6 +53,11 @@ jobs:
           # keeps 10 GB.
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
+      # A new dependency without a license text would only be noticed at the next release.
+      - name: collect the licenses
+        if: runner.os == 'Linux'
+        run: python3 scripts/third_party_licenses.py "$RUNNER_TEMP/licenses.txt"
+
       - name: check the formatting
         run: cargo fmt --all -- --check
 

@@ -24,7 +24,8 @@ update anymore.
 ## making a release
 
 1. Set the version in `Cargo.toml` and `CHANGELOG.md`, commit, and push a tag such as `v0.1.0`.
-2. Run the `Release builds` workflow on that tag. It makes a draft of a release.
+2. Run the `Release builds` workflow on that tag. It makes a draft of a release, with the binaries and
+   `THIRD-PARTY-LICENSES.txt`. That is written by `scripts/third_party_licenses.py`.
 3. Try the binaries of the draft, then publish it on GitHub.
 4. `Publish the update` starts by itself. Approve it, and it signs the files and uploads them, with
    `latest.json` last.

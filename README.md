@@ -139,3 +139,5 @@ nmanga autosplit ./volumes -t "Some Series" -pub "Some Publisher"
 ## licence
 
 [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/)
+
+The licenses of what else is in the binaries are in the `THIRD-PARTY-LICENSES.txt` of each release.
