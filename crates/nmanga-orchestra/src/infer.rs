@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec::Image;
@@ -64,7 +65,7 @@ impl Sessions {
         }
     }
 
-    /// The page that the model of `infer` makes of `image`.
+    /// The page that the model of `infer` makes of `image`, and how long the GPU worked on it.
     pub(crate) fn run(
         &self,
         node: &str,
@@ -73,7 +74,7 @@ impl Sessions {
         image: &Image,
         cancel: &CancelToken,
         observer: &dyn Observer,
-    ) -> Result<Image, String> {
+    ) -> Result<(Image, Duration), String> {
         let found = self
             .opened
             .iter()

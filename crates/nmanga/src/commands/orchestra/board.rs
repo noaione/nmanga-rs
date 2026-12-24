@@ -39,17 +39,73 @@ struct Node {
     looked: usize,
     /// How many pages will leave, if it says so itself.
     due: Option<usize>,
+    packed: usize,
+    /// Since when it works, if it does right now. That time is not in `now` yet.
+    since: Option<Instant>,
+    now: Work,
+    /// Of the volumes before this one.
+    earlier: Work,
+}
+
+/// What a node has done.
+#[derive(Clone, Default)]
+struct Work {
     /// The pages that left each output.
     passed: Vec<usize>,
-    packed: usize,
     /// Its part of the run.
     took: Duration,
-    /// Since when it works, if it does right now.
-    since: Option<Instant>,
-    /// How long it worked before that on the pages that leave, without the time it had none.
+    /// How long it worked on the pages that leave, without the time it had none.
     worked: Duration,
-    /// Of the volumes before this one.
-    earlier: (Vec<usize>, Duration),
+    /// Those of the pages, as they came to it.
+    pixels: u64,
+    /// How long the GPU worked, for a node that uses one.
+    gpu: Duration,
+}
+
+impl Work {
+    fn new(outputs: usize) -> Self {
+        Self {
+            passed: vec![0; outputs.max(1)],
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        for (all, pages) in self.passed.iter_mut().zip(&other.passed) {
+            *all += pages;
+        }
+        self.took += other.took;
+        self.worked += other.worked;
+        self.pixels += other.pixels;
+        self.gpu += other.gpu;
+    }
+
+    fn sum(&self) -> usize {
+        self.passed.iter().sum()
+    }
+
+    /// Such as `52.0 MPx/s` and `3.3 img/s`, each empty if it is not known. On the GPU only its own
+    /// time counts, not that of opening the model or of waiting for another node.
+    fn speeds(&self) -> (String, String) {
+        let time = if self.gpu.is_zero() {
+            self.worked
+        } else {
+            self.gpu
+        };
+        let speed = |amount: f64, unit: &str| {
+            let speed = amount / time.as_secs_f64();
+            let digits = usize::from(speed < 100.0);
+            if amount == 0.0 || time < SHORT {
+                String::new()
+            } else {
+                format!("{speed:.digits$} {unit}")
+            }
+        };
+        (
+            speed(self.pixels as f64 / 1e6, "MPx/s"),
+            speed(self.sum() as f64, "img/s"),
+        )
+    }
 }
 
 /// How many pages will leave a node, and whether they all have.
@@ -65,21 +121,14 @@ fn paint(style: Style, text: impl std::fmt::Display) -> String {
     format!("{style}{text}{style:#}")
 }
 
-fn speed(pages: usize, time: Duration) -> String {
-    if pages == 0 || time < SHORT {
-        return String::new();
-    }
-    format!("{:.1} img/s", pages as f64 / time.as_secs_f64())
-}
-
 impl Node {
     /// How long it has worked. It stands still while there is no page to work on.
     fn time(&self, now: Instant) -> Duration {
-        self.worked + self.since.map_or(Duration::ZERO, |since| now - since)
+        self.now.worked + self.since.map_or(Duration::ZERO, |since| now - since)
     }
 
     fn sum(&self) -> usize {
-        self.passed.iter().sum()
+        self.now.sum()
     }
 
     /// Such as `4 color · 161 gray`, or `165 pages`.
@@ -95,18 +144,21 @@ impl Node {
         each.join(" · ")
     }
 
-    fn done(&self, name: &str, passed: &[usize], took: Duration, width: usize) -> String {
-        let pages: usize = passed.iter().sum();
-        let (mark, style) = if pages == 0 {
+    fn done(&self, name: &str, work: &Work, width: usize) -> String {
+        let (mark, style) = if work.sum() == 0 {
             (paint(GRAY, "–"), GRAY)
         } else {
             (paint(DONE, "✓"), NUMBER)
         };
-        let text = self.pages(passed);
+        let text = self.pages(&work.passed);
         let used = measure_text_width(name) + measure_text_width(&text) + 6;
-        let mut end = format!("{:>8}", elapsed(took));
-        if used + 24 <= width {
-            end = format!("{:>12}  {end}", speed(pages, took));
+        let (pixels, images) = work.speeds();
+        let mut end = format!("{:>8}", elapsed(work.took));
+        // Speeds are left out if there is no space for them.
+        for speed in [format!("{images:>12}  "), format!("{pixels:>13}")] {
+            if used + 1 + measure_text_width(&speed) + measure_text_width(&end) <= width {
+                end.insert_str(0, &speed);
+            }
         }
         let gap = width.saturating_sub(used + measure_text_width(&end)).max(1);
         let (text, end) = (paint(style, text), paint(GRAY, end));
@@ -154,8 +206,17 @@ impl Node {
             {
                 let left = run.mul_f64((pages - at) as f64 / at as f64);
                 columns.push(format!("eta {}", clock(left)));
-                columns.extend(Some(speed(at, run)).filter(|speed| !speed.is_empty()));
             }
+            let (pixels, images) = Work {
+                worked: run,
+                ..self.now.clone()
+            }
+            .speeds();
+            columns.extend(
+                [pixels, images]
+                    .into_iter()
+                    .filter(|speed| !speed.is_empty()),
+            );
         }
         let (mark, style, color) = match time {
             None => ("✗", STOPPED.on_default(), Some(STOPPED)),
@@ -184,7 +245,7 @@ impl Node {
 impl Board {
     pub fn new(workflow: &Workflow) -> Self {
         let nodes = workflow.steps.iter().map(|step| {
-            let outputs = vec![0; step.kind.outputs.len().max(1)];
+            let work = Work::new(step.kind.outputs.len());
             Node {
                 name: sanitize(&step.name).replace('\n', " "),
                 outputs: step.kind.outputs,
@@ -194,12 +255,10 @@ impl Board {
                 working: 0,
                 looked: 0,
                 due: None,
-                passed: outputs.clone(),
                 packed: 0,
-                took: Duration::ZERO,
                 since: None,
-                worked: Duration::ZERO,
-                earlier: (outputs, Duration::ZERO),
+                now: work.clone(),
+                earlier: work,
             }
         });
         Self(nodes.collect())
@@ -208,12 +267,10 @@ impl Board {
     /// Starts again with the pages of another volume.
     pub fn next_volume(&mut self) {
         for node in &mut self.0 {
-            for (all, pages) in node.earlier.0.iter_mut().zip(&mut node.passed) {
-                *all += std::mem::take(pages);
-            }
-            node.earlier.1 += std::mem::take(&mut node.took);
+            let work = Work::new(node.outputs.len());
+            node.earlier.add(&std::mem::replace(&mut node.now, work));
             (node.looked, node.packed) = (0, 0);
-            (node.due, node.since, node.worked) = (None, None, Duration::ZERO);
+            (node.due, node.since) = (None, None);
         }
     }
 
@@ -221,7 +278,8 @@ impl Board {
         let node = &mut self.0[step];
         node.due = Some(pages);
         // It has only looked at them until now.
-        (node.since, node.worked) = (None, Duration::ZERO);
+        node.since = None;
+        node.now.worked = Duration::ZERO;
     }
 
     pub fn started(&mut self, step: usize) {
@@ -234,15 +292,22 @@ impl Board {
         let node = &mut self.0[step];
         node.working -= 1;
         if node.working == 0 {
-            node.worked = node.time(Instant::now());
+            node.now.worked = node.time(Instant::now());
             node.since = None;
         }
         node.looked += 1;
-        node.took += took;
+        node.now.took += took;
+    }
+
+    /// The node was done with so many pixels, after so long on the GPU if it uses one.
+    pub fn pixels(&mut self, step: usize, pixels: u64, gpu: Option<Duration>) {
+        let work = &mut self.0[step].now;
+        work.pixels += pixels;
+        work.gpu += gpu.unwrap_or_default();
     }
 
     pub fn passed(&mut self, step: usize, output: usize) {
-        self.0[step].passed[output] += 1;
+        self.0[step].now.passed[output] += 1;
     }
 
     pub fn packed(&mut self, step: usize) {
@@ -259,7 +324,7 @@ impl Board {
                     match from.outputs {
                         [] => goal.pages,
                         // Nobody knows where a page goes before it was looked at.
-                        _ => goal.reached.then(|| from.passed[link.output]),
+                        _ => goal.reached.then(|| from.now.passed[link.output]),
                     }
                 });
                 links.sum::<Option<usize>>()
@@ -301,7 +366,7 @@ impl Board {
         for ((node, goal), name) in self.0.iter().zip(&goals).zip(self.names()) {
             if goal.reached {
                 if fits {
-                    lines.push(node.done(&name, &node.passed, node.took, width));
+                    lines.push(node.done(&name, &node.now, width));
                 }
             } else if node.waits && node.due.is_none() {
                 if fits {
@@ -337,7 +402,7 @@ impl Board {
         let nodes = self.0.iter().zip(self.goals()).zip(self.names());
         let lines = nodes.map(|((node, goal), name)| {
             if goal.reached {
-                node.done(&name, &node.passed, node.took, width)
+                node.done(&name, &node.now, width)
             } else if node.sum() > 0 || node.due.is_some() {
                 node.active(&name, goal, None, width)
             } else {
@@ -350,10 +415,11 @@ impl Board {
     /// The lines when all of it is done, with the pages of all volumes.
     pub fn result(mut self, width: usize) -> String {
         self.next_volume();
-        let lines = self.0.iter().zip(self.names()).map(|(node, name)| {
-            let (passed, took) = &node.earlier;
-            node.done(&name, passed, *took, width.min(WIDEST))
-        });
+        let lines = self
+            .0
+            .iter()
+            .zip(self.names())
+            .map(|(node, name)| node.done(&name, &node.earlier, width.min(WIDEST)));
         lines.collect::<Vec<_>>().join("\n")
     }
 }
@@ -375,12 +441,10 @@ mod tests {
             working: 0,
             looked: 0,
             due: None,
-            passed: vec![0; outputs.len().max(1)],
             packed: 0,
-            took: Duration::ZERO,
             since: None,
-            worked: Duration::ZERO,
-            earlier: (vec![0; outputs.len().max(1)], Duration::ZERO),
+            now: Work::new(outputs.len()),
+            earlier: Work::new(outputs.len()),
         }
     }
 
@@ -496,7 +560,10 @@ mod tests {
             board.next_volume();
             board.due(0, 3);
             (0..3).for_each(|_| board.passed(0, 0));
-            (0..3).for_each(|_| page(&mut board, 1, Some(1)));
+            for _ in 0..3 {
+                page(&mut board, 1, Some(1));
+                board.pixels(1, 5_000_000, Some(Duration::from_millis(500)));
+            }
             board.due(3, 3);
             page(&mut board, 3, Some(0));
         }
@@ -509,8 +576,8 @@ mod tests {
         assert_eq!(
             text.lines().nth(1).unwrap(),
             format!(
-                "  ✓ detect   0 color · 6 gray{:>41}{:>10}",
-                "2.0 img/s", "3.0s"
+                "  ✓ detect   0 color · 6 gray{:>29}{:>12}{:>10}",
+                "10.0 MPx/s", "2.0 img/s", "3.0s"
             )
         );
         assert!(text.contains("  – jpeg     0 pages"), "{text}");

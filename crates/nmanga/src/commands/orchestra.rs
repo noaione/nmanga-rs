@@ -215,6 +215,10 @@ impl Observer for Reporter {
         self.board().stopped(step, took);
     }
 
+    fn pixels_done(&self, step: usize, pixels: u64, gpu: Option<Duration>) {
+        self.board().pixels(step, pixels, gpu);
+    }
+
     fn page_passed(&self, step: usize, output: usize) {
         self.board().passed(step, output);
     }

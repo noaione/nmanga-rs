@@ -362,17 +362,17 @@ moved into the target at the end. These folders are removed when the run ends or
 While it runs, each node has a line. It is yellow while the node works, blue while it waits for
 pages and green when it is done. It has the count of its own pages and the time that it worked. That
 time stands still while there is no page for it, such as for `save` between the color pages and the
-gray ones. The time left and the speed are there too once all of its pages have arrived. A node that
-waits for all pages has no bar until they are there, and only counts them. For `level` that is while
-it measures the black of each page, and its bar starts when it levels them. The count has no end as
-long as nobody knows how many pages will come, such as for `jpeg` before `detect` has seen all of
-them:
+gray ones. The speed is there after a moment, and the time left once all of its pages have arrived.
+A node that waits for all pages has no bar until they are there, and only counts them. For `level`
+that is while it measures the black of each page, and its bar starts when it levels them. The count
+has no end as long as nobody knows how many pages will come, such as for `jpeg` before `detect` has
+seen all of them:
 
 ```text
-  ✓ load           168 pages                                                                 0s
-  ✓ detect         4 color · 164 gray                                          67.2 img/s  2.5s
-  ✓ denoise_color  4 pages                                                      1.1 img/s  3.6s
-  ⠸ denoise_gray   ━━━━━━╸─────────────────────────────  19%  32/164 · 0:01:32 · eta 0:06:19 · 0.3 img/s
+  ✓ load           168 pages                                                             0s
+  ✓ detect         4 color · 164 gray                         1422 MPx/s   308 img/s  532.8ms
+  ✓ denoise_color  4 pages                                     1.5 MPx/s   0.3 img/s    12.3s
+  ⠸ denoise_gray   ━━━╸───────────────  19%  32/164 · 0:01:32 · eta 0:06:19 · 1.6 MPx/s · 0.3 img/s
   · level          waits for all pages, 32/164 here
   · png
 ```
@@ -383,6 +383,12 @@ for each volume, and are added up at the end.
 
 If the run fails or you cancel it with Ctrl+C, the lines stay too, and the nodes that were not done are
 red. The page that is on the GPU is finished first, which takes a moment.
+
+`MPx/s` is how many million pixels a node works through in a second. It is there for the nodes that work
+on the pixels, and can be compared between books with other page sizes, which `img/s` cannot. The pixels
+are those of the page as it comes to the node, so also before a model makes it larger. For both speeds
+the time is that in which the node had a page to work on. For `infer` it is only the time on the GPU,
+without opening the model or waiting for another `infer`. Speeds are left out below a tenth of a second.
 
 The time at the end is the part of the run that a node took, so all of them add up to about the
 whole run, whatever `-t` is. Reading a page counts for the first node that looks at its pixels, and

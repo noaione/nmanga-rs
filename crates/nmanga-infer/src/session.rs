@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use nmanga_image::codec::{self, Image, ImageError};
 use pemulih_gambar_common::{CommonError, InspectError};
@@ -206,7 +207,7 @@ impl Session {
         })
     }
 
-    /// The page that the model makes of `image`.
+    /// The page that the model makes of `image`, and how long the GPU worked on it.
     ///
     /// `cancelled` is asked each time before the GPU starts, as a page can wait long for its turn.
     // shortcut: what the GPU has started runs to its end, stop between tiles when the runtime can.
@@ -215,8 +216,9 @@ impl Session {
         image: &Image,
         pages: &Pages,
         cancelled: impl Fn() -> bool,
-    ) -> Result<Image, PageError> {
-        page(image, self.scale, pages.contrast_stretch, |pixels, size| {
+    ) -> Result<(Image, Duration), PageError> {
+        let mut spent = Duration::ZERO;
+        let made = page(image, self.scale, pages.contrast_stretch, |pixels, size| {
             // Held for all turns of a page, so that other pages do not change the prepared shape.
             let mut gpu = self.gpu.lock().unwrap_or_else(PoisonError::into_inner);
             let mut run = |pixels: &[u8], (width, height): (u32, u32)| {
@@ -225,6 +227,7 @@ impl Session {
                 }
                 let scale = self.scale as usize;
                 let mut output = vec![0; pixels.len() * scale * scale];
+                let start = Instant::now();
                 gpu.run_tiled(
                     height,
                     width,
@@ -233,6 +236,7 @@ impl Session {
                     &mut output,
                     pages.variable,
                 )?;
+                spent += start.elapsed();
                 Ok(output)
             };
             if pages.tta {
@@ -240,7 +244,8 @@ impl Session {
             } else {
                 run(pixels, size)
             }
-        })
+        })?;
+        Ok((made, spent))
     }
 }
 

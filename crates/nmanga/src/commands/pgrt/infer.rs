@@ -294,7 +294,7 @@ impl Infer {
             {
                 out_of_memory.store(true, Ordering::Relaxed);
             }
-            Ok::<_, PageError>(codec::encode_png(&page?)?)
+            Ok::<_, PageError>(codec::encode_png(&page?.0)?)
         });
         if out_of_memory.into_inner() {
             console::warn(OUT_OF_MEMORY);

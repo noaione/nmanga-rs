@@ -64,6 +64,9 @@ pub trait Observer: Sync {
     /// That ended. `took` is its part of the run: the time, divided by the number of workers. So the
     /// parts of all nodes add up to about the time of the run.
     fn node_stopped(&self, _step: usize, _took: Duration) {}
+    /// The node at `step` has changed or looked at so many pixels of a page, which are those of the page
+    /// as it came. `gpu` is how long that took on the GPU, if it runs there.
+    fn pixels_done(&self, _step: usize, _pixels: u64, _gpu: Option<Duration>) {}
     /// A page left an output of the node at `step`, or was taken by it if it saves.
     fn page_passed(&self, _step: usize, _output: usize) {}
     /// The node at `step` put a page into its archive, which it does once it has taken all of them.
@@ -269,6 +272,13 @@ struct Page {
     content: Content,
     /// The links it has taken.
     trail: Trail,
+    /// The pixels that the node it is in has worked on, and how long that took on the GPU.
+    done: Option<(u64, Option<Duration>)>,
+}
+
+fn pixels(image: &Image) -> u64 {
+    let (width, height) = image.size();
+    u64::from(width) * u64::from(height)
 }
 
 impl Page {
@@ -283,6 +293,13 @@ impl Page {
                 }
             },
         }
+    }
+
+    /// The image, for a node that works on all of its pixels.
+    fn work_on(&mut self) -> Result<Image, ImageError> {
+        let image = self.image()?;
+        self.done = Some((pixels(&image), None));
+        Ok(image)
     }
 
     fn changed(&mut self, image: Image) {
@@ -424,6 +441,7 @@ fn unpack(
             time,
             content: Content::File(File::Path(path), Arc::default()),
             trail: Vec::new(),
+            done: None,
             merged: Vec::new(),
         })
     });
@@ -555,6 +573,7 @@ fn run_volume(
                 time: time.unwrap_or_else(|_| SystemTime::now()),
                 content: Content::File(File::Path(path.clone()), Arc::default()),
                 trail: Vec::new(),
+                done: None,
                 merged: Vec::new(),
             };
             observer.page_passed(at, 0);
@@ -784,7 +803,14 @@ impl Runner<'_> {
                 .process(at, &mut page)
                 .map_err(|error| self.failed(at, &page.source, error))?,
         };
+        self.tell_pixels(at, &mut page);
         Ok(Some((page, output)))
+    }
+
+    fn tell_pixels(&self, at: usize, page: &mut Page) {
+        if let Some((pixels, gpu)) = page.done.take() {
+            self.observer.pixels_done(at, pixels, gpu);
+        }
     }
 
     fn failed(&self, at: usize, page: &Path, error: Box<dyn Error + Send + Sync>) -> RunError {
@@ -830,7 +856,7 @@ impl Runner<'_> {
                         let last = found.last.unwrap_or(found.first);
                         listed.range(found.first..=last).next().is_some()
                     }
-                    None => color::detect(&page.image()?, Some(model))?.0,
+                    None => color::detect(&page.work_on()?, Some(model))?.0,
                 };
                 return Ok(usize::from(!color));
             }
@@ -853,25 +879,28 @@ impl Runner<'_> {
             }
             #[cfg(feature = "pgrt")]
             Node::Infer(infer) => {
-                let made = self.sessions.run(
+                let image = page.work_on()?;
+                let (made, gpu) = self.sessions.run(
                     &self.workflow.steps[at].name,
                     infer,
                     self.options.cache_dir.as_ref(),
-                    &page.image()?,
+                    &image,
                     &self.options.cancel,
                     self.observer,
                 )?;
+                page.done = Some((pixels(&image), Some(gpu)));
                 page.changed(made);
             }
             Node::Rescale { kernel, target } => {
-                page.changed(resize(&page.image()?, *target, kernel)?);
+                let image = page.work_on()?;
+                page.changed(resize(&image, *target, kernel)?);
             }
             Node::Posterize {
                 bits,
                 method,
                 min_score,
             } => {
-                let image = page.image()?;
+                let image = page.work_on()?;
                 let made = posterize::by_bits(&image, *bits, *method)?;
                 match min_score {
                     Some(least) if posterize::similarity(&image, &made)? < *least => {
@@ -899,7 +928,7 @@ impl Runner<'_> {
                 levels,
                 keep_colorspace,
             } => {
-                let made = levels::level(&page.image()?, Some(*levels), *keep_colorspace)?;
+                let made = levels::level(&page.work_on()?, Some(*levels), *keep_colorspace)?;
                 page.changed(made);
             }
             Node::Rename => {
@@ -942,17 +971,17 @@ impl Runner<'_> {
                 page.encoded(tagged);
             }
             Node::EncodePng => {
-                let data = codec::encode_png(&page.image()?)?;
+                let data = codec::encode_png(&page.work_on()?)?;
                 page.encoded(data);
                 page.name.set_extension("png");
             }
             Node::EncodeJpeg { quality, search } => {
-                let data = codec::encode_jpeg(&page.image()?, *quality, *search)?;
+                let data = codec::encode_jpeg(&page.work_on()?, *quality, *search)?;
                 page.encoded(data);
                 page.name.set_extension("jpg");
             }
             Node::EncodeJxl { target, effort } => {
-                let data = codec::encode_jxl(&page.image()?, *target, *effort, self.share)?;
+                let data = codec::encode_jxl(&page.work_on()?, *target, *effort, self.share)?;
                 page.encoded(data);
                 page.name.set_extension("jxl");
             }
@@ -1087,6 +1116,7 @@ impl Runner<'_> {
         let output = self
             .work(at, || self.process(at, &mut page))
             .map_err(|error| self.failed(at, &page.source, error))?;
+        self.tell_pixels(at, &mut page);
         self.emit(at, output, page)
     }
 
@@ -1273,6 +1303,7 @@ impl Runner<'_> {
             page.merged.extend(other.merged);
         }
         page.name = name;
+        self.observer.pixels_done(at, pixels(&image), None);
         page.changed(image);
         self.emit(at, 0, page)
     }
@@ -1292,6 +1323,7 @@ impl Runner<'_> {
             let made = self
                 .work(at, leveled)
                 .map_err(|error| self.failed(at, &page.source, error.into()))?;
+            self.observer.pixels_done(at, pixels(&made), None);
             page.changed(made);
         }
         self.emit(at, 0, page)

@@ -166,6 +166,7 @@ struct Counting {
     pages: Mutex<BTreeMap<(usize, usize), usize>>,
     /// How often each node has started, and ended.
     worked: Mutex<BTreeMap<usize, (usize, usize)>>,
+    pixels: Mutex<BTreeMap<usize, u64>>,
     notes: Mutex<Vec<String>>,
 }
 
@@ -176,6 +177,11 @@ impl Observer for Counting {
 
     fn node_stopped(&self, step: usize, _: Duration) {
         self.worked.lock().unwrap().entry(step).or_default().1 += 1;
+    }
+
+    fn pixels_done(&self, step: usize, pixels: u64, gpu: Option<Duration>) {
+        assert!(gpu.is_none());
+        *self.pixels.lock().unwrap().entry(step).or_default() += pixels;
     }
 
     fn page_passed(&self, step: usize, output: usize) {
@@ -206,6 +212,11 @@ fn branches_are_joined_and_the_result_does_not_depend_on_the_threads() {
     let worked = observer.worked.into_inner().unwrap();
     let expected = [(1, 5), (2, 2), (3, 7), (4, 3), (5, 5), (6, 5), (7, 5)];
     assert_eq!(worked, expected.map(|(at, n)| (at, (n, n))).into());
+    // `level` counts them once, and not when it looks for the black. The other nodes see only files.
+    let page = u64::try_from(SIZE * SIZE).unwrap();
+    let pixels = observer.pixels.into_inner().unwrap();
+    let expected = [(1, 5), (2, 2), (3, 3), (4, 3)];
+    assert_eq!(pixels, expected.map(|(at, n)| (at, n * page)).into());
     let notes = observer.notes.into_inner().unwrap().join("\n");
     assert!(
         notes.contains("level: most pages have a black of 14"),
