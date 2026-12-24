@@ -52,6 +52,13 @@ fn open(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new().access_mode(0x100).open(path)
 }
 
+/// The year at UTC-8, as the Python version takes it.
+pub fn current_year() -> u32 {
+    let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
+    let year = jiff::Timestamp::now().to_zoned_datetime(zone).year();
+    u32::try_from(year).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

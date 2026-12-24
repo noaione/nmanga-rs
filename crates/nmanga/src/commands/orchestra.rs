@@ -10,9 +10,9 @@ use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr};
 use nmanga_core::cancel::CancelToken;
 use nmanga_core::number::Volume;
+use nmanga_core::times::current_year;
 use nmanga_orchestra::{Observer, Options, RunError, Setup, Workflow, volumes_done};
 
-use super::pack::current_year;
 use super::{plural, timed, warn_if_first_time};
 use crate::console::{self, Cell, Live};
 use crate::help::terminal_width;
@@ -181,7 +181,7 @@ impl Reporter {
 
 impl Observer for Reporter {
     fn volume_started(&self, volume: &str, at: usize, of: usize) {
-        self.board().next_volume();
+        self.board().progress.next_volume();
         console::info(&format!("Starting {volume} ({at} of {of})"));
     }
 
@@ -218,27 +218,27 @@ impl Observer for Reporter {
     }
 
     fn pages_due(&self, step: usize, pages: usize) {
-        self.board().due(step, pages);
+        self.board().progress.due(step, pages);
     }
 
     fn node_started(&self, step: usize) {
-        self.board().started(step);
+        self.board().progress.started(step);
     }
 
     fn node_stopped(&self, step: usize, took: Duration) {
-        self.board().stopped(step, took);
+        self.board().progress.stopped(step, took);
     }
 
     fn pixels_done(&self, step: usize, pixels: u64, gpu: Option<Duration>) {
-        self.board().pixels(step, pixels, gpu);
+        self.board().progress.pixels(step, pixels, gpu);
     }
 
     fn page_passed(&self, step: usize, output: usize) {
-        self.board().passed(step, output);
+        self.board().progress.passed(step, output);
     }
 
     fn page_packed(&self, step: usize) {
-        self.board().packed(step);
+        self.board().progress.packed(step);
     }
 }
 

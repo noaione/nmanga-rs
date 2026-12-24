@@ -13,9 +13,9 @@ use nmanga_core::release::{
     check_volume_folder, plan_chapter_release, plan_volume_release,
 };
 use nmanga_core::rename::{Move, RenameError, RenameResult, apply_rename_order};
+use nmanga_core::times::current_year;
 
 use super::optimize::optimize_release;
-use super::pack::current_year;
 use super::tag::tag_folder;
 use super::{plural, questions};
 use crate::help::DEPRECATED;

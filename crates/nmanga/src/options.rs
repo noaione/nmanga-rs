@@ -6,7 +6,8 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::thread::available_parallelism;
+
+use nmanga_core::config::default_threads;
 
 use clap::Args;
 use clap::builder::{PathBufValueParser, PossibleValuesParser, TypedValueParser};
@@ -21,13 +22,6 @@ const ARCHIVE: &str = "Archive Options";
 const PERFORMANCE: &str = "Performance Options";
 const OUTPUT: &str = "Output Options";
 const INPUT: &str = "Input Options";
-
-/// Four threads are left free on a machine with more than eight, half of them on a smaller one.
-pub fn default_threads() -> u32 {
-    let total = available_parallelism().map_or(1, |total| total.get());
-    let threads = if total > 8 { total - 4 } else { total / 2 };
-    u32::try_from(threads.max(1)).unwrap_or(u32::MAX)
-}
 
 /// Makes a path absolute, as `resolve_path` does in the Python version.
 fn resolve(path: PathBuf) -> io::Result<PathBuf> {

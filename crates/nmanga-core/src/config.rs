@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::thread::available_parallelism;
 
 use serde::Serialize;
 use serde_json::{Map, Serializer, Value, ser::PrettyFormatter};
@@ -98,6 +99,23 @@ pub fn default_path() -> Option<PathBuf> {
         std::env::home_dir()?.join(".config")
     };
     Some(folder.join("nmanga").join("config.json"))
+}
+
+/// Where files go that can be made or downloaded again.
+pub fn local_folder() -> Option<PathBuf> {
+    let parent = if cfg!(windows) {
+        "AppData/Local"
+    } else {
+        ".cache"
+    };
+    Some(std::env::home_dir()?.join(parent).join("nmanga"))
+}
+
+/// Four threads are left free on a machine with more than eight, half of them on a smaller one.
+pub fn default_threads() -> u32 {
+    let total = available_parallelism().map_or(1, |total| total.get());
+    let threads = if total > 8 { total - 4 } else { total / 2 };
+    u32::try_from(threads.max(1)).unwrap_or(u32::MAX)
 }
 
 const PUBLICATION_TYPE: &str = "one of the choices of `--publication-type`";

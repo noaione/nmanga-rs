@@ -10,10 +10,12 @@ mod graph;
 mod infer;
 mod nodes;
 mod open;
+mod progress;
 mod run;
 mod save;
 
 pub use graph::{Link, LoadError, Setup, Step, Workflow, load};
 pub use nodes::{DefaultValue, Gives, Kind, NODES, NodeType, Param, ParamKind, Takes};
+pub use progress::{Goal, NodeProgress, Progress, Work};
 pub use run::{Observer, Options, RunError, run, volumes_done};
 pub use save::Saved;

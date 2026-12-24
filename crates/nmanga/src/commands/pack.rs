@@ -8,6 +8,7 @@ use nmanga_core::archive::Source;
 use nmanga_core::export::{ExportError, ExportFormat, Exporter, pack_epub_folder};
 use nmanga_core::naming::{ArchiveName, format_archive_filename, release_filename};
 use nmanga_core::number::format_volume_text;
+use nmanga_core::times::current_year;
 
 use super::plural;
 use crate::options::{
@@ -95,13 +96,6 @@ struct CommentChange {
     /// Remove the comment from the archive
     #[arg(long)]
     remove: bool,
-}
-
-/// The year at UTC-8, as the Python version takes it.
-pub(super) fn current_year() -> u32 {
-    let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
-    let year = jiff::Timestamp::now().to_zoned_datetime(zone).year();
-    u32::try_from(year).unwrap_or_default()
 }
 
 /// Where the output goes: next to the folder.

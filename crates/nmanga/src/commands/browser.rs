@@ -22,7 +22,7 @@ const NAME: &str = "chrome-headless-shell";
 /// The browser of the user, or the one that was downloaded before. Without either, this asks whether to
 /// download one. `None` if there is still none.
 pub fn find_or_download(cancel: &CancelToken) -> color_eyre::Result<Option<PathBuf>> {
-    let folder = super::local_folder().map(|folder| folder.join("chromium"));
+    let folder = nmanga_core::config::local_folder().map(|folder| folder.join("chromium"));
     let there = find_browser().or_else(|| downloaded(folder.as_deref()?));
     let can_ask = stdin().is_terminal() && stderr().is_terminal();
     let (None, true, Some(folder), Some(platform)) = (&there, can_ask, folder, platform()) else {

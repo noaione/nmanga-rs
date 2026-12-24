@@ -397,17 +397,6 @@ pub fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{s}")
 }
 
-/// Where files go that can be made or downloaded again.
-#[cfg(any(feature = "pgrt", feature = "epub-render"))]
-fn local_folder() -> Option<std::path::PathBuf> {
-    let parent = if cfg!(windows) {
-        "AppData/Local"
-    } else {
-        ".cache"
-    };
-    Some(std::env::home_dir()?.join(parent).join("nmanga"))
-}
-
 /// `6.2s`, or `1h2m3s` from a minute on. Less than a second is in `ms`, and less than one of those in
 /// `µs`.
 fn elapsed(time: Duration) -> String {
