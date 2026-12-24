@@ -355,7 +355,7 @@ impl Curve {
         };
         let steps = self.0.iter().map(away).enumerate();
         let (step, away) = steps.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (away <= CLOSE).then(|| 1.0 - step as f32 / Self::STEPS as f32)
+        (away <= CLOSE).then_some(1.0 - step as f32 / Self::STEPS as f32)
     }
 }
 
