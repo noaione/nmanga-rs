@@ -92,6 +92,13 @@ pub struct Step {
     pub gives: Option<Kind>,
 }
 
+impl Step {
+    /// Whether it starts only when all of its pages have arrived.
+    pub fn waits(&self) -> bool {
+        crate::run::needs_all(&self.node)
+    }
+}
+
 /// An output of an earlier step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Link {

@@ -328,7 +328,7 @@ enum Job {
 
 /// Whether a node waits until every page has arrived. `infer` does not need them all, but what comes
 /// before it then never waits for the GPU, and a model has all of its pages in one go.
-fn needs_all(node: &Node) -> bool {
+pub(crate) fn needs_all(node: &Node) -> bool {
     matches!(
         node,
         Node::Autolevel(_)

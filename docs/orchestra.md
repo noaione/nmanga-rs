@@ -341,19 +341,21 @@ moved into the target at the end. These folders are removed when the run ends or
 
 While it runs, each node has a line. It is highlighted while the node works, and has the count of its
 own pages and the time so far. The time left and the speed are there too once all of its pages have
-arrived. A node that waits for all pages counts those that it has `read` first. The count has no end as
-long as nobody knows how many pages will come, such as for `jpeg` before `detect` has seen all of them:
+arrived. A node that waits for all pages has no bar until they are there, and only counts them. For
+`level` that is while it measures the black of each page, and its bar starts when it levels them. The
+count has no end as long as nobody knows how many pages will come, such as for `jpeg` before `detect` has
+seen all of them:
 
 ```text
   ✓ load           168 pages                                                                 0s
   ✓ detect         4 color · 164 gray                                          67.2 img/s  2.5s
   ✓ denoise_color  4 pages                                                      1.1 img/s  3.6s
   ⠸ denoise_gray   ━━━━━━╸─────────────────────────────  19%  32/164 · 0:01:32 · eta 0:06:19 · 0.3 img/s
-  ⠸ level          ━━━━━━╸─────────────────────────────  19%  32/164 read
+  · level          waits for all pages, 32/164 here
   · png
 ```
 
-In a terminal that is too low for all of them, those that are done or not started are left out. All of
+In a terminal that is too low for all of them, those that are done, wait or did not start are left out. All of
 them are there at the end, and their times show which node is slow. With a book the numbers start again
 for each volume, and are added up at the end.
 

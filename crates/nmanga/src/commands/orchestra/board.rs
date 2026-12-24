@@ -25,6 +25,8 @@ struct Node {
     name: String,
     outputs: &'static [&'static str],
     from: Vec<Link>,
+    /// Whether it starts only when all of its pages have arrived.
+    waits: bool,
     /// Whether it packs what it took at the end.
     packs: bool,
     /// On how many pages it works now.
@@ -100,16 +102,25 @@ impl Node {
         format!("  {mark} {name}  {text}{}{end}", " ".repeat(gap))
     }
 
+    /// While its pages arrive. It has no bar, as it only looks at them until all are there.
+    fn waiting(&self, name: &str, goal: Goal) -> String {
+        let here = match goal.pages {
+            Some(goal) => format!("{}/{goal}", self.looked.min(goal)),
+            None => self.looked.to_string(),
+        };
+        paint(
+            GRAY,
+            format!("  · {name}  waits for all pages, {here} here"),
+        )
+    }
+
     /// While it works, or once it has started.
     fn active(&self, name: &str, goal: Goal, time: Duration, now: Instant, width: usize) -> String {
         /// The shortest and the longest bar.
         const BAR: std::ops::RangeInclusive<usize> = 10..=36;
 
         let passed = self.sum();
-        let waits = self.due.is_none() && self.looked > passed;
-        let (at, word) = if waits {
-            (self.looked, " read")
-        } else if self.packed > 0 {
+        let (at, word) = if self.packed > 0 {
             (self.packed, " packed")
         } else {
             (passed, "")
@@ -118,7 +129,7 @@ impl Node {
             Some(goal) => format!("{at}/{goal}{word}"),
             None => format!("{}{word}", plural(at, "page")),
         }];
-        if !waits && self.packed == 0 {
+        if self.packed == 0 {
             let run = self.since.map_or(Duration::ZERO, |since| now - since);
             columns.push(clock(run));
             if let Some(pages) = goal
@@ -162,6 +173,7 @@ impl Board {
                 name: sanitize(&step.name).replace('\n', " "),
                 outputs: step.kind.outputs,
                 from: step.from.clone(),
+                waits: step.waits(),
                 packs: step.kind.name == "save_archive",
                 working: 0,
                 looked: 0,
@@ -270,6 +282,15 @@ impl Board {
                 if fits {
                     lines.push(node.done(&name, &node.passed, node.took, width));
                 }
+            } else if node.waits && node.due.is_none() {
+                if fits {
+                    let line = if node.looked > 0 {
+                        node.waiting(&name, *goal)
+                    } else {
+                        paint(GRAY, format!("  · {name}"))
+                    };
+                    lines.push(line);
+                }
             } else if node.working > 0 || node.looked > 0 || node.sum() > 0 {
                 lines.push(node.active(&name, *goal, time, now, width));
             } else if fits {
@@ -308,6 +329,7 @@ mod tests {
                 .iter()
                 .map(|&(step, output)| Link { step, output })
                 .collect(),
+            waits: name == "denoise",
             packs: name == "pack",
             working: 0,
             looked: 0,
@@ -365,8 +387,11 @@ mod tests {
         let lines = shown(&board, (24, 80));
         assert!(lines[1].contains("1 color · 3 gray"), "{lines:#?}");
         assert!(lines[2].starts_with("  ✓ jpeg     1 page "), "{lines:#?}");
-        assert!(lines[3].ends_with(" 66%  2/3 read"), "{lines:#?}");
-        page(&mut board, 3, None);
+        assert_eq!(lines[3], "  · denoise  waits for all pages, 2/3 here");
+        // It only looks at the next one.
+        board.started(3);
+        assert_eq!(shown(&board, (24, 80))[3], lines[3]);
+        board.stopped(3, Duration::ZERO);
         board.due(3, 3);
         page(&mut board, 3, Some(0));
         let lines = shown(&board, (24, 80));
