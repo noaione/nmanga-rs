@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use anstyle::{Ansi256Color, AnsiColor, Style};
+use anstyle::{Ansi256Color, AnsiColor, Color, Style};
 use console::{Term, measure_text_width, truncate_str};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 
@@ -288,10 +288,39 @@ impl Row<'_> {
     }
 }
 
-/// The bar of something that is running, on its own.
-pub fn running_bar(position: usize, total: usize, width: usize) -> String {
-    let (position, total) = (position as u64, total as u64);
-    bar(None, position, Some(total), Duration::ZERO, width)
+/// The bar of something that runs, on its own. `waiting` is the color if it has nothing to do.
+pub fn running_bar(
+    position: usize,
+    total: usize,
+    width: usize,
+    waiting: Option<AnsiColor>,
+) -> String {
+    let part = position as f64 / total.max(1) as f64;
+    let head = waiting.unwrap_or(AnsiColor::Yellow);
+    partial_bar(part, width, waiting.unwrap_or(AnsiColor::Cyan), Some(head))
+}
+
+/// A bar that is not full. `head` is the color of its end, if it still moves.
+fn partial_bar(part: f64, width: usize, color: AnsiColor, head: Option<AnsiColor>) -> String {
+    let filled = ((width as f64 * part) as usize).min(width);
+    let running = usize::from(head.is_some() && filled < width);
+    [
+        paint(bright(color), "━", filled),
+        paint(bright(head.unwrap_or(color)), "╸", running),
+        paint(REST, "─", width - filled - running),
+    ]
+    .concat()
+}
+
+/// What of a bar is not done.
+const REST: Style = Style::new().fg_color(Some(Color::Ansi256(Ansi256Color(239))));
+
+fn bright(color: AnsiColor) -> Style {
+    color.on_default().bold()
+}
+
+fn paint(style: Style, text: &str, count: usize) -> String {
+    format!("{style}{}{style:#}", text.repeat(count))
 }
 
 fn bar(
@@ -301,10 +330,6 @@ fn bar(
     elapsed: Duration,
     width: usize,
 ) -> String {
-    let bright = |color: AnsiColor| color.on_default().bold();
-    let rest = Style::new().fg_color(Some(Ansi256Color(239).into()));
-    let paint =
-        |style: Style, text: &str, count: usize| format!("{style}{}{style:#}", text.repeat(count));
     let head = bright(AnsiColor::Yellow);
     match (outcome, total) {
         (Some(Outcome::Complete), _) => paint(bright(AnsiColor::Green), "━", width),
@@ -316,26 +341,18 @@ fn bar(
             let wrapped = (start + pulse).saturating_sub(width);
             [
                 paint(head, "━", wrapped),
-                paint(rest, "─", start - wrapped),
+                paint(REST, "─", start - wrapped),
                 paint(head, "━", pulse - wrapped),
-                paint(rest, "─", width - start - (pulse - wrapped)),
+                paint(REST, "─", width - start - (pulse - wrapped)),
             ]
             .concat()
         }
         (outcome, total) => {
             let part = position as f64 / total.unwrap_or(1).max(1) as f64;
-            let filled = ((width as f64 * part) as usize).min(width);
-            let running = usize::from(outcome.is_none() && filled < width);
-            let color = match outcome {
-                None => AnsiColor::Cyan,
-                Some(_) => AnsiColor::Red,
-            };
-            [
-                paint(bright(color), "━", filled),
-                paint(head, "╸", running),
-                paint(rest, "─", width - filled - running),
-            ]
-            .concat()
+            match outcome {
+                None => partial_bar(part, width, AnsiColor::Cyan, Some(AnsiColor::Yellow)),
+                Some(_) => partial_bar(part, width, AnsiColor::Red, None),
+            }
         }
     }
 }

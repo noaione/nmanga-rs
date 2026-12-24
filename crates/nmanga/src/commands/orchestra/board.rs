@@ -11,6 +11,8 @@ use crate::console::{clock, running_bar, sanitize, spinner};
 
 const DONE: Style = AnsiColor::Green.on_default();
 const ACTIVE: Style = AnsiColor::Yellow.on_default();
+/// For a node that has started, but has no page to work on now.
+const WAITING: AnsiColor = AnsiColor::BrightBlue;
 const NUMBER: Style = AnsiColor::Cyan.on_default();
 const GRAY: Style = AnsiColor::BrightBlack.on_default();
 /// Lines do not get wider than this, or the times are too far from the names.
@@ -116,7 +118,7 @@ impl Node {
             None => self.looked.to_string(),
         };
         paint(
-            GRAY,
+            WAITING.on_default(),
             format!("  · {name}  waits for all pages, {here} here"),
         )
     }
@@ -152,10 +154,10 @@ impl Node {
                 columns.extend(Some(speed(at, run)).filter(|speed| !speed.is_empty()));
             }
         }
-        let (mark, style) = if self.working > 0 {
-            (spinner(time), ACTIVE.bold())
+        let (mark, style, waiting) = if self.working > 0 {
+            (spinner(time), ACTIVE.bold(), None)
         } else {
-            ("·", ACTIVE)
+            ("·", WAITING.on_default(), Some(WAITING))
         };
         let head = format!("  {} {}  ", paint(style, mark), paint(style, name));
         let Some(goal) = goal.pages else {
@@ -171,7 +173,7 @@ impl Node {
             columns.pop();
         };
         let part = 100 * at.min(goal) / goal.max(1);
-        let bar = running_bar(at, goal, bar);
+        let bar = running_bar(at, goal, bar, waiting);
         format!("{head}{bar} {part:>3}%  {}", columns.join(" · "))
     }
 }
@@ -435,8 +437,11 @@ mod tests {
         board.started(2);
         board.stopped(2, Duration::ZERO);
         assert!(board.0[2].time(later) > Duration::from_secs(50));
+        let line = |board: &Board| board.live(Duration::ZERO, (24, 80));
+        assert!(!line(&board).contains(&WAITING.on_default().to_string()));
         board.stopped(2, Duration::ZERO);
         assert!(board.0[2].time(later) < Duration::from_secs(10));
+        assert!(line(&board).contains(&WAITING.on_default().to_string()));
     }
 
     #[test]
