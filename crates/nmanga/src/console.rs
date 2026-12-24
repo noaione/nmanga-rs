@@ -171,6 +171,7 @@ pub fn watch_ctrl_c() -> color_eyre::Result<CancelToken> {
     static TOKEN: LazyLock<CancelToken> = LazyLock::new(CancelToken::default);
     let watched = ctrlc::set_handler(|| {
         if TOKEN.is_cancelled() {
+            crate::terminal::restore();
             std::process::exit(130);
         }
         TOKEN.cancel();

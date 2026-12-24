@@ -246,7 +246,12 @@ impl Run {
         reporter.clear();
         let saved = match result {
             Ok(saved) => saved,
-            Err(error) => return Err(failed(error)),
+            Err(error) => {
+                if let Some(lines) = reporter.board().unfinished(terminal_width()) {
+                    console::result(&lines);
+                }
+                return Err(failed(error));
+            }
         };
 
         let board = std::mem::replace(&mut *reporter.board(), Board::new(&workflow));
@@ -280,7 +285,7 @@ fn failed(error: RunError) -> Report {
         RunError::Cancelled(_) | RunError::Stopped { .. } => {
             let start = match inner {
                 RunError::Stopped { .. } => format!("{inner}. Nothing"),
-                _ => "Stopped, nothing".to_owned(),
+                _ => "Cancelled, nothing".to_owned(),
             };
             console::skipped(&match others {
                 Some((volume, done)) => format!("{start} of {volume} was saved. {done}"),

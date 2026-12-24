@@ -19,6 +19,7 @@ use console::{Term, measure_text_width, truncate_str};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
 
 use crate::console::sanitize;
+use crate::terminal;
 
 static BARS: LazyLock<MultiProgress> =
     LazyLock::new(|| MultiProgress::with_draw_target(ProgressDrawTarget::stderr()));
@@ -78,6 +79,7 @@ pub fn live(
         .unwrap_or_else(|_| ProgressStyle::default_bar())
         .with_key("rows", rows);
     let bar = ProgressBar::with_draw_target(None, ProgressDrawTarget::hidden()).with_style(style);
+    terminal::keep_drawn();
     let bar = BARS.add(bar);
     bar.enable_steady_tick(Duration::from_millis(80));
     Live(bar)
@@ -87,6 +89,7 @@ impl Drop for Live {
     fn drop(&mut self) {
         self.0.finish_and_clear();
         BARS.remove(&self.0);
+        terminal::restore();
     }
 }
 

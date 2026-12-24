@@ -381,6 +381,9 @@ In a terminal that is too low for all of them, those that are done, wait or did 
 them are there at the end, and their times show which node is slow. With a book the numbers start again
 for each volume, and are added up at the end.
 
+If the run fails or you cancel it with Ctrl+C, the lines stay too, and the nodes that were not done are
+red. The page that is on the GPU is finished first, which takes a moment.
+
 The time at the end is the part of the run that a node took, so all of them add up to about the
 whole run, whatever `-t` is. Reading a page counts for the first node that looks at its pixels, and
 packing an archive for the node that saves it. The time that a page waits for the GPU counts for

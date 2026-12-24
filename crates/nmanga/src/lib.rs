@@ -21,6 +21,7 @@ pub mod report;
 pub mod settings;
 pub mod shortflags;
 mod table;
+mod terminal;
 pub mod usage;
 
 #[derive(Debug, Parser)]

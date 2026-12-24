@@ -13,6 +13,8 @@ const DONE: Style = AnsiColor::Green.on_default();
 const ACTIVE: Style = AnsiColor::Yellow.on_default();
 /// For a node that has started, but has no page to work on now.
 const WAITING: AnsiColor = AnsiColor::BrightBlue;
+/// For a node that was not done when the run ended.
+const STOPPED: AnsiColor = AnsiColor::Red;
 const NUMBER: Style = AnsiColor::Cyan.on_default();
 const GRAY: Style = AnsiColor::BrightBlack.on_default();
 /// Lines do not get wider than this, or the times are too far from the names.
@@ -124,7 +126,8 @@ impl Node {
     }
 
     /// While it works, or once it has started.
-    fn active(&self, name: &str, goal: Goal, time: Duration, now: Instant, width: usize) -> String {
+    /// `time` is that of the whole run, and `None` if it was stopped.
+    fn active(&self, name: &str, goal: Goal, time: Option<Duration>, width: usize) -> String {
         /// The shortest and the longest bar.
         const BAR: std::ops::RangeInclusive<usize> = 10..=36;
 
@@ -139,7 +142,7 @@ impl Node {
             None => format!("{}{word}", plural(at, "page")),
         }];
         if self.packed == 0 {
-            let run = self.time(now);
+            let run = self.time(Instant::now());
             columns.push(if run < Duration::from_secs(1) {
                 elapsed(run)
             } else {
@@ -147,17 +150,17 @@ impl Node {
             });
             if let Some(pages) = goal
                 .pages
-                .filter(|&pages| goal.fed && at > 0 && pages >= at)
+                .filter(|&pages| time.is_some() && goal.fed && at > 0 && pages >= at)
             {
                 let left = run.mul_f64((pages - at) as f64 / at as f64);
                 columns.push(format!("eta {}", clock(left)));
                 columns.extend(Some(speed(at, run)).filter(|speed| !speed.is_empty()));
             }
         }
-        let (mark, style, waiting) = if self.working > 0 {
-            (spinner(time), ACTIVE.bold(), None)
-        } else {
-            ("·", WAITING.on_default(), Some(WAITING))
+        let (mark, style, color) = match time {
+            None => ("✗", STOPPED.on_default(), Some(STOPPED)),
+            Some(time) if self.working > 0 => (spinner(time), ACTIVE.bold(), None),
+            Some(_) => ("·", WAITING.on_default(), Some(WAITING)),
         };
         let head = format!("  {} {}  ", paint(style, mark), paint(style, name));
         let Some(goal) = goal.pages else {
@@ -173,7 +176,7 @@ impl Node {
             columns.pop();
         };
         let part = 100 * at.min(goal) / goal.max(1);
-        let bar = running_bar(at, goal, bar, waiting);
+        let bar = running_bar(at, goal, bar, color);
         format!("{head}{bar} {part:>3}%  {}", columns.join(" · "))
     }
 }
@@ -291,7 +294,7 @@ impl Board {
 
     /// The lines while it runs, for a terminal of this height and width.
     pub fn live(&self, time: Duration, (height, width): (usize, usize)) -> String {
-        let (now, width) = (Instant::now(), width.min(WIDEST));
+        let width = width.min(WIDEST);
         let goals = self.goals();
         let fits = self.0.len() < height;
         let mut lines = Vec::new();
@@ -310,7 +313,7 @@ impl Board {
                     lines.push(line);
                 }
             } else if node.working > 0 || node.looked > 0 || node.sum() > 0 {
-                lines.push(node.active(&name, *goal, time, now, width));
+                lines.push(node.active(&name, *goal, Some(time), width));
             } else if fits {
                 lines.push(paint(GRAY, format!("  · {name}")));
             }
@@ -322,6 +325,26 @@ impl Board {
             lines.push(paint(GRAY, text));
         }
         lines.join("\n")
+    }
+
+    /// The lines when the run ended before all of it was done, for the volume that it was at. `None` if
+    /// no page was read.
+    pub fn unfinished(&self, width: usize) -> Option<String> {
+        if self.0.iter().all(|node| node.sum() == 0) {
+            return None;
+        }
+        let width = width.min(WIDEST);
+        let nodes = self.0.iter().zip(self.goals()).zip(self.names());
+        let lines = nodes.map(|((node, goal), name)| {
+            if goal.reached {
+                node.done(&name, &node.passed, node.took, width)
+            } else if node.sum() > 0 || node.due.is_some() {
+                node.active(&name, goal, None, width)
+            } else {
+                paint(STOPPED.on_default(), format!("  ✗ {name}  not done"))
+            }
+        });
+        Some(lines.collect::<Vec<_>>().join("\n"))
     }
 
     /// The lines when all of it is done, with the pages of all volumes.
@@ -442,6 +465,28 @@ mod tests {
         board.stopped(2, Duration::ZERO);
         assert!(board.0[2].time(later) < Duration::from_secs(10));
         assert!(line(&board).contains(&WAITING.on_default().to_string()));
+    }
+
+    #[test]
+    fn a_stopped_run_shows_what_was_not_done() {
+        let mut board = board();
+        assert!(board.unfinished(80).is_none());
+        board.due(0, 3);
+        (0..3).for_each(|_| board.passed(0, 0));
+        page(&mut board, 1, Some(0));
+        (0..2).for_each(|_| page(&mut board, 1, Some(1)));
+        page(&mut board, 2, Some(0));
+        (0..2).for_each(|_| page(&mut board, 3, None));
+        board.due(3, 2);
+        page(&mut board, 3, Some(0));
+        let text = board.unfinished(80).unwrap();
+        let text = anstream::adapter::strip_str(&text).to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[2].starts_with("  ✓ jpeg     1 page "), "{text}");
+        assert!(lines[3].starts_with("  ✗ denoise  ━"), "{text}");
+        assert!(lines[3].contains(" 50%  1/2 · "), "{text}");
+        assert!(!lines[3].contains("eta"), "{text}");
+        assert_eq!(lines[4], "  ✗ pack     not done");
     }
 
     #[test]
