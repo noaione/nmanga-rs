@@ -450,8 +450,7 @@ fn the_command_line() {
 
     let made = orchestra("run", set);
     assert_eq!(made.code, Some(0), "{}", made.err);
-    let title = made.out.lines().find(|line| line.contains("Running "));
-    assert!(title.unwrap().contains("small"), "{}", made.out);
+    assert!(made.out.contains("Running small, "), "{}", made.out);
     assert!(
         made.out.contains("✓ detect  2 color · 8 gray"),
         "{}",

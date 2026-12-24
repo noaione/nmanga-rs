@@ -76,6 +76,13 @@ pub fn info(text: &str) {
     print(|| Box::new(anstream::stdout()), &text);
 }
 
+/// [`info`] for text that is styled already. Anything in it from outside has to be sanitized first.
+pub(crate) fn styled_info(text: &str) {
+    let text = text.replace('\n', "\n  ");
+    let text = format!("{} {text}", format(AnsiColor::Blue, "", ""));
+    print(|| Box::new(anstream::stdout()), &text);
+}
+
 /// [`info`] with rows under it, which are as wide as they need to be outside a terminal.
 pub fn table(title: &str, headers: &[&str], rows: &[Vec<Cell>]) {
     const INDENT: &str = "\n  ";

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use anstyle::{AnsiColor, Style};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr};
 use nmanga_core::cancel::CancelToken;
@@ -20,6 +21,10 @@ use crate::settings::defaults;
 
 mod board;
 use board::Board;
+
+const WORKFLOW_NAME: Style = Style::new()
+    .bold()
+    .fg_color(Some(anstyle::Color::Ansi(AnsiColor::Blue)));
 
 #[derive(Debug, Subcommand)]
 pub enum Orchestra {
@@ -231,9 +236,9 @@ impl Observer for Reporter {
 impl Run {
     fn run(self) -> color_eyre::Result<()> {
         let workflow = self.workflow.load(&self.volume)?;
-        console::info(&format!(
-            "Running {}, {} at once",
-            self.workflow.name(&workflow),
+        let wf_name = console::sanitize(&self.workflow.name(&workflow));
+        console::styled_info(&format!(
+            "Running {WORKFLOW_NAME}{wf_name}{WORKFLOW_NAME:#}, {} at once",
             plural(self.threads.threads as usize, "page")
         ));
         let reporter = Reporter::new(&workflow)?;
