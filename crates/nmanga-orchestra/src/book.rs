@@ -299,7 +299,10 @@ pub(crate) fn read(
                 "volume {at}: it has the same `number` as volume {first}"
             ));
         }
-        book.volumes.push(volume);
+        // One without a folder was told of, and has nothing to look at.
+        if !volume.folder.as_os_str().is_empty() {
+            book.volumes.push(volume);
+        }
     }
     book
 }
