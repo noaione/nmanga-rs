@@ -14,7 +14,7 @@ use gambaran_kerangka::core::error::ImgSeqError;
 use crate::archive::{ArchiveError, Source};
 use crate::chapters::find_chapter_for_page;
 use crate::naming::{
-    ArchiveName, BracketType, ImageName, MangaPublication, format_archive_filename,
+    ArchiveName, BracketType, ImageName, MangaPublication, PageName, format_archive_filename,
     format_daiz_like_filename, parse_comic_name, parse_page_name, release_filename,
 };
 use crate::number::{ChapterRange, Number, Volume, format_volume_text};
@@ -69,20 +69,31 @@ impl Default for QualityMapping {
     }
 }
 
-/// `HQ`, `LQ`, or nothing for standard quality. The image is only read for [`Quality::Auto`].
+/// `HQ`, `LQ`, or nothing for standard quality. `height` is only asked for [`Quality::Auto`].
+pub fn quality_suffix<E>(
+    quality: Quality,
+    mapping: &QualityMapping,
+    height: impl FnOnce() -> Result<usize, E>,
+) -> Result<Option<&'static str>, E> {
+    Ok(match quality {
+        Quality::Low => Some("LQ"),
+        Quality::High => Some("HQ"),
+        Quality::Auto => match height()? {
+            height if height >= mapping.hq => Some("HQ"),
+            height if height <= mapping.lq => Some("LQ"),
+            _ => None,
+        },
+    })
+}
+
+/// [`quality_suffix`] of a file.
 pub fn determine_quality_suffix(
     quality: Quality,
     image: &Path,
     mapping: &QualityMapping,
 ) -> Result<Option<&'static str>, ReleaseError> {
-    Ok(match quality {
-        Quality::Low => Some("LQ"),
-        Quality::High => Some("HQ"),
-        Quality::Auto => match image_size(image)?.height {
-            height if height >= mapping.hq => Some("HQ"),
-            height if height <= mapping.lq => Some("LQ"),
-            _ => None,
-        },
+    quality_suffix(quality, mapping, || {
+        image_size(image).map(|size| size.height)
     })
 }
 
@@ -165,7 +176,8 @@ pub fn check_volume_folder(folder: &Path) -> Result<(), ReleaseError> {
     Ok(())
 }
 
-fn renamed(from: &Path, stem: &str) -> Move {
+/// The move that gives a file the release name `stem`, with the extension it has.
+pub fn renamed(from: &Path, stem: &str) -> Move {
     let mut name = OsString::from(release_filename(stem));
     if let Some(extension) = from.extension() {
         name.push(".");
@@ -195,7 +207,8 @@ pub struct Release<'a> {
 }
 
 impl Release<'_> {
-    fn archive_title(&self, volume: Option<Volume>, chapter: Option<Number>) -> String {
+    /// The title of the archive, which also goes into the tags. Not yet safe for a file name.
+    pub fn archive_title(&self, volume: Option<Volume>, chapter: Option<Number>) -> String {
         let volume_text = format_volume_text(
             volume,
             chapter,
@@ -231,6 +244,27 @@ impl Release<'_> {
             image_quality: None,
             revision: self.revision,
         }
+    }
+
+    /// What `releases` puts into the name of a page of a volume, but for the quality. `None` if no
+    /// chapter has the page. `chapters` are in the order of their `numbers`.
+    pub fn volume_page<'b>(
+        &'b self,
+        chapters: &'b [ChapterRange],
+        numbers: &'b [Number],
+        special_names: &'b HashMap<u32, String>,
+        volume: Option<Volume>,
+        page: PageName<'b>,
+    ) -> Option<ImageName<'b>> {
+        let chapter = find_chapter_for_page(chapters, page.first)?;
+        Some(ImageName {
+            chapter_title: chapter.name.as_deref(),
+            chapters: numbers,
+            volume,
+            fallback_volume_name: "OShot",
+            extra_metadata: special_names.get(&page.first).map(String::as_str),
+            ..self.image_name(chapter.number, page.text)
+        })
     }
 
     fn page_move(&self, path: &Path, name: ImageName<'_>) -> Result<Move, ReleaseError> {
@@ -306,19 +340,11 @@ pub fn plan_volume_release(
             None => {}
         }
 
-        let number = comic.page.first;
-        let Some(chapter) = find_chapter_for_page(&chapters, number) else {
+        let special = options.special_names;
+        let Some(name) = release.volume_page(&chapters, &numbers, special, volume, comic.page)
+        else {
             skipped.push(path.to_path_buf());
             continue;
-        };
-
-        let name = ImageName {
-            chapter_title: chapter.name.as_deref(),
-            chapters: &numbers,
-            volume,
-            fallback_volume_name: "OShot",
-            extra_metadata: options.special_names.get(&number).map(String::as_str),
-            ..release.image_name(chapter.number, comic.page.text)
         };
         moves.push(release.page_move(path, name)?);
         // Without a volume it has none. A chapter number would only be the one of the first page.
