@@ -79,6 +79,7 @@ for the full list and more examples.
 - [configuration and shell completion](docs/configuration.md)
 - [CLI commands](docs/commands.md)
 - [orchestra workflows](docs/orchestra.md)
+- [splitting a volume in a window](docs/gui.md)
 - [changelog](CHANGELOG.md)
 - internal design notes, port plans and release guides live in [`docs/dev/`](docs/dev/)
 

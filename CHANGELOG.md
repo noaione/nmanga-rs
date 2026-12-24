@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `nmanga-gui`, a program of its own with a window for `manualsplit`: pick the pages of each chapter
+  by eye, then split. It has to be built from source for now, see [docs/gui.md](docs/gui.md).
+
 ## [0.0.1] - 2026-12-24
 
 Initial Rust port of `nao-manga-rls`: page naming, archive packing and splitting, image conversion

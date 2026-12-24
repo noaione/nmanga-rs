@@ -4,6 +4,7 @@ members = [
     "crates/nmanga",
     "crates/nmanga-core",
     "crates/nmanga-ebook",
+    "crates/nmanga-gui",
     "crates/nmanga-image",
     "crates/nmanga-infer",
     "crates/nmanga-orchestra",
@@ -114,6 +115,22 @@ minisign-verify = "0.3.2"
 self-replace = "1.5.1"
 semver = "1.0.28"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+
+## Windows; only for `nmanga-gui`
+# MIT or Apache-2.0
+eframe = { version = "0.38.1", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
+egui_kittest = "0.38.1"
+# MIT. The file dialogs of the system
+rfd = "0.18.0"
 
 ## Files
 # Renames that never replace a file, on Windows and on the others

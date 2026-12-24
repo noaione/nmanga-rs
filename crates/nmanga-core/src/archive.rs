@@ -23,8 +23,7 @@ const IMAGE_EXTENSIONS: [&str; 26] = [
 ];
 
 /// The extensions of the archives looked for in a folder. The content decides what one really is.
-pub(crate) const ARCHIVE_EXTENSIONS: [&str; 8] =
-    ["cb7", "cbr", "cbt", "cbz", "7z", "rar", "tar", "zip"];
+pub const ARCHIVE_EXTENSIONS: [&str; 8] = ["cb7", "cbr", "cbt", "cbz", "7z", "rar", "tar", "zip"];
 
 /// Code page 437 from byte 128 up, what a zip name is in when nothing else fits.
 const CP437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐\
