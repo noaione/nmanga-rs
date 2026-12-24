@@ -247,6 +247,57 @@ fn shiftname_numbers_the_pages_that_reach_it() {
 }
 
 #[test]
+fn shiftname_gives_a_spread_all_of_its_numbers() {
+    let dir = work(&[
+        ("a1.png", gray(1)),
+        ("a2.png", gray(2)),
+        ("a3.png", gray(3)),
+        ("a4.png", gray(4)),
+    ]);
+    // Upright pages, and then the second one is a spread.
+    run_in(
+        &dir,
+        json!({
+            "load": load_in(),
+            "big": {"type": "rescale", "from": "load", "params": {
+                "kernel": "box", "mode": "exact", "width": 40, "height": 60,
+            }},
+            "png": {"type": "encode_png", "from": "big"},
+            "save": save("png", "pages"),
+        }),
+    )
+    .unwrap();
+    let pages = dir.path().join("pages");
+    let wide = pages.join("a2.png");
+    let image = nmanga_image::codec::open(&wide).unwrap();
+    let joined = nmanga_image::spreads::join(&[image.clone(), image], 0).unwrap();
+    fs::write(&wide, nmanga_image::codec::encode_png(&joined).unwrap()).unwrap();
+    fs::remove_file(pages.join("a3.png")).unwrap();
+
+    let load = json!({"type": "load_folder", "params": {"path": "pages"}});
+    for (aware, expected) in [
+        (true, ["p000.png", "p001-002.png", "p003.png"]),
+        (false, ["p000.png", "p001.png", "p002.png"]),
+    ] {
+        let out = format!("out-{aware}");
+        // Once as files, and once as pixels.
+        for node in ["posterize", "optimize"] {
+            let out = format!("{out}-{node}");
+            let params = json!({"spreads_aware": aware});
+            let nodes = json!({
+                "load": load,
+                "before": {"type": node, "from": "load"},
+                "number": {"type": "shiftname", "from": "before", "params": params},
+                "png": {"type": "encode_png", "from": "number"},
+                "save": save("png", &out),
+            });
+            run_in(&dir, nodes).unwrap();
+            assert_eq!(names(&dir.path().join(&out)), expected, "{out}");
+        }
+    }
+}
+
+#[test]
 fn pages_keep_their_name_and_come_in_natural_order() {
     let dir = work(&[
         ("p10.png", gray(10)),

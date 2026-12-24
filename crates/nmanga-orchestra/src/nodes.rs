@@ -567,6 +567,11 @@ pub const NODES: &[NodeType] = &[
                 DefaultValue::Unset,
                 "What comes before the number, such as `Some Manga - v01`",
             ),
+            flag(
+                "spreads_aware",
+                false,
+                "Give a wide page the numbers of all pages it covers, such as `p004-005`",
+            ),
         ],
     },
     NodeType {
@@ -815,6 +820,7 @@ pub(crate) enum Node {
         start: u32,
         /// What comes before the number.
         head: String,
+        spreads_aware: bool,
     },
     Rename,
     Tag,
@@ -1014,6 +1020,7 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
                 "" => String::new(),
                 title => format!("{title} - "),
             },
+            spreads_aware: args.flag("spreads_aware"),
         },
         "rename" => Node::Rename,
         "tag" => Node::Tag,

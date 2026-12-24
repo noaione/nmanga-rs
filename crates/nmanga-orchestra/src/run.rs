@@ -25,7 +25,9 @@ use nmanga_core::naming::{
     ImageName, PageName, format_daiz_like_filename, parse_comic_name, parse_page_name,
 };
 use nmanga_core::number::Number;
-use nmanga_core::release::{quality_suffix, renamed, shift_stems};
+use nmanga_core::release::{
+    ImageSize, image_size, page_counts, quality_suffix, renamed, shift_stems,
+};
 use nmanga_core::times::set_file_times;
 use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::levels::{self, Levels, PagePeaks};
@@ -308,6 +310,7 @@ enum Found {
     Nothing,
     Peaks(PagePeaks),
     Edges(Box<EdgeFeatures>),
+    Size(ImageSize),
 }
 
 /// What a worker starts with.
@@ -951,7 +954,7 @@ impl Runner<'_> {
 
     /// Keeps a page as a file until the others are there, with what its node needs to know.
     fn wait(&self, at: usize, mut page: Page) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let found = match &self.workflow.steps[at].node {
+        let mut found = match &self.workflow.steps[at].node {
             Node::Autolevel(autolevel) => {
                 Found::Peaks(levels::measure(&page.image()?, &autolevel.peaks)?)
             }
@@ -977,6 +980,17 @@ impl Runner<'_> {
                 Content::File(self.stash(&data, "png".as_ref())?, Arc::default())
             }
         };
+        // It is a file now, so its size can be read without decoding it.
+        if let (
+            Node::Shiftname {
+                spreads_aware: true,
+                ..
+            },
+            Content::File(File::Path(path), _),
+        ) = (&self.workflow.steps[at].node, &page.content)
+        {
+            found = Found::Size(image_size(path)?);
+        }
         lock(&self.waiting[at]).push(Waiting { page, found });
         Ok(())
     }
@@ -1003,8 +1017,21 @@ impl Runner<'_> {
             Node::JoinSpreads {
                 detect, reverse, ..
             } => self.work(at, || self.pairs(at, *detect, *reverse, waiting)),
-            Node::Shiftname { start, head } => {
-                let stems = shift_stems(head, *start, &vec![1; waiting.len()]);
+            Node::Shiftname {
+                start,
+                head,
+                spreads_aware,
+            } => {
+                let counts = if *spreads_aware {
+                    let sizes = waiting.iter().filter_map(|waiting| match waiting.found {
+                        Found::Size(size) => Some(size),
+                        _ => None,
+                    });
+                    page_counts(&sizes.collect::<Vec<_>>())
+                } else {
+                    vec![1; waiting.len()]
+                };
+                let stems = shift_stems(head, *start, &counts);
                 let pages = waiting.into_iter().zip(stems);
                 Ok(pages
                     .map(|(Waiting { mut page, .. }, stem)| {

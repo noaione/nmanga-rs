@@ -97,7 +97,7 @@ pub fn determine_quality_suffix(
     })
 }
 
-fn image_size(path: &Path) -> Result<ImageSize, ReleaseError> {
+pub fn image_size(path: &Path) -> Result<ImageSize, ReleaseError> {
     // As stored, without the rotation that a page may ask for.
     match gambaran_kerangka::probe(path, false, false) {
         Ok(info) => Ok(ImageSize {
@@ -116,7 +116,7 @@ fn image_size(path: &Path) -> Result<ImageSize, ReleaseError> {
 }
 
 #[derive(Clone, Copy)]
-struct ImageSize {
+pub struct ImageSize {
     width: usize,
     height: usize,
 }
@@ -421,7 +421,7 @@ pub struct ShiftOptions<'a> {
 /// and rounded to the nearest count. Between equally close ones, the nearest before it wins, then
 /// the nearest after it. Without any upright page there is nothing to measure against, and every
 /// image counts as one.
-fn page_counts(sizes: &[ImageSize]) -> Vec<u64> {
+pub fn page_counts(sizes: &[ImageSize]) -> Vec<u64> {
     let upright = |size: &&ImageSize| size.width > 0 && size.width < size.height;
     sizes
         .iter()

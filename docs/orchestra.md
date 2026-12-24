@@ -350,7 +350,8 @@ The nodes call the same code as `autolevel2`, `posterize`, `rescale`, `optimize`
 `jxlify`, `lookup colorama` and `pgrt infer`, so a page comes out the same. A command copies a page
 that it does not change. In a workflow, an encode node after it encodes the page again.
 
-`shiftname` numbers the pages that reach it from `start`, and takes a page that was joined before as one.
+`shiftname` numbers the pages that reach it from `start`. A page that was joined before gets one number,
+or all of its numbers with `spreads_aware`.
 `rename` names pages as `releases` does, `tag` writes what `tag` writes, `join_spreads` joins as
 `spreads join` does and `save_archive` packs as `pack` does. A format that cannot be tagged goes on
 as it is, with a warning. `join_spreads` decodes every page, so an encode node has to follow it.
@@ -450,6 +451,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `confirm` | `text` | a text | `Continue?` | What to ask |
 | `shiftname` | `start` | a whole number from 0 | `0` | The number of the first page |
 | `shiftname` | `title` | a text |  | What comes before the number, such as `Some Manga - v01` |
+| `shiftname` | `spreads_aware` | `true` or `false` | `false` | Give a wide page the numbers of all pages it covers, such as `p004-005` |
 | `encode_jpeg` | `quality` | a whole number from 1 to 100 | `98` | The quality |
 | `encode_jpeg` | `progressive_search` | `true` or `false` | `false` | Search for the smallest progressive scan script |
 | `encode_jxl` | `quality` | a whole number from 1 to 100 |  | The quality, instead of a distance |
