@@ -40,8 +40,10 @@ struct Node {
     packed: usize,
     /// Its part of the run.
     took: Duration,
-    /// Since when it works on the pages that leave.
+    /// Since when it works, if it does right now.
     since: Option<Instant>,
+    /// How long it worked before that on the pages that leave, without the time it had none.
+    worked: Duration,
     /// Of the volumes before this one.
     earlier: (Vec<usize>, Duration),
 }
@@ -67,6 +69,11 @@ fn speed(pages: usize, time: Duration) -> String {
 }
 
 impl Node {
+    /// How long it has worked. It stands still while there is no page to work on.
+    fn time(&self, now: Instant) -> Duration {
+        self.worked + self.since.map_or(Duration::ZERO, |since| now - since)
+    }
+
     fn sum(&self) -> usize {
         self.passed.iter().sum()
     }
@@ -130,7 +137,7 @@ impl Node {
             None => format!("{}{word}", plural(at, "page")),
         }];
         if self.packed == 0 {
-            let run = self.since.map_or(Duration::ZERO, |since| now - since);
+            let run = self.time(now);
             columns.push(clock(run));
             if let Some(pages) = goal
                 .pages
@@ -141,12 +148,12 @@ impl Node {
                 columns.extend(Some(speed(at, run)).filter(|speed| !speed.is_empty()));
             }
         }
-        let style = if self.working > 0 {
-            ACTIVE.bold()
+        let (mark, style) = if self.working > 0 {
+            (spinner(time), ACTIVE.bold())
         } else {
-            ACTIVE
+            ("·", ACTIVE)
         };
-        let head = format!("  {} {}  ", paint(style, spinner(time)), paint(style, name));
+        let head = format!("  {} {}  ", paint(style, mark), paint(style, name));
         let Some(goal) = goal.pages else {
             return format!("{head}{}", columns.join(" · "));
         };
@@ -182,6 +189,7 @@ impl Board {
                 packed: 0,
                 took: Duration::ZERO,
                 since: None,
+                worked: Duration::ZERO,
                 earlier: (outputs, Duration::ZERO),
             }
         });
@@ -196,7 +204,7 @@ impl Board {
             }
             node.earlier.1 += std::mem::take(&mut node.took);
             (node.looked, node.packed) = (0, 0);
-            (node.due, node.since) = (None, None);
+            (node.due, node.since, node.worked) = (None, None, Duration::ZERO);
         }
     }
 
@@ -204,7 +212,7 @@ impl Board {
         let node = &mut self.0[step];
         node.due = Some(pages);
         // It has only looked at them until now.
-        node.since = None;
+        (node.since, node.worked) = (None, Duration::ZERO);
     }
 
     pub fn started(&mut self, step: usize) {
@@ -216,6 +224,10 @@ impl Board {
     pub fn stopped(&mut self, step: usize, took: Duration) {
         let node = &mut self.0[step];
         node.working -= 1;
+        if node.working == 0 {
+            node.worked = node.time(Instant::now());
+            node.since = None;
+        }
         node.looked += 1;
         node.took += took;
     }
@@ -338,6 +350,7 @@ mod tests {
             packed: 0,
             took: Duration::ZERO,
             since: None,
+            worked: Duration::ZERO,
             earlier: (vec![0; outputs.len().max(1)], Duration::ZERO),
         }
     }
@@ -379,7 +392,7 @@ mod tests {
         assert!(lines[0].starts_with("  ✓ load     4 pages"), "{lines:#?}");
         assert!(lines[1].contains(" 25%  1/4 · 0:00:00"), "{lines:#?}");
         // The other pages could be in color too.
-        assert!(lines[2].starts_with("  ⠋ jpeg     1 page · "), "{lines:#?}");
+        assert!(lines[2].starts_with("  · jpeg     1 page · "), "{lines:#?}");
 
         (0..3).for_each(|_| page(&mut board, 1, Some(1)));
         // They wait for the GPU.
@@ -408,6 +421,18 @@ mod tests {
         assert_eq!(few, [&lines[4][..], "  4 of 5 nodes are done"]);
         board.packed(4);
         assert!(board.goals().iter().all(|goal| goal.reached));
+    }
+
+    #[test]
+    fn the_time_stands_still_without_a_page() {
+        let mut board = board();
+        let later = Instant::now() + Duration::from_secs(60);
+        board.started(2);
+        board.started(2);
+        board.stopped(2, Duration::ZERO);
+        assert!(board.0[2].time(later) > Duration::from_secs(50));
+        board.stopped(2, Duration::ZERO);
+        assert!(board.0[2].time(later) < Duration::from_secs(10));
     }
 
     #[test]

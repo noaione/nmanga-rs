@@ -339,12 +339,13 @@ moved into the target at the end. These folders are removed when the run ends or
 `denoise.json` above, color pages are soon in the second one, and gray ones stay in the first until
 `level` has all of them.
 
-While it runs, each node has a line. It is highlighted while the node works, and has the count of its
-own pages and the time so far. The time left and the speed are there too once all of its pages have
-arrived. A node that waits for all pages has no bar until they are there, and only counts them. For
-`level` that is while it measures the black of each page, and its bar starts when it levels them. The
-count has no end as long as nobody knows how many pages will come, such as for `jpeg` before `detect` has
-seen all of them:
+While it runs, each node has a line. It is highlighted while the node works, and has the count of
+its own pages and the time that it worked. That time stands still while there is no page for it,
+such as for `save` between the color pages and the gray ones. The time left and the speed are there
+too once all of its pages have arrived. A node that waits for all pages has no bar until they are
+there, and only counts them. For `level` that is while it measures the black of each page, and its
+bar starts when it levels them. The count has no end as long as nobody knows how many pages will
+come, such as for `jpeg` before `detect` has seen all of them:
 
 ```text
   ✓ load           168 pages                                                                 0s
