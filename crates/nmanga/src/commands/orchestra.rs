@@ -16,7 +16,7 @@ use nmanga_orchestra::{Observer, Options, RunError, Setup, Workflow, volumes_don
 use super::{plural, timed, warn_if_first_time};
 use crate::console::{self, Cell, Live};
 use crate::help::terminal_width;
-use crate::options::{ForceArg, RecursiveArg, ShortThreadsArg, existing_file};
+use crate::options::{ForceArg, INPUT, ShortThreadsArg, existing_file};
 use crate::settings::defaults;
 
 mod board;
@@ -44,8 +44,9 @@ pub struct WorkflowArgs {
     /// A book file, to run the workflow for each of its volumes
     #[arg(long, value_name = "FILE", value_parser = existing_file(), conflicts_with = "recursive")]
     book: Option<PathBuf>,
-    #[command(flatten)]
-    recursive: RecursiveArg,
+    /// Run for each folder with images, and each cbz, cbr and cb7, inside of the folder
+    #[arg(short, long, help_heading = INPUT)]
+    recursive: bool,
 }
 
 #[derive(Debug, Args)]
@@ -86,7 +87,7 @@ impl WorkflowArgs {
         let setup = Setup {
             book: self.book.as_deref(),
             volumes,
-            recursive: self.recursive.recursive,
+            recursive: self.recursive,
             defaults: defaults().clone(),
             year: current_year(),
         };
@@ -127,10 +128,9 @@ impl WorkflowArgs {
                 ]
             })
             .collect();
-        let volumes = match (workflow.volumes(), workflow.folders()) {
-            (0, 0) => String::new(),
-            (0, count) => format!(" for {}", plural(count, "folder")),
-            (count, _) => format!(" for {}", plural(count, "volume")),
+        let volumes = match workflow.volumes().len() {
+            0 => String::new(),
+            count => format!(" for {}", plural(count, "volume")),
         };
         let title = format!(
             "{} is fine{volumes}, {} in the order they run:",

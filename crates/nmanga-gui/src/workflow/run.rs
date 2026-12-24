@@ -46,7 +46,7 @@ const WORDS: [(&str, &str); 7] = [
         "it needs a book file",
     ),
     (", given with `--book`,", ""),
-    ("`--recursive`", "\"Once for each folder inside\""),
+    ("`--recursive`", "\"Once for each volume inside\""),
     ("`-f`", "\"Replace files that exist\""),
 ];
 /// How the only mistake starts that is not one of the workflow.
@@ -58,10 +58,20 @@ pub fn in_window(text: &str) -> String {
 }
 
 impl Order {
-    /// For a look at one page. Nothing is saved then, so it does not matter where to.
+    /// For a look at one page. Nothing is saved then, so it does not matter where to. Only a recursive
+    /// workflow keeps where it saves to, as that is not one of its volumes.
     pub fn without_targets(mut self) -> Self {
         let nowhere = env::temp_dir().join("nmanga-preview").display().to_string();
         let mut used = Vec::new();
+        let is_recursive = self.is_recursive && self.book.is_none();
+        let values = &self.values;
+        let is_known = |params: &Map<String, Value>| {
+            let path = params.get("path").and_then(Value::as_str);
+            path.is_some_and(|path| match path.strip_prefix('$') {
+                Some(name) => values.iter().any(|(given, _)| given == name),
+                None => !path.is_empty(),
+            })
+        };
         let nodes = self.file.get_mut("nodes").and_then(Value::as_object_mut);
         for node in nodes.into_iter().flat_map(|nodes| nodes.values_mut()) {
             let kind = node.get("type").and_then(Value::as_str);
@@ -69,7 +79,9 @@ impl Order {
                 && let Some(node) = node.as_object_mut()
             {
                 let params = node.entry("params").or_insert_with(|| Map::new().into());
-                if let Some(params) = params.as_object_mut() {
+                if let Some(params) = params.as_object_mut()
+                    && !(is_recursive && is_known(params))
+                {
                     params.insert("path".into(), nowhere.clone().into());
                 }
             }
@@ -488,7 +500,7 @@ mod tests {
             "or a book file",
             "it needs a book file",
             "it needs a book with the spreads or `detect`",
-            "\"Once for each folder inside\"",
+            "\"Once for each volume inside\"",
             "\"Replace files that exist\"",
         ] {
             assert!(text.contains(part), "{part}: {text}");

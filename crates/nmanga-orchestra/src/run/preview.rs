@@ -83,11 +83,12 @@ fn temp_folder() -> Result<TempDir, RunError> {
 }
 
 impl Previewer {
-    /// Takes the page at `place`, or the last one, through a workflow that was checked. With a book or
-    /// several folders it is one of the first of them.
+    /// Takes the page at `place`, or the last one, through a workflow that was checked. `volume` is the
+    /// place among [`Workflow::volumes`], if there are any.
     pub fn show(
         &mut self,
         workflow: &Workflow,
+        volume: usize,
         place: usize,
         options: &Options,
         observer: &dyn Observer,
@@ -97,7 +98,8 @@ impl Previewer {
             #[cfg(feature = "pgrt")]
             &mut self.sessions,
         )?;
-        let run = runs(&workflow.volumes, &workflow.folders)[0];
+        let runs = runs(&workflow.volumes, &workflow.folders);
+        let run = runs[volume.min(runs.len() - 1)];
         let mut pdfs: Vec<Option<Pdf>> = workflow.steps.iter().map(|_| None).collect();
         let mut pages = Vec::new();
         let mut used = Vec::new();
@@ -109,7 +111,7 @@ impl Previewer {
                 unreachable!("refused before without a book")
             };
             match &step.node {
-                Node::LoadFolder(_) => {
+                Node::LoadFolder(_) if path.is_dir() => {
                     let found = listed((at, &step.name), path, (None, false), observer)?;
                     pages.extend(found.into_iter().map(|page| Job::Loaded(page, at)));
                 }

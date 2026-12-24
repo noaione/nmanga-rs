@@ -21,7 +21,7 @@ const RELEASE: &str = "Release Options";
 const ARCHIVE: &str = "Archive Options";
 const PERFORMANCE: &str = "Performance Options";
 const OUTPUT: &str = "Output Options";
-const INPUT: &str = "Input Options";
+pub const INPUT: &str = "Input Options";
 
 /// Makes a path absolute, as `resolve_path` does in the Python version.
 fn resolve(path: PathBuf) -> io::Result<PathBuf> {

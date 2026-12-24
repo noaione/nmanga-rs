@@ -51,8 +51,11 @@ pub(crate) struct Archive {
 
 /// Where a node saves in a run, if it saves at all.
 pub(crate) fn save_target(node: &Node, run: Scope) -> Option<SaveTarget> {
-    // Each folder has one of the same name in the target.
+    // Each has a folder of the same name in the target.
     let inside = |target: &Path| match run {
+        Scope::Folder(archive) if archive.is_file() => {
+            target.join(archive.file_stem().unwrap_or_default())
+        }
         Scope::Folder(folder) => target.join(folder.file_name().unwrap_or_default()),
         _ => target.to_path_buf(),
     };

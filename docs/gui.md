@@ -71,7 +71,7 @@ Click the background to see the inputs and options on the right. They are not pa
   it goes to the first empty input that takes a folder or a file.
 - "Book file" runs the workflow for each volume of a [book](orchestra.md#the-book-file), or for those in
   "Volumes".
-- "Once for each folder inside" is [`--recursive`](orchestra.md#several-folders).
+- "Once for each volume inside" is [`--recursive`](orchestra.md#several-folders).
 - "Replace files that exist" is `--force`.
 - "Pages at once" is `--threads`.
 
@@ -94,8 +94,8 @@ until it is pressed again. The folder to save to can still be empty then.
 - The size of the picture and of its file are below the page. There is no file size while a page is not
   encoded.
 
-The page is made again a moment after something is changed. With a book, or with "Once for each folder inside",
-the pages are those of the first volume.
+The page is made again a moment after something is changed. With a book, or with "Once for each volume inside",
+the first menu above the page has the volumes to pick from.
 
 A page is on its own here, so nodes that need all pages do less than in a run:
 

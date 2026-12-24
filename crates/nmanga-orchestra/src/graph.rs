@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use nmanga_core::archive::collect_all_comics;
+use nmanga_core::archive::{ArchiveError, Source, collect_all_comics};
 use nmanga_core::config::Defaults;
 use nmanga_core::export::ExportFormat;
 use nmanga_core::number::Volume;
@@ -65,7 +65,7 @@ pub struct Setup<'a> {
     pub book: Option<&'a Path>,
     /// The volumes of the book to run, or all of them if empty.
     pub volumes: &'a [Volume],
-    /// Whether it runs for each folder inside of the one that is loaded, instead of a book.
+    /// Whether it runs for each folder and archive inside of the one that is loaded, instead of a book.
     pub recursive: bool,
     /// What the config of nmanga says, for what the book leaves out.
     pub defaults: Defaults,
@@ -81,7 +81,7 @@ pub struct Workflow {
     pub warnings: Vec<String>,
     /// The volumes that it runs for, none without a book.
     pub(crate) volumes: Vec<BookVolume>,
-    /// The folders that it runs for, none if it is not recursive.
+    /// The folders and archives that it runs for, none if it is not recursive.
     pub(crate) folders: Vec<PathBuf>,
     /// Goes into tags and archives.
     pub(crate) email: String,
@@ -117,7 +117,7 @@ pub(crate) enum Scope<'a> {
     /// What the workflow names.
     All,
     Volume(&'a BookVolume),
-    /// A folder inside of the one that is loaded.
+    /// A folder or an archive inside of the folder that is loaded.
     Folder(&'a Path),
 }
 
@@ -160,7 +160,18 @@ pub(crate) fn runs<'a>(volumes: &'a [BookVolume], folders: &'a [PathBuf]) -> Vec
     volumes.chain(folders).collect()
 }
 
-/// The folders inside of the one that is loaded, without one that is saved to.
+/// Whether a recursive workflow runs for it: an archive of a comic, or a folder that has images itself.
+fn is_volume(path: &Path) -> Result<bool, ArchiveError> {
+    if path.is_dir() {
+        return Ok(!Source::open(path)?.images().is_empty());
+    }
+    let extension = path.extension().unwrap_or_default();
+    Ok(["cbz", "cbr", "cb7"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known)))
+}
+
+/// The folders and archives inside of the folder that is loaded, without one that is saved to.
 fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> {
     // One that could not be built has a mistake already.
     let Some(nodes) = drafts
@@ -189,23 +200,27 @@ fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> 
             }
             _ => false,
         };
-        folder.is_dir() && !nodes.iter().any(saved_to)
+        !nodes.iter().any(saved_to)
+            && is_volume(folder).unwrap_or_else(|error| {
+                mistakes.push(error.to_string());
+                false
+            })
     });
     if folders.is_empty() {
-        mistakes.push(format!("there are no folders in {}", path.display()));
+        mistakes.push(format!(
+            "there are no folders with images, and no cbz, cbr or cb7, in {}",
+            path.display()
+        ));
     }
     folders
 }
 
 impl Workflow {
-    /// How many volumes of a book it runs for, 0 without one.
-    pub fn volumes(&self) -> usize {
-        self.volumes.len()
-    }
-
-    /// How many folders it runs for, 0 if it is not recursive.
-    pub fn folders(&self) -> usize {
-        self.folders.len()
+    /// The names of the volumes that it runs for: those of a book, or the folders and archives if it is
+    /// recursive. None if it runs once.
+    pub fn volumes(&self) -> Vec<String> {
+        let runs = runs(&self.volumes, &self.folders);
+        runs.into_iter().filter_map(Scope::label).collect()
     }
 
     /// Such as `detect.color`, or `load` for a node with one output.
@@ -1035,16 +1050,23 @@ fn places(drafts: &[Draft], runs: &[Scope], mistakes: &mut Vec<String>) {
             }
             let key = fold(&target.to_string_lossy());
             let (first, node) = *taken.entry(key).or_insert((at, &save.name));
-            if let (Some(first), Some(volume)) = (runs[first].volume(), run.volume())
-                && first.folder != volume.folder
-                // The same number was told of already.
-                && (first.number.is_none() || first.number != volume.number)
-            {
+            let is_shared = match (runs[first], *run) {
+                (Scope::Volume(first), Scope::Volume(volume)) => {
+                    first.folder != volume.folder
+                        // The same number was told of already.
+                        && (first.number.is_none() || first.number != volume.number)
+                }
+                // Such as `v01` and `v01.cbz`.
+                (Scope::Folder(_), Scope::Folder(_)) => first != at,
+                _ => false,
+            };
+            if is_shared {
+                let label = |run: Scope| run.label().unwrap_or_default();
                 found.push(format!(
                     "`{}`: {} and {} would both save to {}",
                     save.name,
-                    first.label(),
-                    volume.label(),
+                    label(runs[first]),
+                    label(*run),
                     target.display()
                 ));
             } else if first == at && node != &save.name && archive.is_some() {

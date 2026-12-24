@@ -38,6 +38,8 @@ const SHARP: f32 = 2.0;
 #[derive(Clone, PartialEq)]
 struct Ask {
     order: Order,
+    /// The place among the volumes, if there are any.
+    volume: usize,
     place: usize,
     /// Only what this node does.
     node: Option<String>,
@@ -68,7 +70,8 @@ type Answer = Result<Seen<ColorImage>, String>;
 
 struct Worker {
     asks: Sender<(Ask, CancelToken)>,
-    answers: Receiver<(Ask, Answer)>,
+    /// Also with the names of the volumes, which are known if only one of them cannot be shown.
+    answers: Receiver<(Ask, Vec<String>, Answer)>,
 }
 
 /// Keeps what is wrong with a page.
@@ -90,6 +93,7 @@ impl Observer for Warnings {
 /// The last page that was made. Another node of it can be looked at without making it again.
 struct Made {
     order: Order,
+    volume: usize,
     place: usize,
     names: Vec<String>,
     preview: Preview,
@@ -101,11 +105,13 @@ fn make(
     previewer: &mut Previewer,
     ask: &Ask,
     cancel: &CancelToken,
+    volumes: &mut Vec<String>,
 ) -> Option<Result<Made, String>> {
     let workflow = match ask.order.clone().without_targets().load() {
         Ok(workflow) => workflow,
         Err(mistakes) => return Some(Err(mistakes.join("\n"))),
     };
+    *volumes = workflow.volumes();
     let options = Options {
         threads: 1,
         force: false,
@@ -113,13 +119,14 @@ fn make(
         cancel: cancel.clone(),
     };
     let warnings = Warnings::default();
-    let preview = match previewer.show(&workflow, ask.place, &options, &warnings) {
+    let preview = match previewer.show(&workflow, ask.volume, ask.place, &options, &warnings) {
         Ok(preview) => preview,
         Err(RunError::Cancelled(_)) => return None,
         Err(error) => return Some(Err(in_window(&error.to_string()))),
     };
     Some(Ok(Made {
         order: ask.order.clone(),
+        volume: ask.volume,
         place: ask.place,
         names: workflow.steps.into_iter().map(|step| step.name).collect(),
         preview,
@@ -177,21 +184,24 @@ impl Worker {
         thread::spawn(move || {
             let mut previewer = Previewer::default();
             let mut made: Option<Made> = None;
+            let mut volumes = Vec::new();
             while let Ok(mut next) = asked.recv() {
                 while let Ok(newer) = asked.try_recv() {
                     next = newer;
                 }
                 let (ask, cancel) = next;
-                let is_same = |made: &Made| made.order == ask.order && made.place == ask.place;
+                let is_same = |made: &Made| {
+                    (made.volume, made.place) == (ask.volume, ask.place) && made.order == ask.order
+                };
                 let seen = match made.take().filter(is_same) {
                     Some(same) => Ok(same),
-                    None => match make(&mut previewer, &ask, &cancel) {
+                    None => match make(&mut previewer, &ask, &cancel, &mut volumes) {
                         Some(new) => new,
                         None => continue,
                     },
                 };
                 let seen = seen.and_then(|new| look_at(made.insert(new), &ask));
-                if answer.send((ask, seen)).is_err() {
+                if answer.send((ask, volumes.clone(), seen)).is_err() {
                     return;
                 }
                 context.request_repaint();
@@ -210,6 +220,9 @@ pub struct Choice {
 
 pub struct PreviewPanel {
     pub is_open: bool,
+    /// Those to pick from, if the workflow runs for several.
+    volumes: Vec<String>,
+    volume: usize,
     place: usize,
     /// The pixels of the screen for each of the page, or `None` to fit all of it.
     zoom: Option<f32>,
@@ -236,6 +249,8 @@ impl Default for PreviewPanel {
     fn default() -> Self {
         Self {
             is_open: false,
+            volumes: Vec::new(),
+            volume: 0,
             place: 0,
             zoom: None,
             drawn: (1.0, 1.0),
@@ -286,12 +301,13 @@ impl PreviewPanel {
     /// For another workflow.
     pub fn forget(&mut self) {
         self.rest();
-        (self.place, self.seen) = (0, None);
+        (self.volume, self.place, self.seen) = (0, 0, None);
+        self.volumes.clear();
     }
 
     fn take_answers(&mut self, context: &Context) {
         while let Some(worker) = &self.worker {
-            let (ask, answer) = match worker.answers.try_recv() {
+            let (ask, volumes, answer) = match worker.answers.try_recv() {
                 Ok(answer) => answer,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -304,7 +320,7 @@ impl PreviewPanel {
             if self.asked.as_ref().is_none_or(|(asked, _)| *asked != ask) {
                 continue;
             }
-            self.is_waiting = false;
+            (self.is_waiting, self.volumes) = (false, volumes);
             let options = match ask.is_sharp {
                 true => TextureOptions::NEAREST,
                 false => TextureOptions::LINEAR,
@@ -343,7 +359,9 @@ impl PreviewPanel {
         self.rest_for(&ask);
         // Another size of the same page comes unnoticed.
         let is_new = self.asked.as_ref().is_none_or(|(asked, _)| {
-            asked.order != ask.order || asked.place != ask.place || asked.node != ask.node
+            (asked.volume, asked.place) != (ask.volume, ask.place)
+                || asked.order != ask.order
+                || asked.node != ask.node
         });
         let worker = self.worker.get_or_insert_with(|| Worker::start(ui.ctx()));
         let cancel = CancelToken::default();
@@ -402,6 +420,7 @@ impl PreviewPanel {
         };
         let ask = Ask {
             order,
+            volume: self.volume,
             place: self.place,
             node: node.map(|node| node.name.clone()),
             // A page that is only made smaller while it is drawn gets patterns that are not there.
@@ -570,6 +589,7 @@ impl PreviewPanel {
         };
         self.place = self.place.min(pages.saturating_sub(1));
         ui.horizontal_wrapped(|ui| {
+            self.pick_volume(ui);
             if ui
                 .add_enabled(self.place > 0, Button::new("Previous"))
                 .clicked()
@@ -638,6 +658,32 @@ impl PreviewPanel {
                 .response
                 .widget_info(|| WidgetInfo::labeled(Role::ComboBox, is_enabled, "What to compare"));
         });
+    }
+
+    /// Which one the pages are of, if there are several.
+    fn pick_volume(&mut self, ui: &mut Ui) {
+        let Some(last) = self.volumes.len().checked_sub(1) else {
+            return;
+        };
+        self.volume = self.volume.min(last);
+        let before = self.volume;
+        let combo = ComboBox::from_id_salt("volume")
+            .width(150.0)
+            .truncate()
+            .selected_text(&self.volumes[before])
+            .show_ui(ui, |ui| {
+                for (at, name) in self.volumes.iter().enumerate() {
+                    ui.selectable_value(&mut self.volume, at, name);
+                }
+            });
+        let is_enabled = ui.is_enabled();
+        combo
+            .response
+            .widget_info(|| WidgetInfo::labeled(Role::ComboBox, is_enabled, "Volume to show"));
+        if self.volume != before {
+            self.place = 0;
+        }
+        ui.add_space(6.0);
     }
 
     fn facts(&self, ui: &mut Ui) {

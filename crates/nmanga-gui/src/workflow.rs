@@ -887,9 +887,9 @@ impl WorkflowView {
         }
         ui.add_enabled(
             !has_book,
-            Checkbox::new(&mut self.is_recursive, "Once for each folder inside"),
+            Checkbox::new(&mut self.is_recursive, "Once for each volume inside"),
         )
-        .on_hover_text("For a folder with the folders of several volumes");
+        .on_hover_text("Each folder with images, and each cbz, cbr and cb7");
         ui.checkbox(&mut self.force, "Replace files that exist");
         ui.horizontal(|ui| {
             let label = ui.label("Pages at once");
@@ -1359,6 +1359,55 @@ mod tests {
         assert_eq!(names.count(), 2);
         click(&mut harness, "Preview");
         harness.get_by_label("Nodes");
+    }
+
+    #[test]
+    fn each_volume_can_be_seen() {
+        let dir = TempDir::new().unwrap();
+        let flow = write_flow(&dir, encode());
+        // `made` has pages of another run, and is saved to.
+        for (folder, page, size) in [
+            ("made", "a.png", (8, 8)),
+            ("v2", "b.png", (20, 30)),
+            ("v10", "c.png", (30, 20)),
+        ] {
+            let folder = dir.path().join("in").join(folder);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join(page), white_png(size).unwrap()).unwrap();
+        }
+        let mut harness = window();
+        let view = harness.state_mut();
+        view.open(flow);
+        view.is_recursive = true;
+        let made = dir.path().join("in/made").display().to_string();
+        view.values.insert("output".to_owned(), made);
+        harness.run_steps(3);
+        click(&mut harness, "Preview");
+        wait(&mut harness, |view| view.preview.is_done("b.jpg"));
+        harness.get_by_label("Volume to show").click();
+        harness.run_steps(3);
+        assert!(harness.query_by_label("made").is_none());
+        click(&mut harness, "v10");
+        wait(&mut harness, |view| view.preview.is_done("c.jpg"));
+
+        // One that cannot be shown does not keep the others from it.
+        fs::write(dir.path().join("in/v10/c.png"), "no image").unwrap();
+        harness.state_mut().preview.forget();
+        harness.run_steps(3);
+        wait(&mut harness, |view| view.preview.is_done("b.jpg"));
+        harness.get_by_label("Volume to show").click();
+        harness.run_steps(3);
+        click(&mut harness, "v10");
+        wait(&mut harness, |view| view.preview.has_failed());
+        harness.get_by_label("Volume to show").click();
+        harness.run_steps(3);
+        click(&mut harness, "v2");
+        wait(&mut harness, |view| view.preview.is_done("b.jpg"));
+
+        // Without it there is nothing to pick from.
+        harness.state_mut().is_recursive = false;
+        wait(&mut harness, |view| view.preview.is_done("001.jpg"));
+        assert!(harness.query_by_label("Volume to show").is_none());
     }
 
     #[test]

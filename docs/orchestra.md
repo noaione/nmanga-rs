@@ -16,7 +16,7 @@ reading a page.
 | --- | --- |
 | `--set NAME=VALUE` | gives an input of the file its value, can be repeated |
 | `--book FILE` | a [book file](#the-book-file), to run the workflow for each of its volumes |
-| `-r`, `--recursive` | runs the workflow for [each folder](#several-folders) inside of the input |
+| `-r`, `--recursive` | runs the workflow for [each folder and archive](#several-folders) inside of the input |
 | `-vol`, `--volume` | only runs this volume of the book, such as `2` or `2-3`, can be repeated, for `run` |
 | `-t`, `--threads` | how many pages are worked on at once, for `run` |
 | `-f`, `--force` | lets `run` save into a folder that has files or over an archive that exists |
@@ -324,20 +324,22 @@ With a book the whole workflow runs once for each volume:
 
 ## several folders
 
-`--recursive`, or `-r`, runs the workflow once for each folder inside of the one that `load_folder`
-reads, as it does for the other commands. It needs no book:
+`--recursive`, or `-r`, runs the workflow once for each volume inside of the folder that `load_folder`
+reads. That is each folder with images, and each `.cbz`, `.cbr` and `.cb7`. It needs no book:
 
 ```sh
 nmanga orchestra run clean.json -r --set folder=./volumes --set color_model=./x.mclrpack \
   --set model=./x.ummodel --set output=./out
 ```
 
-- `./volumes/v01` is saved into `./out/v01`, and the next one after that. `save_archive` puts its archive
+- `./volumes/v01` is saved into `./out/v01`, as is `./volumes/v01.cbz`, and the next one after that. With
+  both of them the workflow does not start. `save_archive` puts its archive
   into such a folder too, and needs a `name`.
-- Images next to the folders are left out, and so are archives and folders inside of the folders.
+- Images next to the folders are left out, and so are other files such as a PDF or an EPUB, and whatever is
+  in a folder inside of the folders.
 - A target that is one of the folders is not run, and neither are the `.nmanga-….tmp` folders of a run.
 - The workflow needs one `load_folder`, and no other node that loads. `-r` cannot be used with `--book`.
-- Each folder is saved when it is done, as with a book, and `autolevel` looks for the black of each one.
+- Each volume is saved when it is done, as with a book, and `autolevel` looks for the black of each one.
 
 ## the file
 

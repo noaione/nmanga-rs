@@ -685,9 +685,19 @@ fn recursive_needs_one_folder_with_folders() {
     let dir = work(&[("p1.png", gray(1))]);
     let nodes = json!({"load": load_in(), "save": save("load", "out")});
     let error = run_recursive(&dir, nodes.clone(), false).unwrap_err();
-    assert!(error.contains("there are no folders in"), "{error}");
+    assert!(
+        error.contains("there are no folders with images"),
+        "{error}"
+    );
 
     fs::create_dir(dir.path().join("in/v1")).unwrap();
+    let error = run_recursive(&dir, nodes.clone(), false).unwrap_err();
+    assert!(
+        error.contains("there are no folders with images"),
+        "{error}"
+    );
+
+    fs::write(dir.path().join("in/v1/p1.png"), gray(14)).unwrap();
     let mut two = nodes.clone();
     two["other"] = load_in();
     let error = run_recursive(&dir, two, false).unwrap_err();
@@ -698,6 +708,63 @@ fn recursive_needs_one_folder_with_folders() {
     let error = run_recursive(&dir, same, true).unwrap_err();
     assert!(
         error.contains("into the folder that `load` reads"),
+        "{error}"
+    );
+}
+
+#[test]
+fn recursive_runs_for_each_archive() {
+    let dir = book();
+    // An archive to load, with 5 pages.
+    let pack = json!({
+        "load": load_in(),
+        "save": {"type": "save_archive", "from": "load", "params": {"path": "made", "name": "a"}},
+    });
+    let archive = run_in(&dir, pack).unwrap().remove(0).path;
+    let input = dir.path().join("many");
+    fs::create_dir_all(input.join("v1")).unwrap();
+    fs::create_dir(input.join("empty")).unwrap();
+    fs::write(input.join("v1/p7.png"), gray(14)).unwrap();
+    for name in ["v2.cbz", "v3.zip", "v4.epub", "v5.pdf"] {
+        fs::copy(&archive, input.join(name)).unwrap();
+    }
+    let nodes = json!({
+        "load": {"type": "load_folder", "params": {"path": "many"}},
+        "save": save("load", "out"),
+    });
+    let file = dir.path().join("flow.json");
+    fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
+    let setup = Setup {
+        recursive: true,
+        ..Setup::default()
+    };
+    let workflow = load(&file, &[], dir.path(), &setup).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(workflow.volumes(), ["v1", "v2.cbz"]);
+    let options = Options {
+        threads: 1,
+        force: false,
+        cache_dir: None,
+        cancel: CancelToken::default(),
+    };
+    let mut previewer = Previewer::default();
+    let pages = [0, 1].map(|volume| {
+        let preview = previewer.show(&workflow, volume, 0, &options, &());
+        preview.unwrap_or_else(|error| panic!("{error}")).pages
+    });
+    assert_eq!(pages, [1, 5]);
+
+    let saved = run_recursive(&dir, nodes.clone(), false).unwrap();
+    assert_eq!(saved.len(), 2);
+    let out = dir.path().join("out");
+    assert_eq!(names(&out), ["v1", "v2"]);
+    assert_eq!(names(&out.join("v1")), ["p7.png"]);
+    assert_eq!(names(&out.join("v2")).len(), 5);
+
+    // Both would be saved to the same folder.
+    fs::copy(&archive, input.join("v1.cbz")).unwrap();
+    let error = run_recursive(&dir, nodes, true).unwrap_err();
+    assert!(
+        error.contains("v1 and v1.cbz would both save to"),
         "{error}"
     );
 }
@@ -804,7 +871,7 @@ fn a_preview_is_what_a_run_makes() {
     let mut made = Vec::new();
     // The one after the last page is the last one.
     for place in [0, 1, 4, 9] {
-        let preview = previewer.show(&workflow, place, &options, &());
+        let preview = previewer.show(&workflow, 0, place, &options, &());
         let preview = preview.unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(preview.pages, 5);
         let steps = preview.shown.iter().map(|shown| &shown.step);
@@ -864,12 +931,12 @@ fn a_preview_follows_an_archive() {
         cancel: CancelToken::default(),
     };
     let mut previewer = Previewer::default();
-    let preview = previewer.show(&workflow, 2, &options, &()).unwrap();
+    let preview = previewer.show(&workflow, 0, 2, &options, &()).unwrap();
     let small = &preview.shown[1];
     assert_eq!(small.before.image().unwrap().size(), (48, 48));
     assert_eq!(small.after.image().unwrap().size(), (24, 24));
     assert_eq!(small.after.file_size(), None);
 
     fs::remove_file(archive).unwrap();
-    assert!(previewer.show(&workflow, 2, &options, &()).is_err());
+    assert!(previewer.show(&workflow, 0, 2, &options, &()).is_err());
 }

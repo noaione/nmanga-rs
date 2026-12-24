@@ -567,8 +567,8 @@ fn can_infer(
     Ok(())
 }
 
-/// Runs a workflow that was checked, once for each volume of a book or for each folder if it
-/// is recursive. Nothing of one is saved unless all of it works.
+/// Runs a workflow that was checked, once for each volume of a book or for each folder
+/// and archive if it is recursive. Nothing of one is saved unless all of it works.
 pub fn run(
     workflow: &Workflow,
     options: &Options,
@@ -669,10 +669,11 @@ fn run_volume(
                     observer,
                 )
             }),
-            Node::LoadArchive(_) => work_of(at, 1, observer, || {
+            Node::LoadFolder(_) if path.is_dir() => listed(node, path, (None, false), observer),
+            // Also one that a recursive run has found.
+            _ => work_of(at, 1, observer, || {
                 unpack(node, path, stash.path(), cancel, observer)
             }),
-            _ => listed(node, path, (None, false), observer),
         }?;
         most = most.max(loaded.len());
         pages.extend(loaded.into_iter().map(|page| Job::Loaded(page, at)));
