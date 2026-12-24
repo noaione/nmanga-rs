@@ -82,3 +82,37 @@ fn a_finished_folder_needs_no_gpu() {
     assert!(done.err.contains(expected), "{}", done.err);
     assert!(!done.err.contains("Opened"), "{}", done.err);
 }
+
+#[test]
+fn fit_vram_is_refused_where_it_cannot_work() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["in/p001.png"]);
+    let path = |name: &str| work.path().join(name);
+    fs::write(path("model.ummodel"), MODEL).unwrap();
+    let (input, output, model) = (path("in"), path("out"), path("model.ummodel"));
+    let flags = ["infer", "-o", "-m"].map(Path::new);
+    let paths = [flags[0], &input, flags[1], &output, flags[2], &model];
+
+    for (options, expected) in [
+        ("--fit-vram --tta", "cannot be used together with"),
+        ("--fit-vram -be vulkan", "Vulkan does not tell"),
+    ] {
+        let refused = on(&home, "pgrt", &paths, options);
+        assert_eq!(refused.code, Some(2), "{options}: {}", refused.err);
+        assert!(refused.err.contains(expected), "{}", refused.err);
+    }
+    assert!(!output.exists());
+
+    // With `auto` the backend is only known once the model is open.
+    let auto = on(&home, "pgrt", &paths, "--fit-vram --no-cache");
+    if auto.err.contains("cannot open") || auto.err.contains("has no GPU backend") {
+        eprintln!("skipped, no GPU: {}", auto.err);
+    } else if auto.err.contains("on vulkan") {
+        assert_eq!(auto.code, Some(1), "{}", auto.err);
+        assert!(auto.err.contains("Vulkan does not tell"), "{}", auto.err);
+        assert!(!output.exists());
+    } else {
+        assert_eq!(auto.code, Some(0), "{}", auto.err);
+        assert!(auto.err.contains("Fitting a 2x2 page into"), "{}", auto.err);
+    }
+}

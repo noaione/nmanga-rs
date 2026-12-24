@@ -18,6 +18,12 @@ pub fn name(backend: Backend) -> &'static str {
     }
 }
 
+/// Whether the kernels of `backend` say how much VRAM is free, which fitting tiles to it needs.
+/// The ones of Vulkan give zero.
+pub fn reports_vram(backend: Backend) -> bool {
+    backend != Backend::Vulkan
+}
+
 /// Load the GPU libraries of the backends in this build. `folders` are searched first.
 ///
 /// The result has the name of each library, and why it could not be loaded.

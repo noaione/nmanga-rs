@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use nmanga_image::codec::{self, Image, ImageError};
 use pemulih_gambar_common::{CommonError, InspectError};
@@ -12,7 +12,7 @@ pub use pemulih_gambar_rt::{
 };
 
 use crate::backends::{self, Backend, InferError};
-use crate::package;
+use crate::{fit, package};
 
 /// Why a package cannot be used.
 #[derive(Debug, thiserror::Error)]
@@ -107,6 +107,10 @@ pub struct Session {
     pub backend: Backend,
     /// How many times as wide and high the pages come out.
     pub scale: u32,
+    /// The free and total VRAM when the first page was fitted.
+    // shortcut: what other programs take or give back later is not seen, measure again when
+    // the runtime tells how much this session holds.
+    vram: OnceLock<(u64, u64)>,
 }
 
 impl Session {
@@ -149,6 +153,7 @@ impl Session {
                         gpu,
                         backend,
                         scale,
+                        vram: OnceLock::new(),
                     };
                     return Ok((session, failures));
                 }
@@ -156,6 +161,47 @@ impl Session {
             }
         }
         Err(failures)
+    }
+
+    /// The tile size for `image`: the largest one that fits in the free VRAM, or else the one of
+    /// `pages`. It is always the latter on a backend that does not [tell its VRAM].
+    ///
+    /// [tell its VRAM]: backends::reports_vram
+    pub fn fit_tile_size(&self, image: &Image, pages: &Pages) -> u32 {
+        let gpu = self.gpu.lock().unwrap_or_else(PoisonError::into_inner);
+        let info = gpu.model_info();
+        let io = gpu.tensors();
+        let model = fit::Model {
+            scale: info.scale,
+            context: info.context,
+            channels: [io.input, io.output].map(|tensor| tensor.shape.dimensions[1]),
+            constraints: gpu.tiling_constraints(),
+            backend: self.backend,
+        };
+        fit::largest(pages.tiling.tile_size, |tile_size| {
+            let tiling = TilingOptions {
+                tile_size,
+                ..pages.tiling
+            };
+            let mut vram = None;
+            let needed = fit::needed(
+                &model,
+                image.size(),
+                &tiling,
+                pages.variable,
+                |shape| gpu.describe(shape).ok(),
+                |shape| {
+                    let memory = gpu.estimate_memory(shape).ok()?;
+                    // Measured before any page ran. Later the buffers of this session count as
+                    // taken, and the next page would get smaller tiles.
+                    let now = (memory.device_free, memory.device_total);
+                    vram = Some(*self.vram.get_or_init(|| now));
+                    Some(memory.buffer_bytes)
+                },
+            )?;
+            let (free, total) = vram?;
+            Some((needed, free, total))
+        })
     }
 
     /// The page that the model makes of `image`.

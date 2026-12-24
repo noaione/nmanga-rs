@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use clap::Args;
 use color_eyre::eyre::{OptionExt, WrapErr, bail, ensure};
@@ -154,6 +154,10 @@ pub struct Infer {
         ])
     )]
     overlap_method: OverlapMethod,
+    /// Raise `--tile-size` to 1024 or 768 for each page that fits that in the free VRAM, not on
+    /// Vulkan
+    #[arg(long, conflicts_with = "tta")]
+    fit_vram: bool,
     #[command(flatten)]
     threads: ThreadsArg,
     #[command(flatten)]
@@ -192,6 +196,9 @@ fn reasons(failures: &[session::Failure]) -> String {
 const OUT_OF_MEMORY: &str =
     "the GPU ran out of memory, use a smaller `--batch-size` or `--tile-size`";
 
+const NO_VRAM: &str = "`--fit-vram` needs the free VRAM, which Vulkan does not tell\n\
+                       Set `--tile-size` instead.";
+
 impl Infer {
     pub fn run(self) -> color_eyre::Result<()> {
         let model = &self.model;
@@ -208,6 +215,10 @@ impl Infer {
         ensure!(
             u64::from(self.tile_overlap) * 2 < u64::from(self.tile_size),
             UsageError("`--tile-overlap` must be less than half the `--tile-size`".into())
+        );
+        ensure!(
+            !self.fit_vram || backends::reports_vram(self.backend),
+            UsageError(NO_VRAM.into())
         );
         let family =
             session::family(model).wrap_err_with(|| format!("cannot use {}", model.display()))?;
@@ -238,6 +249,11 @@ impl Infer {
              It needs to be built with the `vulkan`, `cuda` or `hip` feature."
         );
         let session = self.open(model, family)?;
+        // With `--backend auto`, only now is it known.
+        ensure!(
+            !self.fit_vram || backends::reports_vram(session.backend),
+            NO_VRAM
+        );
         if session.scale > 1 {
             conversion.words = ("Upscaling", "Upscaled", "upscale");
         }
@@ -258,8 +274,21 @@ impl Infer {
             contrast_stretch: self.contrast_stretch,
         };
         let out_of_memory = AtomicBool::new(false);
+        let fitted = AtomicU32::new(0);
         let result = conversion.run_plans(plans, |image, _| {
-            let page = session.run(&codec::open(image)?, &pages);
+            let image = codec::open(image)?;
+            let mut pages = pages;
+            if self.fit_vram {
+                let tile = session.fit_tile_size(&image, &pages);
+                pages.tiling.tile_size = tile;
+                if fitted.swap(tile, Ordering::Relaxed) != tile {
+                    let (width, height) = image.size();
+                    console::info(&format!(
+                        "Fitting a {width}x{height} page into {tile}px tiles"
+                    ));
+                }
+            }
+            let page = session.run(&image, &pages);
             if let Err(PageError::Gpu(error)) = &page
                 && session::is_out_of_memory(error)
             {

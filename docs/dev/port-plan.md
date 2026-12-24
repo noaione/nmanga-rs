@@ -172,8 +172,9 @@ Compared with the Python version on a Mac with Vulkan:
 
 Left to do:
 
-- CUDA and HIP were neither built nor run. They need machines that have them.
-- `--fit-vram`. The estimate behind it only exists in the Python part of the runtime.
+- CUDA and HIP were neither built nor run, so `--fit-vram` never picked a tile size on a GPU. They need
+  machines that have them.
+- `--fit-vram` on Vulkan. The kernels there give no free VRAM, so the runtime has to add it.
 - Very small tiles, such as `-t 8 -to 3`, crash the Metal driver. The Python version does the same.
 
 ### 5. ebooks

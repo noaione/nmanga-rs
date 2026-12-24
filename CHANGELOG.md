@@ -92,7 +92,8 @@ These are the differences from the Python version.
 - `pgrt infer` no longer breaks 16-bit, CMYK and WebP pages, and keeps color profiles. Palette pages come
   out in gray or RGB.
 - `pgrt infer --tta` works with every `--tiling`. Its pixels differ slightly.
-- `pgrt infer` has no `--fit-vram` yet.
+- `pgrt infer --fit-vram` stops on Vulkan, which does not tell its free VRAM. The Python version kept
+  `--tile-size` there without saying so. Every page is fitted to what was free before the first one.
 - `pgrt peek` fails when a package cannot be used.
 - There is no `pgrt to-ummodel`. Make packages with `pemulih-gambar` itself.
 - `epub extract` skips files that exist, and `-f` replaces them. A page or image that is missing keeps

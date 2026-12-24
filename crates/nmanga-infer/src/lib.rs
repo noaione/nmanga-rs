@@ -5,5 +5,6 @@
 #![forbid(unsafe_code)]
 
 pub mod backends;
+mod fit;
 pub mod package;
 pub mod session;
