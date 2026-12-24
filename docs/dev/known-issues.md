@@ -20,7 +20,6 @@ None known.
 
 ## limits
 
-- Names over about 225 bytes cannot be tagged. That comes from `prasasti-gambar`.
 - PNG cannot hold CMYK, Lab or XYZ, so an image in one of them cannot be rescaled or chopped.
 - A binary that you build yourself needs dav1d on the machine it runs on. Those of the release workflow
   have it inside.

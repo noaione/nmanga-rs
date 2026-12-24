@@ -58,7 +58,7 @@ mangaspreads = { git = "https://github.com/noaione/goresan-python.git", rev = "0
 unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
 
 # Tags
-prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "9b7a019" }
+prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "fd724bb" }
 
 ## Inference; only in builds with the `pgrt` feature or one of the GPU features
 pemulih-gambar-rt = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "7b5368d", default-features = false }

@@ -1912,7 +1912,7 @@ checksum = "4edb17caef3dff99bf51ec861740f49c9f101414b977badc7799eaa8e3f5784c"
 [[package]]
 name = "prasasti-gambar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/prasasti-gambar.git?rev=9b7a019#9b7a01999aa929482a3272b48b025d6e6d508b5b"
+source = "git+https://github.com/noaione/prasasti-gambar.git?rev=fd724bb#fd724bb83b9d882edb72e26e8e0fa72a3ebc13c0"
 dependencies = [
  "aes",
  "brotli",
