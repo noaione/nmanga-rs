@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn a_file_stays_what_it_is() {
         let guide = include_str!("../../../../docs/orchestra.md");
-        let blocks = guide.split("```json\n").skip(1);
+        let blocks = guide.split("```json").skip(1);
         let blocks = blocks.filter_map(|block| block.split("```").next());
         let files: Vec<Value> = blocks
             .filter_map(|block| serde_json::from_str(block).ok())
