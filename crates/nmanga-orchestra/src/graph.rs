@@ -720,7 +720,7 @@ fn draft(
 /// The value of `--set`, as the file would have it.
 fn typed_value(text: &str, kind: ParamKind) -> Value {
     let value = match kind {
-        ParamKind::Int(..) => text.parse::<i64>().ok().map(Value::from),
+        ParamKind::Int(..) | ParamKind::IntOrAuto(..) => text.parse::<i64>().ok().map(Value::from),
         ParamKind::Float(..) | ParamKind::Positive => text
             .parse()
             .ok()

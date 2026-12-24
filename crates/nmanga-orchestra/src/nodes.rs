@@ -78,6 +78,8 @@ pub enum ParamKind {
     Bool,
     /// A whole number in this range.
     Int(i64, i64),
+    /// A whole number in this range, or `auto`.
+    IntOrAuto(i64, i64),
     /// A number in this range.
     Float(f64, f64),
     /// A number above 0.
@@ -124,6 +126,8 @@ const fn flag(name: &'static str, on: bool, help: &'static str) -> Param {
 }
 
 const MOST: i64 = u32::MAX as i64;
+/// The word that [`ParamKind::IntOrAuto`] takes.
+const AUTO: &str = "auto";
 const SIZE: ParamKind = ParamKind::Int(1, MOST);
 
 const FORMATS: &[&str] = &[
@@ -439,9 +443,15 @@ pub const NODES: &[NodeType] = &[
         params: &[
             param(
                 "bits",
-                ParamKind::Int(1, 8),
+                ParamKind::IntOrAuto(1, 8),
                 DefaultValue::Int(4),
-                "Bits that the shades fit in",
+                "Bits that the shades fit in, or `auto` for as many as the shades of each page need",
+            ),
+            param(
+                "threshold",
+                ParamKind::Positive,
+                DefaultValue::Float(0.01),
+                "The percentage of the pixels that need to have a shade for `auto` to count it",
             ),
             param(
                 "method",
@@ -668,7 +678,14 @@ impl Param {
         let checked = match self.kind {
             ParamKind::Folder | ParamKind::File => text().map(|path| Arg::Path(base.join(path))),
             ParamKind::Bool => json.as_bool().map(Arg::Bool),
-            ParamKind::Int(low, high) => json
+            ParamKind::IntOrAuto(..)
+                if json
+                    .as_str()
+                    .is_some_and(|word| word.eq_ignore_ascii_case(AUTO)) =>
+            {
+                Some(Arg::Word(AUTO))
+            }
+            ParamKind::Int(low, high) | ParamKind::IntOrAuto(low, high) => json
                 .as_i64()
                 .filter(|number| (low..=high).contains(number))
                 .map(Arg::Int),
@@ -713,6 +730,9 @@ impl ParamKind {
             Self::Bool => "`true` or `false`".into(),
             Self::Int(low, MOST) => format!("a whole number from {low}"),
             Self::Int(low, high) => format!("a whole number from {low} to {high}"),
+            Self::IntOrAuto(low, high) => {
+                format!("a whole number from {low} to {high} or `{AUTO}`")
+            }
             Self::Float(low, high) => format!("a number from {low} to {high}"),
             Self::Positive => "a number above 0".into(),
             Self::Choice(words) if words.len() > 10 => "a name".into(),
@@ -773,6 +793,13 @@ impl Args {
     }
 }
 
+/// The bits of `posterize`.
+pub(crate) enum Bits {
+    Fixed(u8),
+    /// As many as the shades need that more than this percentage of the pixels have.
+    Auto(f64),
+}
+
 /// A node that is ready to run.
 pub(crate) enum Node {
     /// Without a path, the folder of the volume.
@@ -797,7 +824,7 @@ pub(crate) enum Node {
         target: ResizeTarget,
     },
     Posterize {
-        bits: u8,
+        bits: Bits,
         method: Method,
         min_score: Option<f64>,
     },
@@ -985,7 +1012,10 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
             }
         }
         "posterize" => Node::Posterize {
-            bits: args.int("bits").unwrap_or_default(),
+            bits: match args.int("bits") {
+                Some(bits) => Bits::Fixed(bits),
+                None => Bits::Auto(args.float("threshold").unwrap_or_default()),
+            },
             method: match args.word("method") {
                 "even" => Method::Even,
                 _ => Method::Lloyd,

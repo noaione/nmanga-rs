@@ -489,7 +489,8 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `rescale` | `width` | a whole number from 1 |  | The target width |
 | `rescale` | `height` | a whole number from 1 |  | The target height |
 | `rescale` | `factor` | a number above 0 |  | The factor for `multiply` |
-| `posterize` | `bits` | a whole number from 1 to 8 | `4` | Bits that the shades fit in |
+| `posterize` | `bits` | a whole number from 1 to 8 or `auto` | `4` | Bits that the shades fit in, or `auto` for as many as the shades of each page need |
+| `posterize` | `threshold` | a number above 0 | `0.01` | The percentage of the pixels that need to have a shade for `auto` to count it |
 | `posterize` | `method` | one of `even`, `lloyd` | `lloyd` | Evenly spaced shades, or the closest to those of the page |
 | `posterize` | `use_ssimulacra2` | `true` or `false` | `false` | Leave pages alone that would look too different |
 | `posterize` | `ssim_min` | a number from 0 to 100 | `80.0` | The lowest SSIMULACRA2 score that is good enough |

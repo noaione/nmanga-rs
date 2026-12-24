@@ -312,6 +312,44 @@ fn shiftname_gives_a_spread_all_of_its_numbers() {
 }
 
 #[test]
+fn posterize_finds_the_bits_of_each_page() {
+    let shades = |many: usize| {
+        png(&PngOptions::new(PngFormat::Gray), move |x, _, _| {
+            u8::try_from(x % many * 5).unwrap()
+        })
+    };
+    let dir = work(&[
+        ("p1.png", shades(2)),
+        ("p2.png", shades(4)),
+        ("p3.png", shades(16)),
+        ("p4.png", shades(17)),
+    ]);
+    let nodes = |bits: Value, out: &str| {
+        json!({
+            "load": load_in(),
+            "small": {"type": "posterize", "from": "load", "params": {"bits": bits}},
+            "png": {"type": "encode_png", "from": "small"},
+            "save": save("png", out),
+        })
+    };
+    let observer = Counting::default();
+    run_with(&dir, nodes(json!("Auto"), "auto"), 2, false, &observer).unwrap();
+    let notes = observer.notes.into_inner().unwrap();
+    assert_eq!(
+        notes,
+        ["small: kept 1 page with too many shades for 4 bits"]
+    );
+    for (name, bits) in [("p1.png", 1), ("p2.png", 2), ("p3.png", 4)] {
+        let out = format!("fixed{bits}");
+        run_in(&dir, nodes(json!(bits), &out)).unwrap();
+        let [auto, fixed] = ["auto", &out].map(|out| pixels(&dir.path().join(out).join(name)));
+        assert!(auto == fixed, "{name}");
+    }
+    let [kept, source] = ["auto", "in"].map(|out| pixels(&dir.path().join(out).join("p4.png")));
+    assert!(kept == source);
+}
+
+#[test]
 fn pages_keep_their_name_and_come_in_natural_order() {
     let dir = work(&[
         ("p10.png", gray(10)),

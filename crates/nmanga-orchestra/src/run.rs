@@ -40,7 +40,7 @@ use tempfile::TempDir;
 
 use crate::book::BookVolume;
 use crate::graph::{Scope, Workflow, runs};
-use crate::nodes::{Autolevel, Node, Select, format_of};
+use crate::nodes::{Autolevel, Bits, Node, Select, format_of};
 use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 
 /// What a run tells its caller. Every method is optional, can be called from any thread, and `()`
@@ -688,10 +688,19 @@ impl Runner<'_> {
             Node::Optimize { .. } => self.observer.warning(&format!(
                 "`{name}`: did not optimize {pages} page{s}, only PNG and JPEG can be"
             )),
-            Node::Posterize { .. } => self.observer.note(
-                name,
-                &format!("kept {pages} page{s} that would look too different"),
-            ),
+            Node::Posterize {
+                bits, min_score, ..
+            } => {
+                let why = match (bits, min_score) {
+                    (Bits::Fixed(_), _) => "that would look too different",
+                    (Bits::Auto(_), None) => "with too many shades for 4 bits",
+                    (Bits::Auto(_), Some(_)) => {
+                        "with too many shades for 4 bits, or that would look too different"
+                    }
+                };
+                self.observer
+                    .note(name, &format!("kept {pages} page{s} {why}"));
+            }
             Node::Tag => self.observer.warning(&format!(
                 "`{name}`: did not tag {pages} page{s}, only JPEG, PNG, WebP, TIFF, AVIF and \
                  JPEG XL can be"
@@ -901,7 +910,20 @@ impl Runner<'_> {
                 min_score,
             } => {
                 let image = page.work_on()?;
-                let made = posterize::by_bits(&image, *bits, *method)?;
+                let bits = match bits {
+                    Bits::Fixed(bits) => *bits,
+                    Bits::Auto(threshold) => {
+                        let shades = posterize::shades(&image, *threshold)?.len();
+                        let bits = posterize::bits_for(shades);
+                        // With 8 bits nothing is gained, and without a shade nothing is known.
+                        if shades == 0 || bits == 8 {
+                            self.keep(at, page);
+                            return Ok(0);
+                        }
+                        bits
+                    }
+                };
+                let made = posterize::by_bits(&image, bits, *method)?;
                 match min_score {
                     Some(least) if posterize::similarity(&image, &made)? < *least => {
                         self.keep(at, page);

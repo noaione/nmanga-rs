@@ -171,6 +171,10 @@ fn nodes_and_parameters() {
             &["not 90.5"],
         ),
         (
+            json!({"type": "posterize", "from": "load", "params": {"bits": "all"}}),
+            &["`bits` takes a whole number from 1 to 8 or `auto`"],
+        ),
+        (
             json!({"type": "rescale", "from": "load", "params": {"kernel": "sharp", "width": 1}}),
             &["`kernel` takes a name"],
         ),
