@@ -148,20 +148,42 @@ impl Staging {
         Ok(())
     }
 
-    /// Moves every page into its target. After an error, the targets are as they were.
+    /// Moves every page into its target. After an error, the targets are as they were, or the
+    /// error says where the files are that could not be put back.
     pub(crate) fn commit(self) -> Result<Vec<Saved>, RunError> {
         let mut done = Vec::new();
-        let result = self.move_in(&mut done);
-        if result.is_err() {
-            for undo in done.into_iter().rev() {
-                // There is nothing left to do if this fails too.
-                let _ = match undo {
-                    Undo::Move { from, to } => fs::rename(to, from),
-                    Undo::Create(folder) => fs::remove_dir(folder),
-                };
+        self.move_in(&mut done).map_err(|error| {
+            let kept = self.take_back(done);
+            if kept.is_empty() {
+                return error;
+            }
+            RunError::Stuck {
+                error: Box::new(error),
+                kept,
+            }
+        })
+    }
+
+    /// Undoes the moves. If one fails, the temporary folders stay, as they can hold the only copy
+    /// of a file that was replaced.
+    fn take_back(self, done: Vec<Undo>) -> Vec<PathBuf> {
+        let mut stuck = false;
+        for undo in done.into_iter().rev() {
+            match undo {
+                Undo::Move { from, to } => stuck |= fs::rename(to, from).is_err(),
+                // An empty folder that is left does no harm.
+                Undo::Create(folder) => {
+                    let _ = fs::remove_dir(folder);
+                }
             }
         }
-        result
+        if !stuck {
+            return Vec::new();
+        }
+        self.targets
+            .into_iter()
+            .map(|target| target.temp.keep())
+            .collect()
     }
 
     fn move_in(&self, done: &mut Vec<Undo>) -> Result<Vec<Saved>, RunError> {
@@ -252,5 +274,22 @@ mod tests {
         assert!(!dir.path().join("new").exists());
         let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[test]
+    fn replaced_files_are_kept_if_they_cannot_be_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = [(0, "a", dir.path())];
+        let staging = Staging::new(&saves, true).unwrap();
+        let replaced = staging.targets[0].temp.path().join("p001.png");
+        fs::write(&replaced, "old").unwrap();
+        let undo = Undo::Move {
+            from: dir.path().join("p001.png"),
+            to: dir.path().join("gone/p001.png"),
+        };
+        let kept = staging.take_back(vec![undo]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read(&replaced).unwrap(), b"old");
+        fs::remove_dir_all(&kept[0]).unwrap();
     }
 }

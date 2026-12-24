@@ -57,7 +57,8 @@ pub struct Options {
     pub cache_dir: Option<PathBuf>,
 }
 
-/// Why a run did not happen, or did not finish. Nothing has been saved then.
+/// Why a run did not happen, or did not finish. Nothing has been saved then, except for
+/// [`RunError::Stuck`].
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
     #[error(
@@ -103,8 +104,26 @@ pub enum RunError {
         #[source]
         error: io::Error,
     },
+    /// Moving the pages in failed, and so did moving them out again.
+    #[error(
+        "{error}\nThe targets could not be put back as they were. Files that were replaced are in \
+         `replaced` in:\n{}",
+        lines(kept)
+    )]
+    Stuck {
+        error: Box<RunError>,
+        kept: Vec<PathBuf>,
+    },
     #[error("cancelled")]
     Cancelled,
+}
+
+fn lines(paths: &[PathBuf]) -> String {
+    let lines: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    lines.join("\n")
 }
 
 fn full(targets: &[(String, PathBuf)]) -> String {

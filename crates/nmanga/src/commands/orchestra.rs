@@ -183,6 +183,7 @@ impl Run {
                 console::skipped("Stopped, nothing was saved");
                 return Err(console::Interrupted.into());
             }
+            Err(error @ RunError::Stuck { .. }) => return Err(error.into()),
             Err(error) => {
                 let text = format!("{error}\nNothing was saved.");
                 return Err(Report::new(error).wrap_err(text));
