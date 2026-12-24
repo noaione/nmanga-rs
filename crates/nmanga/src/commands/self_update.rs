@@ -253,12 +253,10 @@ mod tests {
 
     use super::*;
 
-    /// A key of `minisign` that signed the two programs below, both as `nmanga 9.9.9 test`.
+    /// A key of `minisign` that signed the programs of the tests as `nmanga 9.9.9 test`.
     const TEST_KEY: &str = include_str!("../../tests/data/update.pub");
     const GOOD: &[u8] = b"#!/bin/sh\necho nmanga v9.9.9 - test\n";
     const GOOD_SIGNATURE: &str = include_str!("../../tests/data/update-good.minisig");
-    const BROKEN: &[u8] = b"#!/bin/sh\nexit 3\n";
-    const BROKEN_SIGNATURE: &str = include_str!("../../tests/data/update-broken.minisig");
 
     /// Gives these files until the test ends, and gives its address.
     fn serve(files: HashMap<String, Vec<u8>>) -> String {
@@ -361,10 +359,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_that_does_not_run_is_not_kept() {
+        const BROKEN: &[u8] = b"#!/bin/sh\nexit 3\n";
+        const SIGNATURE: &str = include_str!("../../tests/data/update-broken.minisig");
         let release = Release {
             file: BROKEN,
             size: BROKEN.len(),
-            signature: BROKEN_SIGNATURE,
+            signature: SIGNATURE,
             ..Release::default()
         };
         let error = release.refused(TEST_KEY);
