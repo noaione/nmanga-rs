@@ -177,7 +177,7 @@ impl PageGrid {
         let last = loaded.pages.len() - 1;
         let (mut to, mut close) = (at, false);
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             close = ui.button("Back to all pages").clicked();
             if ui.add_enabled(at > 0, Button::new("Previous")).clicked() {
                 to = at - 1;

@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
 use eframe::egui::{
-    Align, Button, CentralPanel, ComboBox, Context, Frame, Id, Label, Layout, Margin, Panel,
-    RichText, ScrollArea, Sense, Spinner, TextEdit, Ui, vec2,
+    Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, Frame, Id, Label, Layout,
+    Margin, Panel, RichText, ScrollArea, Sense, Spinner, TextEdit, Ui, vec2,
 };
 use nmanga_core::chapters::PageRules;
 use nmanga_core::config::{self, Config, Defaults};
@@ -305,8 +305,9 @@ impl BookView {
             .frame(side.inner_margin(Margin::symmetric(16, 12)))
             .show(ui, |ui| self.toolbar(ui));
         Panel::left("volumes")
-            .resizable(false)
-            .exact_size(250.0)
+            .resizable(true)
+            .default_size(290.0)
+            .size_range(250.0..=480.0)
             .frame(side.inner_margin(Margin::same(16)))
             .show(ui, |ui| self.volumes(ui));
         let has_volume = self.at < facts::volumes(&self.book.0).len();
@@ -404,7 +405,7 @@ impl BookView {
         let book = &mut self.book.0;
         entry(ui, book, "title", "Title", "needed", facts::text);
         entry(ui, book, "publisher", "Publisher", "needed", facts::text);
-        ui.collapsing("More", |ui| {
+        CollapsingHeader::new("More").show_unindented(ui, |ui| {
             let Defaults {
                 ripper_credit,
                 ripper_email,
@@ -636,7 +637,7 @@ impl BookView {
             return;
         }
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let has_some = !picked.is_empty();
             let first = picked.first().copied().unwrap_or_default();
             let is_new = has_some && !marks.starts_chapter(first);
@@ -711,6 +712,7 @@ fn choice(ui: &mut Ui, object: &mut Object, key: &str, name: &str, words: &[&str
         ComboBox::from_id_salt(key)
             .selected_text(shown)
             .width(ui.available_width())
+            .truncate()
             .show_ui(ui, |ui| {
                 if ui.selectable_label(now.is_empty(), &usual).clicked() {
                     new = Some("");
@@ -1020,6 +1022,32 @@ mod tests {
         wait(&mut harness);
         assert!(harness.query_by_label("page 004, no chapter").is_none());
         harness.get_by_label("page 000, no chapter");
+    }
+
+    #[test]
+    fn fields_stay_in_their_panel() {
+        let mut harness = window();
+        harness.run_steps(3);
+        click(&mut harness, "More");
+        harness.run_steps(20);
+        let edges = |harness: &Window| {
+            let title = harness.get_by_role_and_label(Role::TextInput, "Title");
+            let bracket = harness.get_by_role(Role::ComboBox);
+            (title.rect().x_range(), bracket.rect().x_range())
+        };
+        let (title, bracket) = edges(&harness);
+        assert_eq!(title, bracket);
+        // As narrow as it gets.
+        let edge = title.max + 16.0;
+        harness.drag_at([edge, 600.0].into());
+        harness.run_steps(2);
+        harness.hover_at([edge - 200.0, 600.0].into());
+        harness.run_steps(2);
+        harness.drop_at([edge - 200.0, 600.0].into());
+        harness.run_steps(3);
+        let (narrow, bracket) = edges(&harness);
+        assert!(narrow.max < title.max);
+        assert_eq!(narrow, bracket);
     }
 
     #[test]
