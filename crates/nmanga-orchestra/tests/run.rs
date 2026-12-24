@@ -212,10 +212,10 @@ fn branches_are_joined_and_the_result_does_not_depend_on_the_threads() {
     let worked = observer.worked.into_inner().unwrap();
     let expected = [(1, 5), (2, 2), (3, 7), (4, 3), (5, 5), (6, 5), (7, 5)];
     assert_eq!(worked, expected.map(|(at, n)| (at, (n, n))).into());
-    // `level` counts them once, and not when it looks for the black. The other nodes see only files.
+    // `level` counts them once, and not when it looks for the black.
     let page = u64::try_from(SIZE * SIZE).unwrap();
     let pixels = observer.pixels.into_inner().unwrap();
-    let expected = [(1, 5), (2, 2), (3, 3), (4, 3)];
+    let expected = [(1, 5), (2, 2), (3, 3), (4, 3), (6, 5)];
     assert_eq!(pixels, expected.map(|(at, n)| (at, n * page)).into());
     let notes = observer.notes.into_inner().unwrap().join("\n");
     assert!(

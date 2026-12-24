@@ -919,6 +919,8 @@ impl Runner<'_> {
                 };
                 let data = file.read()?;
                 let before = data.len();
+                // Only reads the header, for the speed. Without it the file can still get smaller.
+                let _ = page.work_on();
                 let best = optimize(data, kind, *aggressive, *level)?;
                 if best.len() < before {
                     page.encoded(best);
