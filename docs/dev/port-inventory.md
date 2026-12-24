@@ -78,7 +78,7 @@ workspace. The verdicts are proposals until the maintainer confirms them.
 | command | verdict | crate | note |
 | --- | --- | --- | --- |
 | `epub extract`, `merge-images`, `diff` | change | ebook | Mostly path resolving and reference rewriting. |
-| `epub render` | later | ebook | Optional feature. Uses a browser the user already has. |
+| `epub render` | change | ebook | Optional feature. Uses a browser the user already has. |
 | `pdf expand`, `pdf wide` | change | ebook | Edits page boxes with `lopdf`. |
 
 ### everything else

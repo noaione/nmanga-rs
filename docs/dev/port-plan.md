@@ -178,7 +178,7 @@ Left to do:
 ### 5. ebooks
 
 `epub extract`, `merge-images` and `diff`, then `pdf expand` and `pdf wide`. `epub render`
-goes last, as an optional feature. All but `epub render` is done.
+goes last, as an optional feature. All of it is done.
 
 ### 6. orchestra
 
@@ -251,8 +251,11 @@ A file that needs a password, or whose cross-reference table is broken, is refus
 An optional feature that uses a Chromium browser the user already has. Nothing is bundled or
 downloaded. The `headless_chrome` crate (MIT) drives it without an async runtime. It opened an
 XHTML page at an exact size, ran a script and took a screenshot, with the Chromium that
-Playwright had installed. `chromiumoxide` does the same job but is async. The Python code that
-finds and hides images on a page still has to be ported.
+Playwright had installed. `chromiumoxide` does the same job but is async.
+
+A book is not trusted. The browser asks for every file at an address that does not exist, and nmanga
+answers from the folder of the book or refuses. It is slower than Playwright, at up to a second a
+page, because the crate waits up to 100 ms for each message.
 
 ### RAR
 

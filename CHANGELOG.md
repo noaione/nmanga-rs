@@ -29,6 +29,7 @@ files.
 - `lookup unsize`. `-t` is how many pages are checked at once.
 - `pgrt backends`, `pgrt infer`, `pgrt peek` and `pgrt to-ummodel`, only in builds with inference.
 - `epub extract`, `epub merge-images` and `epub diff`.
+- `epub render`, only in builds with the `epub-render` feature.
 - `pdf expand` and `pdf wide`.
 - `manualsplit` warns about pages that are in no chapter or in more than one, and asks before it
   writes.
@@ -91,6 +92,9 @@ These are the differences from the Python version.
 - `epub diff` lines the pages up by their images, so an inserted page does not make the later ones
   differ. Pages that only have other page numbers are counted in one line. It also compares
   transparency, and exits with 1 when the books differ.
+- `epub render` uses a Chromium browser that you have, and never downloads one. The scripts of a page do
+  not run, and nothing outside of the book is loaded. Text is in the right place when the image is not
+  in the corner of the page, is stretched, or is in an `svg`. There is no `--legacy`.
 - `pdf expand` no longer swaps top and bottom. Both `pdf` commands take the sides as the reader sees
   them, also on rotated pages, and keep the encryption of a file that opens without a password.
 - The `pdf` commands add the change to the end of the file, so everything else in it stays as it was.
