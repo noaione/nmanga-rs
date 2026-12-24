@@ -19,11 +19,6 @@ INNER_DESC = """The following release notes are automatically generated.
 For the complete changelog, visit [here](https://github.com/noaione/nmanga-rs/blob/master/CHANGELOG.md).
 If you encounter any problems, please report them on the [issues](https://github.com/noaione/nmanga-rs/issues/new) page.
 
-> [!NOTE]
-> **For Windows users**:
-> The correct file to download should be `x86_64` for most users.
-> If you are on Windows on ARM (like Surface Pro X), please download the `aarch64` version.
-
 ### Updating
 
 ```bash
