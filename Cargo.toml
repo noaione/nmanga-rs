@@ -129,7 +129,8 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "x11",
 ] }
 egui_kittest = "0.38.1"
-# MIT or Apache-2.0. The canvas of the workflow
+# MIT or Apache-2.0. The canvas of the workflow, and what draws it at another size
+egui-scale = "0.8.0"
 egui-snarl = "0.14.0"
 # MIT. The file dialogs of the system
 rfd = "0.18.0"

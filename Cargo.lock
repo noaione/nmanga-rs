@@ -3361,6 +3361,7 @@ name = "nmanga-gui"
 version = "0.0.1"
 dependencies = [
  "eframe",
+ "egui-scale",
  "egui-snarl",
  "egui_kittest",
  "nmanga-core",

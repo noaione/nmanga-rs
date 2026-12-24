@@ -18,14 +18,14 @@ use eframe::egui::{
     Rect, RichText, ScrollArea, TextEdit, Ui, Vec2, vec2,
 };
 use egui_snarl::NodeId;
-use egui_snarl::ui::{SnarlWidget, get_selected_nodes};
+use egui_snarl::ui::get_selected_nodes;
 use nmanga_core::config::default_threads;
 use nmanga_core::export::write_bytes;
 use nmanga_orchestra::{DefaultValue, NODES, Param, ParamKind, read};
 use rfd::FileDialog;
 use serde_json::{Map, Number, Value};
 
-use canvas::{ByNode, Fit, Viewer, label, style};
+use canvas::{ByNode, Fit, View, Viewer, label};
 use document::{Document, History, INPUT_KINDS, Input, add, free_name, on_one_line, to_text};
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
@@ -71,6 +71,7 @@ pub struct WorkflowView {
 
     selected: Option<NodeId>,
     fit: Fit,
+    view: View,
     /// The middle of what is shown, where new nodes go.
     middle: Pos2,
     /// What is typed as a name, which may not be one yet.
@@ -110,6 +111,7 @@ impl Default for WorkflowView {
             on_disk: None,
             selected: None,
             fit: Fit::In(3),
+            view: View::default(),
             middle: Pos2::ZERO,
             draft: None,
             values: BTreeMap::new(),
@@ -656,13 +658,13 @@ impl WorkflowView {
             mistakes,
             statuses: &statuses,
             fit: &mut self.fit,
+            view: &mut self.view,
+            now: ui.input(|input| input.time),
             around: Rect::NOTHING,
             pressed: None,
         };
-        let response = SnarlWidget::new()
-            .id(Self::graph_id())
-            .style(style(ui, palette))
-            .show(&mut self.document.graph, &mut viewer, ui);
+        let graph = &mut self.document.graph;
+        let response = View::show(graph, &mut viewer, Self::graph_id(), ui);
         let (around, pressed) = (viewer.around, viewer.pressed);
         if pressed.is_some() {
             self.selected = pressed;
@@ -1497,5 +1499,54 @@ mod tests {
         harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         harness.run_steps(3);
         assert_eq!(harness.state().document.to_json(), file);
+    }
+    /// The size at which the graph is drawn, how much egui stretches that, and where the first node is.
+    fn drawn(harness: &Window) -> (f32, f32, Pos2) {
+        let context = &harness.ctx;
+        let layers = context.memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+        let mut shown = layers
+            .into_iter()
+            .filter_map(|layer| context.layer_transform_to_global(layer));
+        let shown = shown.next().unwrap();
+        let title = harness
+            .get_by_role_and_label(Role::Label, "Load folder")
+            .rect();
+        (title.height(), shown.scaling, shown * title.min)
+    }
+
+    #[test]
+    fn text_is_sharp_after_a_zoom() {
+        let mut harness = window();
+        harness.run_steps(20);
+        let file = harness.state().document.to_json();
+        let (height, stretched, _) = drawn(&harness);
+        assert!((stretched - 1.0).abs() < 1e-3, "{stretched}");
+
+        for zoom in [2.0, 0.4] {
+            let at = Pos2::new(560.0, 400.0);
+            harness.hover_at(at);
+            harness.event(eframe::egui::Event::Zoom(zoom));
+            harness.step();
+            let before = drawn(&harness);
+            assert!(
+                (before.1 - 1.0).abs() > 0.1,
+                "it was not zoomed: {}",
+                before.1
+            );
+            harness.run_steps(20);
+            let after = drawn(&harness);
+            assert!((after.1 - 1.0).abs() < 1e-3, "{}", after.1);
+            assert_ne!(after.0, height);
+            // Nothing jumps when it gets sharp.
+            assert!(
+                (after.2 - before.2).length() < 3.0,
+                "{:?} {:?}",
+                before.2,
+                after.2
+            );
+        }
+        // Nor does the zoom move the nodes in the file.
+        assert_eq!(harness.state().document.to_json(), file);
+        assert!(!harness.state().history.can_undo());
     }
 }

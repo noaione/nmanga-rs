@@ -1,14 +1,16 @@
 //! The nodes with their links.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use eframe::egui::emath::TSTransform;
 use eframe::egui::{
-    Color32, CornerRadius, Frame, Label, LayerId, Margin, Painter, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Style, Ui, Vec2, vec2,
+    Color32, CornerRadius, Frame, Id, Label, LayerId, Margin, Painter, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, Style, Ui, Vec2, vec2,
 };
+use egui_scale::EguiScale;
 use egui_snarl::ui::{
-    AnyPins, BackgroundPattern, PinInfo, SnarlPin, SnarlStyle, SnarlViewer, WireStyle,
+    AnyPins, BackgroundPattern, PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget, WireStyle,
 };
 use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId};
 use nmanga_orchestra::{Gives, Kind, NODES, NodeType, Takes};
@@ -33,7 +35,99 @@ pub enum Fit {
     To(Rect),
 }
 
-pub const ZOOM: [f32; 2] = [0.2, 1.5];
+const ZOOM: [f32; 2] = [0.2, 3.0];
+
+/// How the graph is shown.
+///
+/// egui stretches what is drawn at another size, and text gets blurred by that. So the nodes and the
+/// places between them are drawn `size` times as large, which follows the zoom once that rests.
+pub struct View {
+    size: f32,
+    /// From the graph to the window.
+    to_window: TSTransform,
+    /// When that has changed.
+    since: f64,
+    /// `size` or the place is new, so what the graph remembers of it is wrong.
+    is_new: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            size: 1.0,
+            to_window: TSTransform::IDENTITY,
+            since: 0.0,
+            is_new: false,
+        }
+    }
+}
+
+/// How many seconds a zoom has to rest.
+const REST: f64 = 0.12;
+
+fn ids(graph: &Graph) -> Vec<NodeId> {
+    graph.nodes_pos_ids().map(|(id, ..)| id).collect()
+}
+
+impl View {
+    /// Belongs before the graph is drawn.
+    fn sharpen(&mut self, ui: &Ui) {
+        let zoom = self.to_window.scaling;
+        let place = self.to_window.translation;
+        // Text between two pixels is blurred too.
+        let pixels = ui.pixels_per_point();
+        let on_pixel = (place * pixels).round() / pixels;
+        let is_sharp = (zoom / self.size - 1.0).abs() < 1e-3;
+        if is_sharp && (place - on_pixel).length() < 1e-3 {
+            return;
+        }
+        let rests = ui.input(|input| input.time) - self.since;
+        if rests < REST {
+            let left = Duration::from_secs_f64(REST - rests);
+            return ui.ctx().request_repaint_after(left);
+        }
+        (self.size, self.to_window.translation) = (zoom, on_pixel);
+        self.is_new = true;
+        // The nodes only have their new size once they were drawn.
+        ui.ctx().request_discard("another zoom");
+    }
+
+    /// Draws the graph. The nodes only have their enlarged places meanwhile.
+    pub fn show(graph: &mut Graph, viewer: &mut Viewer, id: Id, ui: &mut Ui) -> Response {
+        viewer.view.sharpen(ui);
+        let size = viewer.view.size;
+        let mut places = HashMap::new();
+        for id in ids(graph) {
+            if let Some(node) = graph.get_node_info_mut(id) {
+                let before = node.pos;
+                node.pos = (before.to_vec2() * size).to_pos2();
+                places.insert(id, (before, node.pos));
+            }
+        }
+        let shown = ui.scope(|ui| {
+            let mut style = style(ui, viewer.palette);
+            ui.style_mut().scale(size);
+            style.scale(size);
+            (style.min_scale, style.max_scale) = (Some(ZOOM[0] / size), Some(ZOOM[1] / size));
+            SnarlWidget::new()
+                .id(id)
+                .style(style)
+                .show(graph, viewer, ui)
+        });
+        for id in ids(graph) {
+            if let Some(node) = graph.get_node_info_mut(id) {
+                node.pos = match places.get(&id) {
+                    // Back to what it was exactly, or it would count as moved.
+                    Some((before, enlarged)) if *enlarged == node.pos => *before,
+                    _ => (node.pos.to_vec2() / size).to_pos2(),
+                };
+            }
+        }
+        *viewer.middle = (viewer.middle.to_vec2() / size).to_pos2();
+        viewer.around = viewer.around / size;
+        shown.inner
+    }
+}
 /// Of the lines in a node.
 const LONGEST: usize = 26;
 /// A node shows no more of its parameters.
@@ -41,7 +135,7 @@ const FEW: usize = 4;
 const BAR: Vec2 = vec2(110.0, 4.0);
 const LINE: f32 = 1.5;
 
-pub fn style(ui: &Ui, palette: &Palette) -> SnarlStyle {
+fn style(ui: &Ui, palette: &Palette) -> SnarlStyle {
     let visuals = ui.visuals();
     let faint = match visuals.dark_mode {
         true => visuals.panel_fill,
@@ -70,8 +164,6 @@ pub fn style(ui: &Ui, palette: &Palette) -> SnarlStyle {
         bg_pattern: Some(BackgroundPattern::grid(vec2(32.0, 32.0), 0.0)),
         bg_pattern_stroke: Some(Stroke::new(1.0, faint)),
         header_drag_space: Some(Vec2::ZERO),
-        min_scale: Some(ZOOM[0]),
-        max_scale: Some(ZOOM[1]),
         pin_size: Some(11.0),
         pin_stroke: Some(Stroke::NONE),
         wire_width: Some(2.0),
@@ -92,6 +184,9 @@ pub struct Viewer<'a> {
     pub mistakes: &'a ByNode,
     pub statuses: &'a HashMap<String, Status>,
     pub fit: &'a mut Fit,
+    pub view: &'a mut View,
+    /// In seconds.
+    pub now: f64,
     /// Around the nodes that were drawn.
     pub around: Rect,
     /// The node that the pointer was just pressed on.
@@ -203,7 +298,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
     ) {
         let node = &graph[node];
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = self.view.size;
             let title = Label::new(look::bold(node.kind.title)).extend();
             ui.add(title.sense(Sense::hover()))
                 .on_hover_text(node.kind.help);
@@ -266,7 +361,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
     ) {
         let node = &graph[node];
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().item_spacing.y = 3.0 * self.view.size;
             for (name, value) in node.params.iter().take(FEW) {
                 let text = RichText::new(short(name, value)).small().weak();
                 ui.add(Label::new(text).extend());
@@ -284,7 +379,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
             };
             ui.add(Label::new(RichText::new(&status.text).small().color(color)).extend());
             if let Some(part) = status.part {
-                let (rect, _) = ui.allocate_exact_size(BAR, Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(BAR * self.view.size, Sense::hover());
                 let fill = ui.visuals().widgets.inactive.bg_fill;
                 ui.painter().rect_filled(rect, 0.0, fill);
                 let done = rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0));
@@ -386,14 +481,27 @@ impl SnarlViewer<Node> for Viewer<'_> {
     }
 
     fn current_transform(&mut self, to_global: &mut TSTransform, _: &mut Graph) {
+        let size = self.view.size;
+        if self.view.is_new {
+            *to_global = self.view.to_window;
+            to_global.scaling /= size;
+            self.view.is_new = false;
+        }
         if let Fit::To(nodes) = *self.fit {
             let around = nodes.expand(32.0);
             let scale = (self.canvas.size() / around.size()).min_elem();
             // Larger than normal helps nobody.
             let scale = scale.clamp(ZOOM[0], 1.0);
             let move_by = self.canvas.center() - around.center() * scale;
-            *to_global = TSTransform::new(move_by, scale);
+            *to_global = TSTransform::new(move_by, scale / size);
             *self.fit = Fit::No;
+            // There is no need to wait here.
+            self.view.since = 0.0;
+        } else if (to_global.scaling * size / self.view.to_window.scaling - 1.0).abs() > 1e-4
+            || (to_global.translation - self.view.to_window.translation).length() > 1e-3
+        {
+            self.view.since = self.now;
         }
+        self.view.to_window = TSTransform::new(to_global.translation, to_global.scaling * size);
     }
 }

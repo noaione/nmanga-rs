@@ -20,6 +20,7 @@ vulkan = ["pgrt", "nmanga-infer/vulkan"]
 
 [dependencies]
 eframe.workspace = true
+egui-scale.workspace = true
 egui-snarl.workspace = true
 nmanga-core.workspace = true
 nmanga-ebook = { workspace = true, optional = true }
