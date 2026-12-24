@@ -275,8 +275,8 @@ impl Board {
     pub fn due(&mut self, step: usize, pages: usize) {
         let node = &mut self.0[step];
         node.due = Some(pages);
-        // It has only looked at them until now.
-        node.since = None;
+        // It has only looked at them until now. One that loads can be in the middle of that.
+        node.since = (node.working > 0).then(Instant::now);
         node.now.worked = Duration::ZERO;
     }
 
@@ -527,6 +527,15 @@ mod tests {
         board.stopped(2, Duration::ZERO);
         assert!(board.0[2].time(later) < Duration::from_secs(10));
         assert!(line(&board).contains(&WAITING.on_default().to_string()));
+    }
+
+    #[test]
+    fn a_node_that_counts_its_pages_while_it_loads_keeps_its_time() {
+        let mut board = board();
+        board.started(0);
+        board.due(0, 4);
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(board.0[0].time(later) > Duration::from_secs(50));
     }
 
     #[test]
