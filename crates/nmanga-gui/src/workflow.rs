@@ -1153,7 +1153,7 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
-    use eframe::egui::{Role, Shape};
+    use eframe::egui::{Event, MouseWheelSource, MouseWheelUnit, Role, Shape, TouchPhase};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use nmanga_image::codec::white_png;
@@ -1359,6 +1359,88 @@ mod tests {
         assert_eq!(names.count(), 2);
         click(&mut harness, "Preview");
         harness.get_by_label("Nodes");
+    }
+
+    #[test]
+    fn the_line_and_the_page_move_on_their_own() {
+        let dir = TempDir::new().unwrap();
+        let flow = write_flow(&dir, encode());
+        let page = dir.path().join("in").join("001.png");
+        fs::write(page, white_png((1600, 2400)).unwrap()).unwrap();
+        let mut harness = window();
+        harness.state_mut().open(flow);
+        harness.run_steps(3);
+        click(&mut harness, "Preview");
+        wait(&mut harness, |view| view.preview.is_done("001.jpg"));
+        let view = |harness: &Window| harness.state().preview.view();
+        let page = harness.get_by_label("preview of page 1").rect();
+        let drag = |harness: &mut Window, from: Pos2, by: Vec2| {
+            harness.drag_at(from);
+            harness.run_steps(2);
+            for part in [0.02, 0.5, 1.0] {
+                harness.hover_at(from + by * part);
+                harness.run_steps(2);
+            }
+            harness.drop_at(from + by);
+            harness.run_steps(2);
+        };
+
+        // All of it is there, so the line comes from anywhere.
+        drag(
+            &mut harness,
+            page.center() + vec2(60.0, 0.0),
+            vec2(20.0, 0.0),
+        );
+        let (fit, middle, line) = view(&harness);
+        assert!(line > 0.6 && middle == Pos2::new(0.5, 0.5), "{line}");
+
+        click(&mut harness, "100%");
+        click(&mut harness, "Both");
+        assert_eq!(view(&harness), (1.0, middle, line));
+        let at = page.left() + line * page.width();
+        // Taken next to it, it does not jump, and the page stays.
+        drag(&mut harness, Pos2::new(at + 6.0, 500.0), vec2(-100.0, 40.0));
+        let (_, same, moved) = view(&harness);
+        assert_eq!(same, middle);
+        let by = (line - moved) * page.width();
+        assert!((by - 100.0).abs() < 1.0, "{by}");
+        // The page moves without the line, and stays in the hand.
+        drag(
+            &mut harness,
+            Pos2::new(page.left() + 80.0, 500.0),
+            vec2(50.0, -40.0),
+        );
+        let (_, panned, still) = view(&harness);
+        assert_eq!(still, moved);
+        let by = (middle - panned) * vec2(1600.0, 2400.0);
+        assert!((by - vec2(50.0, -40.0)).length() < 1.0, "{by}");
+
+        // A wheel zooms to what is under the pointer.
+        let at = page.center() + vec2(150.0, 90.0);
+        let under = |harness: &Window| {
+            let (zoom, middle, _) = view(harness);
+            middle + (at - page.center()) / (vec2(1600.0, 2400.0) * zoom)
+        };
+        harness.hover_at(at);
+        harness.run_steps(2);
+        let before = under(&harness);
+        let mut wheel = |lines: f32| {
+            harness.event(Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0.0, lines),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            });
+            harness.run_steps(30);
+            (view(&harness), under(&harness))
+        };
+        let ((zoom, ..), after) = wheel(4.0);
+        assert!(zoom > 1.2, "{zoom}");
+        assert!((after - before).length() < 0.002, "{before} {after}");
+        // Out again, it ends with all of it.
+        let ((zoom, middle, _), _) = wheel(-100.0);
+        assert_eq!((zoom, middle), (fit, Pos2::new(0.5, 0.5)));
     }
 
     #[test]

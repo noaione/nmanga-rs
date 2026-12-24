@@ -87,7 +87,10 @@ until it is pressed again. The folder to save to can still be empty then.
 - Drag the line over the page to compare. "Before" and "After" show only one of them, in the same place.
 - The menu above the page has every node, to see only what that one does. Its settings are on the right then.
   "The whole workflow" goes from the page as it was loaded to the one that would be saved.
-- "100%" and "200%" show the pixels as they are. Drag the page or scroll to move it.
+- Pinch, turn the mouse wheel or double-click to zoom to the pointer. "Fit" shows all of the page again, and
+  "100%" its pixels as they are.
+- Drag a page that is larger than its room to move it, or scroll on a touchpad. The line stays where it is, and
+  moves by its handle.
 - The size of the picture and of its file are below the page. There is no file size while a page is not
   encoded.
 

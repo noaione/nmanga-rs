@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
-    Align2, Button, Color32, ColorImage, ComboBox, Context, CursorIcon, DragValue, Frame, Label,
-    Margin, Panel, Pos2, Rect, RichText, Role, Sense, Spinner, TextureHandle, TextureOptions, Ui,
-    Vec2, WidgetInfo, pos2, vec2,
+    Align2, Button, Color32, ColorImage, ComboBox, Context, CursorIcon, DragValue, Event, Frame,
+    Label, Margin, MouseWheelSource, MouseWheelUnit, Panel, Pos2, Rect, Response, RichText, Role,
+    Sense, Spinner, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use egui_snarl::NodeId;
 use nmanga_core::cancel::CancelToken;
@@ -24,7 +24,15 @@ use crate::parts::{Level, say_in};
 /// How long a workflow stays the same before a page is made with it, in seconds.
 const REST: f64 = 0.3;
 /// How near to the line it can be taken.
-const NEAR: f32 = 10.0;
+const NEAR: f32 = 12.0;
+/// What the line is taken by, as far as it can be seen.
+const HANDLE: Vec2 = vec2(8.0, 44.0);
+/// The most pixels of the screen for each of the page.
+const CLOSEST: f32 = 8.0;
+/// What the buttons zoom by.
+const STEP: f32 = 1.25;
+/// From here on the pixels of the page are to be seen as squares.
+const SHARP: f32 = 2.0;
 
 /// What is to be seen.
 #[derive(Clone, PartialEq)]
@@ -37,6 +45,7 @@ struct Ask {
     room: Option<[u32; 2]>,
     /// The most pixels that a side can have.
     most: u32,
+    is_sharp: bool,
 }
 
 /// The page on one side of the line.
@@ -214,22 +223,21 @@ pub struct Choice {
     pub title: &'static str,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Zoom {
-    Fit,
-    /// So many pixels of the screen for each of the page.
-    Times(u8),
-}
-
 pub struct PreviewPanel {
     pub is_open: bool,
     place: usize,
-    zoom: Zoom,
+    /// The pixels of the screen for each of the page, or `None` to fit all of it.
+    zoom: Option<f32>,
+    /// The same as it was drawn last, and what it is for all of the page.
+    drawn: (f32, f32),
     /// Where the line is, from 0 to 1. What is left of it is before.
     line: f32,
     /// What is in the middle of a page that is larger than its room, from 0 to 1.
     middle: Pos2,
-    is_line_held: bool,
+    /// How far from the pointer the line was when it was taken.
+    grip: f32,
+    /// A mouse was scrolled last, and not a touchpad.
+    has_wheel: bool,
 
     worker: Option<Worker>,
     asked: Option<(Ask, CancelToken)>,
@@ -244,10 +252,12 @@ impl Default for PreviewPanel {
         Self {
             is_open: false,
             place: 0,
-            zoom: Zoom::Fit,
+            zoom: None,
+            drawn: (1.0, 1.0),
             line: 0.5,
             middle: pos2(0.5, 0.5),
-            is_line_held: false,
+            grip: 0.0,
+            has_wheel: false,
             worker: None,
             asked: None,
             wanted: None,
@@ -310,9 +320,9 @@ impl PreviewPanel {
                 continue;
             }
             self.is_waiting = false;
-            let options = match ask.room {
-                Some(_) => TextureOptions::LINEAR,
-                None => TextureOptions::NEAREST,
+            let options = match ask.is_sharp {
+                true => TextureOptions::NEAREST,
+                false => TextureOptions::LINEAR,
             };
             self.seen = Some(answer.map(|seen| Seen {
                 pages: seen.pages,
@@ -346,11 +356,16 @@ impl PreviewPanel {
             return ui.ctx().request_repaint_after(rest);
         }
         self.rest_for(&ask);
+        // Another size of the same page comes unnoticed.
+        let is_new = self.asked.as_ref().is_none_or(|(asked, _)| {
+            asked.order != ask.order || asked.place != ask.place || asked.node != ask.node
+        });
         let worker = self.worker.get_or_insert_with(|| Worker::start(ui.ctx()));
         let cancel = CancelToken::default();
         // If it is gone, the next frame tells that.
         let _ = worker.asks.send((ask.clone(), cancel.clone()));
-        (self.asked, self.wanted, self.is_waiting) = (Some((ask, cancel)), None, true);
+        self.is_waiting |= is_new;
+        (self.asked, self.wanted) = (Some((ask, cancel)), None);
     }
 
     /// Stops the page that is being made, unless `next` is about the same one.
@@ -395,92 +410,149 @@ impl PreviewPanel {
         }
         let pixels = ui.pixels_per_point();
         let room = (rect.size() * pixels).floor().max(Vec2::splat(1.0));
+        let room = [room.x as u32, room.y as u32];
+        let own = match &self.seen {
+            Some(Ok(seen)) => Some(seen.sides[1].size),
+            _ => None,
+        };
         let ask = Ask {
             order,
             place: self.place,
             node: node.map(|node| node.name.clone()),
-            room: (self.zoom == Zoom::Fit).then_some([room.x as u32, room.y as u32]),
+            // A page that is only made smaller while it is drawn gets patterns that are not there.
+            room: match (self.zoom, own) {
+                (None, _) | (Some(_), None) => Some(room),
+                (Some(zoom), Some(own)) if zoom < 1.0 => {
+                    let part = |side: u32| (side as f32 * zoom).ceil() as u32;
+                    Some([part(own.0), part(own.1)])
+                }
+                _ => None,
+            },
             most: ui.input(|input| input.max_texture_side) as u32,
+            is_sharp: self.zoom.is_some_and(|zoom| zoom >= SHARP),
         };
         self.follow(ask, ui);
 
-        match &self.seen {
+        let seen = self.seen.take();
+        match &seen {
             None => {}
             Some(Err(text)) => {
                 let text = RichText::new(text).color(palette(ui).error);
                 ui.put(rect, Label::new(text).wrap());
             }
             Some(Ok(seen)) => {
-                let [before, after] = &seen.sides;
-                let size = vec2(after.size.0 as f32, after.size.1 as f32);
-                let size = match self.zoom {
-                    Zoom::Fit => size * (room / size).min_elem(),
-                    Zoom::Times(times) => size * f32::from(times),
-                } / pixels;
-                let moved = match self.zoom {
-                    Zoom::Fit => Vec2::ZERO,
-                    Zoom::Times(_) => response.drag_delta() + scrolled(ui, rect),
-                };
-                // As far as its edges, or centered if all of it fits.
-                let most = ((size - rect.size()) / size / 2.0).max(Vec2::ZERO);
-                if !self.is_line_held {
-                    self.middle -= moved / size;
-                }
-                let center = pos2(0.5, 0.5);
-                self.middle = self.middle.clamp(center - most, center + most);
-                let from = rect.center() - self.middle.to_vec2() * size;
-                let page = Rect::from_min_size(from.round_to_pixels(pixels), size);
-                let visible = page.intersect(rect);
-
-                let mut line = visible.left() + self.line * visible.width();
-                let pointer = ui.input(|input| input.pointer.latest_pos());
-                let is_near = |at: Pos2| (at.x - line).abs() <= NEAR && visible.contains(at);
-                if response.drag_started() {
-                    let from = ui.input(|input| input.pointer.press_origin());
-                    self.is_line_held = self.zoom == Zoom::Fit || from.is_some_and(is_near);
-                }
-                let is_over = response.hovered() && pointer.is_some_and(is_near);
-                if self.is_line_held || is_over {
-                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                }
-                if !ui.input(|input| input.pointer.primary_down()) {
-                    self.is_line_held = false;
-                }
-                if let Some(at) = pointer.filter(|_| self.is_line_held) {
-                    self.line = ((at.x - visible.left()) / visible.width()).clamp(0.0, 1.0);
-                    line = visible.left() + self.line * visible.width();
-                }
-
-                let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                let (left, right) = visible.split_left_right_at_x(line);
-                for (side, part) in [(before, left), (after, right)] {
-                    let painter = ui.painter().with_clip_rect(part.intersect(ui.clip_rect()));
-                    painter.image(side.picture.id(), page, whole, Color32::WHITE);
-                }
-                let palette = palette(ui);
-                if self.line > 0.0 && self.line < 1.0 {
-                    let line = Rect::from_x_y_ranges(line - 1.0..=line + 1.0, visible.y_range());
-                    ui.painter().rect_filled(line, 0.0, palette.accent);
-                }
-                for (name, part, corner) in [
-                    ("Before", left, Align2::LEFT_TOP),
-                    ("After", right, Align2::RIGHT_TOP),
-                ] {
-                    let font = look::bold_font(11.0);
-                    let color = ui.visuals().text_color();
-                    let text = ui.painter().layout_no_wrap(name.to_owned(), font, color);
-                    let chip = corner.align_size_within_rect(text.size() + vec2(12.0, 6.0), part);
-                    if chip.width() <= part.width() {
-                        ui.painter().rect_filled(chip, 0.0, ui.visuals().panel_fill);
-                        ui.painter().galley(chip.min + vec2(6.0, 3.0), text, color);
-                    }
-                }
+                let (width, height) = seen.sides[1].size;
+                let page = self.place_page(ui, &response, vec2(width as f32, height as f32));
+                let line = self.place_line(ui, &response, page);
+                draw(ui, &seen.sides, page, page.intersect(rect), line);
             }
         }
+        self.seen = seen;
         if self.is_waiting {
             let place = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
             ui.put(place, Spinner::new().size(28.0));
         }
+    }
+
+    /// Moves and zooms the page, which has this size, and gives its place.
+    fn place_page(&mut self, ui: &Ui, response: &Response, own: Vec2) -> Rect {
+        let rect = response.rect;
+        let pixels = ui.pixels_per_point();
+        let fit = (rect.size() * pixels / own).min_elem();
+        let size = |zoom: f32| own * zoom / pixels;
+        let center = pos2(0.5, 0.5);
+        // As far as its edges, or centered if all of it fits.
+        let inside = |middle: Pos2, size: Vec2| {
+            let most = ((size - rect.size()) / size / 2.0).max(Vec2::ZERO);
+            middle.clamp(center - most, center + most)
+        };
+        let before = self.zoom.unwrap_or(fit);
+        let mut zoom = before;
+        // Until it is known to be no click, the page has not moved yet.
+        let moved = match response.drag_started() {
+            true => response.total_drag_delta().unwrap_or_default(),
+            false => response.drag_delta(),
+        };
+        self.middle = inside(self.middle - moved / size(zoom), size(zoom));
+        if ui.rect_contains_pointer(rect) {
+            let (scrolled, pinched) = ui.input(|input| {
+                for event in &input.events {
+                    if let Event::MouseWheel { unit, source, .. } = event {
+                        self.has_wheel = match source {
+                            MouseWheelSource::Unknown => *unit != MouseWheelUnit::Point,
+                            source => *source == MouseWheelSource::Wheel,
+                        };
+                    }
+                }
+                (input.smooth_scroll_delta(), input.zoom_delta())
+            });
+            zoom *= pinched;
+            match self.has_wheel {
+                true => zoom *= (scrolled.y / 200.0).exp(),
+                false => self.middle -= scrolled / size(before),
+            }
+            if response.double_clicked() {
+                zoom = match self.zoom {
+                    None if fit < 1.0 => 1.0,
+                    None => fit * 2.0,
+                    Some(_) => fit,
+                };
+            }
+        }
+        if zoom != before {
+            zoom = zoom.min(CLOSEST.max(fit));
+            // What is under the pointer stays there.
+            let at = ui.input(|input| input.pointer.latest_pos());
+            let from_center = at.unwrap_or(rect.center()) - rect.center();
+            self.middle += from_center / size(before) - from_center / size(zoom);
+            self.zoom = (zoom > fit).then_some(zoom);
+        }
+        let zoom = self.zoom.unwrap_or(fit);
+        self.drawn = (zoom, fit);
+        let size = size(zoom);
+        self.middle = inside(self.middle, size);
+        let from = rect.center() - self.middle.to_vec2() * size;
+        Rect::from_min_size(from.round_to_pixels(pixels), size)
+    }
+
+    /// Moves the line, and gives its place. It stays where it is while the page is moved.
+    fn place_line(&mut self, ui: &Ui, response: &Response, page: Rect) -> f32 {
+        let rect = response.rect;
+        let visible = page.intersect(rect);
+        let place = |line: f32| visible.left() + line * visible.width();
+        let line = place(self.line);
+        let near = Rect::from_x_y_ranges(line - NEAR..=line + NEAR, visible.y_range());
+        // On top of the page, so that only one of them is dragged.
+        let grip = ui.interact(
+            near.intersect(rect),
+            response.id.with("line"),
+            Sense::drag(),
+        );
+        let pointer = ui.input(|input| input.pointer.latest_pos());
+        let is_all_seen = rect.expand(1.0).contains_rect(page);
+        if grip.hovered() || grip.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        } else if response.hovered() && !is_all_seen {
+            ui.ctx().set_cursor_icon(match response.dragged() {
+                true => CursorIcon::Grabbing,
+                false => CursorIcon::Grab,
+            });
+        }
+        if let Some(at) = pointer {
+            if grip.drag_started() {
+                self.grip = line - at.x;
+            }
+            // There is nothing else to drag if all of the page is there.
+            let to = match (grip.dragged(), response.dragged() && is_all_seen) {
+                (true, _) => Some(at.x + self.grip),
+                (_, true) => Some(at.x),
+                _ => None,
+            };
+            if let Some(to) = to {
+                self.line = ((to - visible.left()) / visible.width()).clamp(0.0, 1.0);
+            }
+        }
+        place(self.line)
     }
 
     #[cfg(test)]
@@ -493,6 +565,11 @@ impl PreviewPanel {
     pub fn is_done(&self, name: &str) -> bool {
         let seen = self.seen.as_ref().and_then(|seen| seen.as_ref().ok());
         !self.is_waiting && self.wanted.is_none() && seen.is_some_and(|seen| seen.name == name)
+    }
+
+    #[cfg(test)]
+    pub fn view(&self) -> (f32, Pos2, f32) {
+        (self.drawn.0, self.middle, self.line)
     }
 
     #[cfg(test)]
@@ -537,18 +614,26 @@ impl PreviewPanel {
                 }
             }
             ui.add_space(6.0);
-            for (name, zoom) in [
-                ("Fit", Zoom::Fit),
-                ("100%", Zoom::Times(1)),
-                ("200%", Zoom::Times(2)),
-            ] {
-                if ui
-                    .add(Button::new(name).selected(self.zoom == zoom))
-                    .clicked()
-                {
-                    self.zoom = zoom;
+            let (zoom, fit) = self.drawn;
+            for (name, to) in [("Fit", None), ("100%", Some(1.0))] {
+                let button = Button::new(name).selected(self.zoom == to);
+                if ui.add(button).clicked() {
+                    self.zoom = to;
                 }
             }
+            let button = Button::new("−");
+            let less = ui.add_enabled(self.zoom.is_some(), button);
+            if less.on_hover_text("Zoom out").clicked() {
+                self.zoom = Some(zoom / STEP).filter(|zoom| *zoom > fit);
+            }
+            let button = Button::new("+");
+            let more = ui.add_enabled(zoom < CLOSEST, button);
+            if more.on_hover_text("Zoom in").clicked() {
+                self.zoom = Some((zoom * STEP).min(CLOSEST));
+            }
+            // As wide as any, so that nothing after it moves.
+            let text = RichText::new(format!("{:.0}%", zoom * 100.0)).weak();
+            ui.add_sized([40.0, ui.spacing().interact_size.y], Label::new(text));
             ui.add_space(10.0);
             let text = |node: &Choice| format!("{} ({})", node.title, node.name);
             let whole = "The whole workflow";
@@ -593,10 +678,28 @@ impl PreviewPanel {
     }
 }
 
-/// How far the page is scrolled, if the pointer is on it.
-fn scrolled(ui: &Ui, rect: Rect) -> Vec2 {
-    match ui.rect_contains_pointer(rect) {
-        true => ui.input(|input| input.smooth_scroll_delta()),
-        false => Vec2::ZERO,
+/// Both sides of the page, as far as it is `visible`.
+fn draw(ui: &Ui, sides: &[Side<TextureHandle>; 2], page: Rect, visible: Rect, line: f32) {
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let (left, right) = visible.split_left_right_at_x(line);
+    let names = [("Before", Align2::LEFT_TOP), ("After", Align2::RIGHT_TOP)];
+    for ((side, part), (name, corner)) in sides.iter().zip([left, right]).zip(names) {
+        let painter = ui.painter().with_clip_rect(part.intersect(ui.clip_rect()));
+        painter.image(side.picture.id(), page, whole, Color32::WHITE);
+        let color = ui.visuals().text_color();
+        let text = painter.layout_no_wrap(name.to_owned(), look::bold_font(11.0), color);
+        let chip = corner.align_size_within_rect(text.size() + vec2(12.0, 6.0), part);
+        if chip.width() <= part.width() {
+            painter.rect_filled(chip, 0.0, ui.visuals().panel_fill);
+            painter.galley(chip.min + vec2(6.0, 3.0), text, color);
+        }
     }
+    let accent = palette(ui).accent;
+    let painter = ui
+        .painter()
+        .with_clip_rect(visible.intersect(ui.clip_rect()));
+    let stroke = Rect::from_x_y_ranges(line - 1.0..=line + 1.0, visible.y_range());
+    painter.rect_filled(stroke, 0.0, accent);
+    let handle = Rect::from_center_size(pos2(line, visible.center().y), HANDLE);
+    painter.rect_filled(handle, 3.0, accent);
 }
