@@ -6,7 +6,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-The first parts of the port of `nao-manga-rls`: names, archives and chapters, converting and optimizing
+## [0.0.1] - 2026-12-24
+
+The first release, a port of `nao-manga-rls`: names, archives and chapters, converting and optimizing
 images, levels, posterizing, sharpening, finding color pages, spreads and upscaled pages, EPUB and PDF
 files, and workflows for whole releases.
 

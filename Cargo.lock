@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "nmanga"
-version = "0.0.1-dev"
+version = "0.0.1"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1612,7 +1612,7 @@ dependencies = [
 
 [[package]]
 name = "nmanga-core"
-version = "0.0.1-dev"
+version = "0.0.1"
 dependencies = [
  "bzip2",
  "encoding_rs",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "nmanga-ebook"
-version = "0.0.1-dev"
+version = "0.0.1"
 dependencies = [
  "base64",
  "chromey_cdp",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "nmanga-image"
-version = "0.0.1-dev"
+version = "0.0.1"
 dependencies = [
  "gambaran",
  "jiff",
@@ -1672,7 +1672,7 @@ dependencies = [
 
 [[package]]
 name = "nmanga-infer"
-version = "0.0.1-dev"
+version = "0.0.1"
 dependencies = [
  "nmanga-image",
  "pemulih-gambar-common",
@@ -1682,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "nmanga-orchestra"
-version = "0.0.1-dev"
+version = "0.0.1"
 dependencies = [
  "lukisan",
  "nmanga-core",

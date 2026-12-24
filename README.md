@@ -4,24 +4,21 @@ A command line tool that helps with archiving manga: naming pages, packing relea
 volumes into chapters. It is a port of [nao-manga-rls](https://github.com/noaione/nao-manga-rls),
 which is written in Python.
 
-All commands work, but there has been no release yet. `orchestra` is a new design that does not read
-the files of the Python version.
+`orchestra` is a new design that does not read the files of the Python version.
 
 ## install
 
-There are no builds to download yet. You need Rust 1.95 or newer, a C++ compiler, CMake, pkg-config
-and [dav1d](https://code.videolan.org/videolan/dav1d), which is needed to run it too. An x86 machine
-also needs nasm. On a Mac with the Xcode tools:
+Download the file for your system from the
+[newest release](https://github.com/noaione/nmanga-rs/releases/latest):
 
-```sh
-brew install cmake dav1d pkg-config
-```
+| file | system | GPU |
+| --- | --- | --- |
+| `nmanga-windows-x64.exe` | Windows | CUDA, HIP and Vulkan |
+| `nmanga-linux-x64` | Linux with glibc 2.34 or newer | CUDA, HIP and Vulkan |
+| `nmanga-macos-arm64` | macOS on Apple silicon | Vulkan |
 
-Then run this in a copy of the repository:
-
-```sh
-cargo install --path crates/nmanga --locked
-```
+Rename it to `nmanga`, or `nmanga.exe` on Windows, and put it in a folder that is in your `PATH`. On
+Linux and macOS, also run `chmod +x nmanga`. `nmanga update` installs newer releases.
 
 Then set your ripper name and email, and turn on completion for your shell:
 
@@ -33,9 +30,25 @@ nmanga install-completion
 Completion supports bash, zsh, fish and PowerShell 7. The config is the same file the Python version
 uses, so an existing one keeps working.
 
+### from source
+
+You need Rust 1.95 or newer, a C++ compiler, CMake, pkg-config and
+[dav1d](https://code.videolan.org/videolan/dav1d), which is needed to run it too. An x86 machine also
+needs nasm. On a Mac with the Xcode tools:
+
+```sh
+brew install cmake dav1d pkg-config
+```
+
+Then run this in a copy of the repository:
+
+```sh
+cargo install --path crates/nmanga --locked
+```
+
 ## upscaling and denoising
 
-`nmanga pgrt` is only there in a build for the GPU. Add `--features vulkan` to the `cargo install`
+`nmanga pgrt` is in the builds of a release. From source it is only there in a build for the GPU: add `--features vulkan` to the `cargo install`
 command, or `cuda` or `hip`, which need the tools of NVIDIA or AMD to build. Vulkan works on most GPUs.
 On a Mac, install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) with its system-wide files first.
 
@@ -50,7 +63,7 @@ nmanga pgrt infer ./c012 -o ./c012-2x -m 2x_model.ummodel
 ## rendering EPUB pages
 
 Some EPUB files have text on top of their images. `nmanga epub render` draws the pages of an unpacked
-EPUB, with the text, and is only there in a build with it:
+EPUB, with the text. It is in the builds of a release, and from source only in a build with it:
 
 ```sh
 cargo install --path crates/nmanga --features epub-render
