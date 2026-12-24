@@ -1,6 +1,7 @@
 //! The `pdf` commands. `pdf expand` and `pdf wide` are from `cli/pdf_stuff.py`, the others take
 //! their ideas from `npdf`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use clap::{Args, Subcommand};
 use color_eyre::eyre::{WrapErr, bail, ensure};
 use nmanga_core::export::{write_bytes, write_with};
 use nmanga_core::number::{PageSelection, format_page_numbers};
+use nmanga_ebook::pdf::render::{ReplacedFont, Replacement};
 use nmanga_ebook::pdf::{
     BoxKind, Boxes, Change, CropTo, DrawnImage, Outcome, PdfFile, Rect, Repeated, Side,
 };
@@ -638,7 +640,10 @@ impl Unwatermark {
 
 /// How a page was saved.
 enum Saved {
-    Rendered { is_incomplete: bool },
+    Rendered {
+        is_incomplete: bool,
+        replaced: Vec<ReplacedFont>,
+    },
     Copied,
     Skipped,
 }
@@ -682,6 +687,7 @@ impl Render {
                 true => Saved::Copied,
                 false => Saved::Rendered {
                     is_incomplete: page.is_incomplete,
+                    replaced: page.replaced,
                 },
             })
         };
@@ -689,10 +695,17 @@ impl Render {
 
         let (mut rendered, mut copied, mut skipped) = (0, 0, 0);
         let (mut incomplete, mut failed) = (Vec::new(), Vec::new());
+        let mut fonts: BTreeMap<ReplacedFont, Vec<u32>> = BTreeMap::new();
         for (number, result) in pages.into_iter().zip(results) {
             match result {
-                Ok(Saved::Rendered { is_incomplete }) => {
+                Ok(Saved::Rendered {
+                    is_incomplete,
+                    replaced,
+                }) => {
                     rendered += 1;
+                    for font in replaced {
+                        fonts.entry(font).or_default().push(number);
+                    }
                     incomplete.extend(is_incomplete.then_some(number));
                 }
                 Ok(Saved::Copied) => copied += 1,
@@ -719,6 +732,21 @@ impl Render {
                 "Skipped {} that exist already, `-f` replaces them",
                 plural(skipped, "page")
             ));
+        }
+        if !fonts.is_empty() {
+            let mut text = "some fonts are not in the PDF and not installed, so their text looks \
+                            different:"
+                .to_owned();
+            for (ReplacedFont { name, by }, pages) in fonts {
+                let by = match by {
+                    Replacement::Installed(other) => format!("drawn with {other}"),
+                    Replacement::BuiltIn => "drawn with a built-in font".to_owned(),
+                    Replacement::Nothing => "no installed font has its letters".to_owned(),
+                };
+                let pages = format_page_numbers(pages, Some(8));
+                text += &format!("\n{name}: {by}, on {pages}");
+            }
+            console::warn(&text);
         }
         if !incomplete.is_empty() {
             console::warn(&format!(

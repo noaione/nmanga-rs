@@ -800,3 +800,53 @@ fn render_replaces_pages_only_when_told() {
     let run = pdf(&dir, "render", "-o out -p 9");
     assert_eq!(run.code, Some(1), "{}", run.err);
 }
+
+#[test]
+fn render_tells_which_fonts_are_missing() {
+    let dir = TempDir::new().unwrap();
+    let font = |name: &str| format!("<</Type /Font /Subtype /Type1 /BaseFont /{name}>>");
+    let inner = "/Type /Font /BaseFont /NobodyHasThis-Bold /CIDSystemInfo <</Registry (Adobe) \
+                 /Ordering (Japan1) /Supplement 2>> /FontDescriptor <</Type /FontDescriptor \
+                 /FontName /NobodyHasThis-Bold /Flags 4>>";
+    let japanese = format!(
+        "<</Type /Font /Subtype /Type0 /BaseFont /NobodyHasThis-Bold /Encoding /UniJIS-UTF16-H \
+         /DescendantFonts [<<{inner} /Subtype /CIDFontType0>>]>>"
+    );
+    let resources = "/Resources <</Font <</A 6 0 R /B 7 0 R /C 8 0 R>>>>";
+    let page = |at: u32| format!("/Contents {at} 0 R {resources}");
+    let others = [
+        font("Helvetica"),
+        font("ABCDEF+AlsoNobodyHasThis"),
+        japanese,
+        stream("", "BT /A 20 Tf 5 5 Td (fine) Tj ET"),
+        stream(
+            "",
+            "BT /B 20 Tf 5 5 Td (other) Tj 0 30 Td /C 20 Tf <72AC> Tj ET",
+        ),
+        // Nobody sees this one.
+        stream("", "BT /B 20 Tf 3 Tr (hidden) Tj ET"),
+    ];
+    let pages = [page(9), page(10), page(11)];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 100 100]", &pages, &others));
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let line = |name: &str| run.err.lines().find(|line| line.trim().starts_with(name));
+    let latin = line("AlsoNobodyHasThis: drawn with a built-in font");
+    assert!(
+        latin.is_some_and(|line| line.ends_with("on 002")),
+        "{}",
+        run.err
+    );
+    // Which one it is depends on the system, and some have none.
+    let japanese = line("NobodyHasThis-Bold: ");
+    assert!(
+        japanese.is_some_and(|line| line.ends_with("on 002")),
+        "{}",
+        run.err
+    );
+    assert!(!run.err.contains("Helvetica"), "{}", run.err);
+    let page = codec::open(&dir.path().join("out/i_0002.png")).unwrap();
+    assert!(pixels(&page).0.contains(&[0; 3]));
+}

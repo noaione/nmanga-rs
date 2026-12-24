@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use flpdf::{Error, ObjectHandle, ObjectHandleParserCallbacks, ObjectRef, ParseControl};
 
+use super::fonts::UsedFont;
 use super::{PdfError, PdfFile, Rect, number, overlap, rect};
 
 /// Forms can hold other forms. More than this is not a page anybody wanted to print.
@@ -71,6 +72,8 @@ pub(super) struct Content {
     pub cover: Option<usize>,
     /// Whether there is text or a shape, not counting what is hidden.
     pub lines: bool,
+    /// Of the text that can be seen.
+    pub fonts: Vec<UsedFont>,
     /// Forms that were drawn, to stop those that never end.
     forms: usize,
 }
@@ -94,6 +97,7 @@ impl PdfFile {
                 place: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 is_plain: true,
                 is_hidden_text: false,
+                font: None,
             },
             saved: Vec::new(),
             path: Path::Empty,
@@ -203,6 +207,7 @@ struct State {
     is_plain: bool,
     /// Text over a scan that is only there to be searched.
     is_hidden_text: bool,
+    font: Option<UsedFont>,
 }
 
 enum Path {
@@ -284,7 +289,25 @@ impl ObjectHandleParserCallbacks for Follow<'_> {
                     .last()
                     .is_some_and(|mode| mode.as_integer() == Some(3));
             }
-            b"Tj" | b"TJ" | b"'" | b"\"" => self.found.lines |= !self.state.is_hidden_text,
+            b"Tf" => {
+                let name = operands.first().and_then(ObjectHandle::as_name);
+                self.state.font = match name {
+                    Some(name) => {
+                        let object = self.resource("/Font", &name)?;
+                        let place = (self.found.forms, name);
+                        object.map(|object| UsedFont { object, place })
+                    }
+                    None => None,
+                };
+            }
+            b"Tj" | b"TJ" | b"'" | b"\"" if !self.state.is_hidden_text => {
+                self.found.lines = true;
+                if let Some(font) = &self.state.font
+                    && !self.found.fonts.contains(font)
+                {
+                    self.found.fonts.push(font.clone());
+                }
+            }
             // A layer can be turned off.
             b"BDC"
                 if operands.first().and_then(ObjectHandle::as_name).as_deref() == Some(b"OC") =>
@@ -373,6 +396,7 @@ impl Follow<'_> {
         if is_cover {
             self.found.cover = Some(self.found.images.len());
             self.found.lines = false;
+            self.found.fonts.clear();
         }
         self.found.images.push(Drawn {
             image,

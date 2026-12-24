@@ -56,7 +56,17 @@ off. The pixels of CMYK images are not changed.
    book has no images.
 5. `--max-dpi` makes a page smaller after it was drawn.
 
-Not done: fonts for Japanese text that the PDF does not have in it, and annotations are left out on purpose.
+Annotations are left out on purpose.
+
+A font that is not in the PDF is searched for with `fontdb` in the fonts of the system:
+
+1. By its name, or else its family with the same weight and slant. Then the text looks as intended.
+2. For Chinese, Japanese and Korean, from a list of fonts that systems come with, with or without serifs.
+3. Everything else gets the built-in font of `hayro` that is the closest.
+
+There is a warning for the last two. `hayro` asks for a font with its name only for text with a character
+collection, which is what Japanese has. Other text would always get a built-in font, so an installed one is
+put into the copy of the PDF in memory.
 
 ## sharp pages with hayro
 

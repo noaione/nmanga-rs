@@ -28,7 +28,7 @@ and node-based release workflows.
   and Vulkan (only in builds with inference).
 - **EPUB**: `epub` (`extract`, `merge-images`, `diff`, and `render` in builds with `epub-render`).
 - **PDF**: `pdf` (`expand`, `wide`, `recrop`, `inspect`, `unwatermark`, `fix-black`, and `render`,
-  which copies single-JPEG pages verbatim and draws other pages on their original image pixels).
+  which copies single-JPEG pages verbatim and draws other pages on their original image pixels, with installed fonts for those the PDF lacks).
 - **Workflows**: `orchestra` (`run`, `validate`) with a new JSON node format (`docs/orchestra.md`,
   not compatible with Python workflow files), per-node live progress and timings, `--book` (and
   `-vol`), `-r`/`--recursive`, and full release nodes (`shiftname`, `rename`, `tag`,

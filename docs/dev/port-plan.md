@@ -253,7 +253,8 @@ It is pinned to a commit. `flate2` has `zlib-rs` turned on for it, as it leaves 
 `hayro` draws pages for `pdf render`, and calculates the functions of ink color spaces for
 `pdf fix-black`, see [pdf-plan.md](pdf-plan.md). It is taken from git, as its last release needs older
 versions of `moxcms`, `skrifa` and others than our other crates do. `png` and `zune-jpeg` are patched to
-the commits that `lukisan` and `gambaran` use, so there is only one of each.
+the commits that `lukisan` and `gambaran` use, so there is only one of each. `fontdb` finds the installed
+fonts.
 
 ### `epub render`
 

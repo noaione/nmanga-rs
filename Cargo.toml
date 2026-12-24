@@ -92,6 +92,8 @@ lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", 
 # From git, as the released one needs older versions of what `gambaran` uses
 hayro = { git = "https://github.com/LaurenzV/hayro.git", rev = "b2a41ae0ee82d0c7bc4e30e836bd71b717748058" }
 flpdf = { git = "https://github.com/fulgur-rs/flpdf.git", rev = "4a35367" }
+# MIT. Finds installed fonts for those that a PDF does not have in it
+fontdb = { version = "0.24.0", default-features = false, features = ["fontconfig", "fs", "memmap", "std"] }
 # Reads XHTML and OPF without expanding entities, and says where each tag is for rewriting.
 # `escape-html` knows `&nbsp;` and the other entities that HTML pages use without declaring them
 quick-xml = { version = "0.43.0", features = ["escape-html"] }

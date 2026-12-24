@@ -4,6 +4,7 @@
 //! copied as it is, and a file that is encrypted but opens without a password stays encrypted.
 
 mod black;
+mod fonts;
 mod images;
 pub mod render;
 

@@ -19,6 +19,8 @@ use hayro::{RenderCache, RenderSettings, render_into};
 use nmanga_image::codec::{ImageError, encode_png, from_pixels};
 use nmanga_image::resize::{ResizeTarget, resize};
 
+use super::fonts::Fonts;
+pub use super::fonts::{ReplacedFont, Replacement};
 use super::images::{Content, Drawn, Matrix, around};
 use super::{PdfError, PdfFile};
 
@@ -48,6 +50,8 @@ pub struct RenderedPage {
     pub size: (u32, u32),
     /// Whether a font or an image could not be read, so something is missing.
     pub is_incomplete: bool,
+    /// Fonts that are neither in the PDF nor installed.
+    pub replaced: Vec<ReplacedFont>,
 }
 
 /// How to draw a page.
@@ -66,6 +70,7 @@ struct Plan {
 pub struct Renderer {
     reader: Reader,
     plans: Vec<Plan>,
+    fonts: Fonts,
     /// For pages without images.
     dpi: f64,
     /// The most that a page can have.
@@ -79,6 +84,7 @@ impl PdfFile {
         if black {
             self.ink_to_gray()?;
         }
+        let fonts = self.find_fonts()?;
         if self.changed {
             // The other library only reads files, and the numbers of the objects change.
             self = Self::open(self.written()?)?;
@@ -124,6 +130,7 @@ impl PdfFile {
         Ok(Renderer {
             reader,
             plans,
+            fonts,
             dpi: dpi.max(TEXT_DPI),
             most,
         })
@@ -227,6 +234,7 @@ impl Renderer {
                         .image
                         .map_or((0, 0), |(_, [width, height])| (width, height)),
                     is_incomplete: false,
+                    replaced: Vec::new(),
                 });
             }
         }
@@ -271,6 +279,7 @@ impl Renderer {
         let settings = InterpreterSettings {
             // Notes and links are not a part of the page.
             render_content: RenderContent::PAGE,
+            font_resolver: self.fonts.resolver(),
             warning_sink: Arc::new(move |warning| {
                 if matches!(
                     warning,
@@ -326,6 +335,7 @@ impl Renderer {
             is_jpeg: false,
             size: image.size(),
             is_incomplete: plan.is_damaged || is_incomplete.load(Ordering::Relaxed),
+            replaced: self.fonts.replaced[number as usize - 1].clone(),
         })
     }
 }
