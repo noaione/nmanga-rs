@@ -41,6 +41,7 @@ use tempfile::TempDir;
 use crate::book::BookVolume;
 use crate::graph::{Scope, Workflow, runs};
 use crate::nodes::{Autolevel, Bits, Node, Select, format_of};
+use crate::open::{Pdf, open_epub};
 use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 
 /// What a run tells its caller. Every method is optional, can be called from any thread, and `()`
@@ -54,6 +55,14 @@ pub trait Observer: Sync {
     /// A `confirm` node asks whether to go on. An error says why nobody could be asked.
     fn confirm(&self, _node: &str, _text: &str) -> Result<bool, String> {
         Err("there is nobody to ask".into())
+    }
+    /// The browser for a node that draws the pages of an EPUB. `None` if there is none, and an error
+    /// says why nobody could look for one.
+    fn find_browser(&self) -> Result<Option<PathBuf>, String> {
+        #[cfg(feature = "epub-render")]
+        return Ok(nmanga_ebook::epub::render::find_browser());
+        #[cfg(not(feature = "epub-render"))]
+        Ok(None)
     }
     /// Something about one node, such as the black that most pages share.
     fn note(&self, _node: &str, _text: &str) {}
@@ -97,6 +106,11 @@ pub enum RunError {
          It needs to be built with the `vulkan`, `cuda` or `hip` feature."
     )]
     NoInference { node: String },
+    #[error(
+        "`{node}`: this build of nmanga cannot draw the pages of an EPUB\n\
+         It needs to be built with the `epub-render` feature."
+    )]
+    NoBrowserSupport { node: String },
     #[error("{}\nUse another folder, or `-f` to replace files of the same name.", full(.0))]
     NotEmpty(Vec<(String, PathBuf)>),
     #[error(transparent)]
@@ -204,7 +218,7 @@ fn full(targets: &[(String, PathBuf)]) -> String {
 }
 
 /// The first few names of many, as `a, b, c and 2 more`.
-fn few(names: &[String]) -> String {
+pub(crate) fn few(names: &[String]) -> String {
     let shown = names[..names.len().min(3)].join(", ");
     match names.len().saturating_sub(3) {
         0 => shown,
@@ -335,6 +349,8 @@ enum Found {
 enum Job {
     /// The page has left this step, which loads.
     Loaded(Page, usize),
+    /// The page of a PDF for this step: its place among the others, and its number in the file.
+    Draw(usize, (usize, u32)),
     /// The page leaves this step.
     Emit(Page, usize),
     Infer(Page, usize),
@@ -369,6 +385,8 @@ struct Runner<'a> {
     /// Pages that a step passed on without changing them.
     unchanged: Vec<Mutex<Vec<Kept>>>,
     waiting: Vec<Mutex<Vec<Waiting>>>,
+    /// The PDF of each step that loads one.
+    pdfs: Vec<Option<Pdf>>,
     /// The pages that each `join` has seen, with the way they came.
     joined: Vec<Mutex<HashMap<(usize, usize), Trail>>>,
     staging: Staging,
@@ -440,6 +458,70 @@ fn unpack(
             source: shown.as_path().into(),
             time,
             content: Content::File(File::Path(path), Arc::default()),
+            trail: Vec::new(),
+            done: None,
+            merged: Vec::new(),
+        })
+    });
+    pages.collect()
+}
+
+/// The images right in a folder. If they come from a `book`, messages name that. `counted` if the
+/// observer has been told of them.
+fn listed(
+    (at, node): (usize, &str),
+    folder: &Path,
+    (book, counted): (Option<&Path>, bool),
+    observer: &dyn Observer,
+) -> Result<Vec<Page>, RunError> {
+    let images = Source::open(folder)?.images();
+    let shown = book.unwrap_or(folder);
+    if images.is_empty() {
+        observer.warning(&format!("there are no images in {}", shown.display()));
+    }
+    let written = |path: &Path| {
+        let time = fs::metadata(path).and_then(|metadata| metadata.modified());
+        time.unwrap_or_else(|_| SystemTime::now())
+    };
+    if let (Some(book), Ok(files)) = (book, fs::read_dir(folder)) {
+        let files = files.filter_map(|file| Some(file.ok()?.file_name().to_string_lossy().into()));
+        let mut others: Vec<String> = files
+            .filter(|name| !images.iter().any(|image| image.file_name == *name))
+            .collect();
+        others.sort();
+        if !others.is_empty() {
+            observer.warning(&format!(
+                "`{node}`: left out of {}, as they are no images that can be read: {}",
+                book.display(),
+                few(&others)
+            ));
+        }
+    }
+    if !counted {
+        observer.pages_due(at, images.len());
+    }
+    let paths = images.iter().filter_map(|image| image.path.as_ref());
+    let pages = paths.enumerate().map(|(place, path)| {
+        let name = PathBuf::from(path.file_name().unwrap_or_default());
+        let time = written(book.unwrap_or(path));
+        let source = shown.join(&name);
+        if book.is_some() {
+            // What nothing changes is saved with the time of its file.
+            set_file_times(path, time).map_err(|error| RunError::Page {
+                node: node.to_owned(),
+                page: source.clone(),
+                error: error.into(),
+            })?;
+        }
+        if !counted {
+            observer.page_passed(at, 0);
+        }
+        Ok(Page {
+            id: (at, place),
+            name,
+            source: source.into(),
+            time,
+            content: Content::File(File::Path(path.clone()), Arc::default()),
             trail: Vec::new(),
             done: None,
             merged: Vec::new(),
@@ -537,48 +619,44 @@ fn run_volume(
     let stash = staging.stash()?;
 
     let mut pages = Vec::new();
+    let mut pdfs: Vec<Option<Pdf>> = workflow.steps.iter().map(|_| None).collect();
     let mut most = 0;
     for (at, step) in workflow.steps.iter().enumerate() {
-        let (path, archive) = match &step.node {
-            Node::LoadFolder(path) => (path, false),
-            Node::LoadArchive(path) => (path, true),
-            _ => continue,
+        let Some((path, _)) = step.node.source() else {
+            continue;
         };
-        let Some(folder) = run.source(path.as_ref()) else {
+        let Some(path) = run.source(path) else {
             unreachable!("refused before the run without a book")
         };
-        if archive {
-            let loaded = work_of(at, 1, observer, || {
-                let node = (at, step.name.as_str());
-                unpack(node, folder, stash.path(), &options.cancel, observer)
-            })?;
-            most = most.max(loaded.len());
-            pages.extend(loaded.into_iter().map(|page| Job::Loaded(page, at)));
-            continue;
-        }
-
-        let images = Source::open(folder)?.images();
-        if images.is_empty() {
-            observer.warning(&format!("there are no images in {}", folder.display()));
-        }
-        observer.pages_due(at, images.len());
-        most = most.max(images.len());
-        let paths = images.iter().filter_map(|image| image.path.as_ref());
-        for (place, path) in paths.enumerate() {
-            let time = fs::metadata(path).and_then(|metadata| metadata.modified());
-            let page = Page {
-                id: (at, place),
-                name: path.file_name().unwrap_or_default().into(),
-                source: path.as_path().into(),
-                time: time.unwrap_or_else(|_| SystemTime::now()),
-                content: Content::File(File::Path(path.clone()), Arc::default()),
-                trail: Vec::new(),
-                done: None,
-                merged: Vec::new(),
-            };
-            observer.page_passed(at, 0);
-            pages.push(Job::Loaded(page, at));
-        }
+        let node = (at, step.name.as_str());
+        let cancel = &options.cancel;
+        let loaded = match &step.node {
+            Node::LoadPdf(settings) => {
+                let open = || Pdf::open(&step.name, path, settings, observer);
+                let (pdf, numbers) = work_of(at, 1, observer, open)?;
+                pdfs[at] = Some(pdf);
+                observer.pages_due(at, numbers.len());
+                most = most.max(numbers.len());
+                let numbers = numbers.into_iter().enumerate();
+                pages.extend(numbers.map(|page| Job::Draw(at, page)));
+                continue;
+            }
+            Node::LoadEpub(settings) => work_of(at, 1, observer, || {
+                let folder = open_epub(node, path, settings, stash.path(), cancel, observer)?;
+                listed(
+                    node,
+                    &folder,
+                    (Some(path), settings.render.is_some()),
+                    observer,
+                )
+            }),
+            Node::LoadArchive(_) => work_of(at, 1, observer, || {
+                unpack(node, path, stash.path(), cancel, observer)
+            }),
+            _ => listed(node, path, (None, false), observer),
+        }?;
+        most = most.max(loaded.len());
+        pages.extend(loaded.into_iter().map(|page| Job::Loaded(page, at)));
     }
     let total = u32::try_from(most).unwrap_or(u32::MAX);
     for step in &workflow.steps {
@@ -620,6 +698,7 @@ fn run_volume(
         workers: AtomicU32::new(1),
         unchanged: workflow.steps.iter().map(|_| Mutex::default()).collect(),
         waiting: workflow.steps.iter().map(|_| Mutex::default()).collect(),
+        pdfs,
         joined: workflow.steps.iter().map(|_| Mutex::default()).collect(),
         readers,
         staging,
@@ -633,8 +712,16 @@ fn run_volume(
 }
 
 impl Runner<'_> {
-    fn run(self, pages: Vec<Job>) -> Result<Vec<Saved>, RunError> {
+    fn run(mut self, pages: Vec<Job>) -> Result<Vec<Saved>, RunError> {
         self.round(pages)?;
+        for (step, pdf) in self.workflow.steps.iter().zip(&self.pdfs) {
+            for problem in pdf.iter().flat_map(Pdf::problems) {
+                self.observer
+                    .warning(&format!("`{}`: {problem}", step.name));
+            }
+        }
+        // They can be large, and all of their pages are drawn.
+        self.pdfs.clear();
 
         // For each step, how many nodes that need every page are on the longest way to it.
         let mut before: Vec<usize> = Vec::with_capacity(self.workflow.steps.len());
@@ -737,6 +824,7 @@ impl Runner<'_> {
                         };
                         let result = match job {
                             Job::Loaded(page, at) => self.send(at, 0, page),
+                            Job::Draw(at, page) => self.draw(at, page),
                             Job::Emit(page, at) => self.emit(at, 0, page),
                             Job::Infer(page, at) => self.infer(at, page),
                             Job::Level(page, at, levels) => self.level(at, page, levels),
@@ -756,6 +844,32 @@ impl Runner<'_> {
         self.options.cancel.check()?;
         let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
         failed.map_or(Ok(()), |(_, error)| Err(error))
+    }
+
+    /// Draws a page of a PDF, which then leaves this step.
+    fn draw(&self, at: usize, (place, number): (usize, u32)) -> Result<(), RunError> {
+        let Some(pdf) = &self.pdfs[at] else {
+            unreachable!("only a step with a PDF has such pages")
+        };
+        let drawn = self.work(at, || pdf.draw(number)).map_err(|error| {
+            let page = pdf.path.join(format!("page {number}"));
+            self.failed(at, &page, error.into())
+        })?;
+        let (page, name) = drawn;
+        let (width, height) = page.size;
+        self.observer
+            .pixels_done(at, u64::from(width) * u64::from(height), None);
+        let page = Page {
+            id: (at, place),
+            source: pdf.path.join(&name).into(),
+            name: name.into(),
+            time: pdf.time,
+            content: Content::File(File::Bytes(page.data.into()), Arc::default()),
+            trail: Vec::new(),
+            done: None,
+            merged: Vec::new(),
+        };
+        self.emit(at, 0, page)
     }
 
     /// Sends a page out of an output, to every node that reads it.

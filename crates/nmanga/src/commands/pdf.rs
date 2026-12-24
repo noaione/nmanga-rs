@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{WrapErr, bail, ensure};
 use nmanga_core::export::{write_bytes, write_with};
 use nmanga_core::number::{PageSelection, format_page_numbers};
-use nmanga_ebook::pdf::render::{Options, RenderedPage, ReplacedFont, Replacement, Shades};
+use nmanga_ebook::pdf::render::{Options, Problems, RenderedPage, Shades};
 use nmanga_ebook::pdf::{
     BoxKind, Boxes, Change, CropTo, DrawnImage, Outcome, PdfFile, Rect, Repeated, Side,
 };
@@ -785,7 +786,12 @@ impl Render {
             black: !self.no_fix_black,
             overprint: !self.no_overprint,
             copy: !self.no_copy,
-            model: self.color_model.as_deref().map(color_model).transpose()?,
+            model: self
+                .color_model
+                .as_deref()
+                .map(color_model)
+                .transpose()?
+                .map(Arc::new),
             shades: self.bits.unwrap_or(Shades::All),
             optimize: !self.no_optimize,
         })
@@ -850,9 +856,9 @@ impl Render {
         let results = jobs::run("Rendering", &pages, self.threads.threads, save)?;
 
         let (mut rendered, mut copied, mut skipped, mut size) = (0, 0, 0, 0);
-        let (mut incomplete, mut failed) = (Vec::new(), Vec::new());
+        let mut problems = Problems::default();
+        let mut failed = Vec::new();
         let mut rows = Vec::new();
-        let mut fonts: BTreeMap<ReplacedFont, Vec<u32>> = BTreeMap::new();
         for (number, result) in pages.into_iter().zip(results) {
             let (page, length) = match result {
                 Ok(Some(saved)) => saved,
@@ -880,10 +886,7 @@ impl Render {
                 bytes(length),
             ];
             rows.push(row.into_iter().map(Cell::from).collect::<Vec<_>>());
-            for font in page.replaced {
-                fonts.entry(font).or_default().push(number);
-            }
-            incomplete.extend(page.is_incomplete.then_some(number));
+            problems.add(number, &page);
         }
         let total = rendered + copied;
         if total > 0 {
@@ -911,27 +914,8 @@ impl Render {
                 plural(skipped, "page")
             ));
         }
-        if !fonts.is_empty() {
-            let mut text = "some fonts are not in the PDF and not installed, so their text looks \
-                            different:"
-                .to_owned();
-            for (ReplacedFont { name, by }, pages) in fonts {
-                let by = match by {
-                    Replacement::Installed(other) => format!("drawn with {other}"),
-                    Replacement::BuiltIn => "drawn with a built-in font".to_owned(),
-                    Replacement::Nothing => "no installed font has its letters".to_owned(),
-                };
-                let pages = format_page_numbers(pages, Some(8));
-                text += &format!("\n{name}: {by}, on {pages}");
-            }
-            console::warn(&text);
-        }
-        if !incomplete.is_empty() {
-            console::warn(&format!(
-                "a font, an image or something else could not be read on {}: {}",
-                plural(incomplete.len(), "page"),
-                format_page_numbers(incomplete, Some(8))
-            ));
+        for problem in problems.texts() {
+            console::warn(&problem);
         }
         if let Some((_, first)) = failed.first() {
             console::warn(&format!(

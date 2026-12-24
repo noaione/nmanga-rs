@@ -35,7 +35,8 @@ and node-based release workflows.
 - **Workflows**: `orchestra` (`run`, `validate`) with a new JSON node format (`docs/orchestra.md`,
   not compatible with Python workflow files), per-node live progress and timings, `--book` (and
   `-vol`), `-r`/`--recursive`, and full release nodes (`shiftname`, `rename`, `tag`,
-  `join_spreads`, `load_archive`, `save_archive`, `level`, `confirm`).
+  `join_spreads`, `load_archive`, `save_archive`, `level`, `confirm`). `load_pdf` and `load_epub`
+  take pages right out of a PDF or EPUB, without `pdf render`, `epub extract` or `epub render` first.
 - **Setup & updates**: `config`, `install-completion`, `version`, and signed self-updates via
   `update` (`--check` to check only).
 

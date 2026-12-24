@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use nmanga_core::archive::decode_name;
+use nmanga_image::levels::PeakOptions;
 use quick_xml::escape;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -24,6 +25,17 @@ pub mod merge;
 pub mod render;
 
 const CONTAINER: &str = "META-INF/container.xml";
+
+/// How `render` draws, which only builds with a browser have. Others can still check it.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    /// The width and height of a page that does not give them, and of a blank one.
+    pub default_size: (u32, u32),
+    /// How the black of the text is found, and what is added to it. `None` leaves it as it is.
+    pub levels: Option<(PeakOptions, i64)>,
+    /// Replace files that are there already.
+    pub force: bool,
+}
 
 /// Why an EPUB could not be read or changed.
 #[derive(Debug, thiserror::Error)]

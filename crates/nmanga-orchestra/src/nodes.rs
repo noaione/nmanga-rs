@@ -5,9 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use nmanga_core::export::ExportFormat;
 use nmanga_core::number::PageSelection;
+use nmanga_ebook::epub::RenderOptions;
+use nmanga_ebook::pdf::{BoxKind, CropTo, render};
 use nmanga_image::codec::JxlTarget;
 use nmanga_image::color::Model;
 use nmanga_image::levels::{self, Levels, PeakOptions, PeakResult};
@@ -78,8 +81,8 @@ pub enum ParamKind {
     Bool,
     /// A whole number in this range.
     Int(i64, i64),
-    /// A whole number in this range, or `auto`.
-    IntOrAuto(i64, i64),
+    /// A whole number in this range, or this word.
+    IntOr(i64, i64, &'static str),
     /// A number in this range.
     Float(f64, f64),
     /// A number above 0.
@@ -126,9 +129,10 @@ const fn flag(name: &'static str, on: bool, help: &'static str) -> Param {
 }
 
 const MOST: i64 = u32::MAX as i64;
-/// The word that [`ParamKind::IntOrAuto`] takes.
-const AUTO: &str = "auto";
 const SIZE: ParamKind = ParamKind::Int(1, MOST);
+/// What a browser can draw, as `MAX_SIDE` of `epub render`.
+const SIDE: ParamKind = ParamKind::Int(1, 16384);
+const PERCENT: ParamKind = ParamKind::Float(0.0, 100.0);
 
 const FORMATS: &[&str] = &[
     "png", "jpg", "jpeg", "jxl", "webp", "avif", "gif", "bmp", "tiff", "tif",
@@ -161,6 +165,131 @@ pub const NODES: &[NodeType] = &[
             DefaultValue::Book("the `folder` of the volume"),
             "The archive to read",
         )],
+    },
+    NodeType {
+        name: "load_pdf",
+        help: "The pages of a PDF, drawn as `pdf render` does",
+        takes: Takes::Nothing,
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[
+            param(
+                "path",
+                ParamKind::File,
+                DefaultValue::Book("the `folder` of the volume"),
+                "The PDF to read",
+            ),
+            param(
+                "pages",
+                ParamKind::Pages,
+                DefaultValue::Unset,
+                "The pages to draw, such as `1,3-5,odd`, or all of them",
+            ),
+            param(
+                "max_dpi",
+                ParamKind::IntOr(36, 2400, "native"),
+                DefaultValue::Unset,
+                "The most dots per inch of a page. Without it that is 600, and pages that are only one image keep their size",
+            ),
+            param(
+                "color_dpi",
+                ParamKind::Int(36, 2400),
+                DefaultValue::Unset,
+                "The same for pages in color",
+            ),
+            param(
+                "min_coverage",
+                PERCENT,
+                DefaultValue::Float(15.0),
+                "The percentage of a page that its sharpest images have to cover to give it their resolution",
+            ),
+            param(
+                "color_model",
+                ParamKind::File,
+                DefaultValue::Unset,
+                "The `.mclrpack` model that says which pages are only gray, to draw them as that",
+            ),
+            param(
+                "box",
+                ParamKind::Choice(&["media", "bleed", "trim", "art"]),
+                DefaultValue::Unset,
+                "The box to draw, instead of the one that viewers show",
+            ),
+            flag("reverse", false, "Take the last page as the first one"),
+            flag(
+                "no_fix_black",
+                false,
+                "Show black ink as the dark gray that it is on paper",
+            ),
+            flag(
+                "no_overprint",
+                false,
+                "Let spot inks hide what is below them",
+            ),
+            flag("no_copy", false, "Draw a page that is only one JPEG too"),
+        ],
+    },
+    NodeType {
+        name: "load_epub",
+        help: "The images of an EPUB as `epub extract` gives them, or its pages as `epub render` draws them",
+        takes: Takes::Nothing,
+        outputs: &[],
+        gives: Gives::Kind(Kind::Files),
+        params: &[
+            param(
+                "path",
+                ParamKind::File,
+                DefaultValue::Book("the `folder` of the volume"),
+                "The EPUB to read",
+            ),
+            param(
+                "mode",
+                ParamKind::Choice(&["extract", "render"]),
+                DefaultValue::Word("extract"),
+                "`extract` takes the images as they are. `render` draws pages with text on them in a browser, and the parameters below are only for it",
+            ),
+            param(
+                "default_w",
+                SIDE,
+                DefaultValue::Unset,
+                "The width of a page that does not give one, and of a blank one. `render` needs it",
+            ),
+            param(
+                "default_h",
+                SIDE,
+                DefaultValue::Unset,
+                "The height of such a page. `render` needs it",
+            ),
+            param(
+                "upper_limit",
+                ParamKind::Int(1, 255),
+                DefaultValue::Int(60),
+                "The darkest black of the text that is leveled",
+            ),
+            param(
+                "peak_min_pct",
+                PERCENT,
+                DefaultValue::Float(0.25),
+                "The percentage of the pixels that a peak needs to be preferred over the others",
+            ),
+            param(
+                "peak_prominence_pct",
+                PERCENT,
+                DefaultValue::Unset,
+                "The percentage of the pixels by which such a peak has to stand out from nearby shades",
+            ),
+            param(
+                "peak_offset",
+                ParamKind::Int(-100, 100),
+                DefaultValue::Int(0),
+                "Added to the black that was found",
+            ),
+            flag(
+                "no_autolevel",
+                false,
+                "Leave the text as the browser draws it",
+            ),
+        ],
     },
     NodeType {
         name: "save_folder",
@@ -443,7 +572,7 @@ pub const NODES: &[NodeType] = &[
         params: &[
             param(
                 "bits",
-                ParamKind::IntOrAuto(1, 8),
+                ParamKind::IntOr(1, 8, "auto"),
                 DefaultValue::Int(4),
                 "Bits that the shades fit in, or `auto` for as many as the shades of each page need",
             ),
@@ -678,14 +807,14 @@ impl Param {
         let checked = match self.kind {
             ParamKind::Folder | ParamKind::File => text().map(|path| Arg::Path(base.join(path))),
             ParamKind::Bool => json.as_bool().map(Arg::Bool),
-            ParamKind::IntOrAuto(..)
+            ParamKind::IntOr(.., word)
                 if json
                     .as_str()
-                    .is_some_and(|word| word.eq_ignore_ascii_case(AUTO)) =>
+                    .is_some_and(|text| text.eq_ignore_ascii_case(word)) =>
             {
-                Some(Arg::Word(AUTO))
+                Some(Arg::Word(word))
             }
-            ParamKind::Int(low, high) | ParamKind::IntOrAuto(low, high) => json
+            ParamKind::Int(low, high) | ParamKind::IntOr(low, high, _) => json
                 .as_i64()
                 .filter(|number| (low..=high).contains(number))
                 .map(Arg::Int),
@@ -730,8 +859,8 @@ impl ParamKind {
             Self::Bool => "`true` or `false`".into(),
             Self::Int(low, MOST) => format!("a whole number from {low}"),
             Self::Int(low, high) => format!("a whole number from {low} to {high}"),
-            Self::IntOrAuto(low, high) => {
-                format!("a whole number from {low} to {high} or `{AUTO}`")
+            Self::IntOr(low, high, word) => {
+                format!("a whole number from {low} to {high} or `{word}`")
             }
             Self::Float(low, high) => format!("a number from {low} to {high}"),
             Self::Positive => "a number above 0".into(),
@@ -807,6 +936,8 @@ pub(crate) enum Node {
     SaveFolder(PathBuf),
     /// Without a path, what the `folder` of the volume names.
     LoadArchive(Option<PathBuf>),
+    LoadPdf(Box<LoadPdf>),
+    LoadEpub(LoadEpub),
     SaveArchive {
         folder: PathBuf,
         format: ExportFormat,
@@ -860,6 +991,43 @@ pub(crate) enum Node {
         target: JxlTarget,
         effort: u8,
     },
+}
+
+/// What a node that loads reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reads {
+    Folder,
+    Archive,
+    /// A PDF or EPUB.
+    Document,
+}
+
+impl Node {
+    /// What a node that loads reads, and its path if it has one. `None` for the others.
+    pub fn source(&self) -> Option<(Option<&PathBuf>, Reads)> {
+        match self {
+            Self::LoadFolder(path) => Some((path.as_ref(), Reads::Folder)),
+            Self::LoadArchive(path) => Some((path.as_ref(), Reads::Archive)),
+            Self::LoadPdf(pdf) => Some((pdf.path.as_ref(), Reads::Document)),
+            Self::LoadEpub(epub) => Some((epub.path.as_ref(), Reads::Document)),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct LoadPdf {
+    /// Without one, what the `folder` of the volume names. So for an EPUB.
+    pub path: Option<PathBuf>,
+    pub pages: Option<PageSelection>,
+    pub kind: Option<CropTo>,
+    pub reverse: bool,
+    pub options: render::Options,
+}
+
+pub(crate) struct LoadEpub {
+    pub path: Option<PathBuf>,
+    /// How to draw its pages. Without it, its images are taken out.
+    pub render: Option<RenderOptions>,
 }
 
 pub(crate) enum Select {
@@ -949,6 +1117,8 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
             }
             Node::LoadArchive(file)
         }
+        "load_pdf" => Node::LoadPdf(Box::new(load_pdf(args)?)),
+        "load_epub" => Node::LoadEpub(load_epub(args)?),
         "save_archive" => {
             let folder = path("path");
             if folder.exists() && !folder.is_dir() {
@@ -971,14 +1141,7 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
                 name,
             }
         }
-        "detect_color" => {
-            let path = path("color_model");
-            let model = Model::from_file(&path).map_err(|error| {
-                let path = path.display();
-                vec![format!("{path} is not a `.mclrpack` color model: {error}")]
-            })?;
-            Node::DetectColor(Box::new(model))
-        }
+        "detect_color" => Node::DetectColor(Box::new(color_model(&path("color_model"))?)),
         "select" => Node::Select(select(args)?),
         "join" => Node::Join,
         "infer" => Node::Infer(Box::new(infer(args)?)),
@@ -1074,6 +1237,104 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
         other => return Err(vec![format!("`{other}` cannot be built")]),
     };
     Ok(node)
+}
+
+fn color_model(path: &Path) -> Result<Model, Vec<String>> {
+    Model::from_file(path).map_err(|error| {
+        let path = path.display();
+        vec![format!("{path} is not a `.mclrpack` color model: {error}")]
+    })
+}
+
+/// The `path` of a node that reads a file of this kind.
+fn document(args: &Args, extension: &str) -> Result<Option<PathBuf>, Vec<String>> {
+    let Some(file) = args.path("path") else {
+        return Ok(None);
+    };
+    let is_right = file
+        .extension()
+        .is_some_and(|found| found.eq_ignore_ascii_case(extension));
+    if !file.is_file() {
+        return Err(vec![format!("{} is not a file", file.display())]);
+    }
+    if !is_right {
+        return Err(vec![format!(
+            "{} is not a .{extension} file",
+            file.display()
+        )]);
+    }
+    Ok(Some(file))
+}
+
+fn load_pdf(args: &Args) -> Result<LoadPdf, Vec<String>> {
+    /// Of a page without `max_dpi`, as for `pdf render`.
+    const MAX_DPI: f64 = 600.0;
+    let max_dpi = args.int::<u32>("max_dpi").map(f64::from);
+    let is_native = args.word("max_dpi") == "native";
+    let model = args.path("color_model").map(|path| color_model(&path));
+    Ok(LoadPdf {
+        path: document(args, "pdf")?,
+        pages: match args.values.get("pages") {
+            Some(Arg::Pages(pages)) => Some(pages.clone()),
+            _ => None,
+        },
+        kind: match args.word("box") {
+            "media" => Some(CropTo::Box(BoxKind::Media)),
+            "bleed" => Some(CropTo::Box(BoxKind::Bleed)),
+            "trim" => Some(CropTo::Box(BoxKind::Trim)),
+            "art" => Some(CropTo::Box(BoxKind::Art)),
+            _ => None,
+        },
+        reverse: args.flag("reverse"),
+        options: render::Options {
+            most: max_dpi.or((!is_native).then_some(MAX_DPI)),
+            shrink_scans: max_dpi.is_some(),
+            most_in_color: args.int::<u32>("color_dpi").map(f64::from),
+            coverage: args.float("min_coverage").unwrap_or_default() / 100.0,
+            black: !args.flag("no_fix_black"),
+            overprint: !args.flag("no_overprint"),
+            copy: !args.flag("no_copy"),
+            model: model.transpose()?.map(Arc::new),
+            // There are nodes for these.
+            shades: render::Shades::All,
+            optimize: false,
+        },
+    })
+}
+
+fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
+    let path = document(args, "epub")?;
+    if args.word("mode") != "render" {
+        let unused = args.given.iter();
+        let unused: Vec<String> = unused
+            .filter(|name| !matches!(**name, "path" | "mode"))
+            .map(|name| format!("`{name}` is only for `mode` `render`"))
+            .collect();
+        if !unused.is_empty() {
+            return Err(unused);
+        }
+        return Ok(LoadEpub { path, render: None });
+    }
+    let (Some(width), Some(height)) = (args.int("default_w"), args.int("default_h")) else {
+        return Err(vec![
+            "`mode` `render` needs `default_w` and `default_h`".into(),
+        ]);
+    };
+    let peaks = PeakOptions {
+        upper_limit: args.int("upper_limit").unwrap_or_default(),
+        peak_percentage: args.float("peak_min_pct"),
+        peak_prominence: args.float("peak_prominence_pct"),
+        skip_white: true,
+    };
+    let offset = args.int("peak_offset").unwrap_or_default();
+    Ok(LoadEpub {
+        path,
+        render: Some(RenderOptions {
+            default_size: (width, height),
+            levels: (!args.flag("no_autolevel")).then_some((peaks, offset)),
+            force: false,
+        }),
+    })
 }
 
 fn level(args: &Args) -> Result<Node, Vec<String>> {

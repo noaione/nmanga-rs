@@ -673,7 +673,7 @@ fn the_examples_of_the_guide_are_valid() {
         .skip(1)
         .map(|rest| rest.split("```").next().unwrap())
         .partition(|block| block.contains("\"volumes\""));
-    assert_eq!((books.len(), examples.len()), (1, 5));
+    assert_eq!((books.len(), examples.len()), (1, 6));
 
     let work = Work::new();
     // The book with the folders that it names.
@@ -686,6 +686,7 @@ fn the_examples_of_the_guide_are_valid() {
             fs::copy(work.input.join("p1.png"), page).unwrap();
         }
     }
+    fs::write(work.path("in.pdf"), "").unwrap();
     // The package has to be a real one where `infer` is built in.
     fs::write(work.path("model.ummodel"), common::MODEL).unwrap();
     color_model(&work.path("model.mclrpack"), true);
@@ -701,6 +702,7 @@ fn the_examples_of_the_guide_are_valid() {
                 let value = match (input["type"].as_str().unwrap(), name.as_str()) {
                     ("folder", "folder") => "in",
                     ("file", "color_model") => "model.mclrpack",
+                    ("file", "pdf") => "in.pdf",
                     ("file", _) => "model.ummodel",
                     ("text", _) => "1",
                     _ => name,
@@ -708,7 +710,8 @@ fn the_examples_of_the_guide_are_valid() {
                 format!("--set {name}={value}")
             })
             .collect();
-        let needs_book = parsed["inputs"].get("folder").is_none();
+        let inputs = &parsed["inputs"];
+        let needs_book = inputs.get("folder").is_none() && inputs.get("pdf").is_none();
         let mut paths = vec![Path::new("validate"), &file];
         if needs_book {
             paths.extend([Path::new("--book"), &book]);
@@ -735,4 +738,145 @@ fn the_examples_of_the_guide_are_valid() {
             );
         }
     }
+}
+
+#[test]
+fn a_pdf_and_an_epub_are_what_their_commands_give() {
+    let home = TempDir::new().unwrap();
+    let path = |name: &str| home.path().join(name);
+    let image = |red: u8| {
+        let pixels = (0..60u8).flat_map(|y| (0..40u8).flat_map(move |x| [red, x * 6, y * 4]));
+        let image = codec::from_pixels(pixels.collect(), (40, 60)).unwrap();
+        codec::encode_jpeg(&image, 90, false).unwrap()
+    };
+    let text: String = image(9).iter().map(|&byte| char::from(byte)).collect();
+    let about = "/Type /XObject /Subtype /Image /Width 40 /Height 60 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceRGB /Filter /DCTDecode";
+    let resources = "/Resources <</XObject <</I 6 0 R>>>>";
+    let whole = "q 40 0 0 60 0 0 cm /I Do Q";
+    let pdf = common::document(
+        "/MediaBox [0 0 40 60]",
+        &[
+            &format!("/Contents 7 0 R {resources}"),
+            &format!("/Contents 8 0 R {resources}"),
+            &format!("/Contents 8 0 R {resources} /TrimBox [10 10 30 50]"),
+        ],
+        &[
+            &common::stream(about, &text),
+            &common::stream("", whole),
+            &common::stream("", &format!("{whole} 0 0 0 1 k 0 0 20 30 re f")),
+        ],
+    );
+    fs::write(path("in.pdf"), &pdf).unwrap();
+    let epub = |name: &str, pages: &[&str], extra: Vec<(&'static str, Vec<u8>)>| {
+        let mut files = vec![
+            ("META-INF/container.xml", common::CONTAINER.into()),
+            ("OEBPS/content.opf", common::package(pages, &[], "now")),
+            ("OEBPS/a.xhtml", common::xhtml("<img src=\"a.jpg\"/>")),
+            ("OEBPS/b.xhtml", common::xhtml("<img src=\"b.jpg\"/>")),
+            ("OEBPS/a.jpg", image(1)),
+            ("OEBPS/b.jpg", image(2)),
+        ];
+        files.extend(extra);
+        common::epub_file(&path(name), &files);
+    };
+    epub("in.epub", &["a.xhtml", "b.xhtml"], vec![]);
+    epub("gone.epub", &["a.xhtml", "gone.xhtml"], vec![]);
+    let tga = (
+        "OEBPS/c.xhtml",
+        common::xhtml("<img src=\"c.tga\"/><img src=\"a.jpg\"/>"),
+    );
+    epub(
+        "odd.epub",
+        &["a.xhtml", "c.xhtml"],
+        vec![tga, ("OEBPS/c.tga", b"<svg/>".to_vec())],
+    );
+
+    let flow = |load: Value, out: &str, options: &str| {
+        let nodes = json!({
+            "load": load,
+            "save": {"type": "save_folder", "from": "load", "params": {"path": out}},
+        });
+        fs::write(
+            path("flow.json"),
+            json!({"version": 1, "nodes": nodes}).to_string(),
+        )
+        .unwrap();
+        let paths = [Path::new("run"), Path::new("flow.json")];
+        on(&home, "orchestra", &paths, options)
+    };
+    let node = |kind: &str, params: Value| json!({"type": kind, "params": params});
+
+    let mut cases = vec![
+        (
+            "pdf render in.pdf --no-optimize",
+            node("load_pdf", json!({"path": "in.pdf"})),
+        ),
+        (
+            "pdf render in.pdf --no-optimize -p 2-3 --max-dpi 100 --box trim --reverse --no-copy \
+             --no-fix-black",
+            node(
+                "load_pdf",
+                json!({"path": "in.pdf", "pages": "2-3", "max_dpi": 100, "box": "trim",
+                       "reverse": true, "no_copy": true, "no_fix_black": true}),
+            ),
+        ),
+        (
+            "epub extract in.epub",
+            node("load_epub", json!({"path": "in.epub"})),
+        ),
+    ];
+    if cfg!(feature = "epub-render") {
+        // Pages with only an image need no browser. The command takes an unpacked book.
+        zip::ZipArchive::new(fs::File::open(path("in.epub")).unwrap())
+            .unwrap()
+            .extract(path("book"))
+            .unwrap();
+        cases.push((
+            "epub render book --default-w 40 --default-h 60",
+            node(
+                "load_epub",
+                json!({"path": "in.epub", "mode": "render", "default_w": 40, "default_h": 60}),
+            ),
+        ));
+    }
+    for (at, (command, load)) in cases.into_iter().enumerate() {
+        let (theirs, ours) = (format!("command{at}"), format!("node{at}"));
+        let mut words = command.split(' ');
+        let first = words.next().unwrap();
+        let rest: Vec<&str> = words.collect();
+        let done = on(
+            &home,
+            first,
+            &[],
+            &format!("{} -o {theirs}", rest.join(" ")),
+        );
+        assert_eq!(done.code, Some(0), "{command}: {}", done.err);
+        let run = flow(load, &ours, "");
+        assert_eq!(run.code, Some(0), "{command}: {}", run.err);
+        assert!(names(&path(&ours)).len() > 1, "{command}");
+        assert_same(&path(&theirs), &path(&ours), &[]);
+    }
+
+    // What is no image for nmanga is told, and what is missing stops the run.
+    let odd = flow(node("load_epub", json!({"path": "odd.epub"})), "odd", "");
+    assert_eq!(odd.code, Some(0), "{}", odd.err);
+    assert!(odd.err.contains("i_0001.tga"), "{}", odd.err);
+    assert_eq!(names(&path("odd")), ["i_0000.jpg", "i_0002.jpg"]);
+    let gone = flow(node("load_epub", json!({"path": "gone.epub"})), "gone", "");
+    assert_eq!(gone.code, Some(1), "{}", gone.err);
+    assert!(gone.err.contains("could be read"), "{}", gone.err);
+    assert!(!path("gone").exists());
+
+    // A volume of a book can be a PDF.
+    fs::write(path("broken.pdf"), "nothing").unwrap();
+    let book = json!({"title": "T", "publisher": "P", "volumes": [
+        {"number": 1, "folder": "in.pdf"}, {"number": 2, "folder": "broken.pdf"},
+    ]});
+    fs::write(path("book.json"), book.to_string()).unwrap();
+    let run = flow(node("load_pdf", json!({})), "books", "--book book.json");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(run.err.contains("Saved already: volume 1"), "{}", run.err);
+    assert!(run.err.contains("broken.pdf"), "{}", run.err);
+    assert_eq!(names(&path("books")), ["in"]);
 }

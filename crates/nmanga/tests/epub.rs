@@ -2,64 +2,12 @@
 
 mod common;
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
-use common::{Run, names, on, png};
+use common::{CONTAINER, Run, epub_file, names, on, package, png, xhtml};
 use nmanga_image::codec;
 use tempfile::TempDir;
-use zip::ZipWriter;
-use zip::write::SimpleFileOptions;
-
-fn book(path: &Path, files: &[(&str, Vec<u8>)]) {
-    let mut zip = ZipWriter::new(File::create(path).unwrap());
-    for (name, data) in files {
-        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-        zip.write_all(data).unwrap();
-    }
-    zip.finish().unwrap();
-}
-
-const CONTAINER: &str = r#"<?xml version="1.0"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="other.pdf" media-type="application/pdf"/>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>"#;
-
-/// A package document with a spine of `pages`, named from `OEBPS`.
-fn package(pages: &[&str], images: &[(&str, &str)], modified: &str) -> Vec<u8> {
-    let mut manifest = String::new();
-    let mut spine = String::new();
-    for (at, page) in pages.iter().enumerate() {
-        manifest += &format!(
-            "    <item id=\"p{at}\" href=\"{page}\" media-type=\"application/xhtml+xml\"/>\n"
-        );
-        spine += &format!("    <itemref idref=\"p{at}\"/>\n");
-    }
-    for (at, (image, kind)) in images.iter().enumerate() {
-        manifest += &format!("    <item id=\"i{at}\" href=\"{image}\" media-type=\"{kind}\"/>\n");
-    }
-    format!(
-        "<?xml version=\"1.0\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\">\n  \
-         <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:title>本</dc:title>\n    \
-         <meta property=\"dcterms:modified\">{modified}</meta>\n    \
-         <dc:date>{modified}</dc:date>\n  </metadata>\n  <manifest>\n{manifest}  </manifest>\n  \
-         <spine>\n{spine}  </spine>\n</package>\n"
-    )
-    .into_bytes()
-}
-
-fn xhtml(body: &str) -> Vec<u8> {
-    format!(
-        "\u{feff}<?xml version=\"1.0\"?>\r\n<!DOCTYPE html>\r\n\
-         <html xmlns=\"http://www.w3.org/1999/xhtml\">\r\n<head><title>Title</title></head>\r\n\
-         <body>{body}</body>\r\n</html>\r\n"
-    )
-    .into_bytes()
-}
 
 fn utf16(text: &str) -> Vec<u8> {
     let text = format!("\u{feff}{text}");
@@ -85,7 +33,7 @@ fn extract() {
         "Text/lost.xhtml",
         "Text/utf16.xhtml",
     ];
-    book(
+    epub_file(
         &epub,
         &[
             ("META-INF/container.xml", CONTAINER.into()),
@@ -341,7 +289,7 @@ fn comic(path: &Path, pages: &[(&str, Vec<u8>)], modified: &str) {
         .iter()
         .map(|(name, data)| (name.as_str(), data.clone()))
         .collect();
-    book(path, &files);
+    epub_file(path, &files);
 }
 
 #[test]

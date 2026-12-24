@@ -1938,6 +1938,7 @@ version = "0.0.1"
 dependencies = [
  "lukisan",
  "nmanga-core",
+ "nmanga-ebook",
  "nmanga-image",
  "nmanga-infer",
  "serde",

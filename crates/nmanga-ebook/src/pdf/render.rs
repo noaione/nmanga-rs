@@ -5,6 +5,7 @@
 //! have to be scaled, and that makes its edges soft.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::kurbo::Affine;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
+use nmanga_core::number::format_page_numbers;
 use nmanga_image::codec::{Image, ImageError, chop, encode_png, from_pixels, to_gray};
 use nmanga_image::color::{Model, detect};
 use nmanga_image::optimize::{Kind, optimize, optimize_gray};
@@ -54,6 +56,7 @@ pub enum RenderError {
 }
 
 /// How pages are drawn and saved.
+#[derive(Clone)]
 pub struct Options {
     /// The most dots per inch of a page.
     pub most: Option<f64>,
@@ -71,7 +74,7 @@ pub struct Options {
     /// Whether a page that is only one JPEG gives that file.
     pub copy: bool,
     /// Says which pages in color only look gray, to save them as that.
-    pub model: Option<Model>,
+    pub model: Option<Arc<Model>>,
     pub shades: Shades,
     /// Whether to make the PNG files as small as possible, which takes most of the time.
     pub optimize: bool,
@@ -98,6 +101,54 @@ pub struct RenderedPage {
     pub is_incomplete: bool,
     /// Fonts that are neither in the PDF nor installed.
     pub replaced: Vec<ReplacedFont>,
+}
+
+/// What is not as it should be on the pages that were drawn.
+#[derive(Default)]
+pub struct Problems {
+    incomplete: Vec<u32>,
+    fonts: BTreeMap<ReplacedFont, Vec<u32>>,
+}
+
+impl Problems {
+    pub fn add(&mut self, number: u32, page: &RenderedPage) {
+        self.incomplete.extend(page.is_incomplete.then_some(number));
+        for font in &page.replaced {
+            self.fonts.entry(font.clone()).or_default().push(number);
+        }
+    }
+
+    /// What to tell of them, with up to a few page numbers each.
+    pub fn texts(mut self) -> Vec<String> {
+        // They are not always drawn in order.
+        self.incomplete.sort_unstable();
+        let mut texts = Vec::new();
+        if !self.fonts.is_empty() {
+            let mut text = "some fonts are not in the PDF and not installed, so their text looks \
+                            different:"
+                .to_owned();
+            for (ReplacedFont { name, by }, mut pages) in self.fonts {
+                pages.sort_unstable();
+                let by = match by {
+                    Replacement::Installed(other) => format!("drawn with {other}"),
+                    Replacement::BuiltIn => "drawn with a built-in font".to_owned(),
+                    Replacement::Nothing => "no installed font has its letters".to_owned(),
+                };
+                let pages = format_page_numbers(pages, Some(8));
+                text += &format!("\n{name}: {by}, on {pages}");
+            }
+            texts.push(text);
+        }
+        if !self.incomplete.is_empty() {
+            let count = self.incomplete.len();
+            texts.push(format!(
+                "a font, an image or something else could not be read on {count} page{}: {}",
+                if count == 1 { "" } else { "s" },
+                format_page_numbers(self.incomplete, Some(8))
+            ));
+        }
+        texts
+    }
 }
 
 /// How to draw a page.

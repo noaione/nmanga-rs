@@ -131,7 +131,7 @@ Pass any combination with `--features`:
 | `cuda` | `nmanga pgrt` and `infer` over CUDA; needs CUDA 13.2+ headers and NVRTC to build |
 | `hip` | `nmanga pgrt` and `infer` over AMD HIP; needs the ROCm 10.2 SDK to build |
 | `pgrt` | `nmanga pgrt peek` without compiling a GPU backend |
-| `epub-render` | `nmanga epub render` |
+| `epub-render` | `nmanga epub render` and `mode` `render` of `orchestra`'s `load_epub` node |
 | `self-update` | `nmanga update` (for release builds; source builds are updated with Cargo) |
 
 For example, to build with Vulkan inference and EPUB rendering:

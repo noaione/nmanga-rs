@@ -20,6 +20,7 @@ use nmanga_image::codec::{self, Image};
 use nmanga_image::levels::{self, Levels, PeakOptions};
 use nmanga_image::resize::{ResizeTarget, resize};
 
+pub use super::RenderOptions;
 pub use super::chromium::find as find_browser;
 use super::chromium::{Browser, TIMEOUT};
 use super::{
@@ -75,15 +76,16 @@ const FIND: &str = r##"(() => {
   return [rect.x, rect.y, rect.width, rect.height, meet ? 1 : 0, src].join("\n");
 })()"##;
 
-/// How [`render`] draws.
-#[derive(Debug, Clone, Copy)]
-pub struct RenderOptions {
-    /// The width and height of a page that does not give them, and of a blank one.
-    pub default_size: (u32, u32),
-    /// How the black of the text is found, and what is added to it. `None` leaves it as it is.
-    pub levels: Option<(PeakOptions, i64)>,
-    /// Replace files that are there already.
-    pub force: bool,
+/// Unpacks `epub` into `folder` for [`render`], which is made.
+pub fn unpack(epub: &Path, folder: &Path) -> Result<(), EpubError> {
+    let cannot = |error| EpubError::Open {
+        path: epub.to_path_buf(),
+        error,
+    };
+    let file = std::fs::File::open(epub).map_err(cannot)?;
+    zip::ZipArchive::new(file)
+        .and_then(|mut book| book.extract(folder))
+        .map_err(|error| cannot(error.into()))
 }
 
 /// What [`render`] did.

@@ -6,51 +6,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use common::{Run, color_model, on};
+use common::{Run, color_model, document, on, pdf_file, stream};
 use flpdf::{EncryptParams, PageDocumentHelper, Pdf, PdfWriter};
 use nmanga_image::codec::{self, Image};
 use tempfile::TempDir;
 
 /// The data of an image, which is not read. It has to stay as it is.
 const IMAGE: &str = "not really a JPEG";
-
-/// A PDF of `objects`, which are numbered from 1. The first one is the catalog. Each character is
-/// one byte, also those above 127.
-fn file(objects: &[String]) -> Vec<u8> {
-    let mut data = "%PDF-1.5\n".to_owned();
-    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-    for (at, object) in objects.iter().enumerate() {
-        table += &format!("{:010} 00000 n \n", data.chars().count());
-        data += &format!("{} 0 obj\n{object}\nendobj\n", at + 1);
-    }
-    let start = data.chars().count();
-    let id = "<30313233343536373839616263646566>";
-    data += &format!(
-        "{table}trailer\n<</Size {} /Root 1 0 R /ID [{id} {id}]>>\nstartxref\n{start}\n%%EOF\n",
-        objects.len() + 1
-    );
-    data.chars().map(|byte| byte as u8).collect()
-}
-
-/// A page tree with `tree` in its root, and the given pages. The first page is object 3, and
-/// `others` come after the last page.
-fn document(tree: &str, pages: &[&str], others: &[&str]) -> Vec<u8> {
-    let kids: Vec<String> = (0..pages.len())
-        .map(|at| format!("{} 0 R", at + 3))
-        .collect();
-    let mut objects = vec![
-        "<</Type /Catalog /Pages 2 0 R>>".to_owned(),
-        format!(
-            "<</Type /Pages /Count {} /Kids [{}] {tree}>>",
-            kids.len(),
-            kids.join(" ")
-        ),
-    ];
-    let page = |page: &&str| format!("<</Type /Page /Parent 2 0 R {page}>>");
-    objects.extend(pages.iter().map(page));
-    objects.extend(others.iter().map(|&object| object.to_owned()));
-    file(&objects)
-}
 
 fn save(dir: &TempDir, document: Vec<u8>) {
     fs::write(dir.path().join("in.pdf"), document).unwrap();
@@ -214,7 +176,7 @@ fn a_broken_page_tree_is_refused() {
         "<</Type /Catalog /Pages 2 0 R>>",
         "<</Type /Pages /Count 1 /Kids [2 0 R]>>",
     ];
-    save(&dir, file(&objects.map(str::to_owned)));
+    save(&dir, pdf_file(&objects.map(str::to_owned)));
     let run = pdf(&dir, "expand", "-e 10 -o out.pdf");
     assert_eq!(run.code, Some(1), "{}", run.err);
     assert!(run.err.contains("page tree is broken"), "{}", run.err);
@@ -255,7 +217,7 @@ fn a_signature_is_told_of() {
         "<</FT /Sig /T (S) /V 5 0 R>>",
         "<</Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00>>>",
     ];
-    save(&dir, file(&objects.map(str::to_owned)));
+    save(&dir, pdf_file(&objects.map(str::to_owned)));
     let run = pdf(&dir, "expand", "-e 10 -o out.pdf");
     assert_eq!(run.code, Some(0), "{}", run.err);
     assert!(run.err.contains("signature is not valid"), "{}", run.err);
@@ -307,12 +269,6 @@ fn wide_shows_the_other_half() {
         fs::read(dir.path().join("same.pdf")).unwrap(),
         fs::read(dir.path().join("in.pdf")).unwrap()
     );
-}
-
-/// A stream with the given entries in its dictionary.
-fn stream(about: &str, data: &str) -> String {
-    let length = data.chars().count();
-    format!("<<{about} /Length {length}>>\nstream\n{data}\nendstream")
 }
 
 #[test]

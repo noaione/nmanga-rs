@@ -16,7 +16,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::book::{self, Book, BookVolume, number_text};
 use crate::nodes::{
-    self, Args, DefaultValue, Gives, Kind, NODES, Node, NodeType, ParamKind, Takes,
+    self, Args, DefaultValue, Gives, Kind, NODES, Node, NodeType, ParamKind, Reads, Takes,
 };
 use crate::save::{SaveTarget, save_target};
 
@@ -170,9 +170,7 @@ fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> 
     else {
         return Vec::new();
     };
-    let mut loads = nodes
-        .iter()
-        .filter(|node| matches!(node, Node::LoadFolder(_) | Node::LoadArchive(_)));
+    let mut loads = nodes.iter().filter(|node| node.source().is_some());
     let (Some(Node::LoadFolder(Some(path))), None) = (loads.next(), loads.next()) else {
         mistakes.push("`--recursive` needs one `load_folder`, and nothing else that loads".into());
         return Vec::new();
@@ -429,11 +427,12 @@ fn check(
 
 /// Whether a node takes anything from a book.
 fn reads_book(node: &Node) -> bool {
+    if let Some((path, _)) = node.source() {
+        return path.is_none();
+    }
     matches!(
         node,
-        Node::LoadFolder(None)
-            | Node::LoadArchive(None)
-            | Node::SaveArchive { name: None, .. }
+        Node::SaveArchive { name: None, .. }
             | Node::DetectColor(_)
             | Node::JoinSpreads { .. }
             | Node::Rename
@@ -720,7 +719,7 @@ fn draft(
 /// The value of `--set`, as the file would have it.
 fn typed_value(text: &str, kind: ParamKind) -> Value {
     let value = match kind {
-        ParamKind::Int(..) | ParamKind::IntOrAuto(..) => text.parse::<i64>().ok().map(Value::from),
+        ParamKind::Int(..) | ParamKind::IntOr(..) => text.parse::<i64>().ok().map(Value::from),
         ParamKind::Float(..) | ParamKind::Positive => text
             .parse()
             .ok()
@@ -976,19 +975,18 @@ fn places(drafts: &[Draft], runs: &[Scope], mistakes: &mut Vec<String>) {
     let mut sources = Vec::new();
     for run in runs {
         for load in drafts {
-            let (path, archive) = match &load.node {
-                Some(Node::LoadFolder(path)) => (path, false),
-                Some(Node::LoadArchive(path)) => (path, true),
-                _ => continue,
+            let Some((path, reads)) = load.node.as_ref().and_then(Node::source) else {
+                continue;
             };
-            let Some(folder) = run.source(path.as_ref()) else {
+            let Some(folder) = run.source(path) else {
                 continue;
             };
             // One that the workflow names was checked with its node.
             if let (None, Some(volume)) = (path, run.volume()) {
-                let (there, what) = match archive {
-                    true => (folder.exists(), "there"),
-                    false => (folder.is_dir(), "a folder"),
+                let (there, what) = match reads {
+                    Reads::Folder => (folder.is_dir(), "a folder"),
+                    Reads::Archive => (folder.exists(), "there"),
+                    Reads::Document => (folder.is_file(), "a file"),
                 };
                 if !there {
                     let label = volume.label();

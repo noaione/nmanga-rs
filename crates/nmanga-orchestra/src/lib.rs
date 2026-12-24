@@ -9,6 +9,7 @@ mod graph;
 #[cfg(feature = "pgrt")]
 mod infer;
 mod nodes;
+mod open;
 mod run;
 mod save;
 

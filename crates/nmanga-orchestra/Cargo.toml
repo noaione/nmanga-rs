@@ -11,12 +11,15 @@ publish.workspace = true
 description = "Workflows of nodes that process manga pages for nmanga"
 
 [features]
+# `mode` `render` of the `load_epub` node. Without it a workflow that has it can be checked, but not run.
+epub-render = ["nmanga-ebook/epub-render"]
 # The `infer` node. Without it a workflow that has one can be checked, but not run. The GPU
 # backends are features of `nmanga-infer`.
 pgrt = ["dep:nmanga-infer"]
 
 [dependencies]
 nmanga-core.workspace = true
+nmanga-ebook.workspace = true
 nmanga-image.workspace = true
 nmanga-infer = { workspace = true, optional = true }
 serde.workspace = true

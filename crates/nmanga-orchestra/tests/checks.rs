@@ -14,7 +14,9 @@ fn read(text: &str, sets: &[(&str, &str)]) -> (TempDir, Result<Workflow, LoadErr
     let dir = TempDir::new().unwrap();
     fs::create_dir(dir.path().join("in")).unwrap();
     fs::write(dir.path().join("file"), "something").unwrap();
-    fs::write(dir.path().join("empty.ummodel"), "").unwrap();
+    for empty in ["empty.ummodel", "a.pdf", "a.epub"] {
+        fs::write(dir.path().join(empty), "").unwrap();
+    }
     let file = dir.path().join("flow.json");
     fs::write(&file, text).unwrap();
     let sets: Vec<(String, String)> = sets
@@ -255,8 +257,38 @@ fn nodes_and_parameters() {
     assert!(fitted.contains("Vulkan does not tell"), "{fitted}");
     let missing = mistakes_of(json!({"a.b": load_in()}));
     assert_one(&missing, &["cannot be empty or have a `.`"]);
-    let folder = mistakes_of(json!({"load": {"type": "load_folder", "params": {"path": "file"}}}));
-    assert_one(&folder, &["is not a folder"]);
+    for (kind, params, parts) in [
+        (
+            "load_folder",
+            json!({"path": "file"}),
+            &["is not a folder"][..],
+        ),
+        ("load_pdf", json!({"path": "file"}), &["is not a .pdf file"]),
+        ("load_pdf", json!({"path": "none.pdf"}), &["is not a file"]),
+        (
+            "load_pdf",
+            json!({"path": "a.pdf", "max_dpi": "all"}),
+            &["from 36 to 2400 or `native`"],
+        ),
+        (
+            "load_epub",
+            json!({"path": "a.pdf"}),
+            &["is not a .epub file"],
+        ),
+        (
+            "load_epub",
+            json!({"path": "a.epub", "default_w": 5}),
+            &["`default_w` is only for `mode` `render`"],
+        ),
+        (
+            "load_epub",
+            json!({"path": "a.epub", "mode": "render", "default_w": 5}),
+            &["needs `default_w` and `default_h`"],
+        ),
+    ] {
+        let mistakes = mistakes_of(json!({"load": {"type": kind, "params": params}}));
+        assert_one(&mistakes, parts);
+    }
 }
 
 #[test]

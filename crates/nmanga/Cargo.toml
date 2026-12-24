@@ -12,7 +12,7 @@ description = "Tooling to help manage manga archival process and management tool
 
 [features]
 # `nmanga epub render`, which needs a Chromium browser when it runs and can download one.
-epub-render = ["nmanga-ebook/epub-render", "dep:ureq", "dep:zip"]
+epub-render = ["nmanga-ebook/epub-render", "nmanga-orchestra/epub-render", "dep:ureq", "dep:zip"]
 # `nmanga pgrt`. Each GPU backend turns it on, and without one it can only read packages.
 pgrt = ["dep:nmanga-infer", "nmanga-orchestra/pgrt"]
 cuda = ["pgrt", "nmanga-infer/cuda"]

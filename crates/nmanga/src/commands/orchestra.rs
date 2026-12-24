@@ -200,6 +200,15 @@ impl Observer for Reporter {
         answer
     }
 
+    #[cfg(feature = "epub-render")]
+    fn find_browser(&self) -> Result<Option<PathBuf>, String> {
+        // It may ask whether to download one.
+        self.clear();
+        let found = super::browser::find_or_download(&self.cancel);
+        self.show();
+        found.map_err(|error| format!("{error:#}"))
+    }
+
     fn note(&self, node: &str, text: &str) {
         console::info(&format!("`{node}`: {text}"));
     }

@@ -160,6 +160,53 @@ nmanga orchestra run denoise.json --set folder=./v01 --set color_model=./x.mclrp
 
 Both `infer` nodes use the same model, so it is only opened once.
 
+## a PDF or EPUB
+
+`load_pdf` and `load_epub` read a book as it is, so its pages do not have to be exported first. This draws
+the pages of a PDF, saves the color ones as JPEG and gives the gray ones only the shades they need:
+
+```json
+{
+  "version": 1,
+  "name": "a PDF",
+  "inputs": {
+    "pdf": { "type": "file" },
+    "color_model": { "type": "file" },
+    "output": { "type": "folder" }
+  },
+  "nodes": {
+    "load": { "type": "load_pdf", "params": { "path": "$pdf", "color_model": "$color_model" } },
+    "detect": { "type": "detect_color", "from": "load", "params": { "color_model": "$color_model" } },
+    "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
+    "shades": { "type": "posterize", "from": "detect.gray", "params": { "bits": "auto" } },
+    "png": { "type": "encode_png", "from": "shades" },
+    "join": { "type": "join", "from": ["png", "jpeg"] },
+    "optimize": { "type": "optimize", "from": "join" },
+    "save": { "type": "save_folder", "from": "optimize", "params": { "path": "$output" } }
+  }
+}
+```
+
+```text
+nmanga orchestra run pdf.json --set pdf=./v01.pdf --set color_model=./x.mclrpack --set output=./out
+```
+
+- `load_pdf` has the options of [`pdf render`](commands.md#pages-of-a-pdf). Its pages are not optimized
+  and keep all of their shades, as `optimize` and `posterize` do that.
+- `load_epub` has two modes. `extract`, the default, takes the images as `epub extract` does. `render`
+  draws the pages as `epub render` does, and needs the size for those that do not give one. The other
+  options of `epub render` are only for that mode.
+
+```text
+"load": { "type": "load_epub", "params": { "path": "$epub" } }
+"load": { "type": "load_epub", "params": { "path": "$epub", "mode": "render", "default_w": 1440, "default_h": 2048 } }
+```
+
+- `render` needs a build with `epub-render` and [a browser](setup.md#rendering-epub-pages). It takes the
+  EPUB file, which does not have to be unpacked.
+- A page that cannot be read or drawn stops the run. Pages of an EPUB with text and no image are left out
+  by `extract`, with a warning.
+
 ## a whole release
 
 Join the spreads, level the gray pages, name everything as `releases` does, then optimize, tag and
@@ -264,8 +311,8 @@ with its place, such as `volume 2, chapter 3`.
 
 With a book the whole workflow runs once for each volume:
 
-- `load_folder` and `load_archive` without a `path` read the `folder` of the volume, which may name
-  an archive for `load_archive`.
+- The nodes that load read the `folder` of the volume if they have no `path`. It may name an archive for
+  `load_archive`, a PDF for `load_pdf` and an EPUB for `load_epub`.
 - `save_folder` saves into a folder of the same name below its `path`, without the extension if the
   volume is an archive.
 - The targets of all volumes are checked before the first one starts.
@@ -352,7 +399,8 @@ wait as files in a temporary folder, and are leveled once all of them are measur
 
 `join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. So does
 `infer`, which then has all of its pages at once and never holds up the nodes before it. `load_archive`
-unpacks the archive there first.
+and `load_epub` put all of their pages there first. The pages of a PDF are drawn one by one as the
+workers get to them.
 
 They are in a folder named `.nmanga-waiting-….tmp` next to the first target, so they are on the same disk
 as what you save. Pages that a save node has taken are next to its target in `.nmanga-….tmp`, and are
@@ -402,7 +450,7 @@ runs one page at a time on it. It stays open for the next volume.
 ## what differs from the commands
 
 The nodes call the same code as `autolevel2`, `posterize`, `rescale`, `optimize`, `jpegify`,
-`jxlify`, `lookup colorama` and `pgrt infer`, so a page comes out the same. A command copies a page
+`jxlify`, `lookup colorama`, `pdf render`, `epub extract`, `epub render` and `pgrt infer`, so a page comes out the same. A command copies a page
 that it does not change. In a workflow, an encode node after it encodes the page again.
 
 `shiftname` numbers the pages that reach it from `start`. A page that was joined before gets one number,
@@ -420,6 +468,8 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | --- | --- | --- | --- |
 | `load_folder` | nothing | files | The images of a folder, in natural order |
 | `load_archive` | nothing | files | The images of an archive, in natural order |
+| `load_pdf` | nothing | files | The pages of a PDF, drawn as `pdf render` does |
+| `load_epub` | nothing | files | The images of an EPUB as `epub extract` gives them, or its pages as `epub render` draws them |
 | `save_folder` | files | nothing | Puts the pages into a folder when the whole run has worked |
 | `save_archive` | files | nothing | Packs the pages into an archive when the whole run has worked |
 | `detect_color` | files or images | what came in, from `color` or `gray` | Sends color pages one way and the others another |
@@ -446,6 +496,26 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | --- | --- | --- | --- | --- |
 | `load_folder` | `path` | a folder | the `folder` of the volume | The folder to read |
 | `load_archive` | `path` | a file | the `folder` of the volume | The archive to read |
+| `load_pdf` | `path` | a file | the `folder` of the volume | The PDF to read |
+| `load_pdf` | `pages` | page numbers |  | The pages to draw, such as `1,3-5,odd`, or all of them |
+| `load_pdf` | `max_dpi` | a whole number from 36 to 2400 or `native` |  | The most dots per inch of a page. Without it that is 600, and pages that are only one image keep their size |
+| `load_pdf` | `color_dpi` | a whole number from 36 to 2400 |  | The same for pages in color |
+| `load_pdf` | `min_coverage` | a number from 0 to 100 | `15.0` | The percentage of a page that its sharpest images have to cover to give it their resolution |
+| `load_pdf` | `color_model` | a file |  | The `.mclrpack` model that says which pages are only gray, to draw them as that |
+| `load_pdf` | `box` | one of `media`, `bleed`, `trim`, `art` |  | The box to draw, instead of the one that viewers show |
+| `load_pdf` | `reverse` | `true` or `false` | `false` | Take the last page as the first one |
+| `load_pdf` | `no_fix_black` | `true` or `false` | `false` | Show black ink as the dark gray that it is on paper |
+| `load_pdf` | `no_overprint` | `true` or `false` | `false` | Let spot inks hide what is below them |
+| `load_pdf` | `no_copy` | `true` or `false` | `false` | Draw a page that is only one JPEG too |
+| `load_epub` | `path` | a file | the `folder` of the volume | The EPUB to read |
+| `load_epub` | `mode` | one of `extract`, `render` | `extract` | `extract` takes the images as they are. `render` draws pages with text on them in a browser, and the parameters below are only for it |
+| `load_epub` | `default_w` | a whole number from 1 to 16384 |  | The width of a page that does not give one, and of a blank one. `render` needs it |
+| `load_epub` | `default_h` | a whole number from 1 to 16384 |  | The height of such a page. `render` needs it |
+| `load_epub` | `upper_limit` | a whole number from 1 to 255 | `60` | The darkest black of the text that is leveled |
+| `load_epub` | `peak_min_pct` | a number from 0 to 100 | `0.25` | The percentage of the pixels that a peak needs to be preferred over the others |
+| `load_epub` | `peak_prominence_pct` | a number from 0 to 100 |  | The percentage of the pixels by which such a peak has to stand out from nearby shades |
+| `load_epub` | `peak_offset` | a whole number from -100 to 100 | `0` | Added to the black that was found |
+| `load_epub` | `no_autolevel` | `true` or `false` | `false` | Leave the text as the browser draws it |
 | `save_folder` | `path` | a folder | required | The folder to save into |
 | `save_archive` | `path` | a folder | required | The folder to save the archive into |
 | `save_archive` | `format` | one of `cbz`, `cb7`, `epub` | `cbz` | The kind of archive |
