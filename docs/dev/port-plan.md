@@ -176,8 +176,8 @@ Left to do:
 
 ### 5. ebooks
 
-`epub extract`, `merge-images` and `diff`, then `pdf expand` and `pdf wide`. These are
-done. `epub render` was too, and is out until its dependencies are decided, see below.
+`epub extract`, `merge-images` and `diff`, then `pdf expand` and `pdf wide`. `epub render`
+goes last, as an optional feature. All of it is done.
 
 ### 6. orchestra
 
@@ -251,14 +251,23 @@ It is pinned to a commit. `flate2` has `zlib-rs` turned on for it, as it leaves 
 
 ### `epub render`
 
-Out of the build for now, until it is decided what it may depend on. It worked as an optional feature
-that drove a Chromium of the user through `headless_chrome`. That crate always builds `ureq`, even with
-`offline`: its build script `auto_generate_cdp` has it as a fixed dependency, and `offline` only skips
-the download.
+An optional feature that uses a Chromium browser the user already has. Nothing is bundled or
+downloaded. `epub/chromium.rs` finds the browser, starts it and talks to it over one blocking
+connection:
 
-To bring it back, revert the commit "epub: take render out for now". A book is not trusted, so whatever
-drives the browser has to answer every request of a page from the folder of the book, or refuse it.
-`chromiumoxide` does the same job but is async.
+- `chromey_cdp` and `chromey_types` (MIT or Apache-2.0) are the types of the DevTools protocol.
+- `tungstenite` is the WebSocket. `chromey` itself needs tokio.
+- `headless_chrome` was used before. It always builds `ureq`, even with `offline`, and waits up to
+  100 ms for each message.
+
+A book is not trusted. The browser asks for every file at an address that does not exist, and nmanga
+answers from the folder of the book or refuses.
+
+A book of 21 pages with text took 5.5 s instead of 23 s with `headless_chrome`, in a debug build, and
+gave the same files. The Chromium of Playwright, both kinds of it, and Vivaldi were tried.
+
+Later, together with a self-update: download a browser when there is none. `find` in
+`epub/chromium.rs` is where it goes.
 
 ### RAR
 

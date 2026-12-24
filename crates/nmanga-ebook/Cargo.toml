@@ -10,13 +10,30 @@ keywords.workspace = true
 publish.workspace = true
 description = "Taking EPUB and PDF files apart for nmanga"
 
+[features]
+# Drawing the pages of an EPUB in a Chromium browser that the user has.
+epub-render = [
+    "dep:base64",
+    "dep:chromey_cdp",
+    "dep:chromey_types",
+    "dep:serde_json",
+    "dep:tempfile",
+    "dep:tungstenite",
+]
+
 [dependencies]
+base64 = { workspace = true, optional = true }
+chromey_cdp = { workspace = true, optional = true }
+chromey_types = { workspace = true, optional = true }
 flpdf.workspace = true
 nmanga-core.workspace = true
 nmanga-image.workspace = true
 quick-xml.workspace = true
+serde_json = { workspace = true, optional = true }
 similar.workspace = true
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
+tungstenite = { workspace = true, optional = true }
 zip.workspace = true
 
 [dev-dependencies]
