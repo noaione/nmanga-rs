@@ -201,7 +201,7 @@ impl Infer {
         ensure!(
             is_package,
             UsageError(format!(
-                "{} is not a `.ummodel` package\nPack it first with `nmanga pgrt to-ummodel`.",
+                "{} is not a `.ummodel` package\nMake one with `pemulih-gambar`, for example `python -m pemulih_gambar export IN -o OUT`.",
                 console::file_name(model)
             ))
         );

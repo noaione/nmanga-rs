@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{checkpoint, on, work};
+use common::{MODEL, on, work};
 use tempfile::TempDir;
 
 #[test]
@@ -30,11 +30,7 @@ fn refused_before_the_gpu() {
 
     let other = run("model.onnx", "");
     assert_eq!(other.code, Some(2), "{}", other.err);
-    assert!(
-        other.err.contains("nmanga pgrt to-ummodel"),
-        "{}",
-        other.err
-    );
+    assert!(other.err.contains("pemulih_gambar export"), "{}", other.err);
 
     for options in [
         "-to 256",
@@ -75,10 +71,7 @@ fn a_finished_folder_needs_no_gpu() {
     let home = TempDir::new().unwrap();
     let work = work(&["in/v01/p001.png", "out/v01/p001.png"]);
     let path = |name: &str| work.path().join(name);
-    fs::write(path("model.safetensors"), checkpoint()).unwrap();
-    let paths = [Path::new("to-ummodel"), &path("model.safetensors")];
-    let packed = on(&home, "pgrt", &paths, "");
-    assert_eq!(packed.code, Some(0), "{}", packed.err);
+    fs::write(path("model.ummodel"), MODEL).unwrap();
 
     let (input, output, model) = (path("in"), path("out"), path("model.ummodel"));
     let flags = ["infer", "-o", "-m"].map(Path::new);

@@ -70,7 +70,8 @@ workspace. The verdicts are proposals until the maintainer confirms them.
 
 | command | verdict | crate | note |
 | --- | --- | --- | --- |
-| `pgrt infer`, `peek`, `backends`, `to-ummodel` | port | infer | `umzi` stays as an alias. |
+| `pgrt infer`, `peek`, `backends` | port | infer | `umzi` stays as an alias. |
+| `pgrt to-ummodel` | drop | | The exporter pulls in `candle`. `pemulih-gambar` makes packages itself. |
 | `ort *`, `torch *` | drop | | Replaced by `.ummodel` packages. |
 
 ### documents
@@ -189,7 +190,6 @@ From `ml/pgrt.py` and `cli/pgrt.py`.
 | Python | Rust |
 | --- | --- |
 | `read_ummodel`, `describe_package` | `pemulih_gambar_common::inspect_model` |
-| `export_ummodel` | `pemulih_gambar_export::export_model` |
 | `create_pgrt_session` | `InferenceSession::open` |
 | `run_pgrt_tiled_image` | `InferenceSession::run_tiled` |
 | `list_backends` | `get_providers`, `available_providers` |

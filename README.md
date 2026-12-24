@@ -44,7 +44,8 @@ nmanga pgrt backends
 nmanga pgrt infer ./c012 -o ./c012-2x -m 2x_model.ummodel
 ```
 
-`nmanga pgrt to-ummodel` makes a package from a `.safetensors` or `.pth` checkpoint.
+[pemulih-gambar](https://github.com/noaione/pemulih-gambar-rt) makes a package from a `.safetensors` or
+`.pth` checkpoint.
 
 ## commands
 
@@ -66,7 +67,7 @@ nmanga pgrt infer ./c012 -o ./c012-2x -m 2x_model.ummodel
 | `spreads` | Find two-page spreads, join their pages into one image, or split them again. |
 | `mixmatch` | Take the smaller file of each pair from two folders. |
 | `lookup` | Find sizes, broken images, images in color, the black and white or the shades of pages, the size a page had before it was upscaled, or the quality of JPEG, WebP and AVIF files. |
-| `pgrt` | Denoise or upscale images on a GPU with a `.ummodel` package, and make or look at those packages. See below. |
+| `pgrt` | Denoise or upscale images on a GPU with a `.ummodel` package, or look at such a package. See below. |
 | `orchestra run`, `orchestra validate` | Run a workflow of nodes over a folder or the volumes of a book, or check one. See [docs/orchestra.md](docs/orchestra.md). |
 | `epub` | Take the images out of an EPUB, put new images into an unpacked one, or compare two EPUB files. |
 | `pdf expand`, `pdf wide` | Make the page boxes of a PDF larger, or show the whole of spreads that were cropped to one page. |

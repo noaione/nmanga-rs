@@ -11,7 +11,7 @@ publish.workspace = true
 description = "Upscaling and denoising with .ummodel packages for nmanga"
 
 [features]
-# The GPU backends. Without one, packages can still be made and read.
+# The GPU backends. Without one, packages can still be read.
 cuda = ["pemulih-gambar-rt/cuda"]
 hip = ["pemulih-gambar-rt/hip"]
 vulkan = ["pemulih-gambar-rt/vulkan"]
@@ -20,8 +20,4 @@ vulkan = ["pemulih-gambar-rt/vulkan"]
 nmanga-image.workspace = true
 pemulih-gambar-rt.workspace = true
 pemulih-gambar-common.workspace = true
-pemulih-gambar-export.workspace = true
-# Writing a package without replacing anything
-nmanga-core.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true

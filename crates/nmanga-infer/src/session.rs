@@ -5,20 +5,20 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use nmanga_image::codec::{self, Image, ImageError};
-use pemulih_gambar_common::CommonError;
+use pemulih_gambar_common::{CommonError, InspectError};
 use pemulih_gambar_rt::InferenceSession;
 pub use pemulih_gambar_rt::{
     ModelFamily, OverlapMethod, Precision, SessionOptions, TileLayout, TilingOptions,
 };
 
 use crate::backends::{self, Backend, InferError};
-use crate::package::{self, PackageError};
+use crate::package;
 
 /// Why a package cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
     #[error(transparent)]
-    Read(#[from] PackageError),
+    Read(#[from] InspectError),
     #[error("this build cannot run it:\n- {}", .0.join("\n- "))]
     Unsupported(Vec<String>),
 }

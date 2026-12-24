@@ -27,7 +27,7 @@ files, and workflows for whole releases.
 - `imops deblur`.
 - `lookup colorama`, with a `.mclrpack` model or by comparing the channels.
 - `lookup unsize`. `-t` is how many pages are checked at once.
-- `pgrt backends`, `pgrt infer`, `pgrt peek` and `pgrt to-ummodel`, only in builds with inference.
+- `pgrt backends`, `pgrt infer` and `pgrt peek`, only in builds with inference.
 - `epub extract`, `epub merge-images` and `epub diff`.
 - `pdf expand` and `pdf wide`.
 - `orchestra run` and `orchestra validate`, which run a workflow of nodes over the pages of a folder. The
@@ -88,8 +88,8 @@ These are the differences from the Python version.
   out in gray or RGB.
 - `pgrt infer --tta` works with every `--tiling`. Its pixels differ slightly.
 - `pgrt infer` has no `--fit-vram` yet.
-- `pgrt peek` and `pgrt to-ummodel` fail when a package or a checkpoint did not work.
-- `pgrt to-ummodel` refuses two checkpoints that would become one package.
+- `pgrt peek` fails when a package cannot be used.
+- There is no `pgrt to-ummodel`. Make packages with `pemulih-gambar` itself.
 - `epub extract` skips files that exist, and `-f` replaces them. A page or image that is missing keeps
   its number free. A page with text and no image is left out with a warning, not made a blank page.
 - `epub merge-images` only changes the links to the replaced images, and leaves the rest of every

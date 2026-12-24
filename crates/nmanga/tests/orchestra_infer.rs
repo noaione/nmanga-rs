@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{checkpoint, names, on};
+use common::{MODEL, names, on};
 use lukisan::png::{PngFormat, PngOptions};
 use serde_json::json;
 use tempfile::TempDir;
@@ -28,9 +28,7 @@ fn infer_is_pgrt_infer() {
         let data = lukisan::encode_png(samples.as_slice(), 40, 56, &options).unwrap();
         fs::write(path("in").join(name), data).unwrap();
     }
-    fs::write(path("model.safetensors"), checkpoint()).unwrap();
-    let paths = [Path::new("to-ummodel"), &path("model.safetensors")];
-    assert_eq!(on(&home, "pgrt", &paths, "").code, Some(0));
+    fs::write(path("model.ummodel"), MODEL).unwrap();
 
     let (input, output, model) = (path("in"), path("command"), path("model.ummodel"));
     let flags = ["infer", "-o", "-m"].map(Path::new);

@@ -704,14 +704,7 @@ fn the_examples_of_the_guide_are_valid() {
         }
     }
     // The package has to be a real one where `infer` is built in.
-    let model = work.path("model.ummodel");
-    if cfg!(feature = "pgrt") {
-        fs::write(work.path("model.safetensors"), common::checkpoint()).unwrap();
-        let paths = [Path::new("to-ummodel"), &work.path("model.safetensors")];
-        work.command("pgrt", &paths, "");
-    } else {
-        fs::write(&model, "a package").unwrap();
-    }
+    fs::write(work.path("model.ummodel"), common::MODEL).unwrap();
     for (at, example) in examples.into_iter().enumerate() {
         let file = work.path(&format!("example{at}.json"));
         fs::write(&file, example).unwrap();

@@ -1098,7 +1098,7 @@ fn infer(args: &Args) -> Result<Infer, Vec<String>> {
         mistakes.push(format!("{model} is not a file"));
     } else if !package {
         mistakes.push(format!(
-            "{model} is not a `.ummodel` package, pack it first with `nmanga pgrt to-ummodel`"
+            "{model} is not a `.ummodel` package, make one with `pemulih-gambar`"
         ));
     } else {
         #[cfg(feature = "pgrt")]

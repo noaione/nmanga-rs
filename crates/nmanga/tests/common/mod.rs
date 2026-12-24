@@ -38,41 +38,8 @@ pub fn work(files: &[&str]) -> TempDir {
     dir
 }
 
-/// A SafeTensors checkpoint of the smallest ESRGAN: one block and no upscaling, all zeros.
-pub fn checkpoint() -> Vec<u8> {
-    let mut convs = vec![("model.0".to_string(), 3, 16)];
-    for rdb in 1..=3 {
-        for conv in 1..=5 {
-            let name = format!("model.1.sub.0.RDB{rdb}.conv{conv}.0");
-            let out = if conv == 5 { 16 } else { 8 };
-            convs.push((name, 16 + (conv - 1) * 8, out));
-        }
-    }
-    for (name, out) in [("model.1.sub.1", 16), ("model.2", 16), ("model.4", 3)] {
-        convs.push((name.into(), 16, out));
-    }
-
-    let mut header = serde_json::Map::new();
-    let mut end = 0;
-    for (name, input, output) in convs {
-        for (part, shape) in [
-            ("weight", vec![output, input, 3, 3]),
-            ("bias", vec![output]),
-        ] {
-            let start = end;
-            end += shape.iter().product::<usize>() * 4;
-            header.insert(
-                format!("{name}.{part}"),
-                serde_json::json!({"dtype": "F32", "shape": shape, "data_offsets": [start, end]}),
-            );
-        }
-    }
-    let header = serde_json::to_vec(&header).unwrap();
-    let mut file = (header.len() as u64).to_le_bytes().to_vec();
-    file.extend(header);
-    file.resize(file.len() + end, 0);
-    file
-}
+/// A `.ummodel` package of the smallest ESRGAN: one block and no upscaling, all zeros.
+pub const MODEL: &[u8] = include_bytes!("../data/esrgan.ummodel");
 
 /// The names in `dir`, sorted.
 pub fn names(dir: &Path) -> Vec<String> {
