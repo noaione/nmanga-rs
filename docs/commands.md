@@ -62,8 +62,39 @@ Included in release builds and in source builds with a GPU feature (`vulkan`, `c
 | `pdf recrop` | Show another box of the pages, such as the TrimBox. `--to original` undoes it |
 | `pdf inspect` | Show the page boxes, and the size, color and DPI of the images on each page |
 | `pdf fix-black` | Make black real black again where it was exported as a dark RGB, such as (35, 31, 32). `--dry-run` only shows what would change |
-| `pdf render` | Save the pages as images. A page that is only one JPEG is copied, others are drawn at the resolution of their images. `--max-dpi` makes large ones smaller. Fonts that are not in the PDF are taken from the system, with a warning if another one had to be used |
+| `pdf render` | Save the pages as images, see [below](#pages-of-a-pdf) |
 | `pdf unwatermark` | Remove an image that is on many pages. Without `--remove` it shows them and asks |
+
+### pages of a PDF
+
+`pdf render` copies a page that is only one JPEG. It draws the others as PNG, on the pixels of their
+images, and saves pages without color in gray. Fonts that are not in the PDF are taken from the
+system, with a warning if another one had to be used.
+
+Pages have 600 DPI at most, and those that are only one image keep their size. These options change
+that:
+
+| option | what it does |
+| --- | --- |
+| `--max-dpi 600` | Also makes pages smaller that are only one image. `native` keeps every page at the resolution of its images |
+| `--color-dpi 300` | A lower limit for pages in color |
+| `--min-coverage 15` | How much of a page the sharpest images have to cover, in percent, to give it their resolution |
+| `--bits 4` | Saves gray pages with 16 shades. `auto` uses as few as still look the same, for each page |
+| `--color-model x.mclrpack` | Finds pages in color that only show gray, and saves them in gray |
+| `--box media` | Draws another box than the one that viewers show |
+| `--no-copy` | Draws pages that are only one JPEG too |
+| `--no-optimize` | Is much faster, for larger files. Use it if you change the pages afterwards |
+
+`--dry-run` shows the size, DPI and file size that each page would have. Try your options on a few
+pages first:
+
+```sh
+nmanga pdf render book.pdf --dry-run -p 1-20 --bits auto
+```
+
+For a 1200 DPI scan in black and white, use 600, 400 or 300 as the limit. Then a pixel is exactly 2x2,
+3x3 or 4x4 dots, and the screentones stay even. With a limit in between, such as 625, the files were
+more than twice as large in our tests.
 
 ## release management
 

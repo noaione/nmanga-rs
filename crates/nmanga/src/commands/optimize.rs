@@ -127,7 +127,7 @@ fn optimize_images(
 }
 
 /// `512 B`, `1.50 KB`.
-fn bytes(size: usize) -> String {
+pub(super) fn bytes(size: usize) -> String {
     let mut value = size as f64;
     if size < 1024 {
         return format!("{size} B");

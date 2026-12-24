@@ -2,10 +2,11 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use common::{Run, on};
+use common::{Run, color_model, on};
 use flpdf::{EncryptParams, PageDocumentHelper, Pdf, PdfWriter};
 use nmanga_image::codec::{self, Image};
 use tempfile::TempDir;
@@ -849,4 +850,179 @@ fn render_tells_which_fonts_are_missing() {
     assert!(!run.err.contains("Helvetica"), "{}", run.err);
     let page = codec::open(&dir.path().join("out/i_0002.png")).unwrap();
     assert!(pixels(&page).0.contains(&[0; 3]));
+}
+
+/// Four pages with an image of `size` that says it is RGB, `dots` for each point.
+fn scans(dir: &TempDir, dots: u32) {
+    let (width, height) = (40 * dots, 60 * dots);
+    let image = |color: &dyn Fn(u32, u32) -> [u8; 3]| {
+        let mut data = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                for value in color(x, y) {
+                    data += &format!("{value:02x}");
+                }
+            }
+        }
+        let about = format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 \
+             /ColorSpace /DeviceRGB /Filter /ASCIIHexDecode"
+        );
+        stream(&about, &(data + ">"))
+    };
+    let whole = "q 40 0 0 60 0 0 cm /I Do Q";
+    let others = [
+        image(&|x, _| [if x.is_multiple_of(2) { 0 } else { 255 }; 3]),
+        image(&|x, y| [((x + y) % 256) as u8; 3]),
+        image(&|x, _| [(x % 256) as u8, 90, 200]),
+        stream("", whole),
+        stream("", &format!("{whole} 0 g 0 0 5 5 re f")),
+    ];
+    let page = |image: u32, content: u32| {
+        format!("/Contents {content} 0 R /Resources <</XObject <</I {image} 0 R>>>>")
+    };
+    let pages = [page(7, 10), page(7, 11), page(8, 11), page(9, 11)];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+}
+
+#[test]
+fn render_keeps_pages_small() {
+    let dir = TempDir::new().unwrap();
+    // 1440 DPI.
+    scans(&dir, 20);
+    let render = |options: &str| {
+        let run = pdf(&dir, "render", options);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        run
+    };
+    let open = |file: &str| codec::open(&dir.path().join(file)).unwrap();
+    let scan = (800, 1200);
+    let small = (333, 500);
+
+    render("-o out");
+    // Only a scan keeps its pixels.
+    assert_eq!(open("out/i_0001.png").size(), scan);
+    for page in 2..=4 {
+        assert_eq!(open(&format!("out/i_000{page}.png")).size(), small);
+    }
+    render("-o native -md native");
+    assert_eq!(open("native/i_0002.png").size(), scan);
+    render("-o limit -md 600 -cdpi 300");
+    for (page, size) in [(1, small), (3, small), (4, (166, 250))] {
+        assert_eq!(open(&format!("limit/i_000{page}.png")).size(), size);
+    }
+
+    // Two shades only need a bit, others lose theirs only when told.
+    let bits = |file: &str| {
+        let data = fs::read(dir.path().join(file)).unwrap();
+        // Of the header, which comes first.
+        data[24]
+    };
+    let shades = |file: &str| {
+        let pixels = pixels(&open(file)).0;
+        pixels.into_iter().collect::<BTreeSet<_>>().len()
+    };
+    assert_eq!(bits("native/i_0001.png"), 1);
+    assert_eq!(shades("native/i_0003.png"), 256);
+    render("-o few -md native -b 2");
+    assert_eq!(shades("few/i_0003.png"), 4);
+    assert!(shades("few/i_0004.png") > 4, "colors are left alone");
+    render("-o auto -md native -b auto");
+    assert!((16..=64).contains(&shades("auto/i_0003.png")));
+    render("-o large -md native --no-optimize");
+    assert_eq!(bits("large/i_0001.png"), 8);
+}
+
+#[test]
+fn render_gives_other_files() {
+    let dir = TempDir::new().unwrap();
+    let whole = stream("", "40 0 0 60 0 0 cm /I Do");
+    let lines = stream("", "40 0 0 60 0 0 cm /I Do 0 0 1 1 re f");
+    let page = |at: u32, more: &str| {
+        format!("/Contents {at} 0 R /Resources <</XObject <</I 5 0 R>>>> {more}")
+    };
+    let pages = [page(6, ""), page(7, "/TrimBox [10 10 30 40]")];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let image = stream(COLOR, &scan().1);
+    let document = document("/MediaBox [0 0 40 60]", &pages, &[&image, &whole, &lines]);
+    save(&dir, document);
+    let out = dir.path().join("out");
+    let render = |options: &str, files: [&str; 2]| {
+        let run = pdf(&dir, "render", options);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        assert_eq!(common::names(&out), files, "{options}");
+        run
+    };
+
+    let run = pdf(&dir, "render", "--dry-run");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("Nothing was saved, 2 pages would be"));
+    assert!(run.out.contains("40x60") && run.out.contains("copied"));
+    assert!(!out.exists());
+
+    // The files of before do not stay next to the new ones.
+    render("-o out", ["i_0001.jpg", "i_0002.png"]);
+    render("-o out -f --reverse", ["i_0001.png", "i_0002.jpg"]);
+    render("-o out -f --no-copy", ["i_0001.png", "i_0002.png"]);
+
+    // Only one of the pages has a TrimBox.
+    let run = render("-o out -f --box trim", ["i_0001.jpg", "i_0002.png"]);
+    assert!(run.err.contains("1 page without that box"), "{}", run.err);
+    // Text and lines have 300 DPI at least, so a pixel of the image becomes 5.
+    let trimmed = codec::open(&out.join("i_0002.png")).unwrap();
+    assert_eq!(trimmed.size(), (100, 150));
+
+    for (options, why) in [
+        ("-o out -md 9000", "native"),
+        ("-o out -b 9", "auto"),
+        ("", "--output"),
+    ] {
+        let run = pdf(&dir, "render", options);
+        assert_eq!(run.code, Some(2), "{options}: {}", run.err);
+        assert!(run.err.contains(why), "{options}: {}", run.err);
+    }
+}
+
+#[test]
+fn render_makes_screentones_smaller_without_new_shades() {
+    let dir = TempDir::new().unwrap();
+    // 144 DPI, with every other dot black, and one row and column more than fit in blocks of 2x2.
+    let row = |y: u32| if y.is_multiple_of(2) { "aa" } else { "55" }.repeat(11);
+    let rows: String = (0..121).map(row).collect();
+    let image = "/Type /XObject /Subtype /Image /Width 81 /Height 121 /BitsPerComponent 1 \
+                 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode";
+    let page = "/Contents 5 0 R /Resources <</XObject <</I 4 0 R>>>>";
+    let others = [
+        stream(image, &(rows + ">")),
+        stream("", "40.5 0 0 60.5 0 0 cm /I Do"),
+    ];
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(
+        &dir,
+        document("/MediaBox [0 0 40.5 60.5]", &[page], &others),
+    );
+    let run = pdf(&dir, "render", "-o out -md 72");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let small = codec::open(&dir.path().join("out/i_0001.png")).unwrap();
+    assert_eq!((small.mode(), small.size()), ("L", (40, 60)));
+    let shades: BTreeSet<_> = pixels(&small).0.into_iter().collect();
+    assert_eq!(shades.len(), 1, "{shades:?}");
+    // Half of the light.
+    assert!((180..=195).contains(&shades.first().unwrap()[0]));
+}
+
+#[test]
+fn render_asks_the_model_about_colors() {
+    let dir = TempDir::new().unwrap();
+    scans(&dir, 1);
+    let pack = dir.path().join("model.mclrpack");
+    for color in [true, false] {
+        color_model(&pack, color);
+        let run = pdf(&dir, "render", "-o out -f -p 4 -clm model.mclrpack");
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        let page = codec::open(&dir.path().join("out/i_0004.png")).unwrap();
+        assert_eq!(page.mode() == "L", !color);
+    }
 }

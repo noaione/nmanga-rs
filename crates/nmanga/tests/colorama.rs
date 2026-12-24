@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{Run, bytes, names, on};
+use common::{Run, bytes, color_model, names, on};
 use tempfile::TempDir;
 
 /// 8x8 PNG images of one color each: gray stored as RGB, barely tinted, and red.
@@ -160,29 +160,13 @@ fn a_link_in_the_output_is_not_written_through() {
     assert!(holds(&input.join("red.png"), RED));
 }
 
-/// An OGSOV pack that gives every page the same answer: all weights are zero, so only the last
-/// bias counts.
-fn model(path: &Path, bias: f32) {
-    let mut data = b"MCLR\x01\0\0\0OGSV\x01\0\0\0".to_vec();
-    // No color is far enough from gray to be in the lookup.
-    data.extend(256u32.to_le_bytes());
-    for _ in 0..5 {
-        data.resize(data.len() + 4 * (32 * 512 + 512 + 512 * 512 + 512 + 512), 0);
-        data.extend(bias.to_le_bytes());
-    }
-    // One run of colors that are not in the lookup.
-    data.extend(1u32.to_le_bytes());
-    data.extend((1u32 << 24).to_le_bytes());
-    fs::write(path, data).unwrap();
-}
-
 #[test]
 fn a_model_decides_what_is_not_exactly_gray() {
     let (work, input, output) = folder(&[("gray.png", SAME), ("tint.png", TINT)]);
     let pack = work.path().join("model.mclrpack");
     let options = format!("-clm {}", pack.display());
 
-    model(&pack, 10.0);
+    color_model(&pack, true);
     // `-v` goes before the command.
     let line = [
         Path::new("lookup"),
@@ -197,7 +181,7 @@ fn a_model_decides_what_is_not_exactly_gray() {
     assert!(run.err.contains("tint.png: in color"), "{}", run.err);
     assert_eq!(names(&output), ["tint.png"]);
 
-    model(&pack, -10.0);
+    color_model(&pack, false);
     let run = colorama(&input, &output, &format!("-gr -f {options}"));
     assert_eq!(run.code, Some(0), "{}", run.err);
     assert!(is_gray(&input.join("gray.png")) && is_gray(&input.join("tint.png")));

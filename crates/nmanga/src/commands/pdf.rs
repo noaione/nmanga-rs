@@ -10,15 +10,18 @@ use clap::{Args, Subcommand};
 use color_eyre::eyre::{WrapErr, bail, ensure};
 use nmanga_core::export::{write_bytes, write_with};
 use nmanga_core::number::{PageSelection, format_page_numbers};
-use nmanga_ebook::pdf::render::{ReplacedFont, Replacement};
+use nmanga_ebook::pdf::render::{Options, RenderedPage, ReplacedFont, Replacement, Shades};
 use nmanga_ebook::pdf::{
     BoxKind, Boxes, Change, CropTo, DrawnImage, Outcome, PdfFile, Rect, Repeated, Side,
 };
 
+use super::colorama::color_model;
+use super::optimize::bytes;
 use super::plural;
 use crate::console::Cell;
 use crate::options::{
-    ArchiveArg, ForceArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, output_file,
+    ArchiveArg, ForceArg, ShortThreadsArg, existing_file, one_of, output_file, output_folder,
+    percentage,
 };
 use crate::{UsageError, console, jobs};
 
@@ -44,26 +47,126 @@ pub enum Pdf {
 pub struct Render {
     #[command(flatten)]
     archive: ArchiveArg,
-    #[command(flatten)]
-    output: RequiredOutputFolderArg,
+    /// The folder to save the results. Not needed with `--dry-run`
+    #[arg(
+        short,
+        long,
+        value_name = "DIRECTORY",
+        value_parser = output_folder(),
+        required_unless_present = "dry_run",
+        help_heading = "Output Options"
+    )]
+    output: Option<PathBuf>,
+    /// Only show what the pages would become, which takes as long as saving them
+    #[arg(long, alias = "dr", help_heading = "Output Options")]
+    dry_run: bool,
+    /// Save PNG files without making them as small as possible, which takes most of the time
+    #[arg(long, alias = "no", help_heading = "Output Options")]
+    no_optimize: bool,
+    /// Number the last page as the first one, for a PDF that is in the wrong order
+    #[arg(long, alias = "rv", help_heading = "Output Options")]
+    reverse: bool,
     #[command(flatten)]
     pages: Pages,
-    /// The most dots per inch that a page can have, those with more get smaller
+    /// Which PDF box to draw, instead of the one that viewers show
+    #[arg(
+        long = "box",
+        alias = "bx",
+        value_parser = one_of([
+            ("media", CropTo::Box(BoxKind::Media)),
+            ("bleed", CropTo::Box(BoxKind::Bleed)),
+            ("trim", CropTo::Box(BoxKind::Trim)),
+            ("art", CropTo::Box(BoxKind::Art)),
+        ]),
+        help_heading = "Input Options"
+    )]
+    kind: Option<CropTo>,
+    /// The most dots per inch that a page can have, or `native` for no limit. Without it that is
+    /// 600, and pages that are only one image keep their size
     #[arg(
         long,
         alias = "md",
+        value_name = "INTEGER RANGE 36<=x<=2400|native",
+        value_parser = max_dpi,
+        allow_negative_numbers = true,
+        help_heading = "Size Options"
+    )]
+    max_dpi: Option<MaxDpi>,
+    /// The same for pages in color, if they should be smaller than others
+    #[arg(
+        long,
+        alias = "cdpi",
         value_name = "INTEGER RANGE 36<=x<=2400",
         value_parser = clap::value_parser!(u32).range(36..=2400),
-        allow_negative_numbers = true
+        allow_negative_numbers = true,
+        help_heading = "Size Options"
     )]
-    max_dpi: Option<u32>,
+    color_dpi: Option<u32>,
+    /// The percentage of a page that its sharpest images have to cover to give it their resolution
+    #[arg(
+        long,
+        alias = "mc",
+        value_name = "FLOAT RANGE 0<=x<=100",
+        value_parser = percentage,
+        allow_negative_numbers = true,
+        default_value_t = 15.0,
+        help_heading = "Size Options"
+    )]
+    min_coverage: f64,
+    /// How many bits the shades of gray pages have to fit in, such as 4 for 16 shades. `auto` finds
+    /// the fewest from 4 to 6 with which a page still looks the same (default: all shades)
+    #[arg(
+        short,
+        long,
+        value_name = "INTEGER RANGE 1<=x<=8|auto",
+        value_parser = shades,
+        allow_negative_numbers = true,
+        help_heading = "Color Options"
+    )]
+    bits: Option<Shades>,
+    /// The `.mclrpack` model that says which pages are only gray, to save them as that
+    #[arg(
+        long,
+        alias = "clm",
+        value_name = "FILE",
+        value_parser = existing_file(),
+        help_heading = "Color Options"
+    )]
+    color_model: Option<PathBuf>,
     /// Show black ink as the dark gray that it is on paper
-    #[arg(long)]
+    #[arg(long, help_heading = "Color Options")]
     no_fix_black: bool,
+    /// Draw a page that is only one JPEG too, instead of copying the JPEG
+    #[arg(long, alias = "nc")]
+    no_copy: bool,
     #[command(flatten)]
     threads: ShortThreadsArg,
     #[command(flatten)]
     force: ForceArg,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MaxDpi {
+    Native,
+    Dots(u32),
+}
+
+fn max_dpi(text: &str) -> Result<MaxDpi, &'static str> {
+    if text.eq_ignore_ascii_case("native") {
+        return Ok(MaxDpi::Native);
+    }
+    let dots = text.parse().ok().filter(|dots| (36..=2400).contains(dots));
+    dots.map(MaxDpi::Dots)
+        .ok_or("not `native` or a number from 36 to 2400")
+}
+
+fn shades(text: &str) -> Result<Shades, &'static str> {
+    if text.eq_ignore_ascii_case("auto") {
+        return Ok(Shades::Auto);
+    }
+    let bits = text.parse().ok().filter(|bits| (1..=8).contains(bits));
+    bits.map(Shades::Bits)
+        .ok_or("not `auto` or a number from 1 to 8")
 }
 
 #[derive(Debug, Args)]
@@ -638,80 +741,122 @@ impl Unwatermark {
     }
 }
 
-/// How a page was saved.
-enum Saved {
-    Rendered {
-        is_incomplete: bool,
-        replaced: Vec<ReplacedFont>,
-    },
-    Copied,
-    Skipped,
-}
+/// Of a page without `--max-dpi`.
+const MAX_DPI: f64 = 600.0;
 
 impl Render {
+    fn options(&self) -> Result<Options, UsageError> {
+        let (most, shrink_scans) = match self.max_dpi {
+            None => (Some(MAX_DPI), false),
+            Some(MaxDpi::Native) => (None, false),
+            Some(MaxDpi::Dots(dots)) => (Some(f64::from(dots)), true),
+        };
+        Ok(Options {
+            most,
+            shrink_scans,
+            most_in_color: self.color_dpi.map(f64::from),
+            coverage: self.min_coverage / 100.0,
+            black: !self.no_fix_black,
+            copy: !self.no_copy,
+            model: self.color_model.as_deref().map(color_model).transpose()?,
+            shades: self.bits.unwrap_or(Shades::All),
+            optimize: !self.no_optimize,
+        })
+    }
+
     fn run(self) -> color_eyre::Result<()> {
         let path = &self.archive.path;
-        let output = &self.output.output;
         let cannot = || format!("cannot render {}", path.display());
-        let document = open(path, cannot)?;
-        let pages = self.pages.of(path, document.page_count())?;
-        let renderer = document
-            .renderer(self.max_dpi.map(f64::from), !self.no_fix_black)
-            .wrap_err_with(cannot)?;
-        fs::create_dir_all(output)
-            .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
+        let options = self.options()?;
+        let mut document = open(path, cannot)?;
+        let count = document.page_count();
+        let pages = self.pages.of(path, count)?;
+        if let Some(to) = self.kind {
+            let Outcome { stuck, .. } = document.recrop(&pages, to).wrap_err_with(cannot)?;
+            if !stuck.is_empty() {
+                console::warn(&format!(
+                    "{} without that box, so the usual one is used: {}",
+                    plural(stuck.len(), "page"),
+                    format_page_numbers(stuck.iter().copied(), Some(8))
+                ));
+            }
+        }
+        let renderer = document.renderer(options).wrap_err_with(cannot)?;
+        let output = self.output.as_deref().filter(|_| !self.dry_run);
+        if let Some(output) = output {
+            fs::create_dir_all(output)
+                .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
+        }
 
         let force = self.force.force;
-        let save = |&number: &u32| -> color_eyre::Result<Saved> {
-            let file = |extension| output.join(format!("i_{number:04}.{extension}"));
-            let (png, jpeg) = (file("png"), file("jpg"));
-            let exists = |path: &Path| path.symlink_metadata().is_ok();
-            if !force && (exists(&png) || exists(&jpeg)) {
-                return Ok(Saved::Skipped);
-            }
-            let page = renderer.page(number)?;
-            jobs::count(page.size);
-            let (to, other) = if page.is_jpeg {
-                (jpeg, png)
+        // Gives None for a page that exists.
+        let save = |&number: &u32| -> color_eyre::Result<Option<(RenderedPage, usize)>> {
+            let name = if self.reverse {
+                count + 1 - number
             } else {
-                (png, jpeg)
+                number
             };
-            write_bytes(&to, &page.data)
-                .wrap_err_with(|| format!("cannot write {}", to.display()))?;
-            // With other options before, the same page can have been the other one.
-            if exists(&other) {
-                fs::remove_file(&other)
-                    .wrap_err_with(|| format!("cannot replace {}", other.display()))?;
+            let file = |folder: &Path, extension| folder.join(format!("i_{name:04}.{extension}"));
+            // With other options before, the same page can have been another one.
+            let existing: Vec<PathBuf> = output
+                .into_iter()
+                .flat_map(|folder| ["png", "jpg"].map(|extension| file(folder, extension)))
+                .filter(|path| path.symlink_metadata().is_ok())
+                .collect();
+            if !force && !existing.is_empty() {
+                return Ok(None);
             }
-            Ok(match page.is_jpeg {
-                true => Saved::Copied,
-                false => Saved::Rendered {
-                    is_incomplete: page.is_incomplete,
-                    replaced: page.replaced,
-                },
-            })
+            let mut page = renderer.page(number)?;
+            jobs::count(page.size);
+            let data = std::mem::take(&mut page.data);
+            if let Some(folder) = output {
+                let to = file(folder, if page.is_copy { "jpg" } else { "png" });
+                write_bytes(&to, &data)
+                    .wrap_err_with(|| format!("cannot write {}", to.display()))?;
+                for old in existing.iter().filter(|old| **old != to) {
+                    fs::remove_file(old)
+                        .wrap_err_with(|| format!("cannot replace {}", old.display()))?;
+                }
+            }
+            Ok(Some((page, data.len())))
         };
         let results = jobs::run("Rendering", &pages, self.threads.threads, save)?;
 
-        let (mut rendered, mut copied, mut skipped) = (0, 0, 0);
+        let (mut rendered, mut copied, mut skipped, mut size) = (0, 0, 0, 0);
         let (mut incomplete, mut failed) = (Vec::new(), Vec::new());
+        let mut rows = Vec::new();
         let mut fonts: BTreeMap<ReplacedFont, Vec<u32>> = BTreeMap::new();
         for (number, result) in pages.into_iter().zip(results) {
-            match result {
-                Ok(Saved::Rendered {
-                    is_incomplete,
-                    replaced,
-                }) => {
-                    rendered += 1;
-                    for font in replaced {
-                        fonts.entry(font).or_default().push(number);
-                    }
-                    incomplete.extend(is_incomplete.then_some(number));
+            let (page, length) = match result {
+                Ok(Some(saved)) => saved,
+                Ok(None) => {
+                    skipped += 1;
+                    continue;
                 }
-                Ok(Saved::Copied) => copied += 1,
-                Ok(Saved::Skipped) => skipped += 1,
-                Err(error) => failed.push((number, error)),
+                Err(error) => {
+                    failed.push((number, error));
+                    continue;
+                }
+            };
+            size += length;
+            if page.is_copy {
+                copied += 1;
+            } else {
+                rendered += 1;
             }
+            let row = [
+                number.to_string(),
+                format!("{}x{}", page.size.0, page.size.1),
+                format!("{:.0}", page.dpi),
+                if page.is_gray { "gray" } else { "color" }.to_owned(),
+                if page.is_copy { "copied" } else { "rendered" }.to_owned(),
+                bytes(length),
+            ];
+            rows.push(row.into_iter().map(Cell::from).collect::<Vec<_>>());
+            for font in page.replaced {
+                fonts.entry(font).or_default().push(number);
+            }
+            incomplete.extend(page.is_incomplete.then_some(number));
         }
         let total = rendered + copied;
         if total > 0 {
@@ -720,12 +865,18 @@ impl Render {
                 .filter(|(count, _)| *count > 0)
                 .map(|(count, word)| format!("{count} {word}"))
                 .collect();
-            console::done(&format!(
-                "Saved {} to {}: {}",
-                plural(total, "page"),
-                output.display(),
-                made.join(", ")
-            ));
+            let made = format!("{}, {}", made.join(", "), bytes(size));
+            let total = plural(total, "page");
+            match output {
+                Some(output) => {
+                    console::done(&format!("Saved {total} to {}: {made}", output.display()));
+                }
+                None => {
+                    let headers = ["page", "size", "DPI", "color", "how", "file"];
+                    console::table("Pages:", &headers, &rows);
+                    console::done(&format!("Nothing was saved, {total} would be: {made}"));
+                }
+            }
         }
         if skipped > 0 {
             console::skipped(&format!(

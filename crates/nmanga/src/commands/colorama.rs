@@ -30,17 +30,18 @@ pub struct Colorama {
     force_gray: bool,
 }
 
+pub(super) fn color_model(path: &Path) -> Result<Model, UsageError> {
+    Model::from_file(path).map_err(|error| {
+        UsageError(format!(
+            "{} is not a `.mclrpack` color model: {error}",
+            path.display()
+        ))
+    })
+}
+
 impl Colorama {
     pub fn run(self) -> color_eyre::Result<()> {
-        let model = match &self.color_model {
-            Some(path) => Some(Model::from_file(path).map_err(|error| {
-                UsageError(format!(
-                    "{} is not a `.mclrpack` color model: {error}",
-                    path.display()
-                ))
-            })?),
-            None => None,
-        };
+        let model = self.color_model.as_deref().map(color_model).transpose()?;
         let (recursive, force) = (self.split.recursive.recursive, self.split.force.force);
         let converted = AtomicUsize::new(0);
         let naming = Mutex::new(());

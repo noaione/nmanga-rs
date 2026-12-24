@@ -42,14 +42,11 @@ pub fn optimize(
         Kind::Png => {
             let reduce = aggressive.then_some(true);
             let options = PngOptimizeOptions {
-                level,
-                strip: Some(PngStripChunks::Safe),
-                optimize_alpha: Some(true),
                 bit_depth_reduction: reduce,
                 color_type_reduction: reduce,
                 palette_reduction: reduce,
                 grayscale_reduction: reduce,
-                ..PngOptimizeOptions::default()
+                ..png_options(level)
             };
             lukisan::optimize_png(&data, &options)?
         }
@@ -62,6 +59,26 @@ pub fn optimize(
         }
     };
     Ok(if best.len() < data.len() { best } else { data })
+}
+
+/// Like [`optimize`], for a PNG in gray that has to stay in gray. A palette can be smaller, but then
+/// others take the page for one in color.
+pub fn optimize_gray(data: Vec<u8>, level: u8) -> Result<Vec<u8>, ImageError> {
+    let options = PngOptimizeOptions {
+        color_type_reduction: Some(false),
+        ..png_options(level)
+    };
+    let best = lukisan::optimize_png(&data, &options)?;
+    Ok(if best.len() < data.len() { best } else { data })
+}
+
+fn png_options(level: u8) -> PngOptimizeOptions {
+    PngOptimizeOptions {
+        level,
+        strip: Some(PngStripChunks::Safe),
+        optimize_alpha: Some(true),
+        ..PngOptimizeOptions::default()
+    }
 }
 
 /// `None` if that is not possible, as the file is fine without it.

@@ -41,6 +41,20 @@ pub fn work(files: &[&str]) -> TempDir {
 /// A `.ummodel` package of the smallest ESRGAN: one block and no upscaling, all zeros.
 pub const MODEL: &[u8] = include_bytes!("../data/esrgan.ummodel");
 
+/// An OGSOV pack that says about every page that is not exactly gray that it is in color, or not.
+pub fn color_model(path: &Path, color: bool) {
+    let bias = if color { 10f32 } else { -10.0 };
+    let mut data = b"MCLR\x01\0\0\0OGSV\x01\0\0\0".to_vec();
+    data.extend(256u32.to_le_bytes());
+    for _ in 0..5 {
+        data.resize(data.len() + 4 * (32 * 512 + 512 + 512 * 512 + 512 + 512), 0);
+        data.extend(bias.to_le_bytes());
+    }
+    data.extend(1u32.to_le_bytes());
+    data.extend((1u32 << 24).to_le_bytes());
+    fs::write(path, data).unwrap();
+}
+
 /// The names in `dir`, sorted.
 pub fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)

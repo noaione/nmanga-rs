@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{Run, in_child, names, on};
+use common::{Run, color_model, in_child, names, on};
 use lukisan::png::{PngFormat, PngOptions};
 use nmanga::commands::releases::{Finish, release_volume};
 use nmanga_core::archive::Source;
@@ -357,27 +357,13 @@ fn the_encoders_are_the_commands() {
     }
 }
 
-/// An OGSOV pack that says about every page that is not exactly gray that it is in color, or not.
-fn model(path: &Path, color: bool) {
-    let bias = if color { 10f32 } else { -10.0 };
-    let mut data = b"MCLR\x01\0\0\0OGSV\x01\0\0\0".to_vec();
-    data.extend(256u32.to_le_bytes());
-    for _ in 0..5 {
-        data.resize(data.len() + 4 * (32 * 512 + 512 + 512 * 512 + 512 + 512), 0);
-        data.extend(bias.to_le_bytes());
-    }
-    data.extend(1u32.to_le_bytes());
-    data.extend((1u32 << 24).to_le_bytes());
-    fs::write(path, data).unwrap();
-}
-
 #[test]
 fn detect_color_is_lookup_colorama() {
     let work = Work::new();
     let pack = work.path("model.mclrpack");
     let options = format!("-clm {}", pack.display());
     for (at, color) in [true, false].into_iter().enumerate() {
-        model(&pack, color);
+        color_model(&pack, color);
         let theirs = work.path(&format!("command{at}"));
         let paths = [Path::new("colorama"), &work.input, Path::new("-o"), &theirs];
         work.command("lookup", &paths, &options);
@@ -404,7 +390,7 @@ fn detect_color_is_lookup_colorama() {
 fn the_command_line() {
     let work = Work::new();
     let file = work.path("flow.json");
-    model(&work.path("model.mclrpack"), true);
+    color_model(&work.path("model.mclrpack"), true);
     let flow = json!({
         "version": 1,
         "name": "small",
@@ -702,7 +688,7 @@ fn the_examples_of_the_guide_are_valid() {
     }
     // The package has to be a real one where `infer` is built in.
     fs::write(work.path("model.ummodel"), common::MODEL).unwrap();
-    model(&work.path("model.mclrpack"), true);
+    color_model(&work.path("model.mclrpack"), true);
     for (at, example) in examples.into_iter().enumerate() {
         let file = work.path(&format!("example{at}.json"));
         fs::write(&file, example).unwrap();

@@ -5,6 +5,7 @@
 //! have to be scaled, and that makes its edges soft.
 
 use std::cmp::Reverse;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,7 +17,10 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::kurbo::Affine;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
-use nmanga_image::codec::{ImageError, encode_png, from_pixels};
+use nmanga_image::codec::{Image, ImageError, chop, encode_png, from_pixels, to_gray};
+use nmanga_image::color::{Model, detect};
+use nmanga_image::optimize::{Kind, optimize, optimize_gray};
+use nmanga_image::posterize::{Method, by_bits, similarity};
 use nmanga_image::resize::{ResizeTarget, resize};
 
 use super::fonts::Fonts;
@@ -28,8 +32,14 @@ use super::{PdfError, PdfFile};
 const DEFAULT_DPI: f64 = 600.0;
 /// Text and lines are drawn with at least this, also on top of an image that has less.
 const TEXT_DPI: f64 = 300.0;
-/// How much of a page the sharpest images have to cover to count, so that a logo does not.
-const ENOUGH: f64 = 0.15;
+/// The same that `optimize` uses, as more than that is slow for a little.
+const PNG_LEVEL: u8 = 2;
+/// 16 shades are what a PNG can hold in half of the space. More still make it smaller, up to 64.
+const FEW_BITS: RangeInclusive<u8> = 4..=6;
+/// The SSIMULACRA2 score from which nobody sees the difference without looking for it.
+const SIMILAR: f64 = 80.0;
+/// The model answers the same for a small page, and much faster.
+const MODEL_DPI: f64 = 150.0;
 /// More pixels than this need several GB for a single page.
 const MOST_PIXELS: f64 = 250_000_000.0;
 
@@ -43,11 +53,45 @@ pub enum RenderError {
     Image(#[from] ImageError),
 }
 
+/// How pages are drawn and saved.
+pub struct Options {
+    /// The most dots per inch of a page.
+    pub most: Option<f64>,
+    /// Whether `most` is also for pages that are only one image, which else keep their pixels.
+    pub shrink_scans: bool,
+    /// Like `most`, for all pages in color.
+    pub most_in_color: Option<f64>,
+    /// How much of a page the sharpest images have to cover to count, from 0 to 1, so that a logo
+    /// does not.
+    pub coverage: f64,
+    /// Whether black ink becomes real black, see [`PdfFile::fix_black`].
+    pub black: bool,
+    /// Whether a page that is only one JPEG gives that file.
+    pub copy: bool,
+    /// Says which pages in color only look gray, to save them as that.
+    pub model: Option<Model>,
+    pub shades: Shades,
+    /// Whether to make the PNG files as small as possible, which takes most of the time.
+    pub optimize: bool,
+}
+
+/// How many shades a gray page has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shades {
+    All,
+    /// As many as fit in these bits, from 1 to 8.
+    Bits(u8),
+    /// From 16 to 64, the fewest with which the page still looks the same, or all.
+    Auto,
+}
+
 pub struct RenderedPage {
     /// A PNG, or the stored JPEG that is the whole page.
     pub data: Vec<u8>,
-    pub is_jpeg: bool,
+    pub is_copy: bool,
     pub size: (u32, u32),
+    pub dpi: f64,
+    pub is_gray: bool,
     /// Whether a font or an image could not be read, so something is missing.
     pub is_incomplete: bool,
     /// Fonts that are neither in the PDF nor installed.
@@ -60,6 +104,14 @@ struct Plan {
     copy: Option<ObjectIdentifier>,
     /// An image to line up with: where it is, and its size in pixels.
     image: Option<(Matrix, [u32; 2])>,
+    /// Of that image.
+    dpi: Option<f64>,
+    /// Whether the page is only that image.
+    is_scan: bool,
+    /// Whether that image is stored in gray.
+    is_gray: bool,
+    /// Whether that image has only black and white.
+    is_bilevel: bool,
     /// How many dots become one of the image, for text on an image with few of them.
     times: f64,
     /// Whether its content could only be read in part.
@@ -73,15 +125,13 @@ pub struct Renderer {
     fonts: Fonts,
     /// For pages without images.
     dpi: f64,
-    /// The most that a page can have.
-    most: Option<f64>,
+    options: Options,
 }
 
 impl PdfFile {
-    /// Pages get the resolution of their images, but not more than `most` dots per inch. With
-    /// `black`, black ink becomes real black, see [`fix_black`](Self::fix_black).
-    pub fn renderer(mut self, most: Option<f64>, black: bool) -> Result<Renderer, PdfError> {
-        if black {
+    /// Pages get the resolution of their images, up to what the options say.
+    pub fn renderer(mut self, options: Options) -> Result<Renderer, PdfError> {
+        if options.black {
             self.ink_to_gray()?;
         }
         let fonts = self.find_fonts()?;
@@ -97,8 +147,9 @@ impl PdfFile {
                 Ok(content) => (content, false),
                 Err(_) => (Content::default(), true),
             };
-            let sharp = sharpest(&content.images);
-            let times = match sharp.and_then(|drawn| dpi(&drawn.image)) {
+            let sharp = sharpest(&content.images, options.coverage);
+            let dots = sharp.and_then(|drawn| dpi(&drawn.image));
+            let times = match dots {
                 Some(dpi) => {
                     book.push(dpi);
                     match content.lines {
@@ -108,15 +159,22 @@ impl PdfFile {
                 }
                 None => 1.0,
             };
-            let is_upright = visible.turned == 0;
-            let fits = |dpi| most.is_none_or(|most| dpi <= most * 1.005);
-            let is_sharp_enough = sharp.and_then(|drawn| dpi(&drawn.image)).is_none_or(fits);
-            let copy = (is_upright && is_sharp_enough)
+            let is_scan = is_scan(&content);
+            let is_gray = sharp.is_some_and(|drawn| drawn.image.color.starts_with("gray"));
+            let is_small = options
+                .limit(is_scan, is_gray)
+                .zip(dots)
+                .is_none_or(|(most, dpi)| !is_above(dpi, most));
+            let copy = (options.copy && visible.turned == 0 && is_scan && is_small)
                 .then(|| copy(&content, visible.visible()?))
                 .flatten();
             plans.push(Plan {
                 copy,
                 image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
+                dpi: dots,
+                is_scan,
+                is_gray,
+                is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
                 times,
                 is_damaged,
             });
@@ -132,9 +190,23 @@ impl PdfFile {
             plans,
             fonts,
             dpi: dpi.max(TEXT_DPI),
-            most,
+            options,
         })
     }
+}
+
+impl Options {
+    /// The most dots per inch for a page.
+    fn limit(&self, is_scan: bool, is_gray: bool) -> Option<f64> {
+        let most = self.most.filter(|_| self.shrink_scans || !is_scan);
+        let in_color = self.most_in_color.filter(|_| !is_gray);
+        most.into_iter().chain(in_color).reduce(f64::min)
+    }
+}
+
+/// Whether a resolution is above a limit by more than what rounding does.
+fn is_above(dpi: f64, most: f64) -> bool {
+    dpi > most * 1.005
 }
 
 fn dpi(image: &super::DrawnImage) -> Option<f64> {
@@ -144,7 +216,7 @@ fn dpi(image: &super::DrawnImage) -> Option<f64> {
 
 /// The image that has the resolution for the page. That is the sharpest one, unless those as sharp
 /// as it are only a small part of the page.
-fn sharpest(images: &[Drawn]) -> Option<&Drawn> {
+fn sharpest(images: &[Drawn], enough: f64) -> Option<&Drawn> {
     let mut images: Vec<&Drawn> = images
         .iter()
         .filter(|drawn| dpi(&drawn.image).is_some())
@@ -153,21 +225,25 @@ fn sharpest(images: &[Drawn]) -> Option<&Drawn> {
     let mut covered = 0.0;
     images.into_iter().find(|drawn| {
         covered += drawn.image.share;
-        covered >= ENOUGH
+        covered >= enough
     })
 }
 
-/// The JPEG that is the page, if nothing is on top of it and it needs no change to be shown.
+/// Whether the page is an image with nothing on top.
+fn is_scan(content: &Content) -> bool {
+    !content.lines
+        && content
+            .cover
+            .is_some_and(|last| last + 1 == content.images.len())
+}
+
+/// The JPEG that is the page, for one that [is a scan](is_scan), if it needs no change to be shown.
 fn copy(content: &Content, page: super::Rect) -> Option<ObjectIdentifier> {
-    let last = content.cover?;
-    if content.lines || last + 1 != content.images.len() {
-        return None;
-    }
     let Drawn {
         image,
         object,
         place,
-    } = &content.images[last];
+    } = content.images.last()?;
     let (id, object) = object.as_ref()?;
     let [a, b, c, d, ..] = *place;
     let is_upright = a > 0.0 && d > 0.0 && b == 0.0 && c == 0.0;
@@ -229,10 +305,12 @@ impl Renderer {
             if data.starts_with(&[0xFF, 0xD8]) {
                 return Ok(RenderedPage {
                     data: data.into_owned(),
-                    is_jpeg: true,
+                    is_copy: true,
                     size: plan
                         .image
                         .map_or((0, 0), |(_, [width, height])| (width, height)),
+                    dpi: plan.dpi.unwrap_or(self.dpi),
+                    is_gray: plan.is_gray,
                     is_incomplete: false,
                     replaced: Vec::new(),
                 });
@@ -259,7 +337,7 @@ impl Renderer {
                 let dots = (f64::from(across) / a.hypot(b)).max(f64::from(down) / c.hypot(d));
                 dots.is_finite().then_some(dots * plan.times)
             });
-            let dots = image.unwrap_or(self.dpi.min(self.most.unwrap_or(f64::MAX)) / 72.0);
+            let dots = image.unwrap_or(self.dpi.min(self.options.most.unwrap_or(f64::MAX)) / 72.0);
             Grid {
                 scale: [dots; 2],
                 start: [0.0; 2],
@@ -316,7 +394,7 @@ impl Renderer {
         context.render_with(&mut pixels, &mut Default::default(), white);
 
         let (colors, _) = pixels.data_as_u8_slice().as_chunks::<4>();
-        let is_gray = colors.iter().all(|[r, g, b, _]| r == g && g == b);
+        let mut is_gray = colors.iter().all(|[r, g, b, _]| r == g && g == b);
         let bytes = if is_gray {
             colors.iter().map(|color| color[0]).collect()
         } else {
@@ -324,19 +402,104 @@ impl Renderer {
         };
         drop(pixels);
         let mut image = from_pixels(bytes, (across.into(), down.into()))?;
-        let dpi = scale_x.max(scale_y) * 72.0;
+        let mut dpi = scale_x.max(scale_y) * 72.0;
+        if let Some(model) = self.options.model.as_ref().filter(|_| !is_gray) {
+            let small = smaller(&image, dpi, MODEL_DPI, false)?;
+            if !detect(
+                small.as_ref().map_or(&image, |(small, _)| small),
+                Some(model),
+            )?
+            .0
+            {
+                image = to_gray(&image)?;
+                is_gray = true;
+            }
+        }
         // Drawn on the pixels of its images first, a page also gets smaller without soft edges.
-        if let Some(most) = self.most.filter(|most| most * 1.005 < dpi) {
-            let factor = ResizeTarget::Multiply(most / dpi);
-            image = resize(&image, factor, "mitchell-netravalli")?;
+        if let Some(most) = self.options.limit(plan.is_scan, is_gray)
+            && let Some(small) = smaller(&image, dpi, most, plan.is_bilevel)?
+        {
+            (image, dpi) = small;
+        }
+        if is_gray {
+            image = self.options.shades.of(image)?;
+        }
+        let mut data = encode_png(&image)?;
+        if self.options.optimize {
+            data = match self.options.shades {
+                Shades::All if is_gray => optimize_gray(data, PNG_LEVEL)?,
+                // Shades that are not evenly spaced only fit in a few bits with a palette.
+                _ => optimize(data, Kind::Png, false, PNG_LEVEL)?,
+            };
         }
         Ok(RenderedPage {
-            data: encode_png(&image)?,
-            is_jpeg: false,
+            data,
+            is_copy: false,
             size: image.size(),
+            dpi,
+            is_gray,
             is_incomplete: plan.is_damaged || is_incomplete.load(Ordering::Relaxed),
             replaced: self.fonts.replaced[number as usize - 1].clone(),
         })
+    }
+}
+
+/// The page with at most so many dots per inch, and how many it has then. None if it has no more
+/// than that already.
+///
+/// One with only black and white that can lose a whole number of times its size gets blocks of 2x2
+/// or more pixels as one. Otherwise its screentones are cut at another place each time, and that
+/// makes them uneven and the file much larger.
+fn smaller(
+    image: &Image,
+    dpi: f64,
+    most: f64,
+    is_bilevel: bool,
+) -> Result<Option<(Image, f64)>, ImageError> {
+    if !is_above(dpi, most) {
+        return Ok(None);
+    }
+    let times = (dpi / most).round();
+    let (width, height) = image.size();
+    let block = times as u32;
+    if is_bilevel
+        && !is_above(dpi / times, most)
+        && dpi / times > most * 0.995
+        && width.min(height) >= block
+    {
+        let whole = chop(image, 0, 0, width % block, height % block)?;
+        let size = ResizeTarget::Exact {
+            width: width / block,
+            height: height / block,
+        };
+        return Ok(Some((resize(&whole, size, "area")?, dpi / times)));
+    }
+    let small = resize(
+        image,
+        ResizeTarget::Multiply(most / dpi),
+        "mitchell-netravalli",
+    )?;
+    Ok(Some((small, most)))
+}
+
+impl Shades {
+    fn of(self, image: Image) -> Result<Image, ImageError> {
+        match self {
+            Self::All => Ok(image),
+            Self::Bits(bits) => by_bits(&image, bits, Method::Lloyd),
+            Self::Auto => {
+                // The score needs 8x8 pixels.
+                if image.width().min(image.height()) >= 8 {
+                    for bits in FEW_BITS {
+                        let fewer = by_bits(&image, bits, Method::Lloyd)?;
+                        if similarity(&image, &fewer)? >= SIMILAR {
+                            return Ok(fewer);
+                        }
+                    }
+                }
+                Ok(image)
+            }
+        }
     }
 }
 

@@ -58,7 +58,7 @@ pub fn existing_file() -> impl TypedValueParser<Value = PathBuf> {
     })
 }
 
-fn output_folder() -> impl TypedValueParser<Value = PathBuf> {
+pub(crate) fn output_folder() -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(|path| {
         if path.is_file() {
             Err("this is a file, not a folder")
