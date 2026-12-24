@@ -673,7 +673,7 @@ fn volumes_and_questions_on_the_command_line() {
     let told = format!("{}{}", asked.out, asked.err);
     for part in [
         "only asked in a terminal",
-        "nothing of volume 1 was saved",
+        "Nothing of volume 1 was saved.",
         "Not started: volume 2.",
     ] {
         assert!(told.contains(part), "{part}: {told}");

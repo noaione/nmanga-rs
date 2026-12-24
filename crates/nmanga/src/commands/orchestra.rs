@@ -277,15 +277,13 @@ fn failed(error: RunError) -> Report {
     match inner {
         // Like Ctrl+C, and `confirm` says why.
         RunError::Cancelled | RunError::Stopped { .. } => {
-            let why = match inner {
-                RunError::Stopped { .. } => format!("{inner}. "),
-                _ => String::new(),
+            let start = match inner {
+                RunError::Stopped { .. } => format!("{inner}. Nothing"),
+                _ => "Stopped, nothing".to_owned(),
             };
             console::skipped(&match others {
-                Some((volume, done)) => {
-                    format!("{why}Stopped, nothing of {volume} was saved. {done}")
-                }
-                None => format!("{why}Stopped, nothing was saved"),
+                Some((volume, done)) => format!("{start} of {volume} was saved. {done}"),
+                None => format!("{start} was saved"),
             });
             console::Interrupted.into()
         }
