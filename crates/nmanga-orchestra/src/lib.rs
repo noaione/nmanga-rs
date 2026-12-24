@@ -14,7 +14,7 @@ mod progress;
 mod run;
 mod save;
 
-pub use graph::{Link, LoadError, Setup, Step, Workflow, load};
+pub use graph::{Link, LoadError, Setup, Step, Workflow, check_file, load, read};
 pub use nodes::{DefaultValue, Gives, Kind, NODES, NodeType, Param, ParamKind, Takes};
 pub use progress::{Goal, NodeProgress, Progress, Work};
 pub use run::{Observer, Options, RunError, run, volumes_done};

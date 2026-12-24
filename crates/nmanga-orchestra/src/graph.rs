@@ -236,23 +236,36 @@ pub(crate) fn read_json(text: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<Unique>(text).and_then(|Unique| serde_json::from_slice(text))
 }
 
-/// Reads `file`, and fills its inputs with `sets`, which are names with values. Relative paths in
-/// the file count from its folder, and those in `sets` from `current`.
+/// Reads the JSON of a workflow file, which can still have any other mistake.
+pub fn read(file: &Path) -> Result<Value, LoadError> {
+    let path = file.to_path_buf();
+    let text = match fs::read(file) {
+        Ok(text) => text,
+        Err(error) => return Err(LoadError::Read { path, error }),
+    };
+    read_json(&text).map_err(|error| LoadError::Json { path, error })
+}
+
+/// Reads and checks `file`, see [`check_file`].
 pub fn load(
     file: &Path,
     sets: &[(String, String)],
     current: &Path,
     setup: &Setup,
 ) -> Result<Workflow, LoadError> {
+    check_file(&read(file)?, file, sets, current, setup)
+}
+
+/// Checks a workflow, and fills its inputs with `sets`, which are names with values. Relative paths in it
+/// count from the folder of `file`, which does not have to exist, and those in `sets` from `current`.
+pub fn check_file(
+    value: &Value,
+    file: &Path,
+    sets: &[(String, String)],
+    current: &Path,
+    setup: &Setup,
+) -> Result<Workflow, LoadError> {
     let path = file.to_path_buf();
-    let text = fs::read(file).map_err(|error| LoadError::Read {
-        path: path.clone(),
-        error,
-    })?;
-    let value = read_json(&text).map_err(|error| LoadError::Json {
-        path: path.clone(),
-        error,
-    })?;
     let base = current.join(file);
     let base = base.parent().unwrap_or(current);
     let mut mistakes = Vec::new();
@@ -263,7 +276,7 @@ pub fn load(
         book
     });
     let workflow = check(
-        &value,
+        value,
         sets,
         (base, current),
         book,
