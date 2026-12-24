@@ -921,6 +921,8 @@ fn places(drafts: &[Draft], volumes: &[BookVolume], mistakes: &mut Vec<String>) 
             let (first, node) = *taken.entry(key).or_insert((at, &save.name));
             if let (Some(Some(first)), Some(volume)) = (runs.get(first), volume)
                 && first.folder != volume.folder
+                // The same number was told of already.
+                && (first.number.is_none() || first.number != volume.number)
             {
                 found.push(format!(
                     "`{}`: {} and {} would both save to {}",

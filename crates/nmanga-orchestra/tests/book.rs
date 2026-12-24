@@ -286,6 +286,18 @@ fn every_mistake_of_a_book_is_listed_with_its_place() {
         );
     }
 
+    // Volumes with the same number would save to the same place, which is not told a second time.
+    let book = json!({"title": "T", "publisher": "P", "volumes": [
+        {"number": 1, "folder": "v01"},
+        {"number": 1, "folder": "v03"},
+    ]});
+    let pack = json!({"type": "save_archive", "from": "load", "params": {"path": "out"}});
+    let nodes = json!({"load": load_volume(), "pack": pack});
+    assert_eq!(
+        Flow::new(&dir, book, nodes).mistakes(),
+        ["volume 2: it has the same `number` as volume 1"]
+    );
+
     let error = Flow::new(&dir, book_of("v01"), release());
     let error = Flow {
         volumes: &["7"],
@@ -640,7 +652,12 @@ fn archives_are_saved_and_loaded() {
         json!({"type": "save_archive", "from": "load",
                "params": {"path": "again", "format": format, "name": "n"}})
     };
-    let nodes = json!({"load": {"type": "load_archive"}, "cb7": pack("cb7"), "epub": pack("epub")});
+    let nodes = json!({
+        "load": {"type": "load_archive"},
+        "cb7": pack("cb7"),
+        "epub": pack("epub"),
+        "folder": {"type": "save_folder", "from": "load", "params": {"path": "again"}},
+    });
     let flow = Flow::new(&dir, book, nodes);
     let warnings = flow.load().unwrap().warnings;
     assert!(
@@ -649,6 +666,8 @@ fn archives_are_saved_and_loaded() {
     );
     flow.run().unwrap();
     assert!(archive(&dir.path().join("again/n.cb7")).1 == pages);
+    // Not a folder with the extension of an archive.
+    assert_eq!(names(&dir.path().join("again/vol")).len(), 3);
     let epub = dir.path().join("again/n.epub");
     assert!(fs::read(epub).unwrap().starts_with(b"PK"));
 }

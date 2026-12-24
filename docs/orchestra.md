@@ -203,6 +203,8 @@ Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a 
 
 - Page numbers are the ones in the file names, such as `p004`, as for `releases`.
 - A chapter ends before the next one starts, and the last one at the end of the volume.
+- `"spreads": []` says that a volume has none. Left out, `join_spreads` detects them or warns that it
+  joined nothing.
 - `1.10` comes after `1.9` and is not `1.1`, as everywhere in nmanga. It can also be written as a
   text, `"1.10"`.
 
@@ -213,7 +215,8 @@ With a book the whole workflow runs once for each volume:
 
 - `load_folder` and `load_archive` without a `path` read the `folder` of the volume, which may name
   an archive for `load_archive`.
-- `save_folder` saves into a folder of the same name below its `path`.
+- `save_folder` saves into a folder of the same name below its `path`, without the extension if the
+  volume is an archive.
 - The targets of all volumes are checked before the first one starts.
 - A volume is saved when it is done. If a later one fails or is stopped, those before it stay, and
   you are told which ones they are. The ones after it are not started.

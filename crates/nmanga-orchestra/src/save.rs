@@ -52,6 +52,10 @@ pub(crate) fn save_target(node: &Node, volume: Option<&BookVolume>) -> Option<Sa
     match node {
         Node::SaveFolder(folder) => Some(SaveTarget {
             path: match volume {
+                // Without the extension if it is an archive.
+                Some(volume) if volume.folder.is_file() => {
+                    folder.join(volume.folder.file_stem().unwrap_or_default())
+                }
                 Some(volume) => folder.join(volume.folder_name()),
                 None => folder.clone(),
             },
