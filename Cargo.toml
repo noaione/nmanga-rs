@@ -31,7 +31,7 @@ nmanga-orchestra = { path = "crates/nmanga-orchestra" }
 # Arguments
 clap = { version = "4.6.10", features = ["derive"] }
 clap_complete = "4.6.12"
-# Ctrl+C, so that `epub render` and `orchestra run` can clean up
+# Ctrl+C, so that `orchestra run` can clean up
 ctrlc = { version = "3.5.4", features = ["termination"] }
 
 # Colours, progress and questions
@@ -96,12 +96,6 @@ lopdf = { version = "0.48.0", default-features = false }
 quick-xml = { version = "0.43.0", features = ["escape-html"] }
 # The text diffs of `epub diff`
 similar = "3.3.0"
-
-## EPUB rendering; only in builds with the `epub-render` feature
-# MIT. Drives a Chromium that the user has. Its `fetch` feature, which downloads one, is off by
-# default. The default features stay on, as without `offline` the build downloads the protocol.
-headless_chrome = "1.0.22"
-base64 = "0.22.1"
 
 ## Files
 # Renames that never replace a file, on Windows and on the others

@@ -24,9 +24,6 @@ pub enum Epub {
     MergeImages(MergeImages),
     /// Compare two EPUB files and report differences
     Diff(Diff),
-    /// Render all pages from an EPUB file to a folder of images
-    #[cfg(feature = "epub-render")]
-    Render(super::render::Render),
 }
 
 #[derive(Debug, Args)]
@@ -82,8 +79,6 @@ impl Epub {
             Self::Extract(command) => command.run(),
             Self::MergeImages(command) => command.run(),
             Self::Diff(command) => command.run(),
-            #[cfg(feature = "epub-render")]
-            Self::Render(command) => command.run(),
         }
     }
 }
@@ -102,7 +97,7 @@ fn check_extension(path: &Path) -> Result<(), UsageError> {
 }
 
 /// A progress line that starts once the total is known.
-pub(super) fn step(label: &str, bar: &mut Option<Progress>, total: usize) -> ControlFlow<()> {
+fn step(label: &str, bar: &mut Option<Progress>, total: usize) -> ControlFlow<()> {
     bar.get_or_insert_with(|| console::progress(label, Some(total as u64)))
         .inc();
     ControlFlow::Continue(())

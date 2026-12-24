@@ -11,9 +11,7 @@ publish.workspace = true
 description = "Tooling to help manage manga archival process and management tools."
 
 [features]
-# `nmanga epub render`, which needs a Chromium browser when it runs.
-epub-render = ["nmanga-ebook/epub-render"]
-# `nmanga pgrt`. Each GPU backend turns it on, and without one it can only make and read packages.
+# `nmanga pgrt`. Each GPU backend turns it on, and without one it can only read packages.
 pgrt = ["dep:nmanga-infer", "nmanga-orchestra/pgrt"]
 cuda = ["pgrt", "nmanga-infer/cuda"]
 hip = ["pgrt", "nmanga-infer/hip"]
