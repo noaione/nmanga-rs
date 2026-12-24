@@ -87,6 +87,9 @@ jobs:
           mkdir dist
           cp target/release/nmanga dist/nmanga-linux-x64
 
+      - name: check that the codecs can use AVX-512
+        run: sh scripts/check-avx512.sh target/release/build
+
       - name: check the binary
         run: |
           ./dist/nmanga-linux-x64 version
@@ -164,6 +167,10 @@ jobs:
           cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,self-update
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/nmanga.exe dist/nmanga-windows-x64.exe
+
+      - name: check that the codecs can use AVX-512
+        shell: bash
+        run: sh scripts/check-avx512.sh target/release/build
 
       - name: check the binary
         run: |

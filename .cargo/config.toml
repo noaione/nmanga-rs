@@ -1,0 +1,21 @@
+# The same as in `lukisan-python`, as Cargo does not read the file of a dependency.
+#
+# x86-64 builds need a CPU with AVX2 (Haswell, 2013 and newer), so that plain Rust code gets it too.
+# The codecs still choose faster code such as AVX-512 when they run. aarch64 always has NEON.
+#
+# `fma` is left out on purpose: `jixel` does not compile with it, and finds it by itself when it runs.
+
+[env]
+# `libdeflate-sys` includes <stdatomic.h>, which newer MSVC refuses below C11.
+CFLAGS_x86_64_pc_windows_msvc = "/std:c11"
+# With MSVC, jpegli and libaom are built without AVX-512.
+CC_x86_64_pc_windows_msvc = "clang-cl"
+CXX_x86_64_pc_windows_msvc = "clang-cl"
+CC_x86_64_unknown_linux_gnu = "clang"
+CXX_x86_64_unknown_linux_gnu = "clang++"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+avx2,+bmi1,+bmi2,+popcnt"]
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+avx2,+bmi1,+bmi2,+popcnt"]

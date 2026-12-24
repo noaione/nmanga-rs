@@ -11,6 +11,9 @@ Standalone binaries are attached to each
 | `nmanga-linux-x64` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
 | `nmanga-macos-arm64` | macOS on Apple silicon | Vulkan |
 
+The Windows and Linux binaries need a CPU with AVX2, which Intel has since 2013 and AMD since 2015. The
+image codecs use AVX-512 if the CPU has it.
+
 Rename the file to `nmanga` (or `nmanga.exe` on Windows) and place it in a folder on your `PATH`.
 On Linux and macOS, mark it executable first:
 
@@ -93,9 +96,10 @@ scripts do not run and nothing outside the book is loaded.
 
 ## building from source
 
-You need Rust 1.95 or newer, a C++ compiler, CMake, pkg-config and
+You need Rust 1.95 or newer, a C++ compiler (Clang on Linux and Windows), CMake, pkg-config and
 [dav1d](https://code.videolan.org/videolan/dav1d), which is also needed at runtime for self-built
-binaries. x86 machines also need `nasm`.
+binaries. x86 machines also need `nasm`. `.cargo/config.toml` asks for Clang and for a CPU with AVX2, so
+change it if yours is older.
 
 Install the native dependencies for your system:
 

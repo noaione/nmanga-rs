@@ -75,6 +75,8 @@ Differences from the Python version:
   scripts/network, fixes SVG/offset text placement, and drops `--legacy`; `pdf` commands follow
   reader orientation (including rotated pages), keep passwordless encryption, warn on repairs and
   invalidated signatures, and `pdf expand` no longer swaps top and bottom.
+- **Requirements**: Windows and Linux builds need a CPU with AVX2. The JPEG and AVIF encoders are built
+  with Clang there, and use AVX-512 where the CPU has it.
 
 ### Fixed
 

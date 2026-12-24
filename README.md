@@ -32,7 +32,8 @@ Download the binary for your system from the
 | `nmanga-macos-arm64` | macOS on Apple silicon | Vulkan |
 
 Rename it to `nmanga`, or `nmanga.exe` on Windows, and put it in a folder on your `PATH`. On Linux
-and macOS, also run `chmod +x nmanga`. `nmanga update` installs newer releases.
+and macOS, also run `chmod +x nmanga`. `nmanga update` installs newer releases. On Windows and Linux,
+the CPU needs AVX2, which most have since 2013 (Intel) or 2015 (AMD).
 
 Release binaries include GPU inference (`nmanga pgrt`), EPUB page rendering (`nmanga epub render`)
 and `nmanga update`. For GPU runtime setup, EPUB browser details or building from source with Cargo,
