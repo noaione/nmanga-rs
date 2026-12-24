@@ -1,14 +1,17 @@
 //! A browser for `epub render` when the computer has none: Chrome Headless Shell, which Google makes for
 //! programs that need Chrome without a window. It is one folder, and nothing is installed.
 
-use std::env::consts::{ARCH, EXE_SUFFIX, OS};
+use std::env::consts::{ARCH, OS};
 use std::fs;
 use std::io::{IsTerminal, Seek, Write, stderr, stdin};
 use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::{OptionExt, WrapErr, ensure};
 use nmanga_core::cancel::CancelToken;
-use nmanga_ebook::epub::render::find_browser;
+use nmanga_ebook::epub::render::{
+    HEADLESS_SHELL as NAME, downloaded_browser as downloaded, find_browser, program_in,
+    version_numbers as numbers,
+};
 use serde_json::Value;
 use ureq::Agent;
 use zip::ZipArchive;
@@ -17,7 +20,6 @@ use crate::{console, download, progress};
 
 /// The newest version of each channel, with where its files are.
 const LIST: &str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
-const NAME: &str = "chrome-headless-shell";
 
 /// The browser of the user, or the one that was downloaded before. Without either, this asks whether to
 /// download one. `None` if there is still none.
@@ -59,31 +61,6 @@ fn platform() -> Option<&'static str> {
         ("windows", "x86_64") => Some("win64"),
         _ => None,
     }
-}
-
-/// `159.0.8154.112` as numbers. `None` for anything else, as it is the name of a folder.
-fn numbers(version: &str) -> Option<Vec<u32>> {
-    version.split('.').map(|part| part.parse().ok()).collect()
-}
-
-/// The newest one in `folder`.
-// shortcut: it is used until someone deletes it, look for a newer one when it draws something wrong. It
-// runs no scripts and cannot reach the network.
-fn downloaded(folder: &Path) -> Option<PathBuf> {
-    let versions = fs::read_dir(folder).ok()?.filter_map(|entry| {
-        let path = entry.ok()?.path();
-        Some((numbers(path.file_name()?.to_str()?)?, program_in(&path)?))
-    });
-    versions.max().map(|(_, program)| program)
-}
-
-/// The archive has everything in a folder with the name of the platform.
-fn program_in(version: &Path) -> Option<PathBuf> {
-    let mut inside = fs::read_dir(version).ok()?.filter_map(Result::ok);
-    inside.find_map(|entry| {
-        let program = entry.path().join(format!("{NAME}{EXE_SUFFIX}"));
-        program.is_file().then_some(program)
-    })
 }
 
 struct Release {
@@ -155,6 +132,7 @@ impl Release {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::env::consts::EXE_SUFFIX;
     use std::io::Cursor;
 
     use serde_json::json;

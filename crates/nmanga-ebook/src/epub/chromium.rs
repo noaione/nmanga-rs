@@ -3,7 +3,7 @@
 //! `chromey_cdp` only has the types of the protocol. The connection is a plain blocking one: one
 //! page, one command at a time, and what the page asks for is answered while a command waits.
 
-use std::env;
+use std::env::{self, consts::EXE_SUFFIX};
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::net::TcpStream;
@@ -97,6 +97,37 @@ pub fn find() -> Option<PathBuf> {
         })
         .chain(installed())
         .find(|path| path.is_file())
+}
+
+/// What Google calls the program that is only for other programs.
+pub const HEADLESS_SHELL: &str = "chrome-headless-shell";
+
+/// `159.0.8154.112` as numbers. `None` for anything else, as it is the name of a folder.
+pub fn version_numbers(version: &str) -> Option<Vec<u32>> {
+    version.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// The newest browser in `folder`, where `nmanga` puts one that it downloads: a folder for each version.
+// shortcut: it is used until someone deletes it, look for a newer one when it draws something wrong. It
+// runs no scripts and cannot reach the network.
+pub fn downloaded(folder: &Path) -> Option<PathBuf> {
+    let versions = fs::read_dir(folder).ok()?.filter_map(|entry| {
+        let path = entry.ok()?.path();
+        Some((
+            version_numbers(path.file_name()?.to_str()?)?,
+            program_in(&path)?,
+        ))
+    });
+    versions.max().map(|(_, program)| program)
+}
+
+/// The archive has everything in a folder with the name of the platform.
+pub fn program_in(version: &Path) -> Option<PathBuf> {
+    let mut inside = fs::read_dir(version).ok()?.filter_map(Result::ok);
+    inside.find_map(|entry| {
+        let program = entry.path().join(format!("{HEADLESS_SHELL}{EXE_SUFFIX}"));
+        program.is_file().then_some(program)
+    })
 }
 
 /// Where browsers are that are not on the `PATH`.

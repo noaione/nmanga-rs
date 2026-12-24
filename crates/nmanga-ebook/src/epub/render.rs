@@ -21,8 +21,11 @@ use nmanga_image::levels::{self, Levels, PeakOptions};
 use nmanga_image::resize::{ResizeTarget, resize};
 
 pub use super::RenderOptions;
-pub use super::chromium::find as find_browser;
 use super::chromium::{Browser, TIMEOUT};
+pub use super::chromium::{
+    HEADLESS_SHELL, downloaded as downloaded_browser, find as find_browser, program_in,
+    version_numbers,
+};
 use super::{
     CONTAINER, EpubError, Node, decode, get, read_package, resolve, rootfile, scan, unescape,
 };
