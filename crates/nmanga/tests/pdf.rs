@@ -6,41 +6,51 @@ use std::fs;
 use std::path::Path;
 
 use common::{Run, on};
-use lopdf::{
-    Dictionary, Document, EncryptionState, EncryptionVersion, Object, ObjectId, Permissions,
-    StringFormat, dictionary,
-};
+use flpdf::{EncryptParams, PageDocumentHelper, Pdf, PdfWriter};
 use tempfile::TempDir;
 
-fn rect(corners: [i64; 4]) -> Object {
-    corners.map(Object::Integer).to_vec().into()
+/// The data of an image, which is not read. It has to stay as it is.
+const IMAGE: &str = "not really a JPEG";
+
+/// A PDF of `objects`, which are numbered from 1. The first one is the catalog.
+fn file(objects: &[String]) -> Vec<u8> {
+    let mut data = "%PDF-1.5\n".to_owned();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (at, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", data.len());
+        data += &format!("{} 0 obj\n{object}\nendobj\n", at + 1);
+    }
+    let start = data.len();
+    let id = "<30313233343536373839616263646566>";
+    data += &format!(
+        "{table}trailer\n<</Size {} /Root 1 0 R /ID [{id} {id}]>>\nstartxref\n{start}\n%%EOF\n",
+        objects.len() + 1
+    );
+    data.into_bytes()
 }
 
-/// A PDF whose page tree has `tree` in its root, with the given pages.
-fn document(mut tree: Dictionary, pages: Vec<Dictionary>) -> Document {
-    let mut document = Document::with_version("1.5");
-    let root = document.new_object_id();
-    let kids: Vec<Object> = pages
-        .into_iter()
-        .map(|mut page| {
-            page.set("Type", "Page");
-            page.set("Parent", root);
-            document.add_object(page).into()
-        })
+/// A page tree with `tree` in its root, and the given pages. The first page is object 3, and
+/// `others` come after the last page.
+fn document(tree: &str, pages: &[&str], others: &[&str]) -> Vec<u8> {
+    let kids: Vec<String> = (0..pages.len())
+        .map(|at| format!("{} 0 R", at + 3))
         .collect();
-    tree.set("Type", "Pages");
-    tree.set("Count", kids.len() as i64);
-    tree.set("Kids", kids);
-    document.objects.insert(root, tree.into());
-    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
-    document.trailer.set("Root", catalog);
-    let id = Object::String(b"0123456789abcdef".to_vec(), StringFormat::Hexadecimal);
-    document.trailer.set("ID", vec![id.clone(), id]);
-    document
+    let mut objects = vec![
+        "<</Type /Catalog /Pages 2 0 R>>".to_owned(),
+        format!(
+            "<</Type /Pages /Count {} /Kids [{}] {tree}>>",
+            kids.len(),
+            kids.join(" ")
+        ),
+    ];
+    let page = |page: &&str| format!("<</Type /Page /Parent 2 0 R {page}>>");
+    objects.extend(pages.iter().map(page));
+    objects.extend(others.iter().map(|&object| object.to_owned()));
+    file(&objects)
 }
 
-fn save(dir: &TempDir, mut document: Document) {
-    document.save(dir.path().join("in.pdf")).unwrap();
+fn save(dir: &TempDir, document: Vec<u8>) {
+    fs::write(dir.path().join("in.pdf"), document).unwrap();
 }
 
 fn pdf(dir: &TempDir, command: &str, options: &str) -> Run {
@@ -53,20 +63,16 @@ fn pdf(dir: &TempDir, command: &str, options: &str) -> Run {
 }
 
 /// The `key` box that each page has itself.
-fn boxes(path: &Path, key: &[u8]) -> Vec<Option<Vec<f32>>> {
-    let document = Document::load(path).unwrap();
-    let pages: Vec<ObjectId> = document.page_iter().collect();
+fn boxes(path: &Path, key: &str) -> Vec<Option<Vec<f64>>> {
+    let mut pdf = Pdf::open_mem_owned(fs::read(path).unwrap()).unwrap();
+    let pages = PageDocumentHelper::new(&mut pdf).get_all_pages().unwrap();
     pages
         .into_iter()
         .map(|page| {
-            let found = document.get_dictionary(page).unwrap().get(key).ok()?;
-            let found = document.dereference(found).unwrap().1.as_array().unwrap();
-            Some(
-                found
-                    .iter()
-                    .map(|n| document.dereference(n).unwrap().1.as_float().unwrap())
-                    .collect(),
-            )
+            let found = page.try_get_key(key.as_bytes()).unwrap();
+            let numbers = found.as_array()?;
+            let number = |n: &flpdf::ObjectHandle| n.try_get_numeric_value().unwrap();
+            Some(numbers.iter().map(number).collect())
         })
         .collect()
 }
@@ -74,31 +80,24 @@ fn boxes(path: &Path, key: &[u8]) -> Vec<Option<Vec<f32>>> {
 #[test]
 fn expand_adds_to_the_sides_the_reader_sees() {
     let dir = TempDir::new().unwrap();
-    let mut document = document(
-        dictionary! { "MediaBox" => rect([0, 0, 600, 800]) },
-        vec![
-            dictionary! { "CropBox" => rect([100, 100, 500, 700]) },
-            dictionary! { "CropBox" => rect([100, 100, 500, 700]), "Rotate" => 90 },
-            // Pages that do not start at 0, and a box wider than its page.
-            dictionary! {
-                "MediaBox" => rect([-300, -300, 300, 500]),
-                "CropBox" => rect([-200, -200, 200, 400]),
-            },
-            // The whole page, so there is nothing to add.
-            dictionary! {},
-        ],
+    let image = format!(
+        "<</Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /DCTDecode /Length {}>>\n\
+         stream\n{IMAGE}\nendstream",
+        IMAGE.len()
     );
-    // The corners in any order, and the box and one of its numbers as references.
-    let top = document.add_object(Object::Integer(700));
-    let swapped = document.add_object(Object::Array(vec![
-        500.into(),
-        top.into(),
-        100.into(),
-        100.into(),
-    ]));
-    let first = document.page_iter().next().unwrap();
-    let first = document.get_object_mut(first).unwrap();
-    first.as_dict_mut().unwrap().set("CropBox", swapped);
+    let document = document(
+        "/MediaBox [0 0 600 800]",
+        &[
+            // The corners in any order, and the box and one of its numbers as references.
+            "/CropBox 7 0 R /Resources <</XObject <</I 9 0 R>>>>",
+            "/CropBox [100 100 500 700] /Rotate 90",
+            // Pages that do not start at 0, and a box wider than its page.
+            "/MediaBox [-300 -300 300 500] /CropBox [-200 -200 200 400]",
+            // The whole page, so there is nothing to add.
+            "",
+        ],
+        &["[500 8 0 R 100 100]", "700", &image],
+    );
     save(&dir, document);
 
     let run = pdf(&dir, "expand", "-e 1/2/3/4 -o out.pdf");
@@ -109,8 +108,9 @@ fn expand_adds_to_the_sides_the_reader_sees() {
         "{}",
         run.err
     );
+    let out = dir.path().join("out.pdf");
     assert_eq!(
-        boxes(&dir.path().join("out.pdf"), b"CropBox"),
+        boxes(&out, "/CropBox"),
         [
             Some(vec![96.0, 97.0, 502.0, 701.0]),
             // Turned a quarter clockwise, the top of the reader is the left of the page.
@@ -119,43 +119,38 @@ fn expand_adds_to_the_sides_the_reader_sees() {
             None,
         ]
     );
-    // The change comes after the file as it was, with a new second ID.
-    let (before, after) = (
-        fs::read(dir.path().join("in.pdf")).unwrap(),
-        fs::read(dir.path().join("out.pdf")).unwrap(),
-    );
-    assert!(after.starts_with(&before));
-    let document = Document::load(dir.path().join("out.pdf")).unwrap();
-    let id = document.trailer.get(b"ID").unwrap().as_array().unwrap();
-    assert_eq!(id[0].as_str().unwrap(), b"0123456789abcdef");
-    assert_ne!(id[1].as_str().unwrap(), b"0123456789abcdef");
+    // The image has the same data, and only the second ID is new.
+    let after = fs::read(&out).unwrap();
+    let image = format!("stream\n{IMAGE}");
+    assert!(after.windows(image.len()).any(|w| w == image.as_bytes()));
+    let mut document = Pdf::open_mem_owned(after).unwrap();
+    let id = document.trailer().try_get_key(b"/ID").unwrap();
+    let id = |at| id.try_get_array_item(at).unwrap().as_string().unwrap();
+    assert_eq!(id(0), b"0123456789abcdef");
+    assert_ne!(id(1), b"0123456789abcdef");
 }
 
 #[test]
 fn expand_follows_what_is_inherited() {
     let dir = TempDir::new().unwrap();
-    let tree = dictionary! {
-        "MediaBox" => rect([0, 0, 600, 800]),
-        "CropBox" => rect([100, 100, 500, 700]),
-    };
-    save(&dir, document(tree, vec![dictionary! {}]));
+    let tree = "/MediaBox [0 0 600 800] /CropBox [100 100 500 700]";
+    save(&dir, document(tree, &[""], &[]));
     // A missing bleed box is the CropBox, and none of them leaves the MediaBox.
     let run = pdf(&dir, "expand", "-e 150 -b bleed -o out.pdf");
     assert_eq!(run.code, Some(0), "{}", run.err);
     let out = dir.path().join("out.pdf");
     assert_eq!(
-        boxes(&out, b"BleedBox"),
+        boxes(&out, "/BleedBox"),
         [Some(vec![0.0, 0.0, 600.0, 800.0])]
     );
-    assert_eq!(boxes(&out, b"CropBox"), [None]);
+    assert_eq!(boxes(&out, "/CropBox"), [None]);
 }
 
 #[test]
 fn expand_picks_pages_and_keeps_old_files() {
     let dir = TempDir::new().unwrap();
-    let page = || dictionary! { "CropBox" => rect([100, 100, 500, 700]) };
-    let tree = dictionary! { "MediaBox" => rect([0, 0, 600, 800]) };
-    save(&dir, document(tree, vec![page(), page(), page(), page()]));
+    let page = "/CropBox [100 100 500 700]";
+    save(&dir, document("/MediaBox [0 0 600 800]", &[page; 4], &[]));
 
     let run = pdf(&dir, "expand", "-e 10 -p odd,4,9 -o in.pdf");
     assert_eq!(run.code, Some(2), "{}", run.err);
@@ -164,7 +159,7 @@ fn expand_picks_pages_and_keeps_old_files() {
     let run = pdf(&dir, "expand", "-e 10 -p odd,4,9 -o in.pdf -f");
     assert_eq!(run.code, Some(0), "{}", run.err);
     assert!(run.err.contains("left out: 009"), "{}", run.err);
-    let changed: Vec<bool> = boxes(&dir.path().join("in.pdf"), b"CropBox")
+    let changed: Vec<bool> = boxes(&dir.path().join("in.pdf"), "/CropBox")
         .into_iter()
         .map(|found| found.unwrap()[0] == 90.0)
         .collect();
@@ -183,26 +178,21 @@ fn expand_picks_pages_and_keeps_old_files() {
 fn encryption_is_kept_or_the_file_refused() {
     for password in ["", "secret"] {
         let dir = TempDir::new().unwrap();
-        let tree = dictionary! { "MediaBox" => rect([0, 0, 600, 800]) };
-        let page = dictionary! { "CropBox" => rect([100, 100, 500, 700]) };
-        let mut document = document(tree, vec![page]);
-        let state = EncryptionState::try_from(EncryptionVersion::V2 {
-            document: &document,
-            owner_password: "owner",
-            user_password: password,
-            key_length: 128,
-            permissions: Permissions::all(),
-        })
-        .unwrap();
-        document.encrypt(&state).unwrap();
-        save(&dir, document);
+        let page = "/CropBox [100 100 500 700]";
+        let document = document("/MediaBox [0 0 600 800]", &[page], &[]);
+        let mut document = Pdf::open_mem_owned(document).unwrap();
+        let mut writer = PdfWriter::new(&mut document);
+        writer.set_encryption_parameters(EncryptParams::v4_aes128(password, "owner"));
+        writer.set_output_file(dir.path().join("in.pdf")).unwrap();
+        writer.write().unwrap();
         let run = pdf(&dir, "expand", "-e 10 -o out.pdf");
         if password.is_empty() {
             assert_eq!(run.code, Some(0), "{}", run.err);
             let out = dir.path().join("out.pdf");
-            assert!(Document::load(&out).unwrap().was_encrypted());
+            let saved = Pdf::open_mem_owned(fs::read(&out).unwrap()).unwrap();
+            assert!(saved.is_encrypted());
             assert_eq!(
-                boxes(&out, b"CropBox"),
+                boxes(&out, "/CropBox"),
                 [Some(vec![90.0, 90.0, 510.0, 710.0])]
             );
         } else {
@@ -217,35 +207,72 @@ fn encryption_is_kept_or_the_file_refused() {
 fn a_broken_page_tree_is_refused() {
     // A page tree that goes in a circle.
     let dir = TempDir::new().unwrap();
-    let mut document = document(dictionary! {}, vec![]);
-    let catalog = document.catalog().unwrap();
-    let root = catalog.get(b"Pages").unwrap().as_reference().unwrap();
-    let tree = document.get_object_mut(root).unwrap();
-    tree.as_dict_mut()
-        .unwrap()
-        .set("Kids", vec![Object::Reference(root)]);
-    save(&dir, document);
+    let objects = [
+        "<</Type /Catalog /Pages 2 0 R>>",
+        "<</Type /Pages /Count 1 /Kids [2 0 R]>>",
+    ];
+    save(&dir, file(&objects.map(str::to_owned)));
     let run = pdf(&dir, "expand", "-e 10 -o out.pdf");
     assert_eq!(run.code, Some(1), "{}", run.err);
     assert!(run.err.contains("page tree is broken"), "{}", run.err);
 }
 
 #[test]
+fn a_damaged_file_is_repaired_with_a_warning() {
+    let dir = TempDir::new().unwrap();
+    let page = "/CropBox [100 100 500 700]";
+    let mut document = document("/MediaBox [0 0 600 800]", &[page, page], &[]);
+    // Every place in the table is wrong.
+    document.splice(9..9, *b"% moved\n");
+    save(&dir, document);
+    let run = pdf(&dir, "expand", "-e 10 -o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("this PDF is damaged"), "{}", run.err);
+    // Only in our own words.
+    assert!(!run.err.contains("qpdf"), "{}", run.err);
+    assert_eq!(
+        boxes(&dir.path().join("out.pdf"), "/CropBox"),
+        [90.0, 90.0].map(|low| Some(vec![low, low, 510.0, 710.0]))
+    );
+    let run = {
+        save(&dir, b"%PDF-1.5\nnothing".to_vec());
+        pdf(&dir, "expand", "-e 10 -o no.pdf")
+    };
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert_eq!(common::names(dir.path()), ["in.pdf", "out.pdf"]);
+}
+
+#[test]
+fn a_signature_is_told_of() {
+    let dir = TempDir::new().unwrap();
+    let objects = [
+        "<</Type /Catalog /Pages 2 0 R /AcroForm <</Fields [4 0 R] /SigFlags 3>>>>",
+        "<</Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 600 800]>>",
+        "<</Type /Page /Parent 2 0 R /CropBox [100 100 500 700]>>",
+        "<</FT /Sig /T (S) /V 5 0 R>>",
+        "<</Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00>>>",
+    ];
+    save(&dir, file(&objects.map(str::to_owned)));
+    let run = pdf(&dir, "expand", "-e 10 -o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("signature is not valid"), "{}", run.err);
+}
+
+#[test]
 fn wide_shows_the_other_half() {
     let dir = TempDir::new().unwrap();
-    let tree = dictionary! { "MediaBox" => rect([0, 0, 600, 800]) };
-    let pages = vec![
+    let pages = [
         // The left half, exactly, then with margins.
-        dictionary! { "CropBox" => rect([0, 0, 300, 800]) },
-        dictionary! { "CropBox" => rect([10, 20, 290, 780]) },
+        "/CropBox [0 0 300 800]",
+        "/CropBox [10 20 290 780]",
         // The right half has no room on the right.
-        dictionary! { "CropBox" => rect([310, 0, 590, 800]) },
+        "/CropBox [310 0 590 800]",
         // Not wide.
-        dictionary! { "CropBox" => rect([0, 0, 400, 800]) },
+        "/CropBox [0 0 400 800]",
         // Turned, so the height is what the reader sees as the width.
-        dictionary! { "CropBox" => rect([0, 0, 600, 400]), "Rotate" => 90 },
+        "/CropBox [0 0 600 400] /Rotate 90",
     ];
-    save(&dir, document(tree, pages));
+    save(&dir, document("/MediaBox [0 0 600 800]", &pages, &[]));
 
     let run = pdf(&dir, "wide", "-o out.pdf");
     assert_eq!(run.code, Some(0), "{}", run.err);
@@ -255,7 +282,7 @@ fn wide_shows_the_other_half() {
         run.err
     );
     assert!(run.err.contains("on the right of 1 page"), "{}", run.err);
-    let found: Vec<Vec<f32>> = boxes(&dir.path().join("out.pdf"), b"CropBox")
+    let found: Vec<Vec<f64>> = boxes(&dir.path().join("out.pdf"), "/CropBox")
         .into_iter()
         .map(Option::unwrap)
         .collect();

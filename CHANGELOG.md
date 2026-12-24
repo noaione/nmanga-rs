@@ -100,7 +100,8 @@ These are the differences from the Python version.
 - There is no `epub render` yet.
 - `pdf expand` no longer swaps top and bottom. Both `pdf` commands take the sides as the reader sees
   them, also on rotated pages, and keep the encryption of a file that opens without a password.
-- The `pdf` commands add the change to the end of the file, so everything else in it stays as it was.
+- The `pdf` commands warn about a damaged PDF, which they repair, and about a signature, which is not valid
+  for the changed file.
 - `spreads split` leaves out names of more than two pages, such as `p001-003`.
 - `spreads detect` uses a newer detector, which can find other spreads than the Python version.
 - `imops deblur --iterations` goes up to 64.

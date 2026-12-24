@@ -241,8 +241,12 @@ refuse such names.
 
 ### PDF
 
-`lopdf` (MIT) edits page boxes. The change is appended to the file, so nothing else in it can break.
-A file that needs a password, or whose cross-reference table is broken, is refused.
+`flpdf` (MIT or Apache-2.0) edits page boxes. It is a port of `qpdf`, which the Python version uses
+through `pikepdf`, and writes the whole file again. Stream data is copied as it is. A file that needs a
+password is refused, and one that is damaged is repaired with a warning. It took the place of `lopdf`,
+which is older and slower.
+
+It is pinned to a commit. `flate2` has `zlib-rs` turned on for it, as it leaves that choice to us.
 `hayro` is for rendering.
 
 ### `epub render`

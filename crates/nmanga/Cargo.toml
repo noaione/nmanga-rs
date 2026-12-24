@@ -39,7 +39,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-lopdf.workspace = true
+flpdf.workspace = true
 lukisan.workspace = true
 pemulih-gambar-common.workspace = true
 zip.workspace = true

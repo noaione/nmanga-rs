@@ -1,7 +1,7 @@
 //! `pdf expand` and `pdf wide`, from `cli/pdf_stuff.py`.
 
 use std::fs;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -176,6 +176,11 @@ fn run(files: Files, input: Input, change: Change) -> color_eyre::Result<()> {
     let data = fs::read(path).wrap_err_with(cannot)?;
     let mut document = PdfFile::open(data).wrap_err_with(cannot)?;
 
+    if document.is_repaired() {
+        console::warn(
+            "this PDF is damaged, look through the result before you delete the original",
+        );
+    }
     let total = document.page_count();
     let pages = match &input.pages {
         Some(selection) => {
@@ -201,7 +206,7 @@ fn run(files: Files, input: Input, change: Change) -> color_eyre::Result<()> {
         .change(&pages, input.kind, change)
         .wrap_err_with(cannot)?;
     if !outcome.changed.is_empty() && document.is_signed() {
-        console::warn("this PDF has a signature field, a signature does not cover the change");
+        console::warn("this PDF is signed, and the signature is not valid for the changed file");
     }
     report_stuck(&outcome, input.kind, change);
 
@@ -213,10 +218,8 @@ fn run(files: Files, input: Input, change: Change) -> color_eyre::Result<()> {
         fs::create_dir_all(folder).wrap_err_with(save)?;
     }
     write_with(output, |file| {
-        let mut out = BufWriter::new(&mut *file);
-        document.write(&mut out)?;
-        out.flush()?;
-        drop(out);
+        let out = BufWriter::new(file.try_clone()?);
+        document.write(out).map_err(io::Error::other)?;
         // This may be the only copy, replacing itself.
         file.sync_all()
     })

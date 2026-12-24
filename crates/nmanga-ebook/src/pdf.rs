@@ -1,38 +1,30 @@
 //! Changing the page boxes of a PDF, from `pdfs.py`.
 //!
-//! The change is appended to the file as an incremental update, so every byte that was there is
-//! still there: outlines, metadata, attachments, tags and the old object streams. A file that
-//! is encrypted but opens without a password stays encrypted, as `lopdf` encrypts what it adds.
+//! `flpdf` writes the whole file again, as `qpdf` does. The data of images and other streams is
+//! copied as it is, and a file that is encrypted but opens without a password stays encrypted.
 
 use std::array;
-use std::collections::HashSet;
-use std::hash::{BuildHasher, RandomState};
-use std::io::{self, Write};
+use std::io::{Cursor, Write};
+use std::sync::Arc;
 
-use lopdf::xref::XrefRecovery;
-use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, StringFormat};
-
-/// Offsets are 32 bits in `lopdf`, and the update goes after the file.
-const MAX_BYTES: usize = u32::MAX as usize - (1 << 28);
+use flpdf::{
+    DecodeLevel, EncryptedError, Error, ObjectHandle, PageDocumentHelper, PageObjectHelper, Pdf,
+    PdfOpenOptions, PdfWriter,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PdfError {
     #[error("it cannot be read as a PDF")]
-    Read(#[from] lopdf::Error),
+    Read(#[source] Error),
     #[error(
         "it needs a password\n\
          Remove it first, for example with `qpdf --password=WORD --decrypt in.pdf out.pdf`."
     )]
     NeedsPassword,
-    #[error(
-        "its cross-reference table is broken\n\
-         Repair it first, for example with `qpdf in.pdf out.pdf`."
-    )]
-    Damaged,
     #[error("its page tree is broken")]
-    PageTree,
-    #[error("it is too large, the limit is a little under 4 GiB")]
-    TooLarge,
+    PageTree(#[source] Error),
+    #[error("it cannot be written")]
+    Write(#[source] Error),
     #[error("page {0} has no usable {1}")]
     BadBox(u32, &'static str),
     #[error("nothing would be left of page {0}")]
@@ -50,12 +42,16 @@ pub enum BoxKind {
 
 impl BoxKind {
     pub fn name(self) -> &'static str {
+        &self.key()[1..]
+    }
+
+    fn key(self) -> &'static str {
         match self {
-            Self::Crop => "CropBox",
-            Self::Media => "MediaBox",
-            Self::Bleed => "BleedBox",
-            Self::Trim => "TrimBox",
-            Self::Art => "ArtBox",
+            Self::Crop => "/CropBox",
+            Self::Media => "/MediaBox",
+            Self::Bleed => "/BleedBox",
+            Self::Trim => "/TrimBox",
+            Self::Art => "/ArtBox",
         }
     }
 }
@@ -85,58 +81,70 @@ pub struct Outcome {
     pub stuck: Vec<u32>,
 }
 
-/// A page and what it inherits from the page tree.
-#[derive(Debug, Clone, Default)]
-struct Page {
-    id: ObjectId,
-    media: Option<Object>,
-    crop: Option<Object>,
-    rotate: Option<Object>,
-}
-
 /// An opened PDF.
 pub struct PdfFile {
-    document: IncrementalDocument,
-    pages: Vec<Page>,
+    data: Arc<[u8]>,
+    pdf: Pdf<Cursor<Arc<[u8]>>>,
+    pages: Vec<ObjectHandle>,
+    repaired: bool,
+    changed: bool,
 }
 
 /// `[x0, y0, x1, y1]`, lower left corner first.
 type Rect = [f64; 4];
 
 impl PdfFile {
-    pub fn open(mut data: Vec<u8>) -> Result<Self, PdfError> {
-        if data.len() > MAX_BYTES {
-            return Err(PdfError::TooLarge);
-        }
-        // Offsets count from the header, so whatever is in front of it has to go.
-        let header = data.windows(5).position(|window| window == b"%PDF-");
-        data.drain(..header.unwrap_or(0));
-        let document = Document::load_mem(&data)?;
-        // Still there when the empty password did not open it, so nothing was read.
-        if document.trailer.has(b"Encrypt") {
-            return Err(PdfError::NeedsPassword);
-        }
-        // A rebuilt table has no place the update could point back to.
-        if document.xref_recovery == Some(XrefRecovery::Reconstructed) {
-            return Err(PdfError::Damaged);
-        }
-        let pages = pages(&document)?;
-        let document = IncrementalDocument::create_from(data, document);
-        Ok(Self { document, pages })
+    pub fn open(data: Vec<u8>) -> Result<Self, PdfError> {
+        let data: Arc<[u8]> = data.into();
+        let options = PdfOpenOptions {
+            // They would go to the terminal. `is_repaired` tells of them.
+            suppress_warnings: true,
+            ..PdfOpenOptions::default()
+        };
+        let mut pdf =
+            Pdf::open_mem_with_options(data.clone(), options).map_err(|error| match error {
+                Error::Encrypted(EncryptedError::BadPassword) => PdfError::NeedsPassword,
+                error => PdfError::Read(error),
+            })?;
+        let pages = PageDocumentHelper::new(&mut pdf)
+            .get_all_pages()
+            .map_err(PdfError::PageTree)?;
+        Ok(Self {
+            data,
+            repaired: pdf.any_warnings(),
+            pdf,
+            pages,
+            changed: false,
+        })
     }
 
     pub fn page_count(&self) -> u32 {
         u32::try_from(self.pages.len()).unwrap_or(u32::MAX)
     }
 
-    /// Whether there is a signature field, whose signature no longer covers the whole file.
-    pub fn is_signed(&self) -> bool {
-        let objects = &self.document.get_prev_documents().objects;
-        objects.values().any(|object| {
-            let kind = object.as_dict().and_then(|field| field.get(b"FT"));
-            kind.and_then(Object::as_name)
-                .is_ok_and(|kind| kind == b"Sig")
-        })
+    /// Whether the file is damaged, so that some of it had to be guessed.
+    pub fn is_repaired(&self) -> bool {
+        self.repaired
+    }
+
+    /// Whether it is signed, which a changed file no longer is.
+    pub fn is_signed(&mut self) -> bool {
+        self.pdf
+            .signatures()
+            .is_ok_and(|signatures| !signatures.is_empty())
+    }
+
+    /// What a page has or inherits for `key`.
+    fn attribute(
+        &mut self,
+        page: &ObjectHandle,
+        key: &str,
+    ) -> Result<Option<ObjectHandle>, PdfError> {
+        let value = PageObjectHelper::from_object_handle(page.clone(), &mut self.pdf)
+            .get_attribute(key.as_bytes(), false)
+            .map_err(PdfError::Read)?;
+        let missing = value.try_is_null().map_err(PdfError::Read)?;
+        Ok((!missing).then_some(value))
     }
 
     /// Changes the `kind` box of `pages`, which count from 1 and have to exist.
@@ -148,28 +156,18 @@ impl PdfFile {
     ) -> Result<Outcome, PdfError> {
         let mut outcome = Outcome::default();
         for &number in pages {
-            let page = &self.pages[number as usize - 1];
-            let id = page.id;
-            let document = self.document.get_prev_documents();
-            let media =
-                rect(document, page.media.as_ref()).ok_or(PdfError::BadBox(number, "MediaBox"))?;
-            let own = match kind {
-                BoxKind::Media => None,
-                BoxKind::Crop => page.crop.as_ref(),
-                _ => {
-                    let own = document.get_dictionary(id)?.get(kind.name().as_bytes());
-                    own.ok().filter(|object| !object.is_null())
-                }
-            };
+            let page = self.pages[number as usize - 1].clone();
+            let media = self
+                .attribute(&page, BoxKind::Media.key())?
+                .and_then(|value| rect(&value))
+                .ok_or(PdfError::BadBox(number, "MediaBox"))?;
             // A missing box is the CropBox, and a missing CropBox is the MediaBox.
-            let fallback = match kind {
-                BoxKind::Media | BoxKind::Crop => None,
-                _ => page.crop.as_ref(),
+            let written = match self.attribute(&page, kind.key())? {
+                None => self.attribute(&page, BoxKind::Crop.key())?,
+                written => written,
             };
-            let written = match own.or(fallback) {
-                Some(object) => {
-                    rect(document, Some(object)).ok_or(PdfError::BadBox(number, kind.name()))?
-                }
+            let written = match written.filter(|_| kind != BoxKind::Media) {
+                Some(value) => rect(&value).ok_or(PdfError::BadBox(number, kind.name()))?,
                 None => media,
             };
             // What a viewer shows of it. The MediaBox is what limits the others.
@@ -177,7 +175,7 @@ impl PdfFile {
                 BoxKind::Media => media,
                 _ => overlap(written, media).unwrap_or(media),
             };
-            let turns = turns(document, page.rotate.as_ref());
+            let turns = turns(self.attribute(&page, "/Rotate")?.as_ref());
 
             let new = match change {
                 Change::Expand(seen) => {
@@ -233,104 +231,43 @@ impl PdfFile {
                 }
             };
 
-            self.document.opt_clone_object_to_new_document(id)?;
-            let dictionary = self
-                .document
-                .new_document
-                .get_object_mut(id)?
-                .as_dict_mut()?;
-            dictionary.set(kind.name(), new.map(Object::Real).to_vec());
+            let new = ObjectHandle::array(new.map(ObjectHandle::real).to_vec());
+            page.replace_key(kind.key().as_bytes(), new)
+                .map_err(PdfError::PageTree)?;
+            self.changed = true;
             outcome.changed.push(number);
         }
         Ok(outcome)
     }
 
-    /// Writes the file as it was, followed by what has changed.
-    pub fn write(&mut self, out: &mut dyn Write) -> io::Result<()> {
-        if self.document.new_document.objects.is_empty() {
-            return out.write_all(self.document.get_prev_documents_bytes());
+    /// Writes the file, which is the same as before if nothing has changed.
+    pub fn write(&mut self, mut out: impl Write + 'static) -> Result<(), PdfError> {
+        if !self.changed {
+            let written = out.write_all(&self.data).and_then(|()| out.flush());
+            return written.map_err(|error| PdfError::Write(error.into()));
         }
-        let trailer = &mut self.document.new_document.trailer;
-        // Left from a cross-reference stream, and the new one is not compressed.
-        trailer.remove(b"DecodeParms");
-        renew_id(trailer);
-        let mut out = out;
-        self.document.save_to(&mut out)
+        let mut writer = PdfWriter::new(&mut self.pdf);
+        // Streams that have a filter stay as they are.
+        writer.set_decode_level(DecodeLevel::None);
+        writer
+            .set_output_writer(out)
+            .and_then(|()| writer.write())
+            .map_err(PdfError::Write)
     }
 }
 
-/// The first part of the ID names the document and the second one this version of it.
-fn renew_id(trailer: &mut Dictionary) {
-    let Ok(Object::Array(id)) = trailer.get_mut(b"ID") else {
-        return;
-    };
-    if let Some(version) = id.get_mut(1) {
-        // Seeded from the system's random numbers, so no crate for those is needed.
-        let random = RandomState::new();
-        let bytes = [random.hash_one(0_u8), random.hash_one(1_u8)].map(u64::to_be_bytes);
-        *version = Object::String(bytes.concat(), StringFormat::Hexadecimal);
-    }
-}
-
-/// The pages in order, with what they inherit. `lopdf` has a walk of its own, but it leaves out
-/// pages without a `/Type`, which would shift the page numbers.
-fn pages(document: &Document) -> Result<Vec<Page>, PdfError> {
-    let root = document.catalog()?.get(b"Pages")?.as_reference()?;
-    let mut pages = Vec::new();
-    let mut seen = HashSet::new();
-    let mut stack = vec![Page {
-        id: root,
-        ..Page::default()
-    }];
-    while let Some(mut page) = stack.pop() {
-        let node = document
-            .get_dictionary(page.id)
-            .map_err(|_| PdfError::PageTree)?;
-        for (slot, key) in [
-            (&mut page.media, "MediaBox"),
-            (&mut page.crop, "CropBox"),
-            (&mut page.rotate, "Rotate"),
-        ] {
-            match node.get(key.as_bytes()) {
-                Ok(value) if !value.is_null() => *slot = Some(value.clone()),
-                _ => {}
-            }
-        }
-        let Ok(kids) = node.get_deref(b"Kids", document) else {
-            pages.push(page);
-            continue;
-        };
-        // Also stops a tree that goes in a circle.
-        if !seen.insert(page.id) {
-            return Err(PdfError::PageTree);
-        }
-        for kid in kids.as_array()?.iter().rev() {
-            stack.push(Page {
-                id: kid.as_reference().map_err(|_| PdfError::PageTree)?,
-                ..page.clone()
-            });
-        }
-    }
-    Ok(pages)
-}
-
-fn number(document: &Document, object: &Object) -> Option<f64> {
-    let (_, object) = document.dereference(object).ok()?;
-    let number = match object {
-        Object::Integer(number) => *number as f64,
-        Object::Real(number) => *number,
-        _ => return None,
-    };
+fn number(object: &ObjectHandle) -> Option<f64> {
+    let number = object.try_get_value_as_number().ok()??;
     number.is_finite().then_some(number)
 }
 
-fn rect(document: &Document, object: Option<&Object>) -> Option<Rect> {
-    let (_, object) = document.dereference(object?).ok()?;
-    let [a, b, c, d] = object.as_array().ok()?.as_slice() else {
+fn rect(object: &ObjectHandle) -> Option<Rect> {
+    if !object.try_is_array().ok()? {
         return None;
-    };
-    let [a, b, c, d] = [a, b, c, d].map(|value| number(document, value));
-    let (a, b, c, d) = (a?, b?, c?, d?);
+    }
+    let corners = object.try_get_array_as_vector().ok()?;
+    let corners: Vec<f64> = corners.iter().map(number).collect::<Option<_>>()?;
+    let [a, b, c, d] = corners.try_into().ok()?;
     // The corners can be in any order.
     Some([a.min(c), b.min(d), a.max(c), b.max(d)])
 }
@@ -347,9 +284,8 @@ fn overlap(a: Rect, b: Rect) -> Option<Rect> {
 }
 
 /// How many quarter turns clockwise a viewer turns the page. Other angles are ignored.
-fn turns(document: &Document, rotate: Option<&Object>) -> usize {
-    let degrees = rotate.and_then(|object| number(document, object));
-    match degrees.map(|degrees| degrees.rem_euclid(360.0)) {
+fn turns(rotate: Option<&ObjectHandle>) -> usize {
+    match rotate.and_then(number).map(|angle| angle.rem_euclid(360.0)) {
         Some(90.0) => 1,
         Some(180.0) => 2,
         Some(270.0) => 3,
