@@ -26,18 +26,16 @@ use rfd::FileDialog;
 use serde_json::{Map, Number, Value};
 
 use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
-use document::{Document, History, INPUT_KINDS, Input, add, free_name, on_one_line, to_text};
+use document::{Document, INPUT_KINDS, Input, add, free_name, on_one_line, to_text};
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
+use crate::history::{History, typed_into};
 use crate::look::{self, palette};
 use crate::parts::{Level, field, file_name, say_in, show_folder};
 use crate::plan::count;
 
 const EXAMPLE: &str = include_str!("workflow/example.json");
 
-const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
-const REDO: KeyboardShortcut =
-    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 
 /// How often a run is looked at.
@@ -62,7 +60,7 @@ enum Question {
 
 pub struct WorkflowView {
     document: Document,
-    history: History,
+    history: History<Document>,
     path: Option<PathBuf>,
     /// The file as it was read or written.
     on_disk: Option<Vec<u8>>,
@@ -104,7 +102,7 @@ impl Default for WorkflowView {
         let document = example.unwrap_or_default();
         let history = History::new(&document);
         Self {
-            saved: history.file.clone(),
+            saved: history.key.clone(),
             document,
             history,
             path: None,
@@ -178,7 +176,7 @@ impl WorkflowView {
     }
 
     pub fn is_changed(&self) -> bool {
-        self.history.file != self.saved
+        self.history.key != self.saved
     }
 
     fn say(&mut self, level: Level, text: impl Into<String>) {
@@ -192,7 +190,7 @@ impl WorkflowView {
         on_disk: Option<Vec<u8>>,
     ) {
         self.history = History::new(&document);
-        self.saved = self.history.file.clone();
+        self.saved = self.history.key.clone();
         self.document = document;
         (self.path, self.on_disk) = (path, on_disk);
         (self.selected, self.draft, self.board, self.finished) = (None, None, None, None);
@@ -306,12 +304,10 @@ impl WorkflowView {
         }
     }
 
-    fn restore(&mut self, document: Option<Document>) {
-        if let Some(document) = document {
-            self.document = document;
-            self.draft = None;
-            self.forget_run();
-        }
+    fn restore(&mut self, document: Document) {
+        self.document = document;
+        self.draft = None;
+        self.forget_run();
     }
 
     fn order(&self) -> Order {
@@ -477,9 +473,7 @@ impl WorkflowView {
 
         // Not in the middle of a drag.
         if !ui.input(|input| input.pointer.any_down()) {
-            let field = ui.memory(|memory| memory.focused());
-            let field = field.filter(|_| ui.ctx().text_edit_focused());
-            self.history.follow(&self.document, field);
+            self.history.follow(&self.document, typed_into(ui));
         }
         if self.order() != order {
             self.forget_run();
@@ -498,12 +492,7 @@ impl WorkflowView {
         if ui.ctx().text_edit_focused() {
             return;
         }
-        // The one with more keys first, as the other one would take it too.
-        if pressed(&REDO) {
-            let document = self.history.redo();
-            self.restore(document);
-        } else if pressed(&UNDO) {
-            let document = self.history.undo();
+        if let Some(document) = self.history.keys(ui) {
             self.restore(document);
         }
         let delete = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
@@ -541,18 +530,7 @@ impl WorkflowView {
                 self.save(true, None);
             }
             ui.add_space(6.0);
-            if ui
-                .add_enabled(self.history.can_undo(), Button::new("Undo"))
-                .clicked()
-            {
-                let document = self.history.undo();
-                self.restore(document);
-            }
-            if ui
-                .add_enabled(self.history.can_redo(), Button::new("Redo"))
-                .clicked()
-            {
-                let document = self.history.redo();
+            if let Some(document) = self.history.buttons(ui) {
                 self.restore(document);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

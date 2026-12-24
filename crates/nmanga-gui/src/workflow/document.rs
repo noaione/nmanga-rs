@@ -4,12 +4,14 @@ use std::collections::BTreeSet;
 use std::io;
 use std::mem;
 
-use eframe::egui::{Id, Pos2, pos2, vec2};
+use eframe::egui::{Pos2, pos2, vec2};
 use egui_snarl::{InPinId, NodeId, OutPinId, Snarl};
 use nmanga_orchestra::{Gives, NODES, NodeType, Takes};
 use serde::Serialize;
 use serde_json::ser::{Formatter, Serializer};
 use serde_json::{Map, Value, json};
+
+use crate::history::Version;
 
 pub type Graph = Snarl<Node>;
 
@@ -356,72 +358,11 @@ pub fn to_text(file: &Value) -> String {
     format!("{{\n{}\n}}\n", parts.collect::<Vec<_>>().join(",\n"))
 }
 
-/// The versions of a document, to go back to.
-#[derive(Default)]
-pub struct History {
-    undo: Vec<Document>,
-    redo: Vec<Document>,
-    now: Document,
-    /// The file of `now`.
-    pub file: Value,
-    /// The field that made the last change. What is typed into one is a single step.
-    field: Option<Id>,
-}
+impl Version for Document {
+    type Key = Value;
 
-/// More steps back than this are forgotten.
-const STEPS: usize = 200;
-
-impl History {
-    pub fn new(document: &Document) -> Self {
-        Self {
-            now: document.clone(),
-            file: document.to_json(),
-            ..Self::default()
-        }
-    }
-
-    /// Takes over what has changed. `field` has the focus.
-    pub fn follow(&mut self, document: &Document, field: Option<Id>) {
-        let file = document.to_json();
-        if file == self.file {
-            return;
-        }
-        self.file = file;
-        let before = mem::replace(&mut self.now, document.clone());
-        self.redo.clear();
-        if field.is_none() || field != self.field {
-            self.undo.push(before);
-            if self.undo.len() > STEPS {
-                self.undo.remove(0);
-            }
-        }
-        self.field = field;
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    pub fn undo(&mut self) -> Option<Document> {
-        let document = self.undo.pop()?;
-        self.redo.push(mem::replace(&mut self.now, document));
-        Some(self.moved())
-    }
-
-    pub fn redo(&mut self) -> Option<Document> {
-        let document = self.redo.pop()?;
-        self.undo.push(mem::replace(&mut self.now, document));
-        Some(self.moved())
-    }
-
-    fn moved(&mut self) -> Document {
-        self.file = self.now.to_json();
-        self.field = None;
-        self.now.clone()
+    fn key(&self) -> Value {
+        self.to_json()
     }
 }
 
