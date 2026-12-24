@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use nmanga_core::number::PageSelection;
 use nmanga_image::codec::JxlTarget;
 use nmanga_image::color::Model;
-use nmanga_image::levels::PeakOptions;
+use nmanga_image::levels::{self, Levels, PeakOptions, PeakResult};
 use nmanga_image::posterize::Method;
 use nmanga_image::resize::{KERNELS, Mode, ResizeTarget};
 use serde_json::Value;
@@ -85,6 +85,8 @@ pub enum ParamKind {
     Choice(&'static [&'static str]),
     /// Such as `1,3-5,odd`.
     Pages,
+    /// Any text.
+    Text,
     /// Whole numbers with names.
     Options,
 }
@@ -429,6 +431,72 @@ pub const NODES: &[NodeType] = &[
         ],
     },
     NodeType {
+        name: "level",
+        help: "Stretches the shades between the black and white that are given",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Images),
+        params: &[
+            param(
+                "black",
+                ParamKind::Int(0, 255),
+                DefaultValue::Required,
+                "The shade that becomes black",
+            ),
+            param(
+                "white",
+                ParamKind::Int(0, 255),
+                DefaultValue::Int(255),
+                "The shade that becomes white",
+            ),
+            param(
+                "gamma",
+                ParamKind::Positive,
+                DefaultValue::Unset,
+                "The gamma, if not the one that `autolevel` takes for this `black`",
+            ),
+            flag("keep_colorspace", false, "Keep the colors of the pages"),
+        ],
+    },
+    NodeType {
+        name: "join_spreads",
+        help: "Joins the two pages of each spread into one",
+        takes: Takes::One(Some(Kind::Images)),
+        outputs: &[],
+        gives: Gives::Kind(Kind::Images),
+        params: &[
+            flag(
+                "detect",
+                false,
+                "Find the spreads of a volume that lists none",
+            ),
+            flag(
+                "reverse",
+                false,
+                "Put the page with the higher number on the left, as manga has it",
+            ),
+            param(
+                "gap",
+                ParamKind::Int(0, MOST),
+                DefaultValue::Int(0),
+                "Pixels of white on each side of a seam",
+            ),
+        ],
+    },
+    NodeType {
+        name: "confirm",
+        help: "Waits for all pages before it, and asks whether to go on",
+        takes: Takes::One(None),
+        outputs: &[],
+        gives: Gives::Same,
+        params: &[param(
+            "text",
+            ParamKind::Text,
+            DefaultValue::Word("Continue?"),
+            "What to ask",
+        )],
+    },
+    NodeType {
         name: "rename",
         help: "Names pages as `releases` does, from the book and the page numbers they have",
         takes: Takes::One(None),
@@ -508,6 +576,7 @@ pub(crate) enum Arg {
     Int(i64),
     Float(f64),
     Word(&'static str),
+    Text(String),
     Path(PathBuf),
     Pages(PageSelection),
     Options(BTreeMap<String, i64>),
@@ -534,6 +603,7 @@ impl Param {
                 .and_then(|text| words.iter().find(|word| word.eq_ignore_ascii_case(text)))
                 .map(|word| Arg::Word(word)),
             ParamKind::Pages => text().and_then(|text| text.parse().ok()).map(Arg::Pages),
+            ParamKind::Text => text().map(|text| Arg::Text(text.to_owned())),
             ParamKind::Options => json.as_object().and_then(|options| {
                 let numbers = options
                     .iter()
@@ -570,6 +640,7 @@ impl ParamKind {
             Self::Choice(words) if words.len() > 10 => "a name".into(),
             Self::Choice(words) => format!("one of `{}`", words.join("`, `")),
             Self::Pages => "page numbers".into(),
+            Self::Text => "a text".into(),
             Self::Options => "names with whole numbers".into(),
         }
     }
@@ -609,6 +680,13 @@ impl Args {
         }
     }
 
+    fn text(&self, name: &str) -> &str {
+        match self.values.get(name) {
+            Some(Arg::Text(text)) => text,
+            _ => self.word(name),
+        }
+    }
+
     fn path(&self, name: &str) -> Option<PathBuf> {
         match self.values.get(name) {
             Some(Arg::Path(path)) => Some(path.clone()),
@@ -640,6 +718,17 @@ pub(crate) enum Node {
         aggressive: bool,
         level: u8,
     },
+    Level {
+        levels: Levels,
+        keep_colorspace: bool,
+    },
+    JoinSpreads {
+        detect: bool,
+        reverse: bool,
+        gap: u32,
+    },
+    /// With what it asks.
+    Confirm(String),
     Rename,
     Tag,
     EncodePng,
@@ -790,6 +879,18 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
         "rename" | "tag" if !book => {
             return Err(vec!["it needs a book, give one with `--book`".into()]);
         }
+        "level" => level(args)?,
+        "join_spreads" if !book && !args.flag("detect") => {
+            return Err(vec![
+                "it needs a book with the spreads, given with `--book`, or `detect`".into(),
+            ]);
+        }
+        "join_spreads" => Node::JoinSpreads {
+            detect: args.flag("detect"),
+            reverse: args.flag("reverse"),
+            gap: args.int("gap").unwrap_or_default(),
+        },
+        "confirm" => Node::Confirm(args.text("text").to_owned()),
         "rename" => Node::Rename,
         "tag" => Node::Tag,
         "encode_png" => Node::EncodePng,
@@ -813,6 +914,34 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
         other => return Err(vec![format!("`{other}` cannot be built")]),
     };
     Ok(node)
+}
+
+fn level(args: &Args) -> Result<Node, Vec<String>> {
+    let black: u8 = args.int("black").unwrap_or_default();
+    let white: u8 = args.int("white").unwrap_or_default();
+    if black >= white {
+        return Err(vec!["`black` has to be below `white`".into()]);
+    }
+    let peaks = PeakResult {
+        black: black.into(),
+        white: white.into(),
+        black_found: true,
+        white_found: true,
+    };
+    let gamma = args.float("gamma").or_else(|| levels::gamma(peaks));
+    let Some(gamma) = gamma else {
+        return Err(vec![format!(
+            "a `black` of {black} has no gamma of its own, give `gamma`"
+        )]);
+    };
+    Ok(Node::Level {
+        levels: Levels {
+            black,
+            white,
+            gamma,
+        },
+        keep_colorspace: args.flag("keep_colorspace"),
+    })
 }
 
 fn select(args: &Args) -> Result<Select, Vec<String>> {

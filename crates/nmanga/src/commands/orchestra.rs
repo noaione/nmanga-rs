@@ -153,6 +153,18 @@ impl Observer for Reporter {
         console::info(&format!("Starting {volume} ({at} of {of})"));
     }
 
+    fn confirm(&self, _node: &str, text: &str) -> Result<bool, String> {
+        // The question comes after the progress line, not over it.
+        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        console::confirm(text, false).or_else(|error| {
+            if error.downcast_ref::<console::Interrupted>().is_none() {
+                return Err(error.to_string());
+            }
+            self.cancelled.store(true, Ordering::Relaxed);
+            Ok(false)
+        })
+    }
+
     fn page_done(&self) {
         let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(progress) = progress.as_ref() {
@@ -263,10 +275,17 @@ fn failed(error: RunError) -> Report {
         other => (other, None),
     };
     match inner {
-        RunError::Cancelled => {
+        // Like Ctrl+C, and `confirm` says why.
+        RunError::Cancelled | RunError::Stopped { .. } => {
+            let why = match inner {
+                RunError::Stopped { .. } => format!("{inner}. "),
+                _ => String::new(),
+            };
             console::skipped(&match others {
-                Some((volume, done)) => format!("Stopped, nothing of {volume} was saved. {done}"),
-                None => "Stopped, nothing was saved".into(),
+                Some((volume, done)) => {
+                    format!("{why}Stopped, nothing of {volume} was saved. {done}")
+                }
+                None => format!("{why}Stopped, nothing was saved"),
             });
             console::Interrupted.into()
         }

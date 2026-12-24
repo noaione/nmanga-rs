@@ -1,13 +1,13 @@
 //! The runner.
 //!
 //! A worker takes one page and carries it as far through the graph as it can, so there are never
-//! more pages in memory than workers. A node that needs every page, such as `autolevel`, keeps what
-//! it needs to know of a page, and the page waits as a file. Once all of them are there, the next
-//! round carries them on.
+//! more pages in memory than workers. A node that needs every page, such as `autolevel`,
+//! `join_spreads` or `confirm`, keeps what it needs to know of a page, and the page waits as a
+//! file. Once all of them are there, the next round carries them on.
 //!
 //! With a book, each volume is a run of its own, which is saved when it is done.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
@@ -28,6 +28,7 @@ use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::levels::{self, Levels, PagePeaks};
 use nmanga_image::optimize::{Kind as Optimizable, optimize};
 use nmanga_image::resize::resize;
+use nmanga_image::spreads::{self, DetectOptions, EdgeFeatures, PageFeatures};
 use nmanga_image::tag::{can_tag, tag_bytes};
 use nmanga_image::{color, posterize};
 use tempfile::TempDir;
@@ -50,6 +51,10 @@ pub trait Observer: Sync {
     /// A round starts, with so many pages. `label` says what it does.
     fn round_started(&self, _label: &str, _pages: usize) {}
     fn page_done(&self) {}
+    /// A `confirm` node asks whether to go on. An error says why nobody could be asked.
+    fn confirm(&self, _node: &str, _text: &str) -> Result<bool, String> {
+        Err("there is nobody to ask".into())
+    }
     /// Something about one node, such as the black that most pages share.
     fn note(&self, _node: &str, _text: &str) {}
     fn warning(&self, _text: &str) {}
@@ -129,6 +134,12 @@ pub enum RunError {
     },
     #[error("cancelled")]
     Cancelled,
+    /// What a node that needs all pages cannot do with them.
+    #[error("`{node}`: {text}")]
+    Node { node: String, text: String },
+    /// A `confirm` node did not get a yes.
+    #[error("`{node}`: stopped, {reason}")]
+    Stopped { node: String, reason: String },
     /// A volume of a book did not work out, so the ones after it were not started.
     #[error("{volume} failed: {error}\n{}", volumes_done(saved, left))]
     Volume {
@@ -167,6 +178,15 @@ fn full(targets: &[(String, PathBuf)]) -> String {
         .map(|(node, folder)| format!("`{node}`: {} already has files", folder.display()))
         .collect();
     lines.join("\n")
+}
+
+/// The first few names of many, as `a, b, c and 2 more`.
+fn few(names: &[String]) -> String {
+    let shown = names[..names.len().min(3)].join(", ");
+    match names.len().saturating_sub(3) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// The page or spread in the name of a page, as `releases` reads it.
@@ -222,6 +242,8 @@ struct Page {
     name: PathBuf,
     /// The file it came from, for messages.
     source: Arc<Path>,
+    /// The `id` of each page that was joined into this one.
+    merged: Vec<(usize, usize)>,
     /// When that file was written, which `tag` puts into PNG files.
     time: SystemTime,
     content: Content,
@@ -261,13 +283,31 @@ type Kept = ((usize, usize), String);
 /// A page that waits for the others.
 struct Waiting {
     page: Page,
-    peaks: PagePeaks,
+    found: Found,
+}
+
+/// What its node needs to know of it.
+enum Found {
+    Nothing,
+    Peaks(PagePeaks),
+    Edges(Box<EdgeFeatures>),
 }
 
 /// What a worker starts with.
 enum Job {
-    Load(Page, usize),
+    /// The page leaves this step.
+    Emit(Page, usize),
     Level(Page, usize, Option<Levels>),
+    /// The pages of a spread for this step, in the order of their numbers.
+    Join(Vec<Page>, usize),
+}
+
+/// Whether a node waits until every page has arrived.
+fn needs_all(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::Autolevel(_) | Node::JoinSpreads { .. } | Node::Confirm(_)
+    )
 }
 
 struct Runner<'a> {
@@ -408,8 +448,9 @@ fn run_volume(
                 time: time.unwrap_or_else(|_| SystemTime::now()),
                 content: Content::File(File::Path(path.clone()), Arc::default()),
                 trail: Vec::new(),
+                merged: Vec::new(),
             };
-            pages.push(Job::Load(page, at));
+            pages.push(Job::Emit(page, at));
         }
     }
     let total = u32::try_from(most).unwrap_or(u32::MAX);
@@ -484,7 +525,7 @@ impl Runner<'_> {
         let mut before: Vec<usize> = Vec::with_capacity(self.workflow.steps.len());
         for step in &self.workflow.steps {
             let steps = step.from.iter().map(|link| {
-                let whole = matches!(self.workflow.steps[link.step].node, Node::Autolevel(_));
+                let whole = needs_all(&self.workflow.steps[link.step].node);
                 before[link.step] + usize::from(whole)
             });
             before.push(steps.max().unwrap_or(0));
@@ -493,13 +534,18 @@ impl Runner<'_> {
         for round in 0..self.workflow.steps.len() {
             let mut jobs = Vec::new();
             for (at, step) in self.workflow.steps.iter().enumerate() {
-                if let Node::Autolevel(autolevel) = &step.node
-                    && before[at] == round
-                {
-                    jobs.extend(self.resolve(at, autolevel));
+                if needs_all(&step.node) && before[at] == round {
+                    jobs.extend(self.resolve(at)?);
                 }
             }
-            self.round("Leveling", jobs)?;
+            let label = if jobs.iter().any(|job| matches!(job, Job::Join(..))) {
+                "Joining"
+            } else if jobs.iter().any(|job| matches!(job, Job::Level(..))) {
+                "Leveling"
+            } else {
+                "Processing"
+            };
+            self.round(label, jobs)?;
         }
 
         if self.observer.is_cancelled() {
@@ -542,14 +588,10 @@ impl Runner<'_> {
                  JPEG XL can be"
             )),
             Node::Rename => {
-                let shown: Vec<&str> = kept.iter().take(3).map(|(_, name)| &**name).collect();
-                let more = match pages - shown.len() {
-                    0 => String::new(),
-                    more => format!(" and {more} more"),
-                };
+                let names: Vec<String> = kept.iter().map(|(_, name)| name.clone()).collect();
                 self.observer.warning(&format!(
-                    "`{name}`: {pages} page{s} not in any chapter, so not renamed: {}{more}",
-                    shown.join(", ")
+                    "`{name}`: {pages} page{s} not in any chapter, so not renamed: {}",
+                    few(&names)
                 ));
             }
             _ => self
@@ -576,8 +618,9 @@ impl Runner<'_> {
                             break;
                         };
                         let result = match job {
-                            Job::Load(page, at) => self.emit(at, 0, page),
+                            Job::Emit(page, at) => self.emit(at, 0, page),
                             Job::Level(page, at, levels) => self.level(at, page, levels),
+                            Job::Join(pages, at) => self.join(at, pages),
                         };
                         match result {
                             Ok(()) => self.observer.page_done(),
@@ -632,10 +675,10 @@ impl Runner<'_> {
                 self.counts[at][0].fetch_add(1, Ordering::Relaxed);
                 return Ok(());
             }
-            Node::Autolevel(autolevel) => {
+            node if needs_all(node) => {
                 let source = page.source.clone();
                 return self
-                    .wait(at, autolevel, page)
+                    .wait(at, page)
                     .map_err(|error| self.failed(at, &source, error));
             }
             _ => self
@@ -655,7 +698,9 @@ impl Runner<'_> {
 
     /// Refuses a page that a `join` has had already.
     fn arrive(&self, at: usize, page: &Page) -> Result<(), RunError> {
-        let Some(first) = lock(&self.joined[at]).insert(page.id, page.trail.clone()) else {
+        let mut joined = lock(&self.joined[at]);
+        let mut ids = std::iter::once(&page.id).chain(&page.merged);
+        let Some(first) = ids.find_map(|&id| joined.insert(id, page.trail.clone())) else {
             return Ok(());
         };
         let node = &self.workflow.steps[at].name;
@@ -750,6 +795,13 @@ impl Runner<'_> {
                     page.encoded(best);
                 }
             }
+            Node::Level {
+                levels,
+                keep_colorspace,
+            } => {
+                let made = levels::level(&page.image()?, Some(*levels), *keep_colorspace)?;
+                page.changed(made);
+            }
             Node::Rename => {
                 let Some(volume) = self.volume else {
                     unreachable!("refused before the run without a book")
@@ -809,14 +861,20 @@ impl Runner<'_> {
         Ok(0)
     }
 
-    /// Measures a page, and keeps it as a file until the others are measured.
-    fn wait(
-        &self,
-        at: usize,
-        autolevel: &Autolevel,
-        mut page: Page,
-    ) -> Result<(), Box<dyn Error + Send + Sync>> {
-        let peaks = levels::measure(&page.image()?, &autolevel.peaks)?;
+    /// Keeps a page as a file until the others are there, with what its node needs to know.
+    fn wait(&self, at: usize, mut page: Page) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let found = match &self.workflow.steps[at].node {
+            Node::Autolevel(autolevel) => {
+                Found::Peaks(levels::measure(&page.image()?, &autolevel.peaks)?)
+            }
+            Node::JoinSpreads { detect: true, .. }
+                if self.listed_spreads().is_none()
+                    && page_of(&page.name).is_some_and(|found| found.last.is_none()) =>
+            {
+                Found::Edges(Box::new(spreads::features(&page.image()?)?))
+            }
+            _ => Found::Nothing,
+        };
         page.content = match page.content {
             Content::File(File::Path(path), _) => Content::File(File::Path(path), Arc::default()),
             Content::File(File::Bytes(data), _) => {
@@ -831,8 +889,12 @@ impl Runner<'_> {
                 Content::File(self.stash(&data, "png".as_ref())?, Arc::default())
             }
         };
-        lock(&self.waiting[at]).push(Waiting { page, peaks });
+        lock(&self.waiting[at]).push(Waiting { page, found });
         Ok(())
+    }
+
+    fn listed_spreads(&self) -> Option<&Vec<Vec<u32>>> {
+        self.volume.and_then(|volume| volume.spreads.as_ref())
     }
 
     fn stash(&self, data: &[u8], extension: &std::ffi::OsStr) -> io::Result<File> {
@@ -843,11 +905,47 @@ impl Runner<'_> {
         Ok(File::Path(path))
     }
 
-    /// The levels of the pages that waited, now that all are there.
-    fn resolve(&self, at: usize, autolevel: &Autolevel) -> Vec<Job> {
+    /// What becomes of the pages that waited, now that all are there.
+    fn resolve(&self, at: usize) -> Result<Vec<Job>, RunError> {
         let mut waiting = std::mem::take(&mut *lock(&self.waiting[at]));
         waiting.sort_by_key(|waiting| waiting.page.id);
-        let peaks: Vec<PagePeaks> = waiting.iter().map(|waiting| waiting.peaks).collect();
+        let step = &self.workflow.steps[at];
+        match &step.node {
+            Node::Autolevel(autolevel) => Ok(self.levels(at, autolevel, waiting)),
+            Node::JoinSpreads {
+                detect, reverse, ..
+            } => self.pairs(at, *detect, *reverse, waiting),
+            Node::Confirm(text) => {
+                if self.observer.is_cancelled() {
+                    return Err(RunError::Cancelled);
+                }
+                let reason = match self.observer.confirm(&step.name, text) {
+                    Ok(true) => {
+                        let pages = waiting.into_iter();
+                        return Ok(pages.map(|waiting| Job::Emit(waiting.page, at)).collect());
+                    }
+                    // Ctrl+C while the question was asked is not an answer.
+                    Ok(false) if self.observer.is_cancelled() => return Err(RunError::Cancelled),
+                    Ok(false) => "the answer was no".into(),
+                    Err(reason) => reason,
+                };
+                Err(RunError::Stopped {
+                    node: step.name.clone(),
+                    reason,
+                })
+            }
+            _ => unreachable!("no other node has pages that wait"),
+        }
+    }
+
+    fn levels(&self, at: usize, autolevel: &Autolevel, waiting: Vec<Waiting>) -> Vec<Job> {
+        let peaks: Vec<PagePeaks> = waiting
+            .iter()
+            .filter_map(|waiting| match waiting.found {
+                Found::Peaks(peaks) => Some(peaks),
+                _ => None,
+            })
+            .collect();
         let (shared, levels) = levels::of_pages(&peaks, autolevel.offset, autolevel.tolerance);
         if let Some(black) = shared {
             let node = &self.workflow.steps[at].name;
@@ -861,6 +959,168 @@ impl Runner<'_> {
             .zip(levels)
             .map(|(waiting, levels)| Job::Level(waiting.page, at, levels))
             .collect()
+    }
+
+    /// Finds the pages of each spread. The other pages go on as they are.
+    fn pairs(
+        &self,
+        at: usize,
+        detect: bool,
+        reverse: bool,
+        waiting: Vec<Waiting>,
+    ) -> Result<Vec<Job>, RunError> {
+        let node = &self.workflow.steps[at].name;
+        let failed = |text: String| RunError::Node {
+            node: node.clone(),
+            text,
+        };
+        // The pages with each number, leaving out what is joined already.
+        let mut numbers: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let mut unnamed = Vec::new();
+        for (index, Waiting { page, .. }) in waiting.iter().enumerate() {
+            match page_of(&page.name) {
+                Some(found) if found.last.is_none() => {
+                    numbers.entry(found.first).or_default().push(index);
+                }
+                Some(_) => {}
+                None => unnamed.push(page.name.display().to_string()),
+            }
+        }
+        if !unnamed.is_empty() {
+            self.observer.warning(&format!(
+                "`{node}`: there is no page number in the name of {}",
+                few(&unnamed)
+            ));
+        }
+        let spreads = match self.listed_spreads() {
+            Some(listed) => listed.clone(),
+            None if detect => {
+                let entries: Vec<PageFeatures> = numbers
+                    .iter()
+                    .filter_map(|(&number, pages)| match (&pages[..], pages.first()) {
+                        ([_], Some(&index)) => match &waiting[index].found {
+                            Found::Edges(features) => Some(PageFeatures {
+                                number: number.into(),
+                                features: Some((**features).clone()),
+                            }),
+                            _ => None,
+                        },
+                        _ => {
+                            self.observer.warning(&format!(
+                                "`{node}`: page {number} has more than one image, so it is in no \
+                                 spread"
+                            ));
+                            None
+                        }
+                    })
+                    .collect();
+                let options = DetectOptions {
+                    rtl: reverse,
+                    ..DetectOptions::default()
+                };
+                let found = spreads::detect_from_features(&entries, &options)
+                    .map_err(|error| failed(format!("cannot detect the spreads: {error}")))?;
+                let found: Vec<Vec<u32>> = found
+                    .iter()
+                    .filter_map(|spread| {
+                        let first = u32::try_from(spread.first).ok()?;
+                        Some(vec![first, u32::try_from(spread.second).ok()?])
+                    })
+                    .collect();
+                let names: Vec<String> = found
+                    .iter()
+                    .map(|pages| format!("{}-{}", pages[0], pages[1]))
+                    .collect();
+                self.observer.note(
+                    node,
+                    &match names[..] {
+                        [] => "detected no spreads".into(),
+                        _ => format!("detected the spreads {}", names.join(", ")),
+                    },
+                );
+                found
+            }
+            None => {
+                self.observer.warning(&format!(
+                    "`{node}`: the book lists no `spreads` for this volume, so none were joined"
+                ));
+                Vec::new()
+            }
+        };
+
+        let mut problems = Vec::new();
+        for &number in spreads.iter().flatten() {
+            match numbers.get(&number).map(Vec::as_slice) {
+                Some([_]) => {}
+                None | Some([]) => problems.push(format!("there is no page {number}")),
+                Some(pages) => {
+                    let names: Vec<String> = pages
+                        .iter()
+                        .map(|&index| waiting[index].page.name.display().to_string())
+                        .collect();
+                    problems.push(format!(
+                        "page {number} has more than one image: {}",
+                        few(&names)
+                    ));
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(failed(problems.join("\n")));
+        }
+        let mut pages: Vec<Option<Page>> = waiting.into_iter().map(|w| Some(w.page)).collect();
+        let mut jobs: Vec<Job> = spreads
+            .iter()
+            .map(|spread| {
+                let taken = spread
+                    .iter()
+                    .filter_map(|number| pages[numbers[number][0]].take())
+                    .collect();
+                Job::Join(taken, at)
+            })
+            .collect();
+        jobs.extend(pages.into_iter().flatten().map(|page| Job::Emit(page, at)));
+        Ok(jobs)
+    }
+
+    /// Makes one page of a spread, which takes the place of its first page.
+    fn join(&self, at: usize, mut pages: Vec<Page>) -> Result<(), RunError> {
+        let Node::JoinSpreads { reverse, gap, .. } = self.workflow.steps[at].node else {
+            unreachable!("only `join_spreads` joins")
+        };
+        let source = pages[0].source.clone();
+        let made = || -> Result<(Image, PathBuf), Box<dyn Error + Send + Sync>> {
+            let mut images = pages
+                .iter()
+                .map(Page::image)
+                .collect::<Result<Vec<_>, _>>()?;
+            if reverse {
+                images.reverse();
+            }
+            let jpeg = pages.iter().all(|page| {
+                page.name.extension().is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
+                })
+            });
+            let (Some(first), Some(last)) = (
+                pages.first().and_then(|page| page_of(&page.name)),
+                pages.last().and_then(|page| page_of(&page.name)),
+            ) else {
+                unreachable!("the pages were found by their numbers")
+            };
+            let extension = if jpeg { "jpg" } else { "png" };
+            let name = format!("{}.{extension}", first.joined(last.first));
+            Ok((spreads::join(&images, gap)?, name.into()))
+        };
+        let (image, name) = made().map_err(|error| self.failed(at, &source, error))?;
+        let mut page = pages.remove(0);
+        for other in pages {
+            page.merged.push(other.id);
+            page.merged.extend(other.merged);
+        }
+        page.name = name;
+        page.changed(image);
+        self.emit(at, 0, page)
     }
 
     fn level(&self, at: usize, mut page: Page, levels: Option<Levels>) -> Result<(), RunError> {

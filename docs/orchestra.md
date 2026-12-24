@@ -182,6 +182,9 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
 | `rescale` | images | images | Changes the size of pages |
 | `posterize` | images | images | Turns pages gray with a few shades |
 | `optimize` | files | files | Makes PNG and JPEG files smaller |
+| `level` | images | images | Stretches the shades between the black and white that are given |
+| `join_spreads` | images | images | Joins the two pages of each spread into one |
+| `confirm` | files or images | what came in | Waits for all pages before it, and asks whether to go on |
 | `rename` | files or images | what came in | Names pages as `releases` does, from the book and the page numbers they have |
 | `tag` | files | files | Writes the archive title of the book and the email into pages |
 | `encode_png` | images | files | Encodes pages as PNG |
@@ -238,6 +241,14 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
 | `posterize` | `ssim_min` | a number from 0 to 100 | `80.0` | The lowest SSIMULACRA2 score that is good enough |
 | `optimize` | `aggressive` | `true` or `false` | `false` | Spend more on PNG, and re-encode a JPEG at quality 97 if smaller |
 | `optimize` | `level` | a whole number from 0 to 6 | `2` | The oxipng preset for PNG |
+| `level` | `black` | a whole number from 0 to 255 | required | The shade that becomes black |
+| `level` | `white` | a whole number from 0 to 255 | `255` | The shade that becomes white |
+| `level` | `gamma` | a number above 0 |  | The gamma, if not the one that `autolevel` takes for this `black` |
+| `level` | `keep_colorspace` | `true` or `false` | `false` | Keep the colors of the pages |
+| `join_spreads` | `detect` | `true` or `false` | `false` | Find the spreads of a volume that lists none |
+| `join_spreads` | `reverse` | `true` or `false` | `false` | Put the page with the higher number on the left, as manga has it |
+| `join_spreads` | `gap` | a whole number from 0 | `0` | Pixels of white on each side of a seam |
+| `confirm` | `text` | a text | `Continue?` | What to ask |
 | `encode_jpeg` | `quality` | a whole number from 1 to 100 | `98` | The quality |
 | `encode_jpeg` | `progressive_search` | `true` or `false` | `false` | Search for the smallest progressive scan script |
 | `encode_jxl` | `quality` | a whole number from 1 to 100 |  | The quality, instead of a distance |

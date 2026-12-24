@@ -41,6 +41,8 @@ pub(crate) struct BookVolume {
     pub chapter_separator: String,
     /// In the order of their numbers, as names are made from them.
     pub chapters: Vec<ChapterRange>,
+    /// `None` when they are not listed, which is not the same as none.
+    pub spreads: Option<Vec<Vec<u32>>>,
     pub color_pages: Option<BTreeSet<u32>>,
     pub page_names: HashMap<u32, String>,
 }
@@ -354,6 +356,7 @@ fn volume(
     };
     let default_publication = publication(&Value::from(defaults.release_publication_type.as_str()));
     let chapters = chapters(at, &place, mistakes);
+    let spreads = spreads(&place, mistakes);
     let color_pages = place
         .get("color_pages", "a list of page numbers", pages, mistakes)
         .map(|pages| pages.into_iter().collect());
@@ -392,6 +395,7 @@ fn volume(
         chapter_c_prefix: defaults.chapter_add_c_prefix,
         chapter_separator: defaults.chapter_special_tag.clone(),
         chapters,
+        spreads,
         color_pages,
         page_names,
     })
@@ -460,6 +464,29 @@ fn chapters(volume: usize, place: &Place, mistakes: &mut Vec<String>) -> Vec<Cha
         .collect();
     chapters.sort_by_key(|chapter| chapter.number);
     chapters
+}
+
+/// A spread is a list of pages that follow each other, as for `spreads join`.
+fn spreads(place: &Place, mistakes: &mut Vec<String>) -> Option<Vec<Vec<u32>>> {
+    let what = "a list of spreads, such as [[4, 5]]";
+    let read = |value: &Value| value.as_array()?.iter().map(pages).collect();
+    let mut spreads: Vec<Vec<u32>> = place.get("spreads", what, read, mistakes)?;
+    let mut seen = BTreeSet::new();
+    for spread in &mut spreads {
+        spread.sort_unstable();
+        if spread.len() < 2 || spread.windows(2).any(|pair| pair[0].abs_diff(pair[1]) > 1) {
+            mistakes.push(format!(
+                "{}: a spread has two or more pages that follow each other, not {spread:?}",
+                place.at
+            ));
+        }
+        for &page in spread.iter() {
+            if !seen.insert(page) {
+                mistakes.push(format!("{}: page {page} is in `spreads` twice", place.at));
+            }
+        }
+    }
+    Some(spreads)
 }
 
 fn page_names(place: &Place, mistakes: &mut Vec<String>) -> HashMap<u32, String> {

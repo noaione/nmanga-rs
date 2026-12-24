@@ -308,7 +308,11 @@ fn check(
 fn reads_book(node: &Node) -> bool {
     matches!(
         node,
-        Node::LoadFolder(None) | Node::DetectColor(_) | Node::Rename | Node::Tag
+        Node::LoadFolder(None)
+            | Node::DetectColor(_)
+            | Node::JoinSpreads { .. }
+            | Node::Rename
+            | Node::Tag
     )
 }
 
