@@ -14,6 +14,7 @@ mod progress;
 mod run;
 mod save;
 
+pub use book::check_book;
 pub use graph::{Link, LoadError, Setup, Step, Workflow, check_file, load, read};
 pub use nodes::{DefaultValue, Gives, Kind, NODES, NodeType, Param, ParamKind, Takes};
 pub use progress::{Goal, NodeProgress, Progress, Work};

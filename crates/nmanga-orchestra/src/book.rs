@@ -223,21 +223,45 @@ pub(crate) fn read(
     year: u32,
     mistakes: &mut Vec<String>,
 ) -> Book {
-    let mut book = Book {
-        email: defaults.ripper_email.clone(),
-        volumes: Vec::new(),
-    };
     let value = fs::read(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))
         .and_then(|text| {
             read_json(&text).map_err(|error| format!("{} is not JSON: {error}", path.display()))
         });
-    let value = match value {
-        Ok(value) => value,
+    let base = current.join(path);
+    let base = base.parent().unwrap_or(current);
+    match value {
+        Ok(value) => read_value(&value, base, defaults, year, mistakes),
         Err(error) => {
             mistakes.push(format!("the book: {error}"));
-            return book;
+            Book {
+                email: defaults.ripper_email.clone(),
+                volumes: Vec::new(),
+            }
         }
+    }
+}
+
+/// What is wrong with a book, each with its place in it, such as `volume 2, chapter 3`. No folder has to
+/// exist.
+pub fn check_book(book: &Value, defaults: &Defaults) -> Vec<String> {
+    let mut mistakes = Vec::new();
+    // Neither changes what is a mistake.
+    read_value(book, Path::new(""), defaults, 1, &mut mistakes);
+    mistakes
+}
+
+/// The folders count from `base`.
+fn read_value(
+    value: &Value,
+    base: &Path,
+    defaults: &Defaults,
+    year: u32,
+    mistakes: &mut Vec<String>,
+) -> Book {
+    let mut book = Book {
+        email: defaults.ripper_email.clone(),
+        volumes: Vec::new(),
     };
     let keys = [
         "title",
@@ -247,7 +271,7 @@ pub(crate) fn read(
         "bracket",
         "volumes",
     ];
-    let Some(top) = Place::new("the book".into(), &value, &keys, mistakes) else {
+    let Some(top) = Place::new("the book".into(), value, &keys, mistakes) else {
         return book;
     };
     for key in ["title", "publisher", "volumes"] {
@@ -275,8 +299,6 @@ pub(crate) fn read(
         .get("volumes", "a list of volumes", list, mistakes)
         .unwrap_or_default();
 
-    let base = current.join(path);
-    let base = base.parent().unwrap_or(current);
     let mut folders = HashMap::new();
     let mut numbers = HashMap::new();
     for (at, value) in volumes.iter().enumerate() {
