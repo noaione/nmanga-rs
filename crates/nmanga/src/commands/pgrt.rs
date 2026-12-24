@@ -19,7 +19,8 @@ pub enum Pgrt {
     /// Show what `.ummodel` packages declare
     Peek(packages::Peek),
     /// Denoise or upscale images by running a `.ummodel` package over them
-    Infer(infer::Infer),
+    // Boxed, as its many options make the others large too.
+    Infer(Box<infer::Infer>),
 }
 
 /// Where to look for GPU libraries.
