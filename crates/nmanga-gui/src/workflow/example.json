@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "clean a folder",
+  "inputs": {
+    "folder": { "type": "folder" },
+    "color_model": { "type": "file" },
+    "output": { "type": "folder" }
+  },
+  "nodes": {
+    "load": { "type": "load_folder", "params": { "path": "$folder" } },
+    "detect": { "type": "detect_color", "from": "load", "params": { "color_model": "$color_model" } },
+    "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
+    "level": { "type": "autolevel", "from": "detect.gray" },
+    "png": { "type": "encode_png", "from": "level" },
+    "join": { "type": "join", "from": ["png", "jpeg"] },
+    "save": { "type": "save_folder", "from": "join", "params": { "path": "$output" } }
+  }
+}

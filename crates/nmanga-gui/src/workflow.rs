@@ -1,292 +1,1501 @@
-//! The view for the workflows of `orchestra`.
-//!
-//! shortcut: a stub to look at, with a graph that cannot be opened, saved or run. The parameters of
-//! nodes, the checks and the runner come with the real one.
+//! The view that edits and runs the workflows of `orchestra`.
 
+mod canvas;
+mod document;
+mod run;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, TryRecvError};
+use std::time::Duration;
+
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
-    Button, CentralPanel, Color32, CornerRadius, Frame, Label, Margin, Painter, Panel, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, Style, Ui, Vec2, pos2, vec2,
+    Align, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, DragValue, Frame, Id, Key,
+    KeyboardShortcut, Label, Layout, Margin, Modal, Modifiers, Panel, PopupCloseBehavior, Pos2,
+    Rect, RichText, ScrollArea, TextEdit, Ui, Vec2, vec2,
 };
-use egui_snarl::ui::{
-    BackgroundPattern, PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget, WireStyle,
-};
-use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId, Snarl};
-use nmanga_orchestra::{Gives, Kind, NODES, NodeType, Takes};
+use egui_snarl::NodeId;
+use egui_snarl::ui::{SnarlWidget, get_selected_nodes};
+use nmanga_core::config::default_threads;
+use nmanga_core::export::write_bytes;
+use nmanga_orchestra::{DefaultValue, NODES, Param, ParamKind, read};
+use rfd::FileDialog;
+use serde_json::{Map, Number, Value};
 
-use crate::look::{self, Palette, palette};
+use canvas::{ByNode, Fit, Viewer, label, style};
+use document::{Document, History, INPUT_KINDS, Input, add, free_name, on_one_line, to_text};
+use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
-type Graph = Snarl<&'static NodeType>;
+use crate::look::{self, palette};
+use crate::parts::{Level, field, file_name, say_in, show_folder};
+use crate::plan::count;
+
+const EXAMPLE: &str = include_str!("workflow/example.json");
+
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+
+/// How often a run is looked at.
+const FRAME: Duration = Duration::from_millis(100);
+
+/// What comes once the workflow may be left.
+#[derive(Clone)]
+enum Next {
+    New,
+    /// This file, or one that is asked for.
+    Open(Option<PathBuf>),
+    Close,
+}
+
+enum Question {
+    Unsaved(Next),
+    /// The file is not as it was read. Holds what comes after it is saved.
+    Changed(PathBuf, Option<Next>),
+    /// A `confirm` node asks this.
+    Confirm(String, Sender<bool>),
+}
 
 pub struct WorkflowView {
-    graph: Graph,
+    document: Document,
+    history: History,
+    path: Option<PathBuf>,
+    /// The file as it was read or written.
+    on_disk: Option<Vec<u8>>,
+    /// The document of that file.
+    saved: Value,
+
+    selected: Option<NodeId>,
+    fit: Fit,
     /// The middle of what is shown, where new nodes go.
     middle: Pos2,
+    /// What is typed as a name, which may not be one yet.
+    draft: Option<(Id, String)>,
+
+    /// Of the inputs, by their names. They are not part of the file.
+    values: BTreeMap<String, String>,
+    book: String,
+    volumes: String,
+    is_recursive: bool,
+    threads: u32,
+    force: bool,
+
+    checker: Checker,
+    had_focus: bool,
+    job: Option<Job>,
+    board: Option<Board>,
+    messages: Vec<(Level, String)>,
+    /// Where the last run saved to.
+    finished: Option<PathBuf>,
+    question: Option<Question>,
+    /// The window can close without losing anything.
+    pub may_close: bool,
 }
 
 impl Default for WorkflowView {
     fn default() -> Self {
+        let example = serde_json::from_str(EXAMPLE).ok();
+        let example = example.and_then(|file| Document::from_json(&file));
+        let document = example.unwrap_or_default();
+        let history = History::new(&document);
         Self {
-            graph: example(),
+            saved: history.file.clone(),
+            document,
+            history,
+            path: None,
+            on_disk: None,
+            selected: None,
+            fit: Fit::In(3),
             middle: Pos2::ZERO,
+            draft: None,
+            values: BTreeMap::new(),
+            book: String::new(),
+            volumes: String::new(),
+            is_recursive: false,
+            threads: default_threads(),
+            force: false,
+            checker: Checker::default(),
+            had_focus: false,
+            job: None,
+            board: None,
+            messages: Vec::new(),
+            finished: None,
+            question: None,
+            may_close: false,
         }
     }
 }
 
-/// `clean a folder` of `docs/orchestra.md`, without `infer` and `optimize`.
-fn example() -> Graph {
-    let mut graph = Graph::new();
-    let mut add = |name: &str, x: f32, y: f32, from: &[(NodeId, usize)]| {
-        let kind = NODES.iter().find(|kind| kind.name == name);
-        let kind = kind.expect("the example has nodes that exist");
-        let node = graph.insert_node(pos2(x, y), kind);
-        for &(node_before, output) in from {
-            let from = OutPinId {
-                node: node_before,
-                output,
-            };
-            graph.connect(from, InPinId { node, input: 0 });
+/// A path that was typed.
+fn typed_path(text: &str) -> Option<PathBuf> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.into())
+}
+
+/// What is typed for a parameter, as the file has it. A text that does not fit stays one, and is a
+/// mistake of the workflow then.
+fn value_of(text: &str, kind: ParamKind) -> Value {
+    let value = match kind {
+        ParamKind::Int(..) | ParamKind::IntOr(..) | ParamKind::Float(..) | ParamKind::Positive => {
+            serde_json::from_str::<Number>(text).ok().map(Value::Number)
         }
-        node
+        ParamKind::Bool => text.parse().ok().map(Value::Bool),
+        ParamKind::Options => serde_json::from_str(text).ok().map(Value::Object),
+        _ => None,
     };
-    let load = add("load_folder", 0.0, 60.0, &[]);
-    let detect = add("detect_color", 145.0, 60.0, &[(load, 0)]);
-    let jpeg = add("encode_jpeg", 308.0, 0.0, &[(detect, 0)]);
-    let level = add("autolevel", 308.0, 130.0, &[(detect, 1)]);
-    let png = add("encode_png", 490.0, 130.0, &[(level, 0)]);
-    let join = add("join", 655.0, 60.0, &[(jpeg, 0), (png, 0)]);
-    add("save_folder", 795.0, 60.0, &[(join, 0)]);
-    graph
+    value.unwrap_or_else(|| text.into())
+}
+
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => on_one_line(other),
+    }
+}
+
+/// What a parameter is without a value, for its empty field.
+fn default_text(default: DefaultValue) -> String {
+    match default {
+        DefaultValue::Required => "needed".to_owned(),
+        DefaultValue::Unset => "not set".to_owned(),
+        DefaultValue::Book(what) => format!("needed, or {what}"),
+        DefaultValue::Bool(on) => if on { "on" } else { "off" }.to_owned(),
+        DefaultValue::Int(number) => number.to_string(),
+        DefaultValue::Float(number) => number.to_string(),
+        DefaultValue::Word(word) => word.to_owned(),
+    }
 }
 
 impl WorkflowView {
-    pub fn show(&mut self, ui: &mut Ui) {
-        let palette = palette(ui);
-        let frame = Frame::new().fill(ui.visuals().panel_fill);
-        Panel::top("workflow")
-            .frame(frame.inner_margin(Margin::symmetric(16, 12)))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for name in ["New", "Open workflow…", "Save"] {
-                        ui.add_enabled(false, Button::new(name));
+    pub fn is_running(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub fn is_changed(&self) -> bool {
+        self.history.file != self.saved
+    }
+
+    fn say(&mut self, level: Level, text: impl Into<String>) {
+        self.messages.push((level, text.into()));
+    }
+
+    fn show_document(
+        &mut self,
+        document: Document,
+        path: Option<PathBuf>,
+        on_disk: Option<Vec<u8>>,
+    ) {
+        self.history = History::new(&document);
+        self.saved = self.history.file.clone();
+        self.document = document;
+        (self.path, self.on_disk) = (path, on_disk);
+        (self.selected, self.draft, self.board, self.finished) = (None, None, None, None);
+        self.messages.clear();
+        self.checker = Checker::default();
+        self.fit = Fit::In(3);
+    }
+
+    fn read(&mut self, path: PathBuf) {
+        let on_disk = fs::read(&path).ok();
+        let file = match read(&path) {
+            Ok(file) => file,
+            Err(error) => return self.say(Level::Error, error.to_string()),
+        };
+        match Document::from_json(&file) {
+            Some(document) => self.show_document(document, Some(path), on_disk),
+            None => {
+                let text = format!(
+                    "{} has something that would be lost here, so it was not opened.\n\
+                     `nmanga orchestra validate` tells what is wrong with it.",
+                    path.display()
+                );
+                self.say(Level::Error, text);
+            }
+        }
+    }
+
+    /// Opens a file, or asks first if that would lose changes.
+    pub fn open(&mut self, path: PathBuf) {
+        self.leave(Next::Open(Some(path)));
+    }
+
+    /// Asks what to do with changes, and then goes on.
+    pub fn close(&mut self) {
+        self.leave(Next::Close);
+    }
+
+    fn leave(&mut self, next: Next) {
+        if self.job.is_some() {
+            return self.say(Level::Warning, "Stop the run first");
+        }
+        match self.is_changed() {
+            true => self.question = Some(Question::Unsaved(next)),
+            false => self.go_on(next),
+        }
+    }
+
+    fn go_on(&mut self, next: Next) {
+        match next {
+            Next::New => self.show_document(Document::default(), None, None),
+            Next::Open(Some(path)) => self.read(path),
+            Next::Open(None) => {
+                let dialog = FileDialog::new().add_filter("Workflows", &["json"]);
+                if let Some(path) = self.start(dialog).pick_file() {
+                    self.read(path);
+                }
+            }
+            Next::Close => self.may_close = true,
+        }
+    }
+
+    /// Dialogs start next to the file.
+    fn start(&self, dialog: FileDialog) -> FileDialog {
+        match self.path.as_deref().and_then(Path::parent) {
+            Some(folder) => dialog.set_directory(folder),
+            None => dialog,
+        }
+    }
+
+    /// Saves to the file, or to one that is asked for, and then goes on.
+    fn save(&mut self, as_other: bool, next: Option<Next>) {
+        let path = match (&self.path, as_other) {
+            (Some(path), false) => path.clone(),
+            _ => {
+                let name = match self.document.name.trim() {
+                    "" => "workflow",
+                    name => name,
+                };
+                let name = format!("{}.json", name.replace(['/', '\\', ':'], " "));
+                let dialog = FileDialog::new().add_filter("Workflows", &["json"]);
+                let Some(path) = self.start(dialog.set_file_name(name)).save_file() else {
+                    return;
+                };
+                // The dialog has asked whether to replace it.
+                return self.write(path, next);
+            }
+        };
+        let is_same = match fs::read(&path) {
+            Ok(now) => self.on_disk.as_ref() == Some(&now),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        };
+        match is_same {
+            true => self.write(path, next),
+            false => self.question = Some(Question::Changed(path, next)),
+        }
+    }
+
+    fn write(&mut self, path: PathBuf, next: Option<Next>) {
+        let file = self.document.to_json();
+        let text = to_text(&file).into_bytes();
+        if let Err(error) = write_bytes(&path, &text) {
+            let text = format!("cannot write {}: {error}", path.display());
+            return self.say(Level::Error, text);
+        }
+        self.messages.retain(|(level, _)| *level != Level::Error);
+        self.history.follow(&self.document, None);
+        self.saved = file;
+        (self.path, self.on_disk) = (Some(path), Some(text));
+        if let Some(next) = next {
+            self.go_on(next);
+        }
+    }
+
+    fn restore(&mut self, document: Option<Document>) {
+        if let Some(document) = document {
+            self.document = document;
+            self.draft = None;
+            self.forget_run();
+        }
+    }
+
+    fn order(&self) -> Order {
+        let mut file = self.document.to_json();
+        if let Some(file) = file.as_object_mut() {
+            // Moving a node changes nothing.
+            file.remove("layout");
+        }
+        let inputs = self.document.inputs.iter();
+        let values = inputs.filter_map(|input| {
+            let value = self.values.get(&input.name)?.trim();
+            (!value.is_empty()).then(|| (input.name.clone(), value.to_owned()))
+        });
+        Order {
+            file,
+            path: self.path.clone(),
+            values: values.collect(),
+            book: typed_path(&self.book),
+            volumes: self.volumes.clone(),
+            is_recursive: self.is_recursive,
+        }
+    }
+
+    fn can_run(&self) -> bool {
+        let findings = self.checker.findings.as_ref();
+        self.job.is_none() && findings.is_some_and(|findings| findings.mistakes.is_empty())
+    }
+
+    fn run(&mut self, context: &Context) {
+        self.messages.clear();
+        (self.board, self.finished) = (None, None);
+        self.job = Some(Job::start(self.order(), self.threads, self.force, context));
+    }
+
+    /// Asks a run to stop.
+    pub fn stop(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancel.cancel();
+            // Without an answer the run goes on to where it sees that.
+            if matches!(self.question, Some(Question::Confirm(..))) {
+                self.question = None;
+            }
+        }
+    }
+
+    /// The numbers and errors of a run are about the workflow as it was.
+    fn forget_run(&mut self) {
+        if self.job.is_none() {
+            self.board = None;
+            self.messages.retain(|(level, _)| *level != Level::Error);
+        }
+    }
+
+    /// Takes over what the run has done since the last frame.
+    fn follow_job(&mut self) {
+        while let Some(job) = &self.job {
+            match job.told.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(Told::Started(board)) => self.board = Some(board),
+                Ok(Told::Say(level, text)) => self.say(level, text),
+                Ok(Told::Ask(text, reply)) => {
+                    if !job.cancel.is_cancelled() {
+                        self.question = Some(Question::Confirm(text, reply));
                     }
-                    ui.add_space(6.0);
-                    ui.label(look::bold("clean a folder"));
-                    ui.weak("an example, this tab only shows how it will look");
-                });
-            });
-        Panel::right("nodes")
+                }
+                Ok(Told::Done(done)) => self.end(done),
+                Err(TryRecvError::Disconnected) => self.end(Err((Level::Error, GONE.to_owned()))),
+            }
+        }
+    }
+
+    fn end(&mut self, done: Result<Vec<nmanga_orchestra::Saved>, (Level, String)>) {
+        let time = self.job.take().map(|job| job.start.elapsed());
+        if let Some(board) = &mut self.board {
+            board.end(done.is_ok());
+        }
+        match done {
+            Ok(saved) => {
+                for target in saved {
+                    let path = target.path.display();
+                    match target.pages {
+                        0 => self.say(Level::Warning, format!("Nothing to save to {path}")),
+                        pages => {
+                            let text = format!("Saved {} to {path}", count(pages, "page"));
+                            self.say(Level::Info, text);
+                            self.finished = match target.path.is_dir() {
+                                true => Some(target.path),
+                                false => target.path.parent().map(Path::to_path_buf),
+                            };
+                        }
+                    }
+                }
+                let time = clock(time.unwrap_or_default());
+                self.say(Level::Info, format!("Done in {time}"));
+            }
+            Err((level, text)) => self.say(level, text),
+        }
+        self.checker.check_again();
+    }
+
+    /// Belongs into every frame, also while another view is shown.
+    pub fn update(&mut self, context: &Context) {
+        self.follow_job();
+        if self.job.is_some() {
+            context.request_repaint_after(FRAME);
+        }
+        // Something else may have changed the files meanwhile.
+        let has_focus = context.input(|input| input.focused);
+        if has_focus && !self.had_focus {
+            self.checker.check_again();
+        }
+        self.had_focus = has_focus;
+        self.checker.follow(self.order(), context);
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        self.shortcuts(ui);
+        let order = self.order();
+        let side = Frame::new().fill(ui.visuals().panel_fill);
+        Panel::top("workflow")
+            .frame(side.inner_margin(Margin::symmetric(16, 12)))
+            .show(ui, |ui| self.toolbar(ui));
+        Panel::left("nodes")
+            .resizable(false)
+            .exact_size(214.0)
+            .frame(side.inner_margin(Margin::same(16)))
+            .show(ui, |ui| self.list(ui));
+        Panel::right("settings")
             .resizable(true)
             .default_size(320.0)
-            .size_range(260.0..=520.0)
-            .frame(frame.inner_margin(Margin::same(16)))
+            .size_range(280.0..=560.0)
+            .frame(side.inner_margin(Margin::same(16)))
             .show(ui, |ui| {
                 Panel::bottom("workflow run")
                     .frame(Frame::new().inner_margin(Margin {
                         top: 14,
                         ..Margin::ZERO
                     }))
-                    .show(ui, |ui| {
-                        let size = vec2(ui.available_width(), 36.0);
-                        look::primary(ui, false, size, "Run");
-                    });
-                self.list(ui);
+                    .show(ui, |ui| self.runner(ui));
+                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    // The bar would be over the fields.
+                    ui.set_width(ui.available_width() - 10.0);
+                    match self
+                        .selected
+                        .filter(|id| self.document.graph.get_node(*id).is_some())
+                    {
+                        Some(node) => self.node(ui, node),
+                        None => self.settings(ui),
+                    }
+                });
             });
+
+        let (by_node, others) = self.mistakes();
+        if !others.is_empty() || !self.messages.is_empty() {
+            Panel::bottom("workflow messages")
+                .frame(side.inner_margin(Margin::symmetric(16, 10)))
+                .show(ui, |ui| self.messages(ui, &others));
+        }
         CentralPanel::default()
-            .frame(Frame::new().fill(palette.canvas))
-            .show(ui, |ui| {
-                let mut viewer = Viewer {
-                    palette,
-                    middle: &mut self.middle,
-                };
-                SnarlWidget::new()
-                    .id_salt("workflow")
-                    .style(style(ui, palette))
-                    .show(&mut self.graph, &mut viewer, ui);
+            .frame(Frame::new().fill(palette(ui).canvas))
+            .show(ui, |ui| self.canvas(ui, &by_node));
+        self.ask(ui.ctx());
+
+        // Not in the middle of a drag.
+        if !ui.input(|input| input.pointer.any_down()) {
+            let field = ui.memory(|memory| memory.focused());
+            let field = field.filter(|_| ui.ctx().text_edit_focused());
+            self.history.follow(&self.document, field);
+        }
+        if self.order() != order {
+            self.forget_run();
+        }
+    }
+
+    fn shortcuts(&mut self, ui: &Ui) {
+        if self.question.is_some() {
+            return;
+        }
+        let pressed = |shortcut| ui.input_mut(|input| input.consume_shortcut(shortcut));
+        if pressed(&SAVE) {
+            self.save(false, None);
+        }
+        // A field has its own, and takes these keys itself.
+        if ui.ctx().text_edit_focused() {
+            return;
+        }
+        // The one with more keys first, as the other one would take it too.
+        if pressed(&REDO) {
+            let document = self.history.redo();
+            self.restore(document);
+        } else if pressed(&UNDO) {
+            let document = self.history.undo();
+            self.restore(document);
+        }
+        let delete = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+        if delete(Key::Delete) || delete(Key::Backspace) {
+            let mut nodes = get_selected_nodes(Self::graph_id(), ui.ctx());
+            nodes.extend(self.selected.take());
+            for node in nodes {
+                if self.document.graph.get_node(node).is_some() {
+                    self.document.graph.remove_node(node);
+                }
+            }
+        }
+    }
+
+    fn graph_id() -> Id {
+        Id::unique("workflow graph")
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let is_idle = self.job.is_none();
+            if ui.add_enabled(is_idle, Button::new("New")).clicked() {
+                self.leave(Next::New);
+            }
+            if ui
+                .add_enabled(is_idle, Button::new("Open workflow…"))
+                .clicked()
+            {
+                self.leave(Next::Open(None));
+            }
+            if ui.button("Save").clicked() {
+                self.save(false, None);
+            }
+            if ui.button("Save as…").clicked() {
+                self.save(true, None);
+            }
+            ui.add_space(6.0);
+            if ui
+                .add_enabled(self.history.can_undo(), Button::new("Undo"))
+                .clicked()
+            {
+                let document = self.history.undo();
+                self.restore(document);
+            }
+            if ui
+                .add_enabled(self.history.can_redo(), Button::new("Redo"))
+                .clicked()
+            {
+                let document = self.history.redo();
+                self.restore(document);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("Show all")
+                    .on_hover_text("Fit every node into the view")
+                    .clicked()
+                {
+                    self.fit = Fit::In(1);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    let (name, state) = match &self.path {
+                        Some(path) => (file_name(path), self.is_changed().then_some("changed")),
+                        None => ("New workflow".to_owned(), Some("not saved")),
+                    };
+                    let name = ui.add(Label::new(look::bold(name)).truncate());
+                    if let Some(path) = &self.path {
+                        name.on_hover_text(path.display().to_string());
+                    }
+                    if let Some(state) = state {
+                        ui.weak(state);
+                    }
+                });
             });
+        });
     }
 
     /// Every node type. A click adds one.
     fn list(&mut self, ui: &mut Ui) {
         ui.heading("Nodes");
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_width(ui.available_width() - 10.0);
+            // So that all of them fit into the window.
+            let spacing = ui.spacing_mut();
+            (spacing.item_spacing.y, spacing.interact_size.y) = (4.0, 24.0);
+            spacing.button_padding.y = 2.0;
+            let size = vec2(ui.available_width(), 0.0);
             for kind in NODES {
-                let row = Button::new((
-                    look::bold(kind.name),
-                    RichText::new("+").color(palette(ui).accent),
-                ));
-                if ui.add(row).on_hover_text("Add this node").clicked() {
+                let plus = RichText::new("+").color(palette(ui).accent);
+                let row = Button::new(kind.title).right_text(plus).min_size(size);
+                if ui.add(row).on_hover_text(kind.help).clicked() {
                     // Not right on top of the one before.
-                    let step = (self.graph.nodes().count() % 8) as f32 * 24.0;
-                    self.graph
-                        .insert_node(self.middle + Vec2::splat(step), kind);
+                    let step = (self.document.graph.nodes().count() % 8) as f32 * 24.0;
+                    let at = self.middle + Vec2::splat(step);
+                    self.selected = Some(add(&mut self.document.graph, kind, at));
                 }
-                ui.add(Label::new(RichText::new(kind.help).small().weak()).wrap());
-                ui.add_space(8.0);
             }
         });
     }
-}
 
-fn style(ui: &Ui, palette: &Palette) -> SnarlStyle {
-    let visuals = ui.visuals();
-    let line = visuals.window_stroke;
-    let faint = match visuals.dark_mode {
-        true => visuals.panel_fill,
-        false => visuals.widgets.inactive.bg_fill,
-    };
-    let node = Frame::new()
-        .fill(visuals.panel_fill)
-        .stroke(line)
-        .corner_radius(3)
-        .inner_margin(Margin::symmetric(10, 7));
-    let header = Frame::new()
-        .fill(visuals.widgets.inactive.bg_fill)
-        .corner_radius(CornerRadius {
-            nw: 3,
-            ne: 3,
-            ..CornerRadius::ZERO
-        })
-        .inner_margin(Margin::symmetric(10, 7));
-    SnarlStyle {
-        node_frame: Some(node),
-        header_frame: Some(header),
-        collapsible: Some(false),
-        bg_frame: Some(Frame::new().fill(palette.canvas)),
-        bg_pattern: Some(BackgroundPattern::grid(vec2(32.0, 32.0), 0.0)),
-        bg_pattern_stroke: Some(Stroke::new(1.0, faint)),
-        header_drag_space: Some(Vec2::ZERO),
-        pin_size: Some(11.0),
-        pin_stroke: Some(Stroke::NONE),
-        wire_width: Some(2.0),
-        wire_style: Some(WireStyle::Bezier5),
-        ..SnarlStyle::new()
-    }
-}
-
-struct Viewer<'a> {
-    palette: &'static Palette,
-    middle: &'a mut Pos2,
-}
-
-impl Viewer<'_> {
-    fn color(&self, kind: Option<Kind>) -> Color32 {
-        match kind {
-            Some(Kind::Files) => self.palette.warning,
-            Some(Kind::Images) => self.palette.accent,
-            None => self.palette.weak,
-        }
-    }
-}
-
-/// What leaves a node, or `None` if nothing is connected that would tell.
-fn gives(graph: &Graph, node: NodeId, hops: usize) -> Option<Kind> {
-    match graph[node].gives {
-        Gives::Nothing => None,
-        Gives::Kind(kind) => Some(kind),
-        // There may be a circle.
-        Gives::Same if hops == 0 => None,
-        Gives::Same => {
-            let pin = graph.in_pin(InPinId { node, input: 0 });
-            let mut before = pin.remotes.iter();
-            before.find_map(|from| gives(graph, from.node, hops - 1))
-        }
-    }
-}
-
-const HOPS: usize = 32;
-
-impl SnarlViewer<&'static NodeType> for Viewer<'_> {
-    fn title(&mut self, node: &&'static NodeType) -> String {
-        node.name.to_owned()
-    }
-
-    fn show_header(
-        &mut self,
-        node: NodeId,
-        _: &[InPin],
-        _: &[OutPin],
-        ui: &mut Ui,
-        graph: &mut Graph,
-    ) {
-        ui.add(Label::new(look::bold(graph[node].name)).sense(Sense::hover()))
-            .on_hover_text(graph[node].help);
-    }
-
-    fn inputs(&mut self, node: &&'static NodeType) -> usize {
-        usize::from(node.takes != Takes::Nothing)
-    }
-
-    fn show_input(
-        &mut self,
-        pin: &InPin,
-        ui: &mut Ui,
-        graph: &mut Graph,
-    ) -> impl SnarlPin + 'static {
-        let kind = match graph[pin.id.node].takes {
-            Takes::One(kind) => kind,
-            _ => None,
+    /// The mistakes by the names of their nodes, and those of no node.
+    fn mistakes(&self) -> (ByNode, Vec<(Level, String)>) {
+        let (mut by_node, mut others) = (ByNode::new(), Vec::new());
+        // Without any node there is no need to say so.
+        let is_empty = self.document.graph.nodes().next().is_none();
+        let Some(findings) = self.checker.findings.as_ref().filter(|_| !is_empty) else {
+            return (by_node, others);
         };
-        ui.weak(kind.map_or("pages", Kind::name));
-        PinInfo::circle().with_fill(self.color(kind))
+        for mistake in &findings.mistakes {
+            let mut nodes = self.document.graph.nodes();
+            let of_node = nodes.find_map(|node| {
+                let text = mistake.strip_prefix(&format!("`{}`: ", node.name))?;
+                Some((node.name.clone(), text.to_owned()))
+            });
+            match of_node {
+                Some((name, text)) => {
+                    others.push((Level::Error, mistake.clone()));
+                    by_node.entry(name).or_default().push(text);
+                }
+                None => others.push((Findings::level(mistake), mistake.clone())),
+            }
+        }
+        let warnings = findings.warnings.iter();
+        others.extend(warnings.map(|text| (Level::Warning, text.clone())));
+        (by_node, others)
     }
 
-    fn outputs(&mut self, node: &&'static NodeType) -> usize {
-        match node.gives {
-            Gives::Nothing => 0,
-            _ => node.outputs.len().max(1),
+    fn messages(&self, ui: &mut Ui, mistakes: &[(Level, String)]) {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ScrollArea::vertical()
+            .max_height(132.0)
+            .auto_shrink([false, true])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for (level, text) in mistakes.iter().chain(&self.messages) {
+                    say_in(ui, *level, text);
+                }
+            });
+    }
+
+    fn canvas(&mut self, ui: &mut Ui, mistakes: &ByNode) {
+        let palette = palette(ui);
+        let statuses = self.board.as_ref().map(Board::statuses).unwrap_or_default();
+        let canvas = ui.max_rect();
+        let before = self.document.graph.nodes().count();
+        let mut viewer = Viewer {
+            palette,
+            canvas,
+            layer: ui.layer_id(),
+            middle: &mut self.middle,
+            selected: self.selected,
+            mistakes,
+            statuses: &statuses,
+            fit: &mut self.fit,
+            around: Rect::NOTHING,
+            pressed: None,
+        };
+        let response = SnarlWidget::new()
+            .id(Self::graph_id())
+            .style(style(ui, palette))
+            .show(&mut self.document.graph, &mut viewer, ui);
+        let (around, pressed) = (viewer.around, viewer.pressed);
+        if pressed.is_some() {
+            self.selected = pressed;
+        } else if response.clicked() {
+            self.selected = None;
+        }
+        if before == 0 {
+            let text = "Choose a node on the left, or right-click here";
+            ui.put(canvas, Label::new(RichText::new(text).weak()));
+        }
+        self.fit = match self.fit {
+            Fit::In(0) if around.is_finite() => Fit::To(around),
+            Fit::In(0) => Fit::No,
+            Fit::In(frames) => Fit::In(frames - 1),
+            fit => fit,
+        };
+        if self.fit != Fit::No {
+            ui.ctx().request_repaint();
         }
     }
 
-    fn show_output(
-        &mut self,
-        pin: &OutPin,
+    /// The button that runs the workflow, or stops it.
+    fn runner(&mut self, ui: &mut Ui) {
+        if let Some(folder) = self.finished.clone()
+            && ui.button("Show the folder").clicked()
+            && let Err(error) = show_folder(&folder)
+        {
+            self.say(Level::Error, format!("cannot show the folder: {error}"));
+        }
+        let size = vec2(ui.available_width(), 36.0);
+        let Some(job) = &self.job else {
+            if look::primary(ui, self.can_run(), size, "Run").clicked() {
+                self.run(ui.ctx());
+            }
+            return;
+        };
+        let text = match job.cancel.is_cancelled() {
+            true => "Stopping…".to_owned(),
+            false => format!("Running for {}", clock(job.start.elapsed())),
+        };
+        let is_stopping = job.cancel.is_cancelled();
+        ui.weak(text);
+        let stop = Button::new((Atom::grow(), "Stop", Atom::grow())).min_size(size);
+        if ui.add_enabled(!is_stopping, stop).clicked() {
+            self.stop();
+        }
+    }
+
+    /// A field for a name that has to fit. Gives the new one once it does.
+    fn name(
         ui: &mut Ui,
-        graph: &mut Graph,
-    ) -> impl SnarlPin + 'static {
-        let kind = gives(graph, pin.id.node, HOPS);
-        let name = graph[pin.id.node].outputs.get(pin.id.output);
-        ui.weak(name.copied().unwrap_or(kind.map_or("pages", Kind::name)));
-        PinInfo::circle().with_fill(self.color(kind))
+        draft: &mut Option<(Id, String)>,
+        (id, label): (Id, &str),
+        now: &str,
+        check: impl Fn(&str) -> Result<(), &'static str>,
+    ) -> Option<String> {
+        let mut text = match draft {
+            Some((of, text)) if *of == id => text.clone(),
+            _ => now.to_owned(),
+        };
+        let mistake = check(&text).err();
+        let label = ui.weak(label);
+        let edit = TextEdit::singleline(&mut text)
+            .id(id)
+            .desired_width(f32::INFINITY);
+        let response = field(ui, edit, mistake).labelled_by(label.id);
+        if let Some(mistake) = mistake {
+            say_in(ui, Level::Error, mistake);
+        }
+        let mut new = None;
+        if response.changed() {
+            new = check(&text).is_ok().then(|| text.clone());
+            *draft = Some((id, text));
+        }
+        if response.lost_focus() {
+            *draft = None;
+        }
+        new
     }
 
-    fn has_node_menu(&mut self, _: &&'static NodeType) -> bool {
-        true
-    }
+    /// The settings of one node.
+    fn node(&mut self, ui: &mut Ui, id: NodeId) {
+        let kind = self.document.graph[id].kind;
+        let mut is_removed = false;
+        ui.horizontal(|ui| {
+            ui.heading(kind.title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("Close")
+                    .on_hover_text("Back to the settings of the workflow")
+                    .clicked()
+                {
+                    self.selected = None;
+                }
+                is_removed = ui.button("Remove").clicked();
+            });
+        });
+        if is_removed {
+            self.document.graph.remove_node(id);
+            self.selected = None;
+            return;
+        }
+        ui.add(Label::new(RichText::new(kind.help).weak()).wrap());
+        ui.add_space(4.0);
 
-    fn show_node_menu(
-        &mut self,
-        node: NodeId,
-        _: &[InPin],
-        _: &[OutPin],
-        ui: &mut Ui,
-        graph: &mut Graph,
-    ) {
-        if ui.button("Remove").clicked() {
-            graph.remove_node(node);
-            ui.close();
+        let graph = &self.document.graph;
+        let check = |name: &str| {
+            let is_other = |(other, _, node): (NodeId, Pos2, &document::Node)| {
+                other != id && node.name == name
+            };
+            if name.is_empty() || name.contains('.') {
+                Err("a name cannot be empty or have a `.`")
+            } else if graph.nodes_pos_ids().any(is_other) {
+                Err("another node has this name")
+            } else {
+                Ok(())
+            }
+        };
+        let field = (Id::unique(("node name", id)), "Name");
+        let new = Self::name(ui, &mut self.draft, field, &graph[id].name, check);
+        if let Some(name) = new {
+            self.document.graph[id].name = name;
+        }
+        let (mistakes, _) = self.mistakes();
+        for mistake in mistakes
+            .get(&self.document.graph[id].name)
+            .into_iter()
+            .flatten()
+        {
+            say_in(ui, Level::Error, mistake);
+        }
+
+        let Document { inputs, graph, .. } = &mut self.document;
+        let params = &mut graph[id].params;
+        for param in kind.params {
+            ui.add_space(8.0);
+            ui.push_id((id, param.name), |ui| {
+                show_param(ui, param, params, inputs, &mut self.values);
+            });
+        }
+        let is_known = |name: &str| kind.params.iter().any(|param| param.name == name);
+        let unknown = params.keys().find(|name| !is_known(name)).cloned();
+        if let Some(name) = unknown {
+            ui.add_space(8.0);
+            if ui.button(format!("Remove `{name}`")).clicked() {
+                params.remove(&name);
+            }
         }
     }
 
-    fn connect(&mut self, from: &OutPin, to: &InPin, graph: &mut Graph) {
-        if graph[to.id.node].takes != Takes::Many {
-            graph.drop_inputs(to.id);
+    /// The settings of the workflow, and of the run.
+    fn settings(&mut self, ui: &mut Ui) {
+        ui.heading("Workflow");
+        let label = ui.weak("Name");
+        ui.add(TextEdit::singleline(&mut self.document.name).desired_width(f32::INFINITY))
+            .labelled_by(label.id);
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.heading("Inputs");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("Add")
+                    .on_hover_text("A value to give for each run")
+                    .clicked()
+                {
+                    let name = free_name("input", |name| self.document.has_input(name));
+                    let kind = INPUT_KINDS[0];
+                    self.document.inputs.push(Input { name, kind });
+                }
+            });
+        });
+        let mut removed = None;
+        for at in 0..self.document.inputs.len() {
+            if self.input(ui, at) {
+                removed = Some(at);
+            }
         }
-        graph.connect(from.id, to.id);
+        if let Some(at) = removed {
+            self.document.inputs.remove(at);
+        }
+
+        ui.add_space(10.0);
+        ui.heading("Options");
+        ui.weak("Book file");
+        path_field(
+            ui,
+            "Book file",
+            "to run once for each volume",
+            ParamKind::File,
+            &mut self.book,
+        );
+        let has_book = typed_path(&self.book).is_some();
+        if has_book {
+            let label = ui.weak("Volumes");
+            let edit = TextEdit::singleline(&mut self.volumes).desired_width(f32::INFINITY);
+            ui.add(edit.hint_text("all, or such as 1, 2-3"))
+                .labelled_by(label.id);
+        }
+        ui.add_enabled(
+            !has_book,
+            Checkbox::new(&mut self.is_recursive, "Once for each folder inside"),
+        )
+        .on_hover_text("For a folder with the folders of several volumes");
+        ui.checkbox(&mut self.force, "Replace files that exist");
+        ui.horizontal(|ui| {
+            let label = ui.label("Pages at once");
+            ui.add(DragValue::new(&mut self.threads).range(1..=1024))
+                .labelled_by(label.id);
+        });
     }
 
-    fn draw_background(
-        &mut self,
-        background: Option<&BackgroundPattern>,
-        viewport: &Rect,
-        snarl_style: &SnarlStyle,
-        style: &Style,
-        painter: &Painter,
-        _: &Graph,
-    ) {
-        *self.middle = viewport.center();
-        if let Some(background) = background {
-            background.draw(viewport, snarl_style, style, painter);
+    /// One input with its value for the run. `true` if it is to be removed.
+    fn input(&mut self, ui: &mut Ui, at: usize) -> bool {
+        let mut is_removed = false;
+        let Input { name, kind } = self.document.inputs[at].clone();
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(look::bold(&name));
+            ui.weak(kind);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let config =
+                    MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+                let (button, _) = MenuButton::new("Edit").config(config).ui(ui, |ui| {
+                    ui.set_width(200.0);
+                    let check = |new: &str| {
+                        let mut others = self.document.inputs.iter().enumerate();
+                        if new.is_empty() || new.contains('=') {
+                            Err("a name cannot be empty or have a `=`")
+                        } else if others.any(|(other, input)| other != at && input.name == new) {
+                            Err("another input has this name")
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    let field = (Id::unique(("input name", at)), "Name");
+                    if let Some(new) = Self::name(ui, &mut self.draft, field, &name, check) {
+                        if let Some(value) = self.values.get(&name).cloned() {
+                            self.values.insert(new.clone(), value);
+                        }
+                        self.document.rename_input(at, &new);
+                    }
+                    ui.horizontal(|ui| {
+                        for known in INPUT_KINDS {
+                            if ui.add(Button::new(known).selected(known == kind)).clicked() {
+                                self.document.inputs[at].kind = known;
+                            }
+                        }
+                    });
+                    if ui.button("Remove").clicked() {
+                        is_removed = true;
+                        ui.close();
+                    }
+                });
+                button.on_hover_text(format!("Change the input {name}"));
+            });
+        });
+        let value = self.values.entry(name.clone()).or_default();
+        let kind = match kind {
+            "folder" => ParamKind::Folder,
+            "file" => ParamKind::File,
+            _ => ParamKind::Text,
+        };
+        path_field(ui, &name, "", kind, value);
+        is_removed
+    }
+
+    fn ask(&mut self, context: &Context) {
+        let Some(question) = &self.question else {
+            return;
+        };
+        let (title, text, yes) = match question {
+            Question::Unsaved(_) => (
+                "Save the changes?",
+                "They are lost without that.".to_owned(),
+                "Save",
+            ),
+            Question::Changed(path, _) => (
+                "Replace the file?",
+                format!("{} has been changed by something else.", path.display()),
+                "Replace",
+            ),
+            Question::Confirm(text, _) => ("Go on?", text.clone(), "Go on"),
+        };
+        let frame = Frame::window(&context.global_style()).inner_margin(20);
+        let modal = Modal::new(Id::unique("workflow question")).frame(frame);
+        let modal = modal.show(context, |ui| {
+            ui.set_width(460.0);
+            ui.heading(title);
+            ui.add_space(4.0);
+            ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| ui.label(text));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let size = vec2(0.0, ui.spacing().interact_size.y);
+                let yes = look::primary(ui, true, size, yes).clicked();
+                let is_unsaved = matches!(question, Question::Unsaved(_));
+                let drop = is_unsaved && ui.button("Do not save").clicked();
+                let no = match question {
+                    Question::Confirm(..) => "Stop",
+                    _ => "Go back",
+                };
+                (yes, drop, ui.button(no).clicked())
+            })
+            .inner
+        });
+        let (yes, drop, no) = modal.inner;
+        // A click next to it is no answer for a run.
+        let is_left = modal.should_close() && !matches!(question, Question::Confirm(..));
+        if !(yes || drop || no || is_left) {
+            return;
         }
+        match self.question.take() {
+            Some(Question::Unsaved(next)) if yes => self.save(false, Some(next)),
+            Some(Question::Unsaved(next)) if drop => self.go_on(next),
+            Some(Question::Changed(path, next)) if yes => self.write(path, next),
+            Some(Question::Confirm(_, reply)) => {
+                // The run may have ended meanwhile.
+                let _ = reply.send(yes);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A text field, with a button for a path. `true` if it was changed.
+fn path_field(ui: &mut Ui, name: &str, hint: &str, kind: ParamKind, text: &mut String) -> bool {
+    let is_path = matches!(kind, ParamKind::Folder | ParamKind::File);
+    let mut is_changed = false;
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        ui.set_max_height(ui.spacing().interact_size.y);
+        if is_path
+            && ui
+                .button("Choose…")
+                .on_hover_text(format!("Choose {name}"))
+                .clicked()
+        {
+            let near = typed_path(text);
+            let near = near
+                .as_deref()
+                .and_then(|path| path.ancestors().find(|path| path.is_dir()));
+            let dialog = match near {
+                Some(folder) => FileDialog::new().set_directory(folder),
+                None => FileDialog::new(),
+            };
+            let chosen = match kind {
+                ParamKind::Folder => dialog.pick_folder(),
+                _ => dialog.pick_file(),
+            };
+            if let Some(path) = chosen {
+                *text = path.display().to_string();
+                is_changed = true;
+            }
+        }
+        let edit = TextEdit::singleline(text)
+            .desired_width(f32::INFINITY)
+            .hint_text(hint);
+        let response = ui.add(edit);
+        crate::parts::name_field(ui, &response, name, text);
+        is_changed |= response.changed();
+        if is_path && !text.is_empty() {
+            // The field is often too short for it.
+            response.on_hover_text(text.as_str());
+        }
+    });
+    is_changed
+}
+
+fn show_param(
+    ui: &mut Ui,
+    param: &Param,
+    params: &mut Map<String, Value>,
+    inputs: &mut Vec<Input>,
+    values: &mut BTreeMap<String, String>,
+) {
+    let kind = match param.kind {
+        ParamKind::Folder => "folder",
+        ParamKind::File => "file",
+        _ => "text",
+    };
+    let name = label(param.name);
+    ui.horizontal(|ui| {
+        match params.contains_key(param.name) {
+            true => ui.label(look::bold(&name)),
+            false => ui.label(&name),
+        };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (button, _) = MenuButton::new("Input").ui(ui, |ui| {
+                for input in inputs
+                    .iter()
+                    .filter(|input| input.kind == kind || input.kind == "text")
+                {
+                    if ui.button(&input.name).clicked() {
+                        params.insert(param.name.into(), format!("${}", input.name).into());
+                    }
+                }
+                if ui.button("New input").clicked() {
+                    let name = if param.name == "path" {
+                        kind
+                    } else {
+                        param.name
+                    };
+                    let is_taken = |name: &str| inputs.iter().any(|input| input.name == name);
+                    let name = free_name(name, is_taken);
+                    let link = format!("${name}").into();
+                    if let Some(value) = params.insert(param.name.into(), link) {
+                        values.insert(name.clone(), text_of(&value));
+                    }
+                    inputs.push(Input { name, kind });
+                }
+            });
+            button.on_hover_text("Take this from an input, to give it for each run");
+            if params.contains_key(param.name) && ui.button("Reset").clicked() {
+                params.remove(param.name);
+            }
+        });
+    });
+
+    let value = params.get(param.name);
+    let default = default_text(param.default);
+    if let Some(input) = value
+        .and_then(Value::as_str)
+        .and_then(|text| text.strip_prefix('$'))
+    {
+        ui.label(RichText::new(format!("from the input {input}")).color(palette(ui).accent));
+    } else {
+        match (param.kind, param.default, value) {
+            (ParamKind::Bool, DefaultValue::Bool(usual), None | Some(Value::Bool(_))) => {
+                let mut on = value.and_then(Value::as_bool).unwrap_or(usual);
+                let name = if on { "on" } else { "off" };
+                if ui.checkbox(&mut on, name).changed() {
+                    match on == usual {
+                        true => params.remove(param.name),
+                        false => params.insert(param.name.into(), on.into()),
+                    };
+                }
+            }
+            (ParamKind::Choice(words), ..) => {
+                let now = value.map(text_of);
+                let shown = now.clone().unwrap_or_else(|| default.clone());
+                let combo = ComboBox::from_id_salt("choice").selected_text(shown);
+                combo.width(ui.available_width()).show_ui(ui, |ui| {
+                    for word in words {
+                        if ui
+                            .selectable_label(now.as_deref() == Some(*word), *word)
+                            .clicked()
+                        {
+                            params.insert(param.name.into(), (*word).into());
+                        }
+                    }
+                });
+            }
+            _ => {
+                let mut text = value.map(text_of).unwrap_or_default();
+                if path_field(ui, &name, &default, param.kind, &mut text) {
+                    match text.is_empty() {
+                        true => params.remove(param.name),
+                        false => params.insert(param.name.into(), value_of(&text, param.kind)),
+                    };
+                }
+            }
+        }
+    }
+    ui.add(Label::new(RichText::new(param.help).small().weak()).wrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Instant;
+
+    use eframe::egui::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use nmanga_image::codec::white_png;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    type Window = Harness<'static, WorkflowView>;
+
+    fn window() -> Window {
+        let mut harness = Harness::builder()
+            .with_size([1280.0, 860.0])
+            .with_context_setup(look::apply)
+            .build_ui_state(
+                |ui, view: &mut WorkflowView| {
+                    view.update(ui.ctx());
+                    view.show(ui);
+                },
+                WorkflowView::default(),
+            );
+        wait(&mut harness, |view| view.checker.findings.is_some());
+        harness
+    }
+
+    #[track_caller]
+    fn wait(harness: &mut Window, is_done: impl Fn(&WorkflowView) -> bool) {
+        let start = Instant::now();
+        while !is_done(harness.state()) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "it takes too long: {}",
+                messages(harness)
+            );
+            harness.step();
+            thread::sleep(Duration::from_millis(5));
+        }
+        harness.run_steps(3);
+    }
+
+    fn click(harness: &mut Window, label: &str) {
+        harness.get_by_label(label).click();
+        harness.run_steps(3);
+    }
+
+    fn text<'a>(harness: &'a Window, label: &'a str) -> egui_kittest::Node<'a> {
+        harness.get_by_role_and_label(Role::TextInput, label)
+    }
+
+    fn messages(harness: &Window) -> String {
+        let messages = harness.state().messages.iter();
+        let messages: Vec<&str> = messages.map(|(_, text)| text.as_str()).collect();
+        messages.join("\n")
+    }
+
+    /// Three pages in `in`, and a workflow that saves them to its input `output`.
+    fn write_flow(dir: &TempDir, nodes_between: Value) -> PathBuf {
+        fs::create_dir(dir.path().join("in")).unwrap();
+        for page in ["001.png", "002.png", "003.png"] {
+            let page = dir.path().join("in").join(page);
+            fs::write(page, white_png((20, 30)).unwrap()).unwrap();
+        }
+        let mut file = json!({
+            "version": 1,
+            "inputs": {"output": {"type": "folder"}},
+            "nodes": {
+                "load": {"type": "load_folder", "params": {"path": "in"}},
+                "save": {"type": "save_folder", "from": "last", "params": {"path": "$output"}},
+            },
+        });
+        let nodes = file["nodes"].as_object_mut().unwrap();
+        nodes.extend(nodes_between.as_object().unwrap().clone());
+        let path = dir.path().join("flow.json");
+        fs::write(&path, file.to_string()).unwrap();
+        path
+    }
+
+    fn encode() -> Value {
+        json!({"last": {"type": "encode_jpeg", "from": "load", "params": {"quality": 90}}})
+    }
+
+    fn node(harness: &Window, name: &str) -> NodeId {
+        let graph = &harness.state().document.graph;
+        let mut nodes = graph.nodes_pos_ids();
+        nodes.find(|(.., node)| node.name == name).unwrap().0
+    }
+
+    fn mistakes(harness: &Window) -> Vec<String> {
+        harness
+            .state()
+            .checker
+            .findings
+            .as_ref()
+            .unwrap()
+            .mistakes
+            .clone()
+    }
+
+    #[test]
+    fn a_workflow_is_filled_in_and_runs() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        // The example is fine but for its values.
+        assert_eq!(mistakes(&harness).len(), 1, "{:?}", mistakes(&harness));
+        assert!(!harness.state().can_run());
+
+        harness.state_mut().open(write_flow(&dir, encode()));
+        wait(&mut harness, |view| view.checker.findings.is_some());
+        let output = dir.path().join("out");
+        text(&harness, "output").focus();
+        harness.step();
+        text(&harness, "output").type_text(&output.display().to_string());
+        wait(&mut harness, WorkflowView::can_run);
+        // That is not part of the file.
+        assert!(!harness.state().is_changed());
+
+        click(&mut harness, "Run");
+        wait(&mut harness, |view| !view.is_running());
+        assert!(
+            messages(&harness).contains("Saved 3 pages to"),
+            "{}",
+            messages(&harness)
+        );
+        assert!(output.join("002.jpg").is_file());
+        let statuses = harness.state().board.as_ref().unwrap().statuses();
+        assert!(
+            statuses["save"].text.starts_with("3 pages · "),
+            "{}",
+            statuses["save"].text
+        );
+        harness.get_by_label("Show the folder");
+
+        // The same folder again.
+        click(&mut harness, "Run");
+        wait(&mut harness, |view| !view.is_running());
+        assert!(
+            messages(&harness).contains("Replace files that exist"),
+            "{}",
+            messages(&harness)
+        );
+        click(&mut harness, "Replace files that exist");
+        assert_eq!(messages(&harness).lines().count(), 3);
+        click(&mut harness, "Run");
+        wait(&mut harness, |view| !view.is_running());
+        assert!(
+            messages(&harness).contains("Done in"),
+            "{}",
+            messages(&harness)
+        );
+    }
+
+    #[test]
+    fn a_node_is_changed_and_that_is_taken_back() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        let path = write_flow(&dir, encode());
+        harness.state_mut().open(path.clone());
+        wait(&mut harness, |view| view.checker.findings.is_some());
+        let last = node(&harness, "last");
+        harness.state_mut().selected = Some(last);
+        harness.run_steps(2);
+
+        let quality = text(&harness, "Quality");
+        assert_eq!(quality.accesskit_node().value().as_deref(), Some("90"));
+        quality.focus();
+        harness.step();
+        text(&harness, "Quality").type_text("0");
+        wait(&mut harness, |view| {
+            view.checker.findings.as_ref().unwrap().mistakes.len() == 2
+        });
+        let range = "takes a whole number from";
+        assert!(
+            mistakes(&harness)[1].contains(range),
+            "{:?}",
+            mistakes(&harness)
+        );
+
+        // A new name does not lose the link, and one that is taken is not used.
+        text(&harness, "Name").focus();
+        harness.step();
+        text(&harness, "Name").type_text("_one");
+        harness.run_steps(2);
+        let file = harness.state().document.to_json();
+        assert_eq!(file["nodes"]["save"]["from"], "last_one");
+        assert_eq!(file["nodes"]["last_one"]["params"]["quality"], 900);
+
+        assert!(harness.state().is_changed());
+        // Each field is one step.
+        click(&mut harness, "Undo");
+        click(&mut harness, "Undo");
+        assert!(!harness.state().is_changed());
+        assert!(!harness.state().history.can_undo());
+        click(&mut harness, "Redo");
+        click(&mut harness, "Redo");
+        assert_eq!(harness.state().document.to_json(), file);
+
+        // Nothing is lost without a question, and the text can be read again.
+        click(&mut harness, "New");
+        harness.get_by_label("Save the changes?");
+        click(&mut harness, "Go back");
+        click(&mut harness, "Save");
+        assert!(!harness.state().is_changed());
+        assert_eq!(read(&path).unwrap(), file);
+        fs::write(&path, "{}").unwrap();
+        click(&mut harness, "Save");
+        harness.get_by_label("Replace the file?");
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        click(&mut harness, "Replace");
+        assert_eq!(read(&path).unwrap(), file);
+        click(&mut harness, "New");
+        assert_eq!(harness.state().document.graph.nodes().count(), 0);
+    }
+
+    #[test]
+    fn names_stay_apart() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        harness.state_mut().open(write_flow(&dir, encode()));
+        harness.run_steps(3);
+        harness.state_mut().selected = Some(node(&harness, "last"));
+        harness.run_steps(2);
+        let document = harness.state().document.to_json();
+        for (typed, mistake) in [
+            ("load", "another node has this name"),
+            ("a.b", "a name cannot be empty or have a `.`"),
+        ] {
+            let last = Id::unique(("node name", node(&harness, "last")));
+            harness.state_mut().draft = Some((last, typed.to_owned()));
+            harness.run_steps(2);
+            harness.get_by_label(mistake);
+            assert_eq!(harness.state().document.to_json(), document);
+        }
+
+        // Two of a kind get other names, and an input takes its parameters with it.
+        let graph = &mut harness.state_mut().document.graph;
+        for _ in 0..2 {
+            add(graph, &NODES[0], Pos2::ZERO);
+        }
+        let view = harness.state_mut();
+        view.document.rename_input(0, "target");
+        let file = view.document.to_json();
+        assert!(file["nodes"].get("load_folder_2").is_some());
+        assert_eq!(file["nodes"]["save"]["params"]["path"], "$target");
+    }
+
+    #[test]
+    fn a_run_waits_for_an_answer() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        let nodes = json!({"last": {"type": "confirm", "from": "load"}});
+        harness.state_mut().open(write_flow(&dir, nodes));
+        let output = dir.path().join("out");
+        let values = &mut harness.state_mut().values;
+        values.insert("output".into(), output.display().to_string());
+        wait(&mut harness, WorkflowView::can_run);
+        for (button, is_saved) in [("Stop", false), ("Go on", true)] {
+            click(&mut harness, "Run");
+            wait(&mut harness, |view| view.question.is_some());
+            // The one of the question comes last.
+            harness.get_all_by_label(button).last().unwrap().click();
+            wait(&mut harness, |view| !view.is_running());
+            assert_eq!(
+                output.join("001.png").is_file(),
+                is_saved,
+                "{}",
+                messages(&harness)
+            );
+        }
+
+        // Stopping is an answer too.
+        harness.state_mut().force = true;
+        harness.run_steps(2);
+        click(&mut harness, "Run");
+        wait(&mut harness, |view| view.question.is_some());
+        harness.state_mut().stop();
+        wait(&mut harness, |view| !view.is_running());
+        assert!(
+            messages(&harness).contains("nothing was saved"),
+            "{}",
+            messages(&harness)
+        );
+    }
+
+    #[test]
+    fn a_file_that_would_lose_something_is_not_opened() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        let path = dir.path().join("other.json");
+        fs::write(&path, r#"{"version": 1, "nodes": {}, "note": "mine"}"#).unwrap();
+        harness.state_mut().open(path);
+        harness.run_steps(2);
+        assert!(messages(&harness).contains("so it was not opened"));
+        assert_eq!(harness.state().document.name, "clean a folder");
+    }
+    #[test]
+    fn the_mouse_selects_and_connects() {
+        let mut harness = window();
+        click(&mut harness, "New");
+        // The one in the list comes first.
+        for name in ["Load folder", "Encode PNG"] {
+            harness
+                .get_all_by_label_contains(name)
+                .next()
+                .unwrap()
+                .click();
+            harness.run_steps(3);
+        }
+        let ids = [node(&harness, "load_folder"), node(&harness, "encode_png")];
+        assert_eq!(harness.state().selected, Some(ids[1]));
+        let graph = &mut harness.state_mut().document.graph;
+        for (id, x) in ids.into_iter().zip([0.0, 300.0]) {
+            graph.get_node_info_mut(id).unwrap().pos = Pos2::new(x, 0.0);
+        }
+        click(&mut harness, "Show all");
+        harness.run_steps(5);
+
+        // Rectangles of what is in the graph are those of the graph.
+        let context = &harness.ctx;
+        let mut layers = context.memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+        layers.retain(|&layer| context.layer_transform_to_global(layer).is_some());
+        let shown = context.layer_transform_to_global(layers[0]).unwrap();
+
+        let header = harness.get_by_role_and_label(Role::Label, "Load folder");
+        let header = shown * header.rect().center();
+
+        // From the pin of the one to that of the other.
+        let from = harness.get_all_by_label("files").next().unwrap().rect();
+        let to = harness.get_by_label("images").rect();
+        let from = shown * (from.right_center() + vec2(14.0, 0.0));
+        let to = shown * (to.left_center() - vec2(14.0, 0.0));
+        harness.drag_at(from);
+        harness.run_steps(2);
+        harness.hover_at(from.lerp(to, 0.5));
+        harness.run_steps(2);
+        harness.hover_at(to);
+        harness.run_steps(2);
+        harness.drop_at(to);
+        harness.run_steps(3);
+        let file = harness.state().document.to_json();
+        assert_eq!(file["nodes"]["encode_png"]["from"], "load_folder");
+
+        // A click on a node, one next to it, and the key that removes it.
+        for (at, selected) in [
+            (header, Some(ids[0])),
+            (header - vec2(0.0, 100.0), None),
+            (header, Some(ids[0])),
+        ] {
+            harness.hover_at(at);
+            harness.run_steps(2);
+            harness.drag_at(at);
+            harness.step();
+            harness.drop_at(at);
+            harness.run_steps(3);
+            assert_eq!(harness.state().selected, selected);
+        }
+        harness.key_press(Key::Delete);
+        harness.run_steps(3);
+        assert_eq!(harness.state().document.graph.nodes().count(), 1);
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run_steps(3);
+        assert_eq!(harness.state().document.to_json(), file);
     }
 }

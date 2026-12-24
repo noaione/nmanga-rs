@@ -8,8 +8,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `nmanga-gui`, a program of its own with a window for `manualsplit`: pick the pages of each chapter
-  by eye, then split. It has to be built from source for now, see [docs/gui.md](docs/gui.md).
+- `nmanga-gui`, a program of its own with a window. It has to be built from source for now, see
+  [docs/gui.md](docs/gui.md).
+  - Edit the workflows of `orchestra` as a graph, and run them with the progress on each node.
+  - Split a volume like `manualsplit`: pick the pages of each chapter by eye, then split.
 
 ## [0.0.1] - 2026-12-24
 

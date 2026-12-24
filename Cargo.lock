@@ -3364,9 +3364,13 @@ dependencies = [
  "egui-snarl",
  "egui_kittest",
  "nmanga-core",
+ "nmanga-ebook",
  "nmanga-image",
+ "nmanga-infer",
  "nmanga-orchestra",
  "rfd",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

@@ -1,15 +1,13 @@
 //! The view that splits a volume into chapters, by the pages that are picked in it.
 
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
 use eframe::egui::{
-    self, Align, Align2, Button, Color32, Context, CornerRadius, FontId, Frame, Grid, Id, Image,
-    Key, Label, Layout, Margin, Modal, Modifiers, Panel, ProgressBar, Rect, Response, RichText,
-    Role, ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, vec2,
+    self, Align, Align2, Button, Context, CornerRadius, FontId, Frame, Grid, Id, Image, Key, Label,
+    Layout, Margin, Modal, Modifiers, Panel, ProgressBar, Rect, Response, RichText, Role,
+    ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, vec2,
 };
 use nmanga_core::archive::{ARCHIVE_EXTENSIONS, is_archive};
 use nmanga_core::cancel::CancelToken;
@@ -21,6 +19,7 @@ use nmanga_core::number::Volume;
 use rfd::FileDialog;
 
 use crate::look::{self, chapter_color, palette};
+use crate::parts::{Level, field, file_name, name_field, say_in, show_folder};
 use crate::plan::{Column, Plan, Selection, count, custom_pages, page_label};
 use crate::thumbnails::{Thumbnail, Thumbnails};
 
@@ -63,13 +62,6 @@ enum Job {
         created: usize,
         total: usize,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Level {
-    Info,
-    Warning,
-    Error,
 }
 
 #[derive(Default)]
@@ -117,23 +109,6 @@ impl ChapterObserver for Teller {
     fn chapter_finished(&mut self, _: &str, path: &Path) {
         self.tell(Told::Created(path.to_path_buf()));
     }
-}
-
-fn file_name(path: &Path) -> String {
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    name.to_string_lossy().into_owned()
-}
-
-fn show_folder(folder: &Path) -> io::Result<()> {
-    let program = match std::env::consts::OS {
-        "macos" => "open",
-        "windows" => "explorer",
-        _ => "xdg-open",
-    };
-    let mut child = Command::new(program).arg(folder).spawn()?;
-    // Or it stays as a zombie.
-    thread::spawn(move || child.wait());
-    Ok(())
 }
 
 impl SplitView {
@@ -869,38 +844,6 @@ enum Change {
     Pages,
     Up,
     Remove,
-}
-
-fn level_color(ui: &Ui, level: Level) -> Color32 {
-    match level {
-        Level::Info => ui.visuals().text_color(),
-        Level::Warning => palette(ui).warning,
-        Level::Error => palette(ui).error,
-    }
-}
-
-/// A message, which can be copied.
-fn say_in(ui: &mut Ui, level: Level, text: &str) {
-    let text = RichText::new(text).color(level_color(ui, level));
-    ui.add(Label::new(text).selectable(true).wrap());
-}
-
-/// A text field that is red and says why, if there is a mistake in it.
-fn field(ui: &mut Ui, edit: TextEdit<'_>, mistake: Option<&str>) -> Response {
-    match mistake {
-        Some(mistake) => ui
-            .add(edit.text_color(level_color(ui, Level::Error)))
-            .on_hover_text(mistake),
-        None => ui.add(edit),
-    }
-}
-
-/// For screen readers, as the heading of a column is not next to its fields.
-fn name_field(ui: &Ui, response: &Response, name: &str, text: &str) {
-    response.widget_info(|| WidgetInfo {
-        current_text_value: Some(text.to_owned()),
-        ..WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), name)
-    });
 }
 
 /// A page with its number. The strips of a chapter join to one, so that its end can be seen.

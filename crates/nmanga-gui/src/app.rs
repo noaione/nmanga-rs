@@ -1,6 +1,6 @@
 //! The window, with a tab for each view.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     CentralPanel, Context, Frame, Margin, Panel, Rect, Response, Role, Sense, TextStyle, Ui,
@@ -28,8 +28,12 @@ pub struct App {
 }
 
 impl App {
-    /// Shows a folder or an archive in the view that is for it.
+    /// Shows a workflow, a folder or an archive in the view that is for it.
     pub fn open(&mut self, path: PathBuf, context: &Context) {
+        if is_workflow(&path) {
+            self.tab = Tab::Workflow;
+            return self.workflow.open(path);
+        }
         self.tab = Tab::Split;
         self.split.open(path, context);
     }
@@ -37,12 +41,15 @@ impl App {
     pub fn show(&mut self, ui: &mut Ui) {
         let context = ui.ctx().clone();
         self.split.update(&context);
+        self.workflow.update(&context);
         self.close_safely(&context);
         let dropped: Vec<PathBuf> = context.input(|input| {
             let files = input.raw.dropped_files.iter();
             files.map(|file| file.path().to_path_buf()).collect()
         });
-        if !dropped.is_empty() {
+        if let Some(path) = dropped.iter().find(|path| is_workflow(path)) {
+            self.open(path.clone(), &context);
+        } else if !dropped.is_empty() {
             self.tab = Tab::Split;
             self.split.drop_files(&dropped, &context);
         }
@@ -70,15 +77,32 @@ impl App {
     }
 
     fn close_safely(&mut self, context: &Context) {
-        if context.input(|input| input.viewport().close_requested()) && self.split.is_splitting() {
+        let is_busy = self.split.is_splitting() || self.workflow.is_running();
+        if context.input(|input| input.viewport().close_requested()) {
+            if self.workflow.may_close {
+                return;
+            }
             self.split.stop();
+            self.workflow.stop();
             self.is_closing = true;
             context.send_viewport_cmd(ViewportCommand::CancelClose);
         }
-        if self.is_closing && !self.split.is_splitting() {
+        if self.is_closing && !is_busy {
+            self.is_closing = false;
+            if self.workflow.is_changed() {
+                self.tab = Tab::Workflow;
+            }
+            self.workflow.close();
+        }
+        if self.workflow.may_close {
             context.send_viewport_cmd(ViewportCommand::Close);
         }
     }
+}
+
+fn is_workflow(path: &Path) -> bool {
+    let extension = path.extension();
+    extension.is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
 
 fn tab_button(ui: &mut Ui, name: &str, is_open: bool) -> Response {

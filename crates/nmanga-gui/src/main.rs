@@ -6,6 +6,7 @@
 
 mod app;
 mod look;
+mod parts;
 mod plan;
 mod split;
 mod thumbnails;
@@ -29,7 +30,7 @@ fn main() -> ExitCode {
     let source = env::args_os().nth(1);
     let options = NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1280.0, 860.0])
+            .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 560.0]),
         ..NativeOptions::default()
     };

@@ -57,7 +57,10 @@ pub enum Gives {
 
 #[derive(Debug)]
 pub struct NodeType {
+    /// Its `type` in a file.
     pub name: &'static str,
+    /// What a window calls it.
+    pub title: &'static str,
     pub help: &'static str,
     pub takes: Takes,
     /// The names of the outputs, if there are several.
@@ -142,6 +145,7 @@ const FORMATS: &[&str] = &[
 pub const NODES: &[NodeType] = &[
     NodeType {
         name: "load_folder",
+        title: "Load folder",
         help: "The images of a folder, in natural order",
         takes: Takes::Nothing,
         outputs: &[],
@@ -155,6 +159,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "load_archive",
+        title: "Load archive",
         help: "The images of an archive, in natural order",
         takes: Takes::Nothing,
         outputs: &[],
@@ -168,6 +173,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "load_pdf",
+        title: "Load PDF",
         help: "The pages of a PDF, drawn as `pdf render` does",
         takes: Takes::Nothing,
         outputs: &[],
@@ -231,6 +237,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "load_epub",
+        title: "Load EPUB",
         help: "The images of an EPUB as `epub extract` gives them, or its pages as `epub render` draws them",
         takes: Takes::Nothing,
         outputs: &[],
@@ -293,6 +300,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "save_folder",
+        title: "Save to folder",
         help: "Puts the pages into a folder when the whole run has worked",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -306,6 +314,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "save_archive",
+        title: "Save archive",
         help: "Packs the pages into an archive when the whole run has worked",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -339,6 +348,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "detect_color",
+        title: "Detect color",
         help: "Sends color pages one way and the others another",
         takes: Takes::One(None),
         outputs: &["color", "gray"],
@@ -352,6 +362,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "select",
+        title: "Select pages",
         help: "Splits off pages by number, format or size",
         takes: Takes::One(None),
         outputs: &["match", "rest"],
@@ -377,6 +388,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "join",
+        title: "Merge pages",
         help: "Puts branches back together",
         takes: Takes::Many,
         outputs: &[],
@@ -385,6 +397,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "infer",
+        title: "Denoise / upscale",
         help: "Denoises or upscales with a `.ummodel` package, on a GPU",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -485,6 +498,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "autolevel",
+        title: "Auto level",
         help: "Stretches shades so that ink is black and paper is white, as `autolevel2` does",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -536,6 +550,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "rescale",
+        title: "Resize",
         help: "Changes the size of pages",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -565,6 +580,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "posterize",
+        title: "Posterize",
         help: "Turns pages gray with a few shades",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -603,6 +619,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "optimize",
+        title: "Optimize files",
         help: "Makes PNG and JPEG files smaller",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -623,6 +640,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "level",
+        title: "Set levels",
         help: "Stretches the shades between the black and white that are given",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -651,6 +669,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "join_spreads",
+        title: "Join spreads",
         help: "Joins the two pages of each spread into one",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -676,6 +695,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "confirm",
+        title: "Ask to go on",
         help: "Waits for all pages before it, and asks whether to go on",
         takes: Takes::One(None),
         outputs: &[],
@@ -689,6 +709,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "shiftname",
+        title: "Renumber pages",
         help: "Numbers pages again in their order, as `shiftname` does",
         takes: Takes::One(None),
         outputs: &[],
@@ -715,6 +736,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "rename",
+        title: "Release names",
         help: "Names pages as `releases` does, from the book and the page numbers they have",
         takes: Takes::One(None),
         outputs: &[],
@@ -723,6 +745,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "tag",
+        title: "Tag pages",
         help: "Writes the archive title of the book and the email into pages",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -731,6 +754,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "encode_png",
+        title: "Encode PNG",
         help: "Encodes pages as PNG",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -739,6 +763,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "encode_jpeg",
+        title: "Encode JPEG",
         help: "Encodes pages as JPEG",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -759,6 +784,7 @@ pub const NODES: &[NodeType] = &[
     },
     NodeType {
         name: "encode_jxl",
+        title: "Encode JPEG XL",
         help: "Encodes pages as JPEG XL",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
