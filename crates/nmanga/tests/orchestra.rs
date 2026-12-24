@@ -464,3 +464,52 @@ fn the_command_line() {
     let forced = orchestra("run", &format!("{set} -f"));
     assert_eq!(forced.code, Some(0), "{}", forced.err);
 }
+
+#[test]
+fn the_examples_of_the_guide_are_valid() {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/orchestra.md");
+    let guide = fs::read_to_string(guide).unwrap().replace("\r\n", "\n");
+    let examples: Vec<&str> = guide
+        .split("```json\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect();
+    assert_eq!(examples.len(), 3);
+
+    let work = Work::new();
+    // The package has to be a real one where `infer` is built in.
+    let model = work.path("model.ummodel");
+    if cfg!(feature = "pgrt") {
+        fs::write(work.path("model.safetensors"), common::checkpoint()).unwrap();
+        let paths = [Path::new("to-ummodel"), &work.path("model.safetensors")];
+        work.command("pgrt", &paths, "");
+    } else {
+        fs::write(&model, "a package").unwrap();
+    }
+    for (at, example) in examples.into_iter().enumerate() {
+        let file = work.path(&format!("example{at}.json"));
+        fs::write(&file, example).unwrap();
+        let parsed: Value = serde_json::from_str(example).unwrap();
+        let sets: Vec<String> = parsed["inputs"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, input)| {
+                let value = match (input["type"].as_str().unwrap(), name.as_str()) {
+                    ("folder", "folder") => "in",
+                    ("file", _) => "model.ummodel",
+                    ("text", _) => "1",
+                    _ => name,
+                };
+                format!("--set {name}={value}")
+            })
+            .collect();
+        let valid = work.command(
+            "orchestra",
+            &[Path::new("validate"), &file],
+            &sets.join(" "),
+        );
+        assert!(valid.out.contains("is fine"), "{}", valid.out);
+        assert!(!valid.err.contains("warning"), "{}", valid.err);
+    }
+}

@@ -1,0 +1,246 @@
+# orchestra
+
+`nmanga orchestra` runs a workflow over manga pages. A workflow is a graph of nodes in a JSON file.
+Pages flow along the links, and each node does one thing with them, such as leveling or encoding.
+Color and gray pages can take their own branches, and only the last step writes your files.
+
+```text
+nmanga orchestra run clean.json --set folder=./v01 --set output=./out
+nmanga orchestra validate clean.json --set folder=./v01 --set output=./out
+```
+
+`run` runs a workflow. `validate` checks it and shows its nodes in the order they run, without
+reading a page.
+
+| option | what it does |
+| --- | --- |
+| `--set NAME=VALUE` | gives an input of the file its value, can be repeated |
+| `-t`, `--threads` | how many pages are worked on at once, for `run` |
+| `-f`, `--force` | lets `run` save into a folder that has files, and replace those of the same name |
+
+## clean a folder
+
+Denoise everything, level the gray pages, save the color pages as JPEG, then optimize both.
+
+```json
+{
+  "version": 1,
+  "name": "clean a folder",
+  "inputs": {
+    "folder": { "type": "folder" },
+    "model": { "type": "file" },
+    "output": { "type": "folder" }
+  },
+  "nodes": {
+    "load": { "type": "load_folder", "params": { "path": "$folder" } },
+    "denoise": { "type": "infer", "from": "load", "params": { "model": "$model" } },
+    "detect": { "type": "detect_color", "from": "denoise" },
+    "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
+    "level": { "type": "autolevel", "from": "detect.gray" },
+    "png": { "type": "encode_png", "from": "level" },
+    "join": { "type": "join", "from": ["png", "jpeg"] },
+    "optimize": { "type": "optimize", "from": "join" },
+    "save": { "type": "save_folder", "from": "optimize", "params": { "path": "$output" } }
+  }
+}
+```
+
+```text
+load > denoise > detect - color > jpeg --------- join > optimize > save
+                        \ gray  > level > png --/
+```
+
+```text
+nmanga orchestra run clean.json --set folder=./v01 --set model=./x.ummodel --set output=./out
+```
+
+`infer` needs a build of nmanga with a GPU backend. Without it, take `denoise` out and let `detect`
+read from `load`.
+
+## color pages on their own
+
+Copy the color pages into one folder and the others into another. Nothing is encoded again.
+
+```json
+{
+  "version": 1,
+  "inputs": {
+    "folder": { "type": "folder" },
+    "color": { "type": "folder" },
+    "gray": { "type": "folder" }
+  },
+  "nodes": {
+    "load": { "type": "load_folder", "params": { "path": "$folder" } },
+    "detect": { "type": "detect_color", "from": "load" },
+    "color": { "type": "save_folder", "from": "detect.color", "params": { "path": "$color" } },
+    "gray": { "type": "save_folder", "from": "detect.gray", "params": { "path": "$gray" } }
+  }
+}
+```
+
+## cover, color and gray
+
+`select` takes the cover off first, so that `detect_color` only sees the other pages. Every page
+ends up in one folder, under its own name.
+
+```json
+{
+  "version": 1,
+  "inputs": {
+    "folder": { "type": "folder" },
+    "cover": { "type": "text" },
+    "output": { "type": "folder" }
+  },
+  "nodes": {
+    "load": { "type": "load_folder", "params": { "path": "$folder" } },
+    "cover": { "type": "select", "from": "load", "params": { "pages": "$cover" } },
+    "detect": { "type": "detect_color", "from": "cover.rest" },
+    "best": { "type": "join", "from": ["cover.match", "detect.color"] },
+    "jxl": { "type": "encode_jxl", "from": "best", "params": { "distance": 0.5, "effort": 7 } },
+    "small": { "type": "posterize", "from": "detect.gray" },
+    "png": { "type": "encode_png", "from": "small" },
+    "join": { "type": "join", "from": ["jxl", "png"] },
+    "save": { "type": "save_folder", "from": "join", "params": { "path": "$output" } }
+  }
+}
+```
+
+```text
+nmanga orchestra run cover.json --set folder=./v01 --set cover=1 --set output=./out
+```
+
+## the file
+
+- `version` is `1`.
+- `name` is shown when the workflow runs. It can be left out.
+- `inputs` are the values that are given with `--set`, each with a `type`: `folder`, `file` or
+  `text`. Every input needs a value.
+- `nodes` has the nodes by their names, which cannot have a `.`.
+- `layout` is ignored. It is where an editor may keep node positions.
+
+A node has a `type`, its `params`, and `from`, which names the node its pages come from. A parameter
+takes the value of an input with `$name`. There are no other expressions. Relative paths in the file
+count from the folder of the file, and those in `--set` from the current folder.
+
+All mistakes in a file are listed together, before any page is read.
+
+## links
+
+A link carries `files`, which are encoded, or `images`, which are decoded. A node that takes images
+also takes files, and decodes them. Getting files from images needs an encode node, because the
+format is your choice. `detect_color`, `select` and `join` pass on what they got.
+
+A node that answers a question has an output for each answer, such as `detect.color` and
+`detect.gray`. Each page leaves through one of them. Pages of an output that no node reads are not
+saved, and you get a warning.
+
+Several nodes can read one output. A `join` takes each page once, so a page that reaches it twice
+is an error.
+
+## names, order and saving
+
+- A folder is read in natural order, so `p2` comes before `p10`. `select` counts pages from 1 in that
+  order.
+- A page keeps its name. An encode node changes the extension.
+- A page that no node changed is saved as the file it was, with its time.
+- Two pages with the same name in one folder stop the run, also if only the case differs.
+- Pages wait in a temporary folder next to the target, and are moved in when the whole run has
+  worked. A failed or cancelled run, also with Ctrl+C, leaves your folders as they were.
+- `save_folder` refuses a folder that has files. With `-f` it replaces the files of the same name and
+  leaves the others alone.
+- It cannot save into a folder that the workflow reads.
+- A page that fails stops the run.
+
+## speed and memory
+
+A worker takes one page and carries it as far through the graph as it can, so `-t` is also how many
+pages are in memory. `autolevel` needs the blacks of all pages before it can level one. Its pages
+wait as files in the temporary folder of the system, and are leveled once all of them are measured.
+
+`infer` opens the GPU when the first page gets there, once for each model and set of options, and
+runs one page at a time on it.
+
+## what differs from the commands
+
+The nodes call the same code as `autolevel2`, `posterize`, `rescale`, `optimize`, `jpegify`,
+`jxlify`, `lookup colorama` and `pgrt infer`, so a page comes out the same. A command copies a page
+that it does not change. In a workflow, an encode node after it encodes the page again.
+
+PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`.
+
+## nodes
+
+| node | takes | gives | what it does |
+| --- | --- | --- | --- |
+| `load_folder` | nothing | files | The images of a folder, in natural order |
+| `save_folder` | files | nothing | Puts the pages into a folder when the whole run has worked |
+| `detect_color` | files or images | what came in, from `color` or `gray` | Sends color pages one way and the others another |
+| `select` | files or images | what came in, from `match` or `rest` | Splits off pages by number, format or size |
+| `join` | several links of one kind | what came in | Puts branches back together |
+| `infer` | images | images | Denoises or upscales with a `.ummodel` package, on a GPU |
+| `autolevel` | images | images | Stretches shades so that ink is black and paper is white, as `autolevel2` does |
+| `rescale` | images | images | Changes the size of pages |
+| `posterize` | images | images | Turns pages gray with a few shades |
+| `optimize` | files | files | Makes PNG and JPEG files smaller |
+| `encode_png` | images | files | Encodes pages as PNG |
+| `encode_jpeg` | images | files | Encodes pages as JPEG |
+| `encode_jxl` | images | files | Encodes pages as JPEG XL |
+
+## parameters
+
+| node | parameter | takes | default | what it is |
+| --- | --- | --- | --- | --- |
+| `load_folder` | `path` | a folder | required | The folder to read |
+| `save_folder` | `path` | a folder | required | The folder to save into |
+| `detect_color` | `color_model` | a file |  | A `.mclrpack` model that says what is in color |
+| `select` | `pages` | page numbers |  | Page numbers from 1, such as `1,3-5,odd` |
+| `select` | `format` | one of `png`, `jpg`, `jpeg`, `jxl`, `webp`, `avif`, `gif`, `bmp`, `tiff`, `tif` |  | The format that the extension names |
+| `select` | `min_width` | a whole number from 1 |  | The least width |
+| `select` | `max_width` | a whole number from 1 |  | The most width |
+| `select` | `min_height` | a whole number from 1 |  | The least height |
+| `select` | `max_height` | a whole number from 1 |  | The most height |
+| `infer` | `model` | a file | required | The `.ummodel` package to run |
+| `infer` | `backend` | one of `auto`, `cuda`, `hip`, `vulkan` | `auto` | The GPU backend |
+| `infer` | `device` | a whole number from 0 to 2147483647 | `0` | The GPU in that backend |
+| `infer` | `batch_size` | a whole number from 1 | `1` | Tiles in one call |
+| `infer` | `tile_size` | a whole number from 1 | `512` | The largest tile edge |
+| `infer` | `tile_overlap` | a whole number from 0 | `0` | Overlap of two tiles, less than half a tile |
+| `infer` | `contrast_stretch` | `true` or `false` | `false` | Stretch the contrast of a page first |
+| `infer` | `tta` | `true` or `false` | `false` | Average the 8 flips and rotations of a page |
+| `infer` | `background` | one of `black`, `white` | `black` | The color of padding |
+| `infer` | `precision` | one of `mixed`, `fp16`, `fp32` | `fp16` | The precision to run at |
+| `infer` | `cache_dir` | a folder |  | Where GPU plans and shaders are kept, if not with those of `pgrt infer` |
+| `infer` | `no_cache` | `true` or `false` | `false` | Build GPU plans and shaders every time |
+| `infer` | `cuda_graph` | `true` or `false` | `true` | Capture the model in a CUDA graph |
+| `infer` | `kernel_option` | names with whole numbers |  | Kernel switches, such as `{"fp16_accumulation": 0}` |
+| `infer` | `dll_dir` | a folder |  | Another folder to look in for GPU libraries |
+| `infer` | `tiling` | one of `fixed`, `variable`, `even`, `fewest-even` | `even` | How a page is cut into tiles |
+| `infer` | `overlap_method` | one of `centered`, `linear` | `centered` | How neighboring tiles blend |
+| `autolevel` | `upper_limit` | a whole number from 1 to 255 | `64` | How far from black and white to look for peaks |
+| `autolevel` | `peak_min_pct` | a number from 0 to 100 | `0.25` | Percentage of pixels that a preferred peak has |
+| `autolevel` | `peak_prominence_pct` | a number from 0 to 100 |  | Percentage of pixels by which a peak stands out |
+| `autolevel` | `peak_offset` | a whole number from -100 to 100 | `0` | Added to the black that was found |
+| `autolevel` | `no_white` | `true` or `false` | `false` | Only look for black |
+| `autolevel` | `no_book_peak_fallback` | `true` or `false` | `false` | Level each page only by its own black |
+| `autolevel` | `book_peak_tolerance` | a whole number from 0 to 127 | `6` | How far above the book's black a page's black may be |
+| `autolevel` | `force_gray` | `true` or `false` | `false` | Turn pages that are not leveled gray too |
+| `autolevel` | `keep_colorspace` | `true` or `false` | `false` | Keep the colors of leveled pages |
+| `rescale` | `kernel` | a name | required | The rescaling kernel, one of those of `rescale -h` |
+| `rescale` | `mode` | one of `exact`, `height`, `width`, `fit`, `multiply` | `fit` | How the new size is found |
+| `rescale` | `width` | a whole number from 1 |  | The target width |
+| `rescale` | `height` | a whole number from 1 |  | The target height |
+| `rescale` | `factor` | a number above 0 |  | The factor for `multiply` |
+| `posterize` | `bits` | a whole number from 1 to 8 | `4` | Bits that the shades fit in |
+| `posterize` | `method` | one of `even`, `lloyd` | `lloyd` | Evenly spaced shades, or the closest to those of the page |
+| `posterize` | `use_ssimulacra2` | `true` or `false` | `false` | Leave pages alone that would look too different |
+| `posterize` | `ssim_min` | a number from 0 to 100 | `80.0` | The lowest SSIMULACRA2 score that is good enough |
+| `optimize` | `aggressive` | `true` or `false` | `false` | Spend more on PNG, and re-encode a JPEG at quality 97 if smaller |
+| `optimize` | `level` | a whole number from 0 to 6 | `2` | The oxipng preset for PNG |
+| `encode_jpeg` | `quality` | a whole number from 1 to 100 | `98` | The quality |
+| `encode_jpeg` | `progressive_search` | `true` or `false` | `false` | Search for the smallest progressive scan script |
+| `encode_jxl` | `quality` | a whole number from 1 to 100 |  | The quality, instead of a distance |
+| `encode_jxl` | `distance` | a number from 0 to 25 | `1.0` | The visual distance, where 0 is lossless |
+| `encode_jxl` | `effort` | a whole number from 1 to 10 | `9` | Higher is slower and smaller |
+
+The parameters are those of the matching commands. See the help of those for more, such as
+`nmanga autolevel2 -h`.
