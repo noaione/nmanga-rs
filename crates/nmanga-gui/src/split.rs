@@ -4,51 +4,31 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
-use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
-    self, Align, Align2, Button, Context, CornerRadius, FontId, Frame, Grid, Id, Image, Key, Label,
-    Layout, Margin, Modal, Modifiers, Panel, Popup, ProgressBar, Rect, Response, RichText, Role,
-    ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, vec2,
+    self, Align, Button, Context, Frame, Grid, Id, Label, Layout, Margin, Modal, Panel,
+    ProgressBar, RichText, ScrollArea, Sense, Spinner, Stroke, StrokeKind, TextEdit, Ui, vec2,
 };
 use nmanga_core::archive::{ARCHIVE_EXTENSIONS, is_archive};
 use nmanga_core::cancel::CancelToken;
 use nmanga_core::chapters::{
-    ChapterError, ChapterObserver, PageRules, SourcePage, SplitOptions, SplitReport,
-    collect_source_pages, split_chapters,
+    ChapterError, ChapterObserver, PageRules, SplitOptions, SplitReport, split_chapters,
 };
 use nmanga_core::number::Volume;
 use rfd::FileDialog;
 
 use crate::history::{History, Version, typed_into};
 use crate::look::{self, chapter_color, palette};
+use crate::pages::{Facts, Loaded, MARK, PageGrid};
 use crate::parts::{Level, field, file_name, name_field, say_in, show_folder};
-use crate::plan::{Column, Plan, Row, Selection, count, custom_pages, page_label};
-use crate::thumbnails::{Thumbnail, Thumbnails};
-
-/// Pages in the grid are at least this wide, and wider to fill the line.
-const NARROWEST: f32 = 140.0;
-/// Of a page. About that of most manga.
-const HEIGHT_TO_WIDTH: f32 = 1.44;
-/// The strip under a page, with its number.
-const STRIP: f32 = 20.0;
-/// Between a page and its strip.
-const NEAR: f32 = 5.0;
+use crate::plan::{Column, Plan, Row, count, custom_pages};
 
 /// The columns of the chapters. The title gets what they leave.
-const MARK: Vec2 = vec2(5.0, 20.0);
 const SHORT: f32 = 56.0;
 const PAGES: f32 = 128.0;
 const MENU: f32 = 34.0;
 
 /// How many page numbers the line at the bottom has.
 const FEW: usize = 6;
-
-struct Loaded {
-    pages: Vec<SourcePage>,
-    /// How the numbers of these pages were read. The split has to do the same.
-    rules: PageRules,
-    thumbnails: Thumbnails,
-}
 
 enum Told {
     Created(PathBuf),
@@ -81,13 +61,7 @@ pub struct SplitView {
     loaded: Option<Loaded>,
     plan: Plan,
     history: History<Vec<Row>>,
-    selection: Selection,
-    /// The page that is shown instead of the grid.
-    large: Option<usize>,
-    /// The page that the grid scrolls to.
-    reveal: Option<usize>,
-    /// The pointer is held down since it was on a page.
-    is_picking: bool,
+    grid: PageGrid,
     /// For the chapters of the same length.
     even: Option<usize>,
     job: Option<Job>,
@@ -153,8 +127,7 @@ impl SplitView {
         }
         self.loaded = None;
         self.finished = None;
-        self.selection = Selection::default();
-        (self.large, self.reveal) = (None, None);
+        self.grid = PageGrid::default();
         self.source = Some(path.clone());
         self.plan.update(&[]);
         let rules = match self.rules() {
@@ -165,16 +138,7 @@ impl SplitView {
         let (sender, receiver) = channel();
         let context = context.clone();
         thread::spawn(move || {
-            let read = || {
-                let pages = collect_source_pages(&path, &rules).map_err(|e| e.to_string())?;
-                let thumbnails = Thumbnails::start(&path, &context).map_err(|e| e.to_string())?;
-                Ok(Loaded {
-                    pages,
-                    rules,
-                    thumbnails,
-                })
-            };
-            let _ = sender.send(read());
+            let _ = sender.send(Loaded::read(&path, rules, &context));
             context.request_repaint();
         });
         self.job = Some(Job::Reading(receiver));
@@ -397,10 +361,7 @@ impl SplitView {
             .frame(canvas.inner_margin(Margin::symmetric(16, 0)))
             .show(ui, |ui| {
                 let all = ui.max_rect().expand2(vec2(16.0, 0.0));
-                ui.add_enabled_ui(is_free, |ui| match self.large {
-                    Some(at) => self.large(ui, at),
-                    None => self.grid(ui),
-                });
+                ui.add_enabled_ui(is_free, |ui| self.pages(ui));
                 if is_free && context.input(|input| !input.raw.hovered_files.is_empty()) {
                     let stroke = Stroke::new(3.0, palette(ui).accent);
                     let painter = ui.painter().with_clip_rect(all);
@@ -583,11 +544,9 @@ impl SplitView {
             }
         });
         let Self {
-            loaded,
-            plan,
-            selection,
-            ..
+            loaded, plan, grid, ..
         } = self;
+        let selection = &grid.selection;
         let pages = loaded.as_ref().map_or(&[][..], |loaded| &loaded.pages);
         let picked = || selection.picked.iter().filter_map(|&at| pages.get(at));
         let has_picked = !selection.picked.is_empty();
@@ -730,8 +689,8 @@ impl SplitView {
         }
     }
 
-    fn grid(&mut self, ui: &mut Ui) {
-        let Some(loaded) = &self.loaded else {
+    fn pages(&mut self, ui: &mut Ui) {
+        let Some(loaded) = &mut self.loaded else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.42);
                 match (&self.job, &self.source) {
@@ -751,171 +710,16 @@ impl SplitView {
             });
             return;
         };
-        let pages = &loaded.pages;
-        ui.add_space(12.0);
-        match self.selection.picked.len() {
-            0 => ui.weak("Drag over pages to select them, or double-click one to see it large"),
-            picked => ui.label(look::bold(format!("{} selected", count(picked, "page")))),
+        let Plan { rows, owners, .. } = &self.plan;
+        let facts = |at: usize| Facts {
+            chapter: owners
+                .get(at)
+                .copied()
+                .flatten()
+                .map(|row| (row, &*rows[row].number)),
+            tags: Vec::new(),
         };
-        let has_focus = ui.memory(|memory| memory.focused().is_some());
-        if !has_focus && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::A)) {
-            self.selection.picked = (0..pages.len()).collect();
-        }
-        if !ui.input(|input| input.pointer.primary_down()) {
-            self.is_picking = false;
-        }
-
-        let gap = vec2(10.0, 14.0);
-        ui.spacing_mut().item_spacing = gap;
-        let room = ui.available_width();
-        let columns = ((room + gap.x) / (NARROWEST + gap.x)).max(1.0) as usize;
-        let width = ((room + gap.x) / columns as f32 - gap.x).floor();
-        let size = vec2(width, (width * HEIGHT_TO_WIDTH).round() + NEAR + STRIP);
-        let lines = pages.len().div_ceil(columns);
-        let owners = &self.plan.owners;
-        let mut scroll = ScrollArea::vertical();
-        if let Some(at) = self.reveal.take() {
-            let top = (at / columns) as f32 * (size.y + gap.y);
-            let above = (ui.available_height() - size.y) / 2.0;
-            scroll = scroll.vertical_scroll_offset((top - above).max(0.0));
-        }
-        scroll
-            .auto_shrink(false)
-            .show_rows(ui, size.y, lines, |ui, shown| {
-                let shown = shown.start * columns..(shown.end * columns).min(pages.len());
-                loaded.thumbnails.show_first(shown.clone());
-                for line in shown.clone().step_by(columns) {
-                    ui.horizontal(|ui| {
-                        let end = (line + columns).min(shown.end);
-                        for (at, page) in (line..).zip(&pages[line..end]) {
-                            let owner = owners.get(at).copied().flatten();
-                            let next = owners.get(at + 1).copied().flatten();
-                            let cell = Cell {
-                                page,
-                                thumbnail: loaded.thumbnails.get(at),
-                                chapter: owner.map(|row| (row, &*self.plan.rows[row].number)),
-                                is_first: at == 0 || owners[at - 1] != owner,
-                                is_last: next != owner,
-                                starts_line: at == line,
-                                ends_line: at + 1 == end,
-                                is_picked: self.selection.picked.contains(&at),
-                            };
-                            let response = cell.show(ui, size);
-                            let modifiers = ui.input(|input| input.modifiers);
-                            // A click elsewhere right before counts as the first of three.
-                            let is_double = response.double_clicked() || response.triple_clicked();
-                            if is_double && modifiers.is_none() {
-                                self.large = Some(at);
-                            }
-                            if response.drag_started() {
-                                self.is_picking = true;
-                                if !modifiers.shift {
-                                    self.selection.only(at);
-                                }
-                            } else if self.is_picking && ui.rect_contains_pointer(response.rect) {
-                                self.selection.extend_to(at);
-                            } else if response.clicked() {
-                                if modifiers.shift {
-                                    self.selection.extend_to(at);
-                                } else if modifiers.command {
-                                    self.selection.toggle(at);
-                                } else {
-                                    self.selection.only(at);
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-    }
-
-    /// One page as large as it fits, with the keys to go on.
-    fn large(&mut self, ui: &mut Ui, at: usize) {
-        let Some(loaded) = &mut self.loaded else {
-            return;
-        };
-        let page = &loaded.pages[at];
-        let last = loaded.pages.len() - 1;
-        let (mut to, mut close) = (at, false);
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            close = ui.button("Back to all pages").clicked();
-            if ui.add_enabled(at > 0, Button::new("Previous")).clicked() {
-                to = at - 1;
-            }
-            if ui.add_enabled(at < last, Button::new("Next")).clicked() {
-                to = at + 1;
-            }
-            ui.add_space(6.0);
-            ui.label(look::bold(format!("Page {}", page_label(page))));
-            match self.plan.owners.get(at).copied().flatten() {
-                Some(row) => {
-                    let (rect, _) = ui.allocate_exact_size(MARK, Sense::hover());
-                    ui.painter().rect_filled(rect, 0.0, chapter_color(row));
-                    ui.label(format!("Chapter {}", self.plan.rows[row].number));
-                }
-                None => drop(ui.weak("In no chapter")),
-            }
-            let picked = self.selection.picked.len();
-            if picked > 1 {
-                ui.label(format!("{} selected", count(picked, "page")));
-            }
-            ui.add(Label::new(RichText::new(&page.file_name).weak()).truncate());
-        });
-
-        let pixels = ui.pixels_per_point();
-        let room = ui.available_size() - vec2(0.0, 12.0);
-        let (rect, response) = ui.allocate_exact_size(room.max(Vec2::ZERO), Sense::click());
-        response.widget_info(|| {
-            let text = format!("large page {}", page_label(page));
-            WidgetInfo::labeled(Role::Image, ui.is_enabled(), text)
-        });
-        let room = (rect.size() * pixels).floor().max(Vec2::splat(1.0));
-        loaded.thumbnails.show_first(at..last.min(at + 8) + 1);
-        let context = ui.ctx().clone();
-        let picture = [room.x as u32, room.y as u32];
-        match loaded.thumbnails.large(at, picture, &context) {
-            Thumbnail::Ready(texture) => {
-                let size = texture.resolution_vec2();
-                let size = size * (room / size).min_elem() / pixels;
-                // On whole pixels, as it is blurred between them.
-                let from = (rect.center() - size / 2.0).round_to_pixels(pixels);
-                Image::new(texture).paint_at(ui, Rect::from_min_size(from, size));
-            }
-            Thumbnail::Waiting => {
-                let place = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
-                ui.put(place, Spinner::new().size(28.0));
-            }
-            Thumbnail::Failed => {
-                let place = Rect::from_center_size(rect.center(), vec2(rect.width(), 28.0));
-                ui.put(place, Label::new("This page cannot be shown"));
-            }
-        }
-
-        // A field, a menu or a question takes the same keys.
-        let is_taken = typed_into(ui).is_some() || Popup::is_any_open(&context) || self.is_asking;
-        let mut extend = false;
-        if ui.is_enabled() && !is_taken {
-            let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
-            extend = ui.input(|input| input.modifiers.shift);
-            if pressed(Key::ArrowRight) || pressed(Key::ArrowDown) {
-                to = last.min(at + 1);
-            }
-            if pressed(Key::ArrowLeft) || pressed(Key::ArrowUp) {
-                to = at.saturating_sub(1);
-            }
-            close |= pressed(Key::Escape) || response.double_clicked();
-        }
-        if to != at {
-            self.large = Some(to);
-            match extend {
-                true => self.selection.extend_to(to),
-                false => self.selection.only(to),
-            }
-        }
-        if close {
-            (self.large, self.reveal) = (None, Some(to));
-        }
+        self.grid.show(ui, loaded, &facts, self.is_asking);
     }
 
     fn messages(&self, ui: &mut Ui) {
@@ -987,106 +791,12 @@ enum Change {
     Remove,
 }
 
-/// A page with its number. The strips of a chapter join to one, so that its end can be seen.
-struct Cell<'a> {
-    page: &'a SourcePage,
-    thumbnail: &'a Thumbnail,
-    /// Its row, and its number.
-    chapter: Option<(usize, &'a str)>,
-    /// Whether it is the first or the last page in a row of the same chapter.
-    is_first: bool,
-    is_last: bool,
-    starts_line: bool,
-    ends_line: bool,
-    is_picked: bool,
-}
-
-impl Cell<'_> {
-    fn show(self, ui: &mut Ui, size: Vec2) -> Response {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        let label = page_label(self.page);
-        response.widget_info(|| {
-            let chapter = match self.chapter {
-                Some((_, number)) => format!("chapter {number}"),
-                None => "no chapter".to_owned(),
-            };
-            let text = format!("page {label}, {chapter}");
-            WidgetInfo::selected(Role::ListBoxOption, ui.is_enabled(), self.is_picked, text)
-        });
-        if !ui.is_rect_visible(rect) {
-            return response;
-        }
-
-        let palette = palette(ui);
-        let painter = ui.painter();
-        let picture = rect.with_max_y(rect.bottom() - STRIP - NEAR);
-        // What the image covers, so that the outline is around the page itself.
-        let mut covered = picture;
-        match self.thumbnail {
-            Thumbnail::Ready(texture) => {
-                let size = texture.resolution_vec2();
-                let size = size * (picture.size() / size).min_elem();
-                covered = Rect::from_center_size(picture.center(), size);
-                Image::new(texture).paint_at(ui, covered);
-            }
-            Thumbnail::Waiting => drop(painter.rect_filled(picture, 0.0, palette.field)),
-            Thumbnail::Failed => {
-                painter.rect_filled(picture, 0.0, palette.field);
-                let font = FontId::proportional(12.0);
-                let text = "cannot be shown";
-                painter.text(
-                    picture.center(),
-                    Align2::CENTER_CENTER,
-                    text,
-                    font,
-                    palette.weak,
-                );
-            }
-        }
-        if self.is_picked {
-            painter.rect_filled(covered, 0.0, palette.accent.gamma_multiply(0.18));
-            let stroke = Stroke::new(3.0, palette.accent);
-            painter.rect_stroke(covered, 0.0, stroke, StrokeKind::Outside);
-        } else if response.has_focus() || response.hovered() {
-            let stroke = Stroke::new(2.0, palette.weak);
-            painter.rect_stroke(covered, 0.0, stroke, StrokeKind::Outside);
-        }
-
-        let mut strip = rect.with_min_y(rect.bottom() - STRIP);
-        let middle = strip.center();
-        let mut color = palette.weak;
-        if let Some((row, number)) = self.chapter {
-            color = look::ON_CHAPTER;
-            let radius = |is_end: bool| if is_end { 3 } else { 0 };
-            let (left, right) = (radius(self.is_first), radius(self.is_last));
-            let corners = CornerRadius {
-                nw: left,
-                sw: left,
-                ne: right,
-                se: right,
-            };
-            if !self.is_last && !self.ends_line {
-                strip.max.x += ui.spacing().item_spacing.x;
-            }
-            painter.rect_filled(strip, corners, chapter_color(row));
-            if self.is_first || self.starts_line {
-                let at = strip.left_center() + vec2(7.0, 0.0);
-                let text = format!("c{number}");
-                painter.text(at, Align2::LEFT_CENTER, text, look::bold_font(12.0), color);
-            }
-        }
-        let font = FontId::proportional(12.0);
-        painter.text(middle, Align2::CENTER_CENTER, label, font, color);
-        response.on_hover_text(&self.page.file_name)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
-    use eframe::egui::{ViewportCommand, ViewportEvent, ViewportId};
+    use eframe::egui::{Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use nmanga_core::archive::Source;
@@ -1300,14 +1010,14 @@ mod tests {
         }
         harness.drop_at(to);
         harness.run_steps(2);
-        assert_eq!(harness.state().selection.picked, [1, 2, 3].into());
+        assert_eq!(harness.state().grid.selection.picked, [1, 2, 3].into());
         // The next move is not part of it.
         harness.hover_at(place(&harness, 1));
         harness.run_steps(2);
-        assert_eq!(harness.state().selection.picked, [1, 2, 3].into());
+        assert_eq!(harness.state().grid.selection.picked, [1, 2, 3].into());
         harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
         harness.run_steps(2);
-        assert_eq!(harness.state().selection.picked, [0, 1, 2, 3].into());
+        assert_eq!(harness.state().grid.selection.picked, [0, 1, 2, 3].into());
     }
 
     #[test]

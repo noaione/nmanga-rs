@@ -8,6 +8,7 @@ mod app;
 mod drops;
 mod history;
 mod look;
+mod pages;
 mod parts;
 mod plan;
 mod split;
