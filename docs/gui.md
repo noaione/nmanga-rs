@@ -15,8 +15,8 @@ nmanga-gui ./clean.json
 nmanga-gui ./v01.cbz
 ```
 
-The path is optional. A workflow, a folder or an archive can also be dropped on the window. A folder or an
-archive is opened in "Manual split".
+The path is optional. A folder or an archive is opened in "Manual split". A workflow can also be dropped on
+the window, and a folder or an archive on "Manual split". Dropping does not work on Wayland.
 
 `infer` needs a GPU backend, and drawing the pages of an EPUB needs `epub-render`. They are the same
 [features](setup.md#building-from-source) as those of `nmanga`:
@@ -58,7 +58,8 @@ lose it.
 
 Click the background to see the inputs and options on the right. They are not part of the file:
 
-- Each input needs a value.
+- Each input needs a value. A folder or a file can be dropped on its field. Dropped elsewhere in this tab,
+  it goes to the first empty input that takes a folder or a file.
 - "Book file" runs the workflow for each volume of a [book](orchestra.md#the-book-file), or for those in
   "Volumes".
 - "Once for each folder inside" is [`--recursive`](orchestra.md#several-folders).

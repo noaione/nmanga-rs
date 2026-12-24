@@ -29,6 +29,7 @@ use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
 use document::{Document, INPUT_KINDS, Input, add, free_name, on_one_line, to_text};
 use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
 
+use crate::drops::dropped_on;
 use crate::history::{History, typed_into};
 use crate::look::{self, palette};
 use crate::parts::{Level, field, file_name, say_in, show_folder};
@@ -645,6 +646,28 @@ impl WorkflowView {
         }
     }
 
+    /// For files that were dropped next to the fields: the first empty input that fits gets them.
+    pub fn fill_input(&mut self, files: &[PathBuf]) {
+        let [path] = files else {
+            return self.say(Level::Error, "drop one folder or file at a time");
+        };
+        let kind = if path.is_dir() { "folder" } else { "file" };
+        let values = &self.values;
+        let is_empty = |name: &str| values.get(name).is_none_or(|value| value.trim().is_empty());
+        let mut inputs = self.document.inputs.iter();
+        let Some(input) = inputs.find(|input| input.kind == kind && is_empty(&input.name)) else {
+            let text = format!(
+                "no input is waiting for the {kind} {}, so drop it on the field that it is for",
+                file_name(path)
+            );
+            return self.say(Level::Error, text);
+        };
+        let name = input.name.clone();
+        self.values.insert(name, path.display().to_string());
+        // So that the input can be seen.
+        self.selected = None;
+    }
+
     fn canvas(&mut self, ui: &mut Ui, mistakes: &ByNode) {
         let palette = palette(ui);
         let statuses = self.board.as_ref().map(Board::statuses).unwrap_or_default();
@@ -997,7 +1020,7 @@ impl WorkflowView {
 fn path_field(ui: &mut Ui, name: &str, hint: &str, kind: ParamKind, text: &mut String) -> bool {
     let is_path = matches!(kind, ParamKind::Folder | ParamKind::File);
     let mut is_changed = false;
-    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+    let row = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         ui.set_max_height(ui.spacing().interact_size.y);
         if is_path
             && ui
@@ -1033,6 +1056,16 @@ fn path_field(ui: &mut Ui, name: &str, hint: &str, kind: ParamKind, text: &mut S
             response.on_hover_text(text.as_str());
         }
     });
+    if is_path {
+        let mut field = row.response.rect;
+        // With its name, which is above it.
+        field.min.y -= ui.spacing().interact_size.y;
+        let is_folder = matches!(kind, ParamKind::Folder);
+        if let Some(path) = dropped_on(ui, field, |path| path.is_dir() == is_folder) {
+            *text = path.display().to_string();
+            is_changed = true;
+        }
+    }
     is_changed
 }
 

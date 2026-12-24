@@ -3369,6 +3369,8 @@ dependencies = [
  "nmanga-image",
  "nmanga-infer",
  "nmanga-orchestra",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "rfd",
  "serde",
  "serde_json",

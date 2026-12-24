@@ -1,15 +1,20 @@
 //! The window, with a tab for each view.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use eframe::egui::{
     CentralPanel, Context, Frame, Margin, Panel, Rect, Response, Role, Sense, TextStyle, Ui,
     ViewportCommand, WidgetInfo, WidgetText, vec2,
 };
 
+use crate::drops;
 use crate::look::{self, palette};
 use crate::split::SplitView;
 use crate::workflow::WorkflowView;
+
+/// How many seconds to wait for the place of a drop.
+const LONGEST: f64 = 1.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -23,6 +28,8 @@ pub struct App {
     tab: Tab,
     workflow: WorkflowView,
     pub split: SplitView,
+    /// Files that were dropped at this time, until it is known where.
+    dropped: Option<(Vec<PathBuf>, f64)>,
     /// The window closes as soon as nothing is being written.
     is_closing: bool,
 }
@@ -47,12 +54,10 @@ impl App {
             let files = input.raw.dropped_files.iter();
             files.map(|file| file.path().to_path_buf()).collect()
         });
-        if let Some(path) = dropped.iter().find(|path| is_workflow(path)) {
-            self.open(path.clone(), &context);
-        } else if !dropped.is_empty() {
-            self.tab = Tab::Split;
-            self.split.drop_files(&dropped, &context);
+        if !dropped.is_empty() {
+            self.dropped = Some((dropped, context.input(|input| input.time)));
         }
+        self.pass_on_dropped(&context);
 
         let frame = Frame::new().fill(palette(ui).canvas);
         Panel::top("tabs")
@@ -74,6 +79,36 @@ impl App {
                 Tab::Workflow => self.workflow.show(ui),
                 Tab::Split => self.split.show(ui),
             });
+        if let Some(files) = drops::left(&context) {
+            match files.iter().find(|path| is_workflow(path)) {
+                Some(path) => self.workflow.open(path.clone()),
+                None => self.workflow.fill_input(&files),
+            }
+            context.request_repaint();
+        }
+    }
+
+    fn pass_on_dropped(&mut self, context: &Context) {
+        let Some((files, since)) = &self.dropped else {
+            return;
+        };
+        if self.tab == Tab::Split {
+            match files.iter().find(|path| is_workflow(path)) {
+                Some(path) => self.open(path.clone(), context),
+                None => self.split.drop_files(files, context),
+            }
+            self.dropped = None;
+            return;
+        }
+        // Some systems tell where the pointer is only after the drop.
+        let (is_known, now) =
+            context.input(|input| (input.pointer.latest_pos().is_some(), input.time));
+        if !is_known && now - since < LONGEST {
+            return context.request_repaint_after(Duration::from_millis(50));
+        }
+        if let Some((files, _)) = self.dropped.take() {
+            drops::offer(context, files);
+        }
     }
 
     fn close_safely(&mut self, context: &Context) {
@@ -130,11 +165,90 @@ fn tab_button(ui: &mut Ui, name: &str, is_open: bool) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
+    use eframe::egui::DroppedFile;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use tempfile::TempDir;
 
     use super::*;
+
+    #[derive(Debug)]
+    struct File(PathBuf);
+
+    impl DroppedFile for File {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("nobody reads it here".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_folder_is_dropped_on_an_input() {
+        let dir = TempDir::new().unwrap();
+        let path = |name: &str| {
+            let path = dir.path().join(name);
+            fs::create_dir(&path).unwrap();
+            path
+        };
+        let [first, second, third] = ["first", "second", "third"].map(path);
+        let mut harness = Harness::builder()
+            .with_size([1280.0, 860.0])
+            .with_step_dt(1.0 / 60.0)
+            .with_context_setup(look::apply)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), App::default());
+        harness.run_steps(3);
+        type Window<'a> = Harness<'a, App>;
+        let drop = |harness: &mut Window<'_>, path: &Path| {
+            let file = Arc::new(File(path.to_path_buf()));
+            harness.input_mut().dropped_files.push(file);
+            harness.step();
+        };
+        let value = |harness: &Window<'_>, name: &str| {
+            let field = harness.get_by_role_and_label(Role::TextInput, name);
+            field.value().unwrap_or_default()
+        };
+
+        // The place is only known after the drop.
+        drop(&mut harness, &first);
+        assert_eq!(value(&harness, "output"), "");
+        let output = harness.get_by_role_and_label(Role::TextInput, "output");
+        harness.hover_at(output.rect().center());
+        harness.run_steps(3);
+        assert_eq!(value(&harness, "output"), first.display().to_string());
+        assert_eq!(value(&harness, "folder"), "");
+
+        // Next to the fields, the one that is empty gets it.
+        harness.hover_at([600.0, 600.0].into());
+        harness.step();
+        drop(&mut harness, &second);
+        harness.run_steps(3);
+        assert_eq!(value(&harness, "folder"), second.display().to_string());
+        assert_eq!(value(&harness, "output"), first.display().to_string());
+        drop(&mut harness, &third);
+        harness.run_steps(3);
+        harness.get_by_label_contains("no input is waiting for the folder third");
+
+        // One that has a value takes another.
+        let folder = harness.get_by_role_and_label(Role::TextInput, "folder");
+        harness.hover_at(folder.rect().center());
+        harness.step();
+        drop(&mut harness, &third);
+        harness.run_steps(3);
+        assert_eq!(value(&harness, "folder"), third.display().to_string());
+
+        // In the other tab it is the book to split.
+        harness.get_by_label("Manual split").click();
+        harness.run_steps(3);
+        drop(&mut harness, &second);
+        harness.run_steps(3);
+        harness.get_by_label("second");
+    }
 
     #[test]
     fn tabs_keep_what_they_have() {

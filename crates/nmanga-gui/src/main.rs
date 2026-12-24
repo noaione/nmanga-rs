@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod drops;
 mod history;
 mod look;
 mod parts;
@@ -24,6 +25,10 @@ use app::App;
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut Frame) {
         self.show(ui);
+    }
+
+    fn raw_input_hook(&mut self, context: &egui::Context, input: &mut egui::RawInput) {
+        drops::follow_pointer(context, input);
     }
 }
 

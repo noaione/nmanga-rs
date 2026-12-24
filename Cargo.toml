@@ -132,6 +132,14 @@ egui_kittest = "0.38.1"
 # MIT or Apache-2.0. The canvas of the workflow, and what draws it at another size
 egui-scale = "0.8.0"
 egui-snarl = "0.14.0"
+# MIT, and one of MIT, Apache-2.0 and Zlib. Where the pointer is while a file is dragged, on macOS
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSEvent",
+    "NSResponder",
+    "NSScreen",
+    "std",
+] }
 # MIT. The file dialogs of the system
 rfd = "0.18.0"
 
