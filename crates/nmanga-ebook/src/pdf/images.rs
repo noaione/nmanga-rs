@@ -11,6 +11,7 @@ use std::rc::Rc;
 use flpdf::{Error, ObjectHandle, ObjectHandleParserCallbacks, ObjectRef, ParseControl};
 
 use super::fonts::UsedFont;
+use super::overprint::{Painting, resource};
 use super::{PdfError, PdfFile, Rect, number, overlap, rect};
 
 /// Forms can hold other forms. More than this is not a page anybody wanted to print.
@@ -74,6 +75,10 @@ pub(super) struct Content {
     pub lines: bool,
     /// Of the text that can be seen.
     pub fonts: Vec<UsedFont>,
+    /// Spot inks, and whether they are on top of other inks somewhere.
+    pub inks: BTreeMap<String, bool>,
+    /// Each form with its resources, and what was set when it was drawn first.
+    pub painted_forms: HashMap<ObjectRef, (ObjectHandle, ObjectHandle, Painting)>,
     /// Forms that were drawn, to stop those that never end.
     forms: usize,
 }
@@ -98,6 +103,7 @@ impl PdfFile {
                 is_plain: true,
                 is_hidden_text: false,
                 font: None,
+                painting: Painting::default(),
             },
             saved: Vec::new(),
             path: Path::Empty,
@@ -208,6 +214,7 @@ struct State {
     /// Text over a scan that is only there to be searched.
     is_hidden_text: bool,
     font: Option<UsedFont>,
+    painting: Painting,
 }
 
 enum Path {
@@ -247,6 +254,16 @@ impl ObjectHandleParserCallbacks for Follow<'_> {
             return Ok(ParseControl::Continue);
         };
         let operands = std::mem::take(&mut self.operands);
+        let name = operands.last().and_then(ObjectHandle::as_name);
+        let painted = self
+            .state
+            .painting
+            .follow(&operator, name.as_deref(), &self.resources)?;
+        if let Some((inks, is_over)) = painted {
+            for ink in inks {
+                *self.found.inks.entry(ink).or_default() |= is_over;
+            }
+        }
         match operator.as_slice() {
             b"q" => self.saved.push(self.state.clone()),
             // One too many is common, and does nothing.
@@ -364,12 +381,18 @@ impl Follow<'_> {
                 let seen = around(times([x1 - x0, 0.0, 0.0, y1 - y0, x0, y0], state.place));
                 state.is_plain &= self.is_everything(seen);
             }
+            let resources = if own.try_is_null()? {
+                self.resources.clone()
+            } else {
+                own
+            };
+            if let Some(id) = object.object_ref() {
+                let painting = self.state.painting.clone();
+                let form = (object.clone(), resources.clone(), painting);
+                self.found.painted_forms.entry(id).or_insert(form);
+            }
             let mut inner = Follow {
-                resources: if own.try_is_null()? {
-                    self.resources.clone()
-                } else {
-                    own
-                },
+                resources,
                 visible: self.visible,
                 state,
                 saved: Vec::new(),
@@ -428,14 +451,7 @@ impl Follow<'_> {
     }
 
     fn resource(&self, kind: &str, name: &[u8]) -> flpdf::Result<Option<ObjectHandle>> {
-        let mut found = self.resources.clone();
-        for key in [kind.as_bytes(), &[b"/", name].concat()] {
-            if !found.try_is_dictionary()? {
-                return Ok(None);
-            }
-            found = found.try_get_key(key)?;
-        }
-        Ok((!found.try_is_null()?).then_some(found))
+        resource(&self.resources, kind, name)
     }
 
     fn describe(&self, about: &ObjectHandle) -> flpdf::Result<DrawnImage> {

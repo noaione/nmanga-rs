@@ -30,7 +30,8 @@ and node-based release workflows.
 - **PDF**: `pdf` (`expand`, `wide`, `recrop`, `inspect`, `unwatermark`, `fix-black`, and `render`,
   which copies single-JPEG pages verbatim and draws other pages on their original image pixels, with
   installed fonts for those the PDF lacks; `--max-dpi`, `--color-dpi`, `--bits`, `--color-model`,
-  `--box`, `--reverse`, and `--dry-run` set size, shades, and order).
+  `--box`, `--reverse`, and `--dry-run` set size, shades, and order; overprinted spot inks mix with
+  what is below them, and `inspect` lists them).
 - **Workflows**: `orchestra` (`run`, `validate`) with a new JSON node format (`docs/orchestra.md`,
   not compatible with Python workflow files), per-node live progress and timings, `--book` (and
   `-vol`), `-r`/`--recursive`, and full release nodes (`shiftname`, `rename`, `tag`,

@@ -60,7 +60,7 @@ Included in release builds and in source builds with a GPU feature (`vulkan`, `c
 | `pdf expand` | Expand PDF page bounding boxes by a fixed amount |
 | `pdf wide` | Detect spreads cropped down to a fraction of the MediaBox and expand them back out |
 | `pdf recrop` | Show another box of the pages, such as the TrimBox. `--to original` undoes it |
-| `pdf inspect` | Show the page boxes, and the size, color and DPI of the images on each page |
+| `pdf inspect` | Show the page boxes, the size, color and DPI of the images on each page, and the spot inks |
 | `pdf fix-black` | Make black real black again where it was exported as a dark RGB, such as (35, 31, 32). `--dry-run` only shows what would change |
 | `pdf render` | Save the pages as images, see [below](#pages-of-a-pdf) |
 | `pdf unwatermark` | Remove an image that is on many pages. Without `--remove` it shows them and asks |
@@ -82,6 +82,7 @@ that:
 | `--bits 4` | Saves gray pages with 16 shades. `auto` uses as few as still look the same, for each page |
 | `--color-model x.mclrpack` | Finds pages in color that only show gray, and saves them in gray |
 | `--box media` | Draws another box than the one that viewers show |
+| `--no-overprint` | Lets spot inks, such as a Pantone red, hide the lines below them. Without it they are mixed on pages that ask for it |
 | `--no-copy` | Draws pages that are only one JPEG too |
 | `--no-optimize` | Is much faster, for larger files. Use it if you change the pages afterwards |
 

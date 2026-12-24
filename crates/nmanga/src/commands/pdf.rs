@@ -136,6 +136,9 @@ pub struct Render {
     /// Show black ink as the dark gray that it is on paper
     #[arg(long, help_heading = "Color Options")]
     no_fix_black: bool,
+    /// Let spot inks hide what is below them, also on pages that say that they are on top of it
+    #[arg(long, alias = "nov", help_heading = "Color Options")]
+    no_overprint: bool,
     /// Draw a page that is only one JPEG too, instead of copying the JPEG
     #[arg(long, alias = "nc")]
     no_copy: bool,
@@ -575,11 +578,19 @@ impl Inspect {
 
         let mut boxes = Vec::new();
         let mut images = Vec::new();
+        let mut inks: BTreeMap<String, [Vec<u32>; 2]> = BTreeMap::new();
         for page in pages {
             boxes.push((page, document.boxes(page).wrap_err_with(cannot)?));
             // One page that cannot be read is no reason to hide the others.
             match document.images(page) {
-                Ok(found) => images.push((page, rows(&found))),
+                Ok(found) => {
+                    images.push((page, rows(&found)));
+                    for (ink, is_over) in document.spot_inks(page).wrap_err_with(cannot)? {
+                        let [all, over] = inks.entry(ink).or_default();
+                        all.push(page);
+                        over.extend(is_over.then_some(page));
+                    }
+                }
                 Err(error) => console::warn(&format!("{:#}", color_eyre::Report::new(error))),
             }
         }
@@ -652,6 +663,21 @@ impl Inspect {
             "times",
         ];
         console::table("Images:", &headers, &rows);
+
+        if !inks.is_empty() {
+            let rows: Vec<Vec<Cell>> = inks
+                .into_iter()
+                .map(|(ink, pages)| {
+                    let [all, over] = pages.map(|pages| match pages.is_empty() {
+                        true => "none".to_owned(),
+                        false => format_page_numbers(pages, Some(8)),
+                    });
+                    [ink, all, over].map(Cell::from).into_iter().collect()
+                })
+                .collect();
+            let headers = ["ink", "pages", "on top of other inks"];
+            console::table("Spot inks:", &headers, &rows);
+        }
 
         // Only in memory, this command does not write.
         if document.fix_black().is_ok() && document.is_changed() {
@@ -757,6 +783,7 @@ impl Render {
             most_in_color: self.color_dpi.map(f64::from),
             coverage: self.min_coverage / 100.0,
             black: !self.no_fix_black,
+            overprint: !self.no_overprint,
             copy: !self.no_copy,
             model: self.color_model.as_deref().map(color_model).transpose()?,
             shades: self.bits.unwrap_or(Shades::All),

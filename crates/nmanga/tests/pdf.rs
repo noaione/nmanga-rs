@@ -1026,3 +1026,87 @@ fn render_asks_the_model_about_colors() {
         assert_eq!(page.mode() == "L", !color);
     }
 }
+
+#[test]
+fn spot_inks_mix_with_what_is_below() {
+    let dir = TempDir::new().unwrap();
+    // Full ink is red.
+    let ink = |name: &str| {
+        format!(
+            "[/Separation /{name} /DeviceRGB <</FunctionType 2 /Domain [0 1] /C0 [1 1 1] \
+             /C1 [1 0 0] /N 1>>]"
+        )
+    };
+    let resources = format!(
+        "<</ColorSpace <</Red {} /Black {}>> /XObject <</F 17 0 R /I 18 0 R>> /ExtGState \
+         <</On <</OP true /op true>> /Off <</OP false>> /Old <</OP true>> \
+         /Screen <</OP true /BM /Screen>>>>>>",
+        ink("PANTONE#20185#20C"),
+        ink("Black"),
+    );
+    // Lines in black on the left half, and then ink on all of it.
+    let page = |more: &str| stream("", &format!("0 g 0 0 5 10 re f {more}"));
+    let others = [
+        page("/On gs /Red cs 1 scn 0 0 10 10 re f"),
+        page("/Red cs 1 scn 0 0 10 10 re f"),
+        page("q /On gs Q /Red cs 1 scn 0 0 10 10 re f"),
+        page("/On gs /Black cs 1 scn 0 0 10 10 re f"),
+        page("/Old gs /Red cs 1 scn /F Do"),
+        // Two settings that each change something back.
+        page("/On gs /Off gs /Red cs 1 scn 0 0 10 10 re f"),
+        page("/On gs q 10 0 0 10 0 0 cm /I Do Q 1 1 1 rg 0 0 10 5 re f"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+            "0 0 10 10 re f",
+        ),
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                 /Filter /ASCIIHexDecode /ColorSpace {}",
+                ink("Red")
+            ),
+            "FF>",
+        ),
+    ];
+    let pages: Vec<String> = (0..7)
+        .map(|at| format!("/Contents {} 0 R /Resources {resources}", 10 + at))
+        .collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 10 10]", &pages, &others));
+
+    let (black, red, white) = ([0; 3], [255, 0, 0], [255; 3]);
+    // The left and the right at the top of each page, and then at the bottom.
+    let colors = |folder: &str, page: u32| {
+        let path = dir.path().join(format!("{folder}/i_000{page}.png"));
+        let (pixels, width) = pixels(&codec::open(&path).unwrap());
+        let row = |y: usize| [pixels[y * width + 1], pixels[(y + 1) * width - 2]];
+        [row(1), row(pixels.len() / width - 2)]
+    };
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    for page in [1, 5] {
+        assert_eq!(colors("out", page), [[black, red]; 2], "page {page}");
+    }
+    for page in [2, 3, 6] {
+        assert_eq!(colors("out", page), [[red; 2]; 2], "page {page}");
+    }
+    // Only the ink is mixed. White after it hides it, as other colors do.
+    assert_eq!(colors("out", 7), [[black, red], [white; 2]]);
+
+    let run = pdf(&dir, "render", "-o plain --no-overprint");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    for page in [1, 5] {
+        assert_eq!(colors("plain", page), [[red; 2]; 2], "page {page}");
+    }
+
+    let run = pdf(&dir, "inspect", "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let line = |ink: &str| {
+        let line = run.out.lines().find(|line| line.trim().starts_with(ink));
+        line.unwrap_or_else(|| panic!("{}", run.out)).to_owned()
+    };
+    assert!(line("PANTONE 185 C").contains("001-003, 005-006"));
+    assert!(line("PANTONE 185 C").trim_end().ends_with("001, 005"));
+    assert!(line("Red ").trim_end().ends_with("007"));
+}

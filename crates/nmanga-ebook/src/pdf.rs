@@ -6,6 +6,7 @@
 mod black;
 mod fonts;
 mod images;
+mod overprint;
 pub mod render;
 
 use std::array;

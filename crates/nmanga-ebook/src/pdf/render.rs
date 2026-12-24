@@ -66,6 +66,8 @@ pub struct Options {
     pub coverage: f64,
     /// Whether black ink becomes real black, see [`PdfFile::fix_black`].
     pub black: bool,
+    /// Whether spot inks are mixed with what is below them, on pages that ask for it.
+    pub overprint: bool,
     /// Whether a page that is only one JPEG gives that file.
     pub copy: bool,
     /// Says which pages in color only look gray, to save them as that.
@@ -133,6 +135,9 @@ impl PdfFile {
     pub fn renderer(mut self, options: Options) -> Result<Renderer, PdfError> {
         if options.black {
             self.ink_to_gray()?;
+        }
+        if options.overprint {
+            self.mix_overprint()?;
         }
         let fonts = self.find_fonts()?;
         if self.changed {
