@@ -346,14 +346,14 @@ enum Job {
 /// Whether a node waits until every page has arrived. `infer` does not need them all, but what comes
 /// before it then never waits for the GPU, and a model has all of its pages in one go.
 pub(crate) fn needs_all(node: &Node) -> bool {
-    matches!(
-        node,
-        Node::Autolevel(_)
-            | Node::JoinSpreads { .. }
-            | Node::Confirm(_)
-            | Node::Shiftname { .. }
-            | Node::Infer(_)
-    )
+    match node {
+        // Without the black of the book, each page only goes by its own.
+        Node::Autolevel(autolevel) => autolevel.tolerance.is_some(),
+        Node::JoinSpreads { .. } | Node::Confirm(_) | Node::Shiftname { .. } | Node::Infer(_) => {
+            true
+        }
+        _ => false,
+    }
 }
 
 struct Runner<'a> {
@@ -900,6 +900,11 @@ impl Runner<'_> {
                 page.done = Some((pixels(&image), Some(gpu)));
                 page.changed(made);
             }
+            Node::Autolevel(autolevel) => {
+                let peaks = levels::measure(&page.image()?, &autolevel.peaks)?;
+                let (_, levels) = levels::of_pages(&[peaks], autolevel.offset, None);
+                self.leveled(at, page, autolevel, levels.into_iter().flatten().next())?;
+            }
             Node::Rescale { kernel, target } => {
                 let image = page.work_on()?;
                 page.changed(resize(&image, *target, kernel)?);
@@ -1336,20 +1341,26 @@ impl Runner<'_> {
         let Node::Autolevel(autolevel) = &self.workflow.steps[at].node else {
             unreachable!("only `autolevel` has pages that wait")
         };
+        self.work(at, || self.leveled(at, &mut page, autolevel, levels))
+            .map_err(|error| self.failed(at, &page.source, error.into()))?;
+        self.tell_pixels(at, &mut page);
+        self.emit(at, 0, page)
+    }
+
+    fn leveled(
+        &self,
+        at: usize,
+        page: &mut Page,
+        autolevel: &Autolevel,
+        levels: Option<Levels>,
+    ) -> Result<(), ImageError> {
         if levels.is_none() {
-            self.keep(at, &page);
+            self.keep(at, page);
         }
         if levels.is_some() || autolevel.force_gray {
-            let leveled = || {
-                let image = page.image()?;
-                levels::level(&image, levels, autolevel.keep_colorspace)
-            };
-            let made = self
-                .work(at, leveled)
-                .map_err(|error| self.failed(at, &page.source, error.into()))?;
-            self.observer.pixels_done(at, pixels(&made), None);
-            page.changed(made);
+            let image = page.work_on()?;
+            page.changed(levels::level(&image, levels, autolevel.keep_colorspace)?);
         }
-        self.emit(at, 0, page)
+        Ok(())
     }
 }

@@ -347,7 +347,8 @@ is an error.
 
 A worker takes one page and carries it as far through the graph as it can, so `-t` is also how many
 pages are in memory. `autolevel` needs the blacks of all pages before it can level one. Its pages
-wait as files in a temporary folder, and are leveled once all of them are measured.
+wait as files in a temporary folder, and are leveled once all of them are measured. With
+`no_book_peak_fallback` each page is leveled on its own, so nothing waits.
 
 `join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. So does
 `infer`, which then has all of its pages at once and never holds up the nodes before it. `load_archive`

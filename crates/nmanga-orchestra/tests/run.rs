@@ -312,6 +312,28 @@ fn shiftname_gives_a_spread_all_of_its_numbers() {
 }
 
 #[test]
+fn autolevel_only_waits_for_the_black_of_the_book() {
+    let dir = work(&[("p1.png", gray(10)), ("p2.png", gray(20))]);
+    // Both are measured, then leveled, with the book looked at between that.
+    for (alone, times) in [(false, 5), (true, 2)] {
+        let nodes = json!({
+            "load": load_in(),
+            "level": {
+                "type": "autolevel",
+                "from": "load",
+                "params": {"no_book_peak_fallback": alone},
+            },
+            "png": {"type": "encode_png", "from": "level"},
+            "save": save("png", &format!("out-{alone}")),
+        });
+        let observer = Counting::default();
+        run_with(&dir, nodes, 1, false, &observer).unwrap();
+        let worked = observer.worked.into_inner().unwrap();
+        assert_eq!(worked[&1], (times, times));
+    }
+}
+
+#[test]
 fn posterize_finds_the_bits_of_each_page() {
     let shades = |many: usize| {
         png(&PngOptions::new(PngFormat::Gray), move |x, _, _| {
