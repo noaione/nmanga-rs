@@ -114,6 +114,40 @@ impl ResizeTarget {
     }
 }
 
+/// Which of the sizes that were given make the [`ResizeTarget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Exact,
+    Height,
+    Width,
+    Fit,
+    Multiply,
+}
+
+impl Mode {
+    /// The target, or `None` if a size that this mode needs is missing.
+    pub fn target(
+        self,
+        width: Option<u32>,
+        height: Option<u32>,
+        factor: Option<f64>,
+    ) -> Option<ResizeTarget> {
+        Some(match self {
+            Self::Exact => ResizeTarget::Exact {
+                width: width?,
+                height: height?,
+            },
+            Self::Fit => ResizeTarget::Fit {
+                width: width?,
+                height: height?,
+            },
+            Self::Width => ResizeTarget::Width(width?),
+            Self::Height => ResizeTarget::Height(height?),
+            Self::Multiply => ResizeTarget::Multiply(factor?),
+        })
+    }
+}
+
 /// Resize with one of [`KERNELS`]. A gray image that only gets smaller is averaged as light.
 pub fn resize(image: &Image, target: ResizeTarget, kernel: &str) -> Result<Image, ImageError> {
     let (width, height) = image.size();

@@ -10,7 +10,7 @@ use mangafilters::{median, peaks};
 
 pub use mangafilters::peaks::{PeakOptions, PeakResult};
 
-use crate::codec::{Image, ImageError, common_samples, eight_bits, is_stored_gray};
+use crate::codec::{Image, ImageError, common_samples, eight_bits, is_stored_gray, to_gray};
 
 /// The black of a page has to be between these for the page to be leveled by it.
 const LOWER_LIMIT: u8 = 8;
@@ -113,6 +113,39 @@ pub fn by_book(pages: &[PagePeaks], policy: BookPolicy) -> (Option<u16>, Vec<Opt
     (shared, levels.collect())
 }
 
+/// The levels of every page of a book. With a `tolerance` the pages are compared as [`by_book`]
+/// does, and without one each page only goes by its own black.
+pub fn of_pages(
+    pages: &[PagePeaks],
+    offset: i64,
+    tolerance: Option<u8>,
+) -> (Option<u16>, Vec<Option<Levels>>) {
+    match tolerance {
+        Some(tolerance) => by_book(pages, BookPolicy { offset, tolerance }),
+        None => {
+            let own = |page: &PagePeaks| Levels::new(page.peaks, offset);
+            (None, pages.iter().map(own).collect())
+        }
+    }
+}
+
+/// A page as `autolevel2` changes it: in gray unless its colors are to be kept, and leveled if it
+/// has levels.
+pub fn level(
+    image: &Image,
+    levels: Option<Levels>,
+    keep_colorspace: bool,
+) -> Result<Image, ImageError> {
+    let mut image = image.clone();
+    if levels.is_none() || !keep_colorspace {
+        image = to_gray(&image)?;
+    }
+    match levels {
+        Some(levels) => apply(&image, levels),
+        None => Ok(image),
+    }
+}
+
 /// Stretch the shades of an image. A palette keeps its order, and alpha stays as it is.
 pub fn apply(image: &Image, levels: Levels) -> Result<Image, ImageError> {
     let layout = image.layout();
@@ -172,7 +205,7 @@ mod tests {
 
     use super::*;
     use crate::codec::tests::{page, pixels};
-    use crate::codec::{encode_png, open_bytes, to_gray};
+    use crate::codec::{encode_png, open_bytes};
 
     /// The defaults of the commands.
     const OPTIONS: PeakOptions = PeakOptions {

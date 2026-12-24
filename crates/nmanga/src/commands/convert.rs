@@ -14,7 +14,7 @@ use nmanga_core::rename::rename_no_replace;
 use nmanga_core::times::set_file_times;
 use nmanga_image::codec::{self, Image, ImageError, JxlTarget};
 use nmanga_image::deblur::{MAX_ITERATIONS, Method, Params, deblur};
-use nmanga_image::resize::{KERNELS, ResizeTarget, resize};
+use nmanga_image::resize::{KERNELS, Mode, ResizeTarget, resize};
 
 use super::{Failure, folders, images_in, plural, warn_failed};
 use crate::options::{
@@ -174,15 +174,6 @@ struct SizeArgs {
         ])
     )]
     mode: Mode,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Mode {
-    Exact,
-    Height,
-    Width,
-    Fit,
-    Multiply,
 }
 
 #[derive(Debug, Subcommand)]
@@ -362,30 +353,21 @@ fn factor(text: &str) -> Result<f64, &'static str> {
 
 impl SizeArgs {
     fn target(&self) -> Result<ResizeTarget, UsageError> {
-        let target = match (self.mode, self.width, self.height, self.factor) {
-            (Mode::Exact, Some(width), Some(height), _) => ResizeTarget::Exact { width, height },
-            (Mode::Fit, Some(width), Some(height), _) => ResizeTarget::Fit { width, height },
-            (Mode::Width, Some(width), _, _) => ResizeTarget::Width(width),
-            (Mode::Height, _, Some(height), _) => ResizeTarget::Height(height),
-            (Mode::Multiply, _, _, Some(factor)) => ResizeTarget::Multiply(factor),
-            _ => {
-                return Err(UsageError(
-                    match self.mode {
-                        Mode::Exact => "`--mode exact` needs `--width` and `--height`",
-                        Mode::Fit => {
-                            "`--mode fit` needs `--width` and `--height`\n\
-                             It is the default. For one of them there are `--mode width` and \
-                             `--mode height`, and for `--factor` there is `--mode multiply`."
-                        }
-                        Mode::Width => "`--mode width` needs `--width`",
-                        Mode::Height => "`--mode height` needs `--height`",
-                        Mode::Multiply => "`--mode multiply` needs `--factor`",
-                    }
-                    .into(),
-                ));
-            }
-        };
-        Ok(target)
+        let target = self.mode.target(self.width, self.height, self.factor);
+        target.ok_or_else(|| {
+            let needs = match self.mode {
+                Mode::Exact => "`--mode exact` needs `--width` and `--height`",
+                Mode::Fit => {
+                    "`--mode fit` needs `--width` and `--height`\n\
+                     It is the default. For one of them there are `--mode width` and \
+                     `--mode height`, and for `--factor` there is `--mode multiply`."
+                }
+                Mode::Width => "`--mode width` needs `--width`",
+                Mode::Height => "`--mode height` needs `--height`",
+                Mode::Multiply => "`--mode multiply` needs `--factor`",
+            };
+            UsageError(needs.into())
+        })
     }
 }
 

@@ -7,7 +7,7 @@ use clap::Args;
 use color_eyre::eyre::WrapErr;
 use nmanga_core::export::write_bytes;
 use nmanga_image::codec::{self, ImageError};
-use nmanga_image::levels::{self, BookPolicy, Levels, PagePeaks, PeakOptions};
+use nmanga_image::levels::{self, Levels, PagePeaks, PeakOptions};
 use serde::Serialize;
 use serde_json::ser::{PrettyFormatter, Serializer};
 
@@ -207,18 +207,11 @@ impl Autolevel2 {
 
     /// The levels of every page, or `None` for one that stays as it is.
     fn resolve(&self, pages: &[PagePeaks]) -> Vec<Option<Levels>> {
-        let offset = self.peaks.peak_offset;
-        if self.no_book_peak_fallback {
-            return pages
-                .iter()
-                .map(|page| Levels::new(page.peaks, offset))
-                .collect();
+        let tolerance = (!self.no_book_peak_fallback).then_some(self.book_peak_tolerance);
+        let (shared, levels) = levels::of_pages(pages, self.peaks.peak_offset, tolerance);
+        if tolerance.is_none() {
+            return levels;
         }
-        let policy = BookPolicy {
-            offset,
-            tolerance: self.book_peak_tolerance,
-        };
-        let (shared, levels) = levels::by_book(pages, policy);
         console::info(&match shared {
             Some(black) => format!(
                 "Most pages have a black of {black}, which is used for those without a usable one"
@@ -234,13 +227,7 @@ impl Autolevel2 {
         if levels.is_none() && !self.force_gray {
             return Ok(None);
         }
-        let mut image = codec::open(page)?;
-        if levels.is_none() || !self.keep_colorspace {
-            image = codec::to_gray(&image)?;
-        }
-        if let Some(levels) = levels {
-            image = levels::apply(&image, levels)?;
-        }
+        let image = levels::level(&codec::open(page)?, levels, self.keep_colorspace)?;
         match self.format {
             Format::Png => codec::encode_png(&image),
             Format::Jpg => codec::encode_jpeg(&image, 98, false),
