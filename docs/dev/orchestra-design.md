@@ -1,8 +1,7 @@
 # orchestra design
 
 A new orchestrator, built around a graph of nodes. It replaces the one in `nao-manga-rls`
-and does not read its files. This is a proposal, and it is ported near the end. See
-[port-plan.md](port-plan.md).
+and does not read its files. See [port-plan.md](port-plan.md).
 
 ## why not port the old one
 
@@ -10,26 +9,23 @@ The Python version assumes a whole release from start to finish.
 
 - A config needs a title, publisher, credit, email and a list of volumes, even to denoise one
   folder.
-- Actions run in one line and pass a current folder along. Doing different things to colour
+- Actions run in one line and pass a current folder along. Doing different things to color
   and gray pages means moving files out to a `colors` folder, and pointing later steps at it.
 - Every step writes its result to disk for the next one to read back.
-- Each action repeats its own handling of threads, skipped pages, colour pages and dry runs.
+- Each action repeats its own handling of threads, skipped pages, color pages and dry runs.
 
 ## the idea
 
-A workflow is a graph. Pages flow along the links, and nodes do the work. A page carries:
+A workflow is a graph. Pages flow along the links, and nodes do the work. A page carries its name,
+its place in the source order, and its content, which is either a file or a decoded image.
 
-- its name and its place in the source order.
-- its content, which is either a file or a decoded image.
-- tags that nodes add, such as whether it is a colour page.
-
-Because the tags travel with the page, a split can send pages down different branches, and a
-join puts them back in the source order. Nothing has to know about volumes or chapters.
+A node that answers a question about a page has an output for each answer. `detect_color` sends
+color pages out of `color` and the others out of `gray`, so each kind can go down its own branch. A
+`join` puts them back in the source order. Nothing has to know about volumes or chapters.
 
 ## example
 
-Find the colour pages, denoise everything, level the gray pages, save the colour pages as
-JPEG, then optimize both.
+Denoise everything, level the gray pages, save the color pages as JPEG, then optimize both.
 
 ```json
 {
@@ -42,12 +38,11 @@ JPEG, then optimize both.
   },
   "nodes": {
     "load": { "type": "load_folder", "params": { "path": "$folder" } },
-    "detect": { "type": "detect_color", "from": "load" },
-    "denoise": { "type": "infer", "from": "detect", "params": { "model": "$model" } },
-    "split": { "type": "split", "from": "denoise", "params": { "by": "color" } },
-    "level": { "type": "autolevel", "from": "split.no" },
+    "denoise": { "type": "infer", "from": "load", "params": { "model": "$model" } },
+    "detect": { "type": "detect_color", "from": "denoise" },
+    "jpeg": { "type": "encode_jpeg", "from": "detect.color", "params": { "quality": 95 } },
+    "level": { "type": "autolevel", "from": "detect.gray" },
     "png": { "type": "encode_png", "from": "level" },
-    "jpeg": { "type": "encode_jpeg", "from": "split.yes", "params": { "quality": 95 } },
     "join": { "type": "join", "from": ["png", "jpeg"] },
     "optimize": { "type": "optimize", "from": "join" },
     "save": { "type": "save_folder", "from": "optimize", "params": { "path": "$output" } }
@@ -56,8 +51,8 @@ JPEG, then optimize both.
 ```
 
 ```text
-load > detect > denoise > split - no  > level > png - join > optimize > save
-                                \ yes > jpeg ------/
+load > denoise > detect - color > jpeg --------- join > optimize > save
+                        \ gray  > level > png --/
 ```
 
 The command line fills in the inputs, so one file works for any folder:
@@ -68,8 +63,9 @@ nmanga orchestra run clean.json --set folder=./v01 --set model=./x.ummodel --set
 
 ## the file
 
-- Links are named by the node they come from: `split.no` is the `no` output of `split`. A node
-  with one output is just its name.
+- Links are named by the node they come from: `detect.gray` is the `gray` output of `detect`. A node
+  with one output is just its name. For a node with more, the output has to be named.
+- An output that no node reads is allowed, with a warning that its pages are not saved.
 - `$name` in a parameter reads an input. There are no expressions beyond that.
 - There is one format for the command line and the GUI. The GUI keeps node positions under a
   `layout` key, which the runner ignores.
@@ -86,7 +82,7 @@ Two kinds, so mistakes show up when nodes are connected:
 | `images` | decoded pixels | level, infer, rescale, posterize |
 
 A `files` output can go into an `images` input, and is decoded on the way. The other way needs
-an encode node, because the format is a choice. `detect_color`, `split` and `join` pass on the
+an encode node, because the format is a choice. `detect_color`, `select` and `join` pass on the
 kind they were given, and a join needs all its inputs to be the same kind.
 
 An output can feed several nodes. If the same page then reaches a join twice, it is an error.
@@ -96,9 +92,9 @@ An output can feed several nodes. If the same page then reaches a join twice, it
 | old action | new nodes |
 | --- | --- |
 | the current folder, `change_cwd` | links, `load_folder`, `load_archive` |
-| `color_detect` | `detect_color` |
-| `move_color` | `split`, then `save_folder` |
-| `skip_actions`, `conditions` | `split` by page list, colour, size or format |
+| `color_detect` | `detect_color`, with the outputs `color` and `gray` |
+| `move_color` | `save_folder` after `detect.color` |
+| `skip_actions`, `conditions` | `select` by page list, size or format, with the outputs `match` and `rest` |
 | `denoise`, `upscale` | `infer`, and `rescale` after it if wanted |
 | `autolevel`, `level`, `rescale`, `posterize` | the same |
 | `jpegify`, `color_jpegify`, `jxlify` | `encode_jpeg`, `encode_jxl`, `encode_png` |
@@ -108,9 +104,7 @@ An output can feed several nodes. If the same page then reaches a join twice, it
 | `pack` | `save_archive` |
 | `pause`, `interrupt` | `confirm` |
 
-`split` asks one question about each page, and has an output for each answer. "Is it a colour
-page?" sends colour pages out of `yes` and the others out of `no`. For three groups, such as
-cover, colour and gray, put a second split on the `no` output of the first.
+For three groups, such as cover, color and gray, `select` the cover, and put `detect_color` on `rest`.
 
 ## three kinds of work
 
@@ -138,11 +132,17 @@ on every action. The number of pages in flight is limited too.
   and the report lists each one.
 - `orchestra validate` checks a file and shows the plan without running it.
 
-## releases
+## the book file
 
-Volume facts are still useful for a full release, but they become data and not the frame
-around everything. They live in a separate book file: title, publisher, volumes, chapters,
-spreads and colour pages.
+Volume facts are data for a few nodes, and not the frame around everything. They live in a separate
+file, given with `--book`. A workflow with none of these nodes never asks for one:
+
+| node | what it reads from the book |
+| --- | --- |
+| `rename` | title, volume and chapters, for names like the ones of `releases` |
+| `tag` | title |
+| `join_spreads` | the pages of each spread |
+| `save_archive` | title and volume, for the file name |
 
 ```json
 {
@@ -159,9 +159,7 @@ spreads and colour pages.
 }
 ```
 
-`rename`, `tag`, `join_spreads` and `save_archive` can read from a book. A workflow that uses
-none of it never asks for one. Given a book, the runner does the whole graph once for each
-volume.
+Given a book, the runner does the whole graph once for each volume.
 
 ## what the GUI needs from this
 
@@ -180,8 +178,10 @@ volume.
 - Previewing one page at any node. Whole-set nodes need an answer for what one page means.
 - A converter for old config files.
 
-## open questions
+## order of the work
 
-- Is a book file the right place for volume facts? The other way is to pass each one with
-  `--set`, which gets long once there are chapters and spreads.
-- Is one question per split enough, or should a split be able to have any number of outputs?
+1. The graph, the checks and the runner, with the nodes that clean a folder: `load_folder`,
+   `save_folder`, `detect_color`, `select`, `join`, `infer`, `autolevel`, `rescale`, `posterize`,
+   `optimize` and the encoders.
+2. The book file, with the nodes for a release: `rename`, `tag`, `join_spreads`, `save_archive`,
+   and also `load_archive`, `level` and `confirm`.

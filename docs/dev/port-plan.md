@@ -183,8 +183,8 @@ goes last, as an optional feature. All of it is done.
 ### 6. orchestra
 
 The new design in [orchestra-design.md](orchestra-design.md), not a port. It goes near the end
-because its nodes are thin wrappers over what the earlier phases built. Until then, a folder
-is processed with the separate commands.
+because its nodes are thin wrappers over what the earlier phases built. The nodes that clean a
+folder come first, then the book file and the nodes for a release.
 
 ### the GUI
 
@@ -289,6 +289,9 @@ source licence. The wrapper also crashed on 11 of the 127 in a debug build.
 Pin it from `https://github.com/noaione/pemulih-gambar-rt.git`. A local checkout may still be
 in a folder with the old name, `umzi-native`.
 
-## open questions
+### orchestra
 
-The two at the end of [orchestra-design.md](orchestra-design.md).
+- A node that answers a question has an output for each answer, such as `color` and `gray` of
+  `detect_color`. There is no general `split` node.
+- Volume facts are in a book file of their own, which only the nodes for a release read.
+- There is no `orchestra gen`. Example workflows in the docs take its place.
