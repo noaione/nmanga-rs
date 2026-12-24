@@ -332,8 +332,8 @@ that work are there. The list stays at the end, and its times show which node is
 ```text
 ● Breakdown:
   node    type          pages             time
-  load    load_folder   16                0.0s
-  detect  detect_color  4 color, 12 gray  0.1s
+  load    load_folder   16                0s
+  detect  detect_color  4 color, 12 gray  7.2ms
   jpeg    encode_jpeg   4                 6.9s
 ```
 

@@ -395,9 +395,18 @@ pub fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{s}")
 }
 
-/// `6.2s`, or `1h2m3s` from a minute on.
+/// `6.2s`, or `1h2m3s` from a minute on. What would be `0.0s` is in `ms` or `µs`.
 fn elapsed(time: Duration) -> String {
     let seconds = time.as_secs();
+    if time.is_zero() {
+        return "0s".to_owned();
+    }
+    if time < Duration::from_millis(1) {
+        return format!("{:.1}µs", time.as_secs_f64() * 1e6);
+    }
+    if time < Duration::from_millis(100) {
+        return format!("{:.1}ms", time.as_secs_f64() * 1e3);
+    }
     if seconds < 60 {
         return format!("{:.1}s", time.as_secs_f64());
     }
@@ -431,6 +440,11 @@ mod tests {
 
     #[test]
     fn elapsed_time() {
+        assert_eq!(elapsed(Duration::ZERO), "0s");
+        assert_eq!(elapsed(Duration::from_nanos(320_440)), "320.4µs");
+        assert_eq!(elapsed(Duration::from_micros(1_000)), "1.0ms");
+        assert_eq!(elapsed(Duration::from_micros(49_960)), "50.0ms");
+        assert_eq!(elapsed(Duration::from_millis(100)), "0.1s");
         assert_eq!(elapsed(Duration::from_millis(6249)), "6.2s");
         assert_eq!(elapsed(Duration::from_secs(60)), "1m");
         assert_eq!(elapsed(Duration::from_secs(90_061)), "1d1h1m1s");

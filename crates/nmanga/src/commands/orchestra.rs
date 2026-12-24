@@ -149,7 +149,7 @@ struct NodeState {
     busy: Mutex<Busy>,
     /// The pages that left each output.
     pages: Vec<AtomicUsize>,
-    /// In microseconds.
+    /// In nanoseconds, as some nodes take less than a microsecond for a page.
     took: AtomicU64,
 }
 
@@ -181,7 +181,7 @@ impl NodeState {
     }
 
     fn row(&self, mark: &str, style: Style) -> Vec<Cell> {
-        let took = elapsed(Duration::from_micros(self.took.load(Relaxed)));
+        let took = elapsed(Duration::from_nanos(self.took.load(Relaxed)));
         let name = format!("{mark}{}", self.name);
         [name, self.kind.to_owned(), self.pages(), took]
             .map(|text| Cell::new(style, text))
@@ -340,7 +340,7 @@ impl Observer for Reporter {
     fn node_stopped(&self, step: usize, took: Duration) {
         let node = &self.nodes[step];
         node.busy(-1);
-        node.took.fetch_add(took.as_micros() as u64, Relaxed);
+        node.took.fetch_add(took.as_nanos() as u64, Relaxed);
     }
 
     fn page_passed(&self, step: usize, output: usize) {
@@ -445,7 +445,7 @@ mod tests {
             outputs,
             busy: Mutex::new(Busy {
                 pages: working,
-                time: Duration::from_micros(took),
+                time: Duration::from_nanos(took),
                 since: Instant::now(),
             }),
             pages: pages.iter().map(|&pages| AtomicUsize::new(pages)).collect(),
@@ -453,16 +453,16 @@ mod tests {
         };
         let nodes = [
             node("load", &[], 0, &[9], 0),
-            node("detect", &["color", "gray"], 2, &[1, 3], 1_250_000),
+            node("detect", &["color", "gray"], 2, &[1, 3], 1_250_000_000),
             node("save", &[], 0, &[0], 0),
         ];
         let text = live(&nodes, Duration::ZERO, 24);
         assert_eq!(
             anstream::adapter::strip_str(&text).to_string(),
             "  node    type  pages            time\n  \
-               load    kind  9                0.0s\n\
+               load    kind  9                0s\n\
              ⠋ detect  kind  1 color, 3 gray  1.2s\n  \
-               save    kind  0                0.0s"
+               save    kind  0                0s"
         );
         let styles: Vec<&str> = text.lines().skip(1).map(|line| &line[..5]).collect();
         assert_eq!(styles, ["\x1b[36m", "\x1b[1m\x1b", "\x1b[90m"]);
