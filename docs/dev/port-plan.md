@@ -197,7 +197,6 @@ runner and the one for book files are done, see [gui.md](../gui.md).
 Ideas the maintainer wants, in about this order:
 
 1. A queue: several volumes that run one after another.
-2. A list of recent files. What was open last is remembered already.
 
 It also needs a place in the releases.
 
