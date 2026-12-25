@@ -35,6 +35,7 @@ OUTER_DESC = """
 
 Following are the files included in this release:
 - `nmanga-windows-x64.exe` (Windows x64)
+- `nmanga-gui-windows-x64.exe` (optional, opens the window on Windows without a console)
 - `nmanga-linux-x64` (Linux x64)
 - `nmanga-macos-arm64` (macOS arm64)
 
@@ -69,6 +70,9 @@ for line in CHANGELOG_FILE.read_text().splitlines():
         EXTRACTED_CHANGELOG += line + "\n"
 
 EXTRACTED_CHANGELOG = EXTRACTED_CHANGELOG.strip()
+# The page of a release is not next to the docs.
+DOCS = f"https://github.com/noaione/nmanga-rs/blob/v{VERSION}/docs/"
+EXTRACTED_CHANGELOG = EXTRACTED_CHANGELOG.replace("](docs/", f"]({DOCS}")
 
 # Write into CHANGELOG-GENERATED.md
 if not EXTRACTED_CHANGELOG:
