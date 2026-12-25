@@ -12,8 +12,8 @@ use super::{Failure, images_in, plural, volumes, warn_failed};
 use crate::options::{FolderArg, INPUT, ShortThreadsArg};
 use crate::{console, jobs};
 
-/// The preset of oxipng for PNG.
-const LEVEL: u8 = 2;
+/// The preset of oxipng for PNG. The next one takes twice as long for 1 or 2%.
+const LEVEL: u8 = 1;
 
 #[derive(Debug, Args)]
 pub struct Optimize {

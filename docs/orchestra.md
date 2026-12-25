@@ -592,7 +592,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `posterize` | `use_ssimulacra2` | `true` or `false` | `false` | Leave pages alone that would look too different |
 | `posterize` | `ssim_min` | a number from 0 to 100 | `80.0` | The lowest SSIMULACRA2 score that is good enough |
 | `optimize` | `aggressive` | `true` or `false` | `false` | Spend more on PNG, and re-encode a JPEG at quality 97 if smaller |
-| `optimize` | `level` | a whole number from 0 to 6 | `2` | The oxipng preset for PNG |
+| `optimize` | `level` | a whole number from 0 to 6 | `1` | The oxipng preset for PNG |
 | `level` | `black` | a whole number from 0 to 255 | required | The shade that becomes black |
 | `level` | `white` | a whole number from 0 to 255 | `255` | The shade that becomes white |
 | `level` | `gamma` | a number above 0 or `auto` | `auto` | The gamma of the shades in between, or `auto` for the one that `autolevel` takes for this `black` |

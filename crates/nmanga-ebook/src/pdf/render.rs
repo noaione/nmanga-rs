@@ -35,7 +35,7 @@ const DEFAULT_DPI: f64 = 600.0;
 /// Text and lines are drawn with at least this, also on top of an image that has less.
 const TEXT_DPI: f64 = 300.0;
 /// The same that `optimize` uses, as more than that is slow for a little.
-const PNG_LEVEL: u8 = 2;
+const PNG_LEVEL: u8 = 1;
 /// 16 shades are what a PNG can hold in half of the space. More still make it smaller, up to 64.
 const FEW_BITS: RangeInclusive<u8> = 4..=6;
 /// The SSIMULACRA2 score from which nobody sees the difference without looking for it.

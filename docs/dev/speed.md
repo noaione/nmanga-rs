@@ -14,7 +14,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 
 | | what | now | after | helps with |
 | --- | --- | --- | --- | --- |
-| 1 | optimize PNG, 3 posterized pages | 3.7 s | 1.7 s, tried | speed, threads |
 | 4 | preview of one PDF page | 3.9 s, 1.8 GB | not tried | speed, I/O |
 | 5 | drawing 48 PDF pages at 1200 dpi and making them smaller | 26.7 s, 5.3 to 5.7 GB | 21.1 s, 4.6 to 4.7 GB, tried | memory, speed |
 | 6 | `epub render`, 211 pages | 49.3 s | not tried | speed, threads |
@@ -29,26 +28,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 of images.
 
 ## should be fixed
-
-### 1. optimizing works too hard by default
-
-`LEVEL` in `crates/nmanga/src/commands/optimize.rs` and the `level` of `optimize` in
-`crates/nmanga-orchestra/src/nodes.rs`.
-
-Nearly all of the time is the search of libdeflate. More filters cost time and give nothing on gray pages.
-Sizes and times of one thread:
-
-| setting | 4 gray pages | 3 posterized pages at 600 dpi |
-| --- | --- | --- |
-| level 0 | 215 ms, 7310 KB | 329 ms, 2748 KB |
-| only the filter `none`, libdeflate 9 | 437 ms, 7245 KB | 582 ms, 2621 KB |
-| level 1 | 1154 ms, 7016 KB | 1675 ms, 2511 KB |
-| level 2, the default | 2405 ms, 6961 KB | 3650 ms, 2474 KB |
-
-- Level 1 takes less than half the time, for files that are 0.8 to 2.1% larger. Color pages are at the upper
-  end.
-- Level 3 made a gray page 0.3% smaller at best and took half as long again.
-- The fix is a default of 1 in both places. Workflows that set `level` themselves have to be changed too.
 
 ### 4. the preview reads the whole PDF for each page
 

@@ -636,7 +636,7 @@ pub const NODES: &[NodeType] = &[
             param(
                 "level",
                 ParamKind::Int(0, 6),
-                DefaultValue::Int(2),
+                DefaultValue::Int(1),
                 "The oxipng preset for PNG",
             ),
         ],

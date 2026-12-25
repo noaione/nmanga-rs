@@ -31,6 +31,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Archives store the images as they are, as those are compressed already: a CBZ of 168 pages takes 0.5 s
   and not 2.7 s, and a CB7 0.3 s and not 14.6 s, for files that are 2% larger. `--compression-level 7` is what
   it was before. The text of an EPUB is still compressed. `autosplit` and `manualsplit` do the same.
+- `optimize` uses the oxipng preset 1 for PNG and not 2, which takes half the time for files that are about 1%
+  larger. So do the node, `releases` and `pdf render`, which takes 30% less time. `-l 2` is what it was before.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
