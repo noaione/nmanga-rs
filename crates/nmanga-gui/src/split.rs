@@ -17,6 +17,7 @@ use nmanga_core::number::Volume;
 use rfd::FileDialog;
 
 use crate::drops::outline_drop;
+use crate::files::Recent;
 use crate::history::{History, Version, typed_into};
 use crate::look::{self, chapter_color, palette};
 use crate::pages::{Facts, Loaded, MARK, PageGrid};
@@ -51,6 +52,7 @@ enum Job {
 #[derive(Default)]
 pub struct SplitView {
     source: Option<PathBuf>,
+    recent: Recent,
     output: String,
     /// Without a change by hand, the output follows the source.
     output_is_own: bool,
@@ -99,6 +101,7 @@ impl SplitView {
     pub fn state(&self) -> SplitState {
         SplitState {
             source: self.source.clone(),
+            recent: self.recent.clone(),
             output: self.output_is_own.then(|| self.output.clone()),
             volume: self.volume.clone(),
             pattern: self.pattern.clone(),
@@ -108,6 +111,7 @@ impl SplitView {
     }
 
     pub fn restore_state(&mut self, state: SplitState, context: &Context) {
+        self.recent = state.recent;
         self.output_is_own = state.output.is_some();
         self.output = state.output.unwrap_or_default();
         (self.volume, self.pattern, self.custom) = (state.volume, state.pattern, state.custom);
@@ -159,6 +163,7 @@ impl SplitView {
         self.finished = None;
         self.grid = PageGrid::default();
         self.source = Some(path.clone());
+        self.recent.add(&path);
         self.plan.update(&[]);
         let rules = match self.rules() {
             Ok(rules) => rules,
@@ -424,6 +429,9 @@ impl SplitView {
             if ui.button("Open archive…").clicked() {
                 let dialog = FileDialog::new().add_filter("Archives", &ARCHIVE_EXTENSIONS);
                 open = start(dialog.add_filter("All files", &["*"]), near).pick_file();
+            }
+            if let Some(path) = self.recent.menu(ui, self.source.as_deref()) {
+                open = Some(path);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let rules = Button::new("Page numbers").selected(self.has_rules);

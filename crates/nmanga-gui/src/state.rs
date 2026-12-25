@@ -11,6 +11,7 @@ use nmanga_core::export::write_bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Tab;
+use crate::files::Recent;
 use crate::plan::Row;
 
 /// How many seconds something has to be changed before it is written, as typing changes it often.
@@ -40,6 +41,7 @@ pub struct WindowState {
 #[serde(default)]
 pub struct WorkflowState {
     pub file: Option<PathBuf>,
+    pub recent: Recent,
     pub inputs: BTreeMap<String, String>,
     pub book: String,
     pub volumes: String,
@@ -51,6 +53,7 @@ pub struct WorkflowState {
 #[serde(default)]
 pub struct BookState {
     pub file: Option<PathBuf>,
+    pub recent: Recent,
     /// The place of the volume that was shown.
     pub volume: usize,
 }
@@ -59,6 +62,7 @@ pub struct BookState {
 #[serde(default)]
 pub struct SplitState {
     pub source: Option<PathBuf>,
+    pub recent: Recent,
     /// `None` if it follows the source.
     pub output: Option<String>,
     pub volume: String,

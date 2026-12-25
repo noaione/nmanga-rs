@@ -112,11 +112,13 @@ impl BookView {
     pub fn state(&self) -> BookState {
         BookState {
             file: self.file.path.clone(),
+            recent: self.file.recent.clone(),
             volume: self.at,
         }
     }
 
     pub fn restore_state(&mut self, state: BookState) {
+        self.file.recent = state.recent;
         if let Some(path) = state.file {
             self.open(path);
             let last = facts::volumes(&self.book.0).len().saturating_sub(1);
@@ -385,6 +387,9 @@ impl BookView {
             }
             if ui.button("Open book…").clicked() {
                 self.leave(Next::Open(None));
+            }
+            if let Some(path) = self.file.recent.menu(ui, self.file.path.as_deref()) {
+                self.open(path);
             }
             if ui.button("Save").clicked() {
                 self.save(false);

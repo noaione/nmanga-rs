@@ -4,9 +4,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{Context, Frame, Id, Key, KeyboardShortcut, Label, Modal, Modifiers, Ui, vec2};
+use eframe::egui::containers::menu::MenuButton;
+use eframe::egui::{
+    Button, Context, Frame, Id, Key, KeyboardShortcut, Label, Modal, Modifiers, RichText, Ui, vec2,
+};
 use nmanga_core::export::write_bytes;
 use rfd::FileDialog;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::look;
@@ -48,6 +52,41 @@ pub struct Now<'a> {
     pub moved: fn(&Value, Option<&Path>, &Path) -> Value,
 }
 
+/// How many a [`Recent`] has.
+const MOST: usize = 10;
+
+/// What was opened last, the newest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Recent(Vec<PathBuf>);
+
+impl Recent {
+    pub fn add(&mut self, path: &Path) {
+        self.0.retain(|other| other != path);
+        self.0.insert(0, path.to_path_buf());
+        self.0.truncate(MOST);
+    }
+
+    /// A menu with all but the one that is open `now`. Returns the one that is picked.
+    pub fn menu(&self, ui: &mut Ui, now: Option<&Path>) -> Option<PathBuf> {
+        let mut others = self.0.iter().filter(|path| Some(path.as_path()) != now);
+        let mut picked = None;
+        ui.add_enabled_ui(others.clone().next().is_some(), |ui| {
+            MenuButton::new("Recent").ui(ui, |ui| {
+                for path in &mut others {
+                    let folder = path.parent().map(file_name).unwrap_or_default();
+                    let row = Button::new((file_name(path), RichText::new(folder).weak()));
+                    let row = ui.add(row).on_hover_text(path.display().to_string());
+                    if row.clicked() {
+                        picked = Some(path.clone());
+                    }
+                }
+            });
+        });
+        picked
+    }
+}
+
 /// The path as a file in `base` has it.
 pub fn relative(path: &Path, base: Option<&Path>) -> String {
     let inside = base.and_then(|base| path.strip_prefix(base).ok());
@@ -65,6 +104,7 @@ pub struct OpenFile {
     /// Such as `workflow`.
     what: &'static str,
     pub path: Option<PathBuf>,
+    pub recent: Recent,
     /// The file as it was read or written.
     on_disk: Option<Vec<u8>>,
     /// What it holds.
@@ -79,6 +119,7 @@ impl OpenFile {
         Self {
             what,
             path: None,
+            recent: Recent::default(),
             on_disk: None,
             saved,
             question: None,
@@ -90,6 +131,9 @@ impl OpenFile {
     pub fn show(&mut self, saved: Value, file: Option<(PathBuf, Vec<u8>)>) {
         self.saved = saved;
         (self.path, self.on_disk) = file.unzip();
+        if let Some(path) = &self.path {
+            self.recent.add(path);
+        }
     }
 
     pub fn folder(&self) -> Option<&Path> {

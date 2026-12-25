@@ -30,7 +30,7 @@ cargo install --path crates/nmanga-gui --locked --features vulkan,epub-render
 ```
 
 The window remembers what was open for the next time: the tab, the workflow with its inputs, the book, the
-volume to split with its chapters, and its own size. That is in `gui.json`, in `~/.cache/nmanga`, or in
+volume to split with its chapters, and its own size. "Recent" has the last ten of each tab. All of that is in `gui.json`, in `~/.cache/nmanga`, or in
 `%LOCALAPPDATA%\nmanga` on Windows. It can be deleted to start over. Whether files may be replaced is not
 remembered.
 

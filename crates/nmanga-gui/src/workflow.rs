@@ -170,6 +170,7 @@ impl WorkflowView {
         inputs.retain(|_, value| !value.is_empty());
         WorkflowState {
             file: self.file.path.clone(),
+            recent: self.file.recent.clone(),
             inputs,
             book: self.book.clone(),
             volumes: self.volumes.clone(),
@@ -181,6 +182,7 @@ impl WorkflowView {
     pub fn restore_state(&mut self, state: WorkflowState) {
         (self.values, self.book, self.volumes) = (state.inputs, state.book, state.volumes);
         self.is_recursive = state.is_recursive;
+        self.file.recent = state.recent;
         self.threads = state.threads.unwrap_or(self.threads).clamp(1, 1024);
         if let Some(path) = state.file {
             self.open(path);
@@ -522,6 +524,12 @@ impl WorkflowView {
                 .clicked()
             {
                 self.leave(Next::Open(None));
+            }
+            let picked = ui.add_enabled_ui(is_idle, |ui| {
+                self.file.recent.menu(ui, self.file.path.as_deref())
+            });
+            if let Some(path) = picked.inner {
+                self.open(path);
             }
             if ui.button("Save").clicked() {
                 self.save(false);
@@ -1333,6 +1341,46 @@ mod tests {
             "{}",
             messages(&harness)
         );
+    }
+
+    #[test]
+    fn recent_files_can_be_opened_again() {
+        let dir = TempDir::new().unwrap();
+        let first = write_flow(&dir, encode());
+        let second = dir.path().join("second.json");
+        fs::copy(&first, &second).unwrap();
+        let mut harness = window();
+        assert!(
+            harness
+                .get_by_label("Recent")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.state_mut().open(first.clone());
+        harness.run_steps(3);
+        // The only one is the one that is open.
+        assert!(
+            harness
+                .get_by_label("Recent")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.state_mut().open(second);
+        harness.run_steps(3);
+        click(&mut harness, "Recent");
+        harness.get_by_label_contains("flow.json").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().file.path.as_ref(), Some(&first));
+
+        // Changes are asked about first.
+        let last = node(&harness, "last");
+        harness.state_mut().document.graph.remove_node(last);
+        harness.run_steps(3);
+        click(&mut harness, "Recent");
+        harness.get_by_label_contains("second.json").click();
+        harness.run_steps(3);
+        click(&mut harness, "Go back");
+        assert_eq!(harness.state().file.path.as_ref(), Some(&first));
     }
 
     #[test]

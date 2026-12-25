@@ -267,6 +267,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::files::Recent;
     use crate::plan::Row;
     use crate::state::{BookState, SplitState, WorkflowState};
 
@@ -376,9 +377,16 @@ mod tests {
                     app.get_or_insert_with(restored).show(ui);
                 })
         };
+        let gone = dir.path().join("gone.json");
+        let recent = |paths: &[&Path]| {
+            let mut recent = Recent::default();
+            paths.iter().rev().for_each(|path| recent.add(path));
+            recent
+        };
         let state = State {
             tab: Tab::Split,
             workflow: WorkflowState {
+                recent: recent(&[&workflow, &gone]),
                 file: Some(workflow),
                 inputs: [("folder".to_owned(), "somewhere".to_owned())].into(),
                 volumes: "1-2".to_owned(),
@@ -386,10 +394,12 @@ mod tests {
                 ..WorkflowState::default()
             },
             book: BookState {
+                recent: recent(&[&book]),
                 file: Some(book),
                 volume: 1,
             },
             split: SplitState {
+                recent: recent(&[&folder]),
                 source: Some(folder.clone()),
                 output: Some("own".to_owned()),
                 chapters: vec![Row {
@@ -430,6 +440,7 @@ mod tests {
         fs::create_dir(&other).unwrap();
         window(Some(other.clone())).run_steps(20);
         let now = kept();
+        assert_eq!(now.split.recent, recent(&[&other, &folder]));
         assert_eq!((now.tab, now.split.source), (Tab::Split, Some(other)));
         assert!(now.split.chapters.is_empty());
         assert_eq!(now.workflow, state.workflow);
