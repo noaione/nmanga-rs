@@ -11,6 +11,8 @@ Standalone binaries are attached to each
 | `nmanga-linux-x64` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
 | `nmanga-macos-arm64` | macOS on Apple silicon | Vulkan |
 
+`nmanga-gui-windows-x64.exe` is small and optional: it opens [the window](gui.md) without a console.
+
 The Windows and Linux binaries need a CPU with AVX2, which Intel has since 2013 and AMD since 2015. The
 image codecs use AVX-512 if the CPU has it.
 
@@ -22,7 +24,7 @@ chmod +x nmanga
 ```
 
 Release binaries link `dav1d` statically and include GPU inference (`pgrt`), EPUB page rendering
-(`epub render`) and self-updating (`update`).
+(`epub render`), the window (`gui`) and self-updating (`update`).
 
 ### updating
 
@@ -132,6 +134,7 @@ Pass any combination with `--features`:
 | `hip` | `nmanga pgrt` and `infer` over AMD HIP; needs the ROCm 10.2 SDK to build |
 | `pgrt` | `nmanga pgrt peek` without compiling a GPU backend |
 | `epub-render` | `nmanga epub render` and `mode` `render` of `orchestra`'s `load_epub` node |
+| `gui` | `nmanga gui`, [the window](gui.md) |
 | `self-update` | `nmanga update` (for release builds; source builds are updated with Cargo) |
 
 For example, to build with Vulkan inference and EPUB rendering:

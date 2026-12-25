@@ -35,8 +35,8 @@ Rename it to `nmanga`, or `nmanga.exe` on Windows, and put it in a folder on you
 and macOS, also run `chmod +x nmanga`. `nmanga update` installs newer releases. On Windows and Linux,
 the CPU needs AVX2, which most have since 2013 (Intel) or 2015 (AMD).
 
-Release binaries include GPU inference (`nmanga pgrt`), EPUB page rendering (`nmanga epub render`)
-and `nmanga update`. For GPU runtime setup, EPUB browser details or building from source with Cargo,
+Release binaries include GPU inference (`nmanga pgrt`), EPUB page rendering (`nmanga epub render`),
+a window (`nmanga gui`) and `nmanga update`. For GPU runtime setup, EPUB browser details or building from source with Cargo,
 see [installation and setup](docs/setup.md).
 
 ## quick start
@@ -79,7 +79,7 @@ for the full list and more examples.
 - [configuration and shell completion](docs/configuration.md)
 - [CLI commands](docs/commands.md)
 - [orchestra workflows](docs/orchestra.md)
-- [splitting a volume in a window](docs/gui.md)
+- [the window, for workflows, book files and splitting volumes](docs/gui.md)
 - [changelog](CHANGELOG.md)
 - internal design notes, port plans and release guides live in [`docs/dev/`](docs/dev/)
 

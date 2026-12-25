@@ -15,15 +15,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
-FEATURES = "cuda,hip,vulkan,epub-render,self-update"
-# Not from Cargo, see `scripts/build-dav1d.sh`.
-OTHERS = {"dav1d": ROOT / "licenses/dav1d.txt"}
+FEATURES = "cuda,hip,vulkan,epub-render,gui,self-update"
+# Not from Cargo, see `scripts/build-dav1d.sh` and `crates/nmanga-gui/src/look.rs`.
+OTHERS = {
+    "dav1d": ROOT / "licenses/dav1d.txt",
+    "the font Inter": ROOT / "crates/nmanga-gui/fonts/OFL.txt",
+}
 # For crates without a text, in the order of preference.
 STANDARD = {
     "MPL-2.0": ROOT / "LICENSE",
     "Apache-2.0": ROOT / "licenses/Apache-2.0.txt",
     "MIT": ROOT / "licenses/MIT.txt",
     "BSD-3-Clause": ROOT / "licenses/BSD-3-Clause.txt",
+    "BSL-1.0": ROOT / "licenses/BSL-1.0.txt",
 }
 
 NAME = re.compile(r"licen[cs]e|copying|copyright|notice|patents|readme\.ijg", re.IGNORECASE)
@@ -62,7 +66,10 @@ def files_in(folder: Path) -> list[Path]:
         folders[:] = sorted(set(folders) - SKIPPED)
         whole = Path(place).name == "licenses"
         for name in sorted(names):
-            if (whole or NAME.search(name)) and Path(name).suffix.lower() not in CODE:
+            suffix = Path(name).suffix.lower()
+            # Next to a font, it is often named like that one.
+            font = Path(place).name == "fonts" and suffix == ".txt"
+            if (whole or font or NAME.search(name)) and suffix not in CODE:
                 found.append(Path(place, name))
     return found
 

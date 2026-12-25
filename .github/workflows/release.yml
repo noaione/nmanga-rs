@@ -83,7 +83,7 @@ jobs:
 
       - name: build
         run: |
-          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,self-update
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,gui,self-update
           mkdir dist
           cp target/release/nmanga dist/nmanga-linux-x64
 
@@ -93,6 +93,7 @@ jobs:
       - name: check the binary
         run: |
           ./dist/nmanga-linux-x64 version
+          ./dist/nmanga-linux-x64 gui --help
           backends="$(./dist/nmanga-linux-x64 pgrt backends)"
           echo "$backends"
           for backend in cuda hip vulkan; do grep -Eq "^ *$backend +yes" <<< "$backends"; done
@@ -164,9 +165,12 @@ jobs:
       - name: build
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,self-update
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,gui,self-update
+          # Starts `nmanga gui` without a console.
+          cargo build --release --locked -p nmanga-gui
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/nmanga.exe dist/nmanga-windows-x64.exe
+          Copy-Item target/release/nmanga-gui.exe dist/nmanga-gui-windows-x64.exe
 
       - name: check that the codecs can use AVX-512
         shell: bash
@@ -176,6 +180,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           ./dist/nmanga-windows-x64.exe version
+          ./dist/nmanga-windows-x64.exe gui --help
           $backends = ./dist/nmanga-windows-x64.exe pgrt backends
           $backends
           foreach ($backend in 'cuda', 'hip', 'vulkan') {
@@ -184,12 +189,14 @@ jobs:
           $needs = dumpbin /nologo /dependents dist/nmanga-windows-x64.exe
           $needs
           if ($needs -match 'dav1d') { throw 'dav1d is not in the binary' }
+          $headers = dumpbin /nologo /headers dist/nmanga-gui-windows-x64.exe
+          if (-not ($headers -match 'Windows GUI')) { throw 'nmanga-gui would open a console' }
 
-      - name: upload the binary
+      - name: upload the binaries
         uses: actions/upload-artifact@v7
         with:
           name: nmanga-windows-x64
-          path: dist/nmanga-windows-x64.exe
+          path: dist/*.exe
           if-no-files-found: error
 
   macos:
@@ -215,13 +222,14 @@ jobs:
 
       - name: build
         run: |
-          cargo build --release --locked -p nmanga --features vulkan,epub-render,self-update
+          cargo build --release --locked -p nmanga --features vulkan,epub-render,gui,self-update
           mkdir dist
           cp target/release/nmanga dist/nmanga-macos-arm64
 
       - name: check the binary
         run: |
           ./dist/nmanga-macos-arm64 version
+          ./dist/nmanga-macos-arm64 gui --help
           ./dist/nmanga-macos-arm64 pgrt backends | tee backends.txt
           grep -Eq '^ *vulkan +yes' backends.txt
           otool -L dist/nmanga-macos-arm64
