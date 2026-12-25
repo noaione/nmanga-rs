@@ -37,6 +37,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
+- Making a gray page smaller needs less memory.
 - Building from source needs Rust 1.101 or newer.
 - Release builds no longer contain the folders of whoever built them.
 

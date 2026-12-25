@@ -15,7 +15,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 | | what | now | after | helps with |
 | --- | --- | --- | --- | --- |
 | 4 | preview of one PDF page | 3.9 s, 1.8 GB | not tried | speed, I/O |
-| 5 | drawing 48 PDF pages at 1200 dpi and making them smaller | 26.7 s, 5.3 to 5.7 GB | 21.1 s, 4.6 to 4.7 GB, tried | memory, speed |
 | 6 | `epub render`, 211 pages | 49.3 s | not tried | speed, threads |
 | 7 | `epub diff`, 168 images that changed | 7.9 s | not tried | speed |
 | 9 | saving 3 pages that wait | 215 ms | 29 ms, tried | speed |
@@ -35,14 +34,6 @@ of images.
 About 3 of the 3.9 seconds go into the content of every page of the book. It is read three times: for the
 stencils in `black.rs`, for overprint, and for the plans of the pages in `render.rs`. Keep the opened PDF until
 the file or its settings change, as `unpacked` does for archives.
-
-### 5. shrinking a gray page holds three copies of it
-
-`linear` in `gambaran-operasi/src/resize.rs` of `gambaran`.
-
-Gray pages are averaged as light, which needs floats. `values` and `light` stay in memory after their last use,
-and each takes about 200 MB for a page at 1200 dpi. Add `drop(values)` after `data` is made and `drop(light)`
-after the resize. The pages come out the same.
 
 ### 6. `epub render` waits for itself
 
