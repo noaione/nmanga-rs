@@ -9,7 +9,7 @@ use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::write_entry;
+use super::{text_options, write_entry, zip_options};
 
 const CONTAINER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -34,7 +34,7 @@ pub(super) enum PageError {
 
 pub(super) struct Epub {
     pub(super) zip: ZipWriter<NamedTempFile>,
-    options: SimpleFileOptions,
+    level: u8,
     title: String,
     manifest: String,
     spine: String,
@@ -45,22 +45,18 @@ pub(super) struct Epub {
 }
 
 impl Epub {
-    pub(super) fn new(
-        file: NamedTempFile,
-        options: SimpleFileOptions,
-        title: &str,
-    ) -> io::Result<Self> {
+    pub(super) fn new(file: NamedTempFile, level: u8, title: &str) -> io::Result<Self> {
         let mut zip = ZipWriter::new(file);
         write_mimetype(&mut zip)?;
         for (name, text) in [
             ("META-INF/container.xml", CONTAINER),
             ("OEBPS/Styles/styles.css", STYLES),
         ] {
-            write_entry(&mut zip, name, options, &mut text.as_bytes())?;
+            write_entry(&mut zip, name, text_options(level), &mut text.as_bytes())?;
         }
         Ok(Self {
             zip,
-            options,
+            level,
             title: escape(title),
             manifest: String::new(),
             spine: String::new(),
@@ -117,7 +113,7 @@ impl Epub {
         write_entry(
             &mut self.zip,
             &format!("OEBPS/Images/{name}"),
-            self.options,
+            zip_options(self.level),
             image,
         )?;
 
@@ -150,7 +146,7 @@ impl Epub {
         write_entry(
             &mut self.zip,
             &format!("OEBPS/{file}"),
-            self.options,
+            text_options(self.level),
             &mut page.as_bytes(),
         )?;
 
@@ -260,7 +256,8 @@ impl Epub {
         );
 
         for (name, text) in [("OEBPS/nav.xhtml", nav), ("OEBPS/content.opf", package)] {
-            write_entry(&mut self.zip, name, self.options, &mut text.as_bytes())?;
+            let options = text_options(self.level);
+            write_entry(&mut self.zip, name, options, &mut text.as_bytes())?;
         }
         Ok(self.zip.finish()?)
     }

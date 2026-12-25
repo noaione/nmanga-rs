@@ -545,7 +545,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `save_folder` | `path` | a folder | required | The folder to save into |
 | `save_archive` | `path` | a folder | required | The folder to save the archive into |
 | `save_archive` | `format` | one of `cbz`, `cb7`, `epub` | `cbz` | The kind of archive |
-| `save_archive` | `compression_level` | a whole number from 0 to 9 | `7` | How hard to compress |
+| `save_archive` | `compression_level` | a whole number from 0 to 9 | `0` | How hard to compress. 0 stores images as they are |
 | `save_archive` | `name` | a text | the archive title of the volume | The name of the archive, without the extension |
 | `detect_color` | `color_model` | a file | required | The `.mclrpack` model that says what is in color |
 | `select` | `pages` | page numbers |  | Page numbers from 1, such as `1,3-5,odd` |

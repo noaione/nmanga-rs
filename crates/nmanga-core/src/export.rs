@@ -18,7 +18,7 @@ use std::str::FromStr;
 use std::time::SystemTime;
 
 use sevenz_rust2::encoder_options::Lzma2Options;
-use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
 use tempfile::{NamedTempFile, TempPath};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -204,11 +204,16 @@ impl Exporter {
             ExportFormat::Cb7 => {
                 let mut writer =
                     ArchiveWriter::new(temp()?).map_err(|error| failed(io::Error::other(error)))?;
-                writer.set_content_methods(vec![Lzma2Options::from_level(level.into()).into()]);
+                // Level 0 of LZMA2 still searches, for 2% of a JPEG.
+                let method = match level {
+                    0 => EncoderConfiguration::new(EncoderMethod::COPY),
+                    _ => Lzma2Options::from_level(level.into()).into(),
+                };
+                writer.set_content_methods(vec![method]);
                 Output::Cb7(Box::new(writer))
             }
             ExportFormat::Epub => Output::Epub(Box::new(
-                epub::Epub::new(temp()?, zip_options(level), title).map_err(failed)?,
+                epub::Epub::new(temp()?, level, title).map_err(failed)?,
             )),
         };
 
@@ -463,6 +468,11 @@ fn zip_options(level: u8) -> SimpleFileOptions {
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(level.into()))
     }
+}
+
+/// For the text of an EPUB, which is worth to compress when the images are only stored.
+fn text_options(level: u8) -> SimpleFileOptions {
+    zip_options(if level == 0 { 6 } else { level })
 }
 
 /// Zip dates are local time from 1980 to 2107. Anything else becomes the start of 1980.

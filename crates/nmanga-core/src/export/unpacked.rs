@@ -9,7 +9,8 @@ use zip::ZipWriter;
 use crate::cancel::CancelToken;
 
 use super::{
-    ExportError, OldFile, create_in_place, epub, persist, write_entry, zip_date, zip_options,
+    ExportError, OldFile, create_in_place, epub, persist, text_options, write_entry, zip_date,
+    zip_options,
 };
 
 /// What [`pack_epub_folder`] did.
@@ -68,7 +69,12 @@ pub fn pack_epub_folder(
             .metadata()
             .and_then(|metadata| metadata.modified())
             .map_err(unreadable)?;
-        let options = zip_options(level).last_modified_time(zip_date(modified));
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        let options = match extension.unwrap_or_default().to_ascii_lowercase().as_str() {
+            "avif" | "gif" | "jpeg" | "jpg" | "jxl" | "png" | "webp" => zip_options(level),
+            _ => text_options(level),
+        };
+        let options = options.last_modified_time(zip_date(modified));
         write_entry(&mut zip, name, options, &mut BufReader::new(file)).map_err(|error| {
             ExportError::Add {
                 name: name.clone(),

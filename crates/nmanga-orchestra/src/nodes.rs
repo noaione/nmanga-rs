@@ -338,8 +338,8 @@ pub const NODES: &[NodeType] = &[
             param(
                 "compression_level",
                 ParamKind::Int(0, 9),
-                DefaultValue::Int(7),
-                "How hard to compress",
+                DefaultValue::Int(0),
+                "How hard to compress. 0 stores images as they are",
             ),
             param(
                 "name",

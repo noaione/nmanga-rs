@@ -15,8 +15,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 | | what | now | after | helps with |
 | --- | --- | --- | --- | --- |
 | 1 | optimize PNG, 3 posterized pages | 3.7 s | 1.7 s, tried | speed, threads |
-| 2 | `pack -m cb7`, a volume | 14.4 s, 201 MB | 0.5 s, tried | speed, memory |
-| 3 | `pack -m cbz`, a volume | 2.6 s | 0.24 s, tried | speed |
 | 4 | preview of one PDF page | 3.9 s, 1.8 GB | not tried | speed, I/O |
 | 5 | drawing 48 PDF pages at 1200 dpi and making them smaller | 26.7 s, 5.3 to 5.7 GB | 21.1 s, 4.6 to 4.7 GB, tried | memory, speed |
 | 6 | `epub render`, 211 pages | 49.3 s | not tried | speed, threads |
@@ -51,22 +49,6 @@ Sizes and times of one thread:
   end.
 - Level 3 made a gray page 0.3% smaller at best and took half as long again.
 - The fix is a default of 1 in both places. Workflows that set `level` themselves have to be changed too.
-
-### 2. cb7 compresses pages that are compressed already
-
-`Exporter::open` in `crates/nmanga-core/src/export.rs`.
-
-LZMA2 runs on one core over every JPEG and PNG, and level 0 does that too: 12.4 s for 182.4 MB instead of
-185.7 MB. Use `EncoderMethod::COPY` for level 0. `Source` reads such an archive in 0.04 s and not in 3.5 s.
-
-### 3. archives use level 7 for images
-
-`compression_level` in `crates/nmanga/src/options.rs` and in the save nodes of
-`crates/nmanga-orchestra/src/nodes.rs`, and `COMPRESSION_LEVEL` in `crates/nmanga-core/src/chapters.rs`, which
-is 5.
-
-It saves 2% on the JPEG volume and nothing on optimized PNG pages (76.2 of 76.3 MB), for ten times the time.
-Make 0 the default. The text of an EPUB should stay compressed.
 
 ### 4. the preview reads the whole PDF for each page
 

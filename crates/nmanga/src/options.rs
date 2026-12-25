@@ -353,14 +353,14 @@ pub struct OutputModeArg {
 
 #[derive(Debug, Args)]
 pub struct CompressionArg {
-    /// The compression level to use for packing the archive (0-9)
+    /// How hard to compress the archive. 0 stores images as they are, which are compressed already
     #[arg(
         long,
         alias = "cl",
         value_name = "INTEGER RANGE 0<=x<=9",
         value_parser = clap::value_parser!(u8).range(0..=9),
         allow_negative_numbers = true,
-        default_value_t = 7,
+        default_value_t = 0,
         help_heading = ARCHIVE
     )]
     pub compression_level: u8,

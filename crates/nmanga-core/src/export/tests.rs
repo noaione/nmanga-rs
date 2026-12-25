@@ -97,6 +97,15 @@ fn every_format_holds_the_images() {
             }
             if format != ExportFormat::Epub {
                 assert_eq!(entries.len(), 2, "{format}");
+            } else if level == 0 {
+                // The images are stored, and the text is not.
+                let mut zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+                for (name, method) in [
+                    ("OEBPS/Images/p001.png", CompressionMethod::Stored),
+                    ("OEBPS/Text/page_00001.xhtml", CompressionMethod::Deflated),
+                ] {
+                    assert_eq!(zip.by_name(name).unwrap().compression(), method, "{name}");
+                }
             }
         }
     }

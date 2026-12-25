@@ -23,7 +23,8 @@ use crate::naming::{
 use crate::number::{ChapterRange, Volume, format_volume_text};
 use crate::rename::fold;
 
-const COMPRESSION_LEVEL: u8 = 5;
+/// The pages are compressed already, and only get 2% smaller for ten times the time.
+const COMPRESSION_LEVEL: u8 = 0;
 
 /// The most pages an open ended chapter is checked over, so a page named `p4000000000` cannot use
 /// up the memory.
