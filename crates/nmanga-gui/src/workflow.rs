@@ -4,6 +4,7 @@ mod canvas;
 mod document;
 mod preview;
 mod run;
+mod wires;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -201,6 +202,7 @@ impl WorkflowView {
         self.messages.clear();
         self.checker = Checker::default();
         self.preview.forget();
+        self.view.wires.selected = None;
         self.fit = Fit::In(3);
     }
 
@@ -486,6 +488,10 @@ impl WorkflowView {
         if pressed(&SAVE) {
             self.save(false);
         }
+        // egui-snarl panics if the node goes whose link is dragged.
+        if ui.input(|input| input.pointer.any_down()) {
+            return;
+        }
         // A field has its own, and takes these keys itself.
         if ui.ctx().text_edit_focused() {
             return;
@@ -499,6 +505,9 @@ impl WorkflowView {
         }
         let delete = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         if delete(Key::Delete) || delete(Key::Backspace) {
+            if let Some((from, to)) = self.view.wires.selected.take() {
+                self.document.graph.disconnect(from, to);
+            }
             let mut nodes = get_selected_nodes(Self::graph_id(), ui.ctx());
             nodes.extend(self.selected.take());
             for node in nodes {
@@ -699,7 +708,7 @@ impl WorkflowView {
         let (around, pressed) = (viewer.around, viewer.pressed);
         if pressed.is_some() {
             self.selected = pressed;
-        } else if response.clicked() {
+        } else if response.clicked() || self.view.wires.selected.is_some() {
             self.selected = None;
         }
         self.drop_node(ui, canvas);
@@ -1197,7 +1206,10 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
-    use eframe::egui::{Event, MouseWheelSource, MouseWheelUnit, Role, Shape, TouchPhase};
+    use eframe::egui::{
+        Event, MouseWheelSource, MouseWheelUnit, PointerButton, Role, Shape,
+        TouchPhase, text_selection::LabelSelectionState,
+    };
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use nmanga_image::codec::white_png;
@@ -1925,6 +1937,174 @@ mod tests {
         harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         harness.run_steps(3);
         assert_eq!(harness.state().document.to_json(), file);
+    }
+
+    fn press(harness: &mut Window, from: Pos2, to: Pos2) {
+        harness.hover_at(from);
+        harness.run_steps(2);
+        harness.drag_at(from);
+        harness.run_steps(2);
+        for part in [0.3, 0.6, 1.0] {
+            harness.hover_at(from.lerp(to, part));
+            harness.run_steps(2);
+        }
+        harness.drop_at(to);
+        harness.run_steps(5);
+    }
+
+    #[test]
+    fn links_are_easy_to_make_and_to_remove() {
+        let mut harness = window();
+        let file = json!({
+            "version": 1,
+            "nodes": {
+                "load": {"type": "load_folder"},
+                "one": {"type": "encode_png"},
+                "two": {"type": "encode_jpeg"},
+            },
+            "layout": {"load": [0, 0], "one": [320, 0], "two": [320, 200]},
+        });
+        let document = Document::from_json(&file).unwrap();
+        harness.state_mut().show_document(document, None);
+        harness.run_steps(10);
+        let to_window = {
+            let context = &harness.ctx;
+            let layers = context.memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+            let mut shown = layers.into_iter();
+            shown
+                .find_map(|layer| context.layer_transform_to_global(layer))
+                .unwrap()
+        };
+        let title = |harness: &Window, name: &str| {
+            to_window
+                * harness
+                    .get_by_role_and_label(Role::Label, name)
+                    .rect()
+                    .center()
+        };
+        let [load, one, two] =
+            ["Load folder", "Encode PNG", "Encode JPEG"].map(|name| title(&harness, name));
+        let from = |harness: &Window, name: &str| {
+            let file = harness.state().document.to_json();
+            file["nodes"][name].get("from").cloned()
+        };
+        let labels = |text| {
+            harness
+                .get_all_by_label(text)
+                .map(|label| to_window * label.rect())
+        };
+        let by = |place: Pos2| {
+            move |a: &Rect, b: &Rect| {
+                (a.center().distance(place)).total_cmp(&b.center().distance(place))
+            }
+        };
+        // Next to the dots, not on them.
+        let output = labels("files").min_by(by(load)).unwrap().right_center() + vec2(24.0, 5.0);
+        let input = labels("images").min_by(by(one)).unwrap().left_center() - vec2(24.0, 5.0);
+        let empty = Pos2::new(load.x, two.y + 60.0);
+
+        // Anywhere on a node, but not on the one that it comes from.
+        press(&mut harness, output, load);
+        press(&mut harness, output, one);
+        assert_eq!(from(&harness, "one"), Some(json!("load")));
+        assert_eq!(from(&harness, "load"), None);
+
+        // Taken off, it goes to another node, or away.
+        press(&mut harness, input, two);
+        assert_eq!(from(&harness, "one"), None);
+        assert_eq!(from(&harness, "two"), Some(json!("load")));
+        // From the input to the node before it.
+        press(&mut harness, input, load);
+        assert_eq!(from(&harness, "one"), Some(json!("load")));
+        press(&mut harness, input, empty);
+        assert_eq!(from(&harness, "one"), None);
+        assert_eq!(harness.state().document.graph.nodes().count(), 3);
+        assert!(harness.query_by_label("Encode WebP").is_none(), "a menu");
+
+        // Near the line, which is straight between two dots of the same height.
+        let near = {
+            let link = harness
+                .state()
+                .view
+                .wires
+                .middle(&harness.state().document.graph);
+            link + vec2(0.0, 5.0)
+        };
+        let click = |harness: &mut Window, at: Pos2, button| {
+            harness.hover_at(at);
+            harness.run_steps(2);
+            for pressed in [true, false] {
+                harness.event(Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                harness.run_steps(2);
+            }
+        };
+        assert!(harness.query_by_label("Remove link").is_none());
+        harness.hover_at(near);
+        harness.run_steps(3);
+        harness.get_by_label("Remove link").click();
+        harness.run_steps(3);
+        assert_eq!(from(&harness, "two"), None);
+
+        press(&mut harness, output, two);
+        click(&mut harness, two, PointerButton::Primary);
+        click(&mut harness, near, PointerButton::Primary);
+        assert_eq!(harness.state().selected, None);
+        harness.hover_at(empty);
+        harness.run_steps(3);
+        harness.get_by_label("Remove link");
+        harness.key_press(Key::Delete);
+        harness.run_steps(3);
+        assert_eq!(from(&harness, "two"), None);
+        assert_eq!(harness.state().document.graph.nodes().count(), 3);
+
+        // Its node is gone before it is dropped.
+        press(&mut harness, output, one);
+        harness.hover_at(input);
+        harness.run_steps(2);
+        harness.drag_at(input);
+        harness.run_steps(2);
+        let gone = node(&harness, "one");
+        harness.state_mut().document.graph.remove_node(gone);
+        harness.run_steps(2);
+        harness.drop_at(input);
+        harness.run_steps(2);
+
+        press(&mut harness, output, two);
+        click(&mut harness, near, PointerButton::Secondary);
+        assert_eq!(from(&harness, "two"), None);
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run_steps(3);
+        assert_eq!(from(&harness, "two"), Some(json!("load")));
+    }
+
+    #[test]
+    fn nothing_is_removed_while_the_mouse_is_down() {
+        let mut harness = window();
+        let load = node(&harness, "load");
+        harness.state_mut().selected = Some(load);
+        harness.run_steps(10);
+        let count = harness.state().document.graph.nodes().count();
+        let dots = harness.state().view.wires.outputs();
+        let (_, from) = dots.into_iter().find(|(id, _)| *id == load).unwrap();
+        harness.hover_at(from);
+        harness.run_steps(2);
+        harness.drag_at(from);
+        harness.run_steps(2);
+        harness.hover_at(from + vec2(30.0, 90.0));
+        harness.run_steps(2);
+        harness.key_press(Key::Delete);
+        harness.run_steps(3);
+        assert_eq!(harness.state().document.graph.nodes().count(), count);
+        harness.drop_at(from);
+        harness.run_steps(3);
+        harness.key_press(Key::Delete);
+        harness.run_steps(3);
+        assert_eq!(harness.state().document.graph.nodes().count(), count - 1);
     }
 
     #[test]

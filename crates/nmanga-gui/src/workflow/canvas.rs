@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::document::{Graph, Node, add, connect, on_one_line};
 use super::run::Status;
+use super::wires::{BEND, Dot, Wires};
 use crate::look::{self, Palette};
 use crate::parts::{Level, level_color};
 
@@ -49,6 +50,7 @@ pub struct View {
     since: f64,
     /// `size` or the place is new, so what the graph remembers of it is wrong.
     is_new: bool,
+    pub wires: Wires,
 }
 
 impl Default for View {
@@ -58,6 +60,7 @@ impl Default for View {
             to_window: TSTransform::IDENTITY,
             since: 0.0,
             is_new: false,
+            wires: Wires::default(),
         }
     }
 }
@@ -117,6 +120,10 @@ impl View {
                 places.insert(id, (before, node.pos));
             }
         }
+        let layer = LayerId::new(ui.layer_id().order, id);
+        let takes_off = viewer.view.wires.follow(graph, ui, viewer.canvas);
+        let modifiers = ui.input(|input| input.modifiers);
+        ui.input_mut(|input| input.modifiers.command |= takes_off);
         let shown = ui.scope(|ui| {
             let mut style = style(ui, viewer.palette);
             ui.style_mut().scale(size);
@@ -130,6 +137,9 @@ impl View {
                 .style(style)
                 .show(graph, viewer, ui)
         });
+        ui.input_mut(|input| input.modifiers = modifiers);
+        let (canvas, palette) = (viewer.canvas, viewer.palette);
+        viewer.view.wires.show(graph, ui, canvas, layer, palette);
         for id in ids(graph) {
             if let Some(node) = graph.get_node_info_mut(id) {
                 node.pos = match places.get(&id) {
@@ -203,7 +213,11 @@ fn style(ui: &Ui, palette: &Palette) -> SnarlStyle {
         pin_size: Some(11.0),
         pin_stroke: Some(Stroke::NONE),
         wire_width: Some(2.0),
-        wire_style: Some(WireStyle::Bezier5),
+        wire_style: Some(WireStyle::Bezier3),
+        wire_smoothness: Some(0.05),
+        wire_frame_size: Some(BEND),
+        upscale_wire_frame: Some(true),
+        downscale_wire_frame: Some(false),
         ..SnarlStyle::new()
     }
 }
@@ -314,7 +328,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
         _: &[OutPin],
         graph: &Graph,
     ) -> Frame {
-        let color = if self.selected == Some(node) {
+        let color = if self.selected == Some(node) || self.view.wires.target == Some(node) {
             self.palette.accent
         } else if self.mistakes.contains_key(&graph[node].name) {
             self.palette.error
@@ -361,7 +375,8 @@ impl SnarlViewer<Node> for Viewer<'_> {
             _ => None,
         };
         ui.weak(kind.map_or("pages", Kind::name));
-        PinInfo::circle().with_fill(color(self.palette, kind))
+        let info = PinInfo::circle().with_fill(color(self.palette, kind));
+        self.view.wires.pin(info, Dot::In(pin.id))
     }
 
     fn outputs(&mut self, node: &Node) -> usize {
@@ -380,7 +395,8 @@ impl SnarlViewer<Node> for Viewer<'_> {
         let kind = gives(graph, pin.id.node, HOPS);
         let name = graph[pin.id.node].kind.outputs.get(pin.id.output);
         ui.weak(name.copied().unwrap_or(kind.map_or("pages", Kind::name)));
-        PinInfo::circle().with_fill(color(self.palette, kind))
+        let info = PinInfo::circle().with_fill(color(self.palette, kind));
+        self.view.wires.pin(info, Dot::Out(pin.id))
     }
 
     fn has_footer(&mut self, node: &Node) -> bool {
@@ -427,6 +443,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
 
     fn final_node_rect(&mut self, node: NodeId, rect: Rect, ui: &mut Ui, _: &mut Graph) {
         self.around = self.around.union(rect);
+        self.view.wires.place_node(node, rect);
         // The last one that is drawn is on top.
         let (is_pressed, at) =
             ui.input(|input| (input.pointer.any_pressed(), input.pointer.interact_pos()));
@@ -463,7 +480,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
     }
 
     fn has_graph_menu(&mut self, _: Pos2, _: &mut Graph) -> bool {
-        true
+        !self.view.wires.has_pointer()
     }
 
     fn show_graph_menu(&mut self, at: Pos2, ui: &mut Ui, graph: &mut Graph) {
@@ -473,7 +490,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
     }
 
     fn has_dropped_wire_menu(&mut self, _: AnyPins, _: &mut Graph) -> bool {
-        true
+        !self.view.wires.is_taken_off()
     }
 
     fn show_dropped_wire_menu(&mut self, at: Pos2, ui: &mut Ui, pins: AnyPins, graph: &mut Graph) {
@@ -515,6 +532,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
         if let Some(background) = background {
             background.draw(viewport, snarl_style, style, painter);
         }
+        self.view.wires.start_drawing(painter);
     }
 
     fn current_transform(&mut self, to_global: &mut TSTransform, _: &mut Graph) {

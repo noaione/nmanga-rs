@@ -51,9 +51,10 @@ relative paths, so that they still lead to the same files.
 | to | do this |
 | --- | --- |
 | add a node | drag it from the left to its place or click it there, or right-click the background |
-| connect two nodes | drag from a dot on the right of one to the dot on the left of the other |
+| connect two nodes | drag from a dot on the right of one, and drop it anywhere on the other |
 | add a connected node | drag from a dot to the background |
-| remove a link | right-click it |
+| move a link | drag it off the dot on its right end to another node |
+| remove a link | press the × on it, or drag it off to the background. Delete and a right-click do it too |
 | change a node | click it, its settings are then on the right |
 | remove a node | press Delete, or right-click it |
 | move around | drag the background, and zoom with Ctrl or Command and the wheel |
