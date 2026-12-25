@@ -468,6 +468,53 @@ fn spreads_are_joined_and_then_named_and_sorted_by_color() {
 }
 
 #[test]
+fn pages_have_numbers_whatever_they_are_called() {
+    // The names of a PDF and an EPUB, plain numbers, and none at all, which are counted.
+    for (pages, spread, saved) in [
+        (
+            ["i_0001.png", "i_0002.png", "i_0003.png"],
+            [2, 3],
+            "i_0002-0003.png",
+        ),
+        (
+            ["i_0000.png", "i_0001.png", "i_0002.png"],
+            [1, 2],
+            "i_0001-0002.png",
+        ),
+        (["000.png", "001.png", "002.png"], [1, 2], "001-002.png"),
+        (["a.png", "b.png", "c.png"], [2, 3], "b-003.png"),
+    ] {
+        let dir = work(&[("v01", &pages)]);
+        let book = json!({"title": "T", "publisher": "P", "volumes": [{
+            "number": 1, "folder": "v01", "chapters": [{"number": 1, "start": 0}],
+            "spreads": [spread], "color_pages": [spread[1]],
+        }]});
+        let nodes = json!({
+            "load": load_volume(),
+            "spreads": {"type": "join_spreads", "from": "load"},
+            "detect": detect_color("spreads"),
+            "color": {"type": "encode_png", "from": "detect.color"},
+            "gray": {"type": "encode_png", "from": "detect.gray"},
+            "save": save("color", "color"),
+            "names": {"type": "rename", "from": "color"},
+            "named": save("names", "named"),
+            "rest": save("gray", "gray"),
+        });
+        let watch = Watch::default();
+        Flow::new(&dir, book, nodes)
+            .run_with(&watch, &watch.cancel)
+            .unwrap();
+        assert_eq!(names(&dir.path().join("color/v01")), [saved]);
+        assert_eq!(names(&dir.path().join("gray/v01")), [pages[0]]);
+        let [first, last] = spread;
+        let named = format!("T - c001 (v01) - p{first:03}-{last:03} [dig] [P] [nao] {{LQ}}.png");
+        assert_eq!(names(&dir.path().join("named/v01")), [named]);
+        let is_counted = watch.told().contains("no page numbers in the names");
+        assert_eq!(is_counted, pages[0] == "a.png", "{}", watch.told());
+    }
+}
+
+#[test]
 fn a_joined_page_counts_as_both_of_its_pages() {
     let dir = work(&[("v01", &["p000.png", "p001.png"])]);
     let book = json!({"title": "T", "publisher": "P", "volumes": [

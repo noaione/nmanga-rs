@@ -299,7 +299,9 @@ Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a 
 | chapter | `title` | the title of the chapter | the chapter has no title |
 | chapter | `start` | its first page | |
 
-- Page numbers are the ones in the file names, such as `p004`, as for `releases`.
+- Page numbers are the ones in the file names, such as `p004` or `004`. The pages of a PDF or an EPUB are
+  named `i_0004`, which is page 4. If no name has a number, the first page is 1 and the others are counted
+  from there. A page keeps its number when its name changes.
 - A chapter ends before the next one starts, and the last one at the end of the volume.
 - `"spreads": []` says that a volume has none. Left out, `join_spreads` detects them or warns that it
   joined nothing.

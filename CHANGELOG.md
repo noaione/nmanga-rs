@@ -26,6 +26,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Building from source needs Rust 1.101 or newer.
 - Release builds no longer contain the folders of whoever built them.
 
+### Fixed
+
+- `join_spreads`, `rename` and the `color_pages` of a book work on the pages of a PDF or an EPUB in a
+  workflow, and on other names without a `p004`. Every page has a number now, see
+  [docs/orchestra.md](docs/orchestra.md#the-book-file).
+
 ## [0.0.1] - 2026-12-24
 
 Initial Rust port of `nao-manga-rls`: page naming, archive packing and splitting, image conversion

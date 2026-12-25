@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use nmanga_core::archive::{ArchiveError, Source};
 use nmanga_core::cancel::{CancelToken, Cancelled};
+use nmanga_core::chapters::{PageRules, PageSpan};
 use nmanga_core::export::ExportError;
 use nmanga_core::naming::{
     ImageName, PageName, format_daiz_like_filename, parse_comic_name, parse_page_name,
@@ -237,9 +238,37 @@ pub(crate) fn page_of(name: &Path) -> Option<PageName<'_>> {
     comic.or_else(|| parse_page_name(stem))
 }
 
-/// [`page_of`] for a node that cannot do without it.
-fn numbered(name: &Path) -> Result<PageName<'_>, String> {
-    page_of(name).ok_or_else(|| "there is no page number in its name, such as `p004`".to_owned())
+/// The same for the other names that have a number, such as `004`, or `i_0004` of a PDF or an EPUB.
+fn plain_number(name: &Path) -> Option<PageSpan> {
+    let stem = name.file_stem().and_then(OsStr::to_str)?;
+    let stem = stem.strip_prefix("i_").unwrap_or(stem);
+    PageRules::default().extract_page_num(stem).ok()
+}
+
+/// Whether no page has a number in its name, so that they are counted.
+fn is_counted(pages: &[Page]) -> bool {
+    let has_none =
+        |page: &Page| page_of(&page.name).is_none() && plain_number(&page.name).is_none();
+    !pages.is_empty() && pages.iter().all(has_none)
+}
+
+/// Gives each page of a source the number that it keeps whatever becomes of its name.
+fn number(mut pages: Vec<Page>) -> Vec<Page> {
+    let is_counted = is_counted(&pages);
+    for (page, place) in pages.iter_mut().zip(1..) {
+        let counted = is_counted.then_some(PageSpan {
+            first: place,
+            last: None,
+        });
+        page.number = plain_number(&page.name).or(counted).map(number_text);
+    }
+    pages
+}
+
+/// As `p004` or `p004-005`, which [`parse_page_name`] reads.
+fn number_text(PageSpan { first, last }: PageSpan) -> String {
+    let last = last.map_or_else(String::new, |last| format!("-{last:03}"));
+    format!("p{first:03}{last}")
 }
 
 /// An encoded file.
@@ -281,6 +310,8 @@ struct Page {
     id: (usize, usize),
     /// The name it would be saved as.
     name: PathBuf,
+    /// Its number, for a name that has none like `p004`.
+    number: Option<String>,
     /// The file it came from, for messages.
     source: Arc<Path>,
     /// The `id` of each page that was joined into this one.
@@ -300,6 +331,16 @@ fn pixels(image: &Image) -> u64 {
 }
 
 impl Page {
+    fn found(&self) -> Option<PageName<'_>> {
+        page_of(&self.name).or_else(|| parse_page_name(self.number.as_deref()?))
+    }
+
+    /// The same for a node that cannot do without it.
+    fn numbered(&self) -> Result<PageName<'_>, &'static str> {
+        self.found()
+            .ok_or("there is no page number in its name, such as `p004`")
+    }
+
     fn image(&self) -> Result<Image, ImageError> {
         match &self.content {
             Content::Pixels(image) => Ok((**image).clone()),
@@ -461,6 +502,7 @@ fn unpack(
         Ok(Page {
             id: (at, place),
             name: name.into(),
+            number: None,
             source: shown.as_path().into(),
             time,
             content: Content::File(File::Path(path), Arc::default()),
@@ -469,7 +511,7 @@ fn unpack(
             merged: Vec::new(),
         })
     });
-    pages.collect()
+    pages.collect::<Result<_, _>>().map(number)
 }
 
 /// The images right in a folder. If they come from a `book`, messages name that. `counted` if the
@@ -525,6 +567,7 @@ fn listed(
         Ok(Page {
             id: (at, place),
             name,
+            number: None,
             source: source.into(),
             time,
             content: Content::File(File::Path(path.clone()), Arc::default()),
@@ -533,7 +576,7 @@ fn listed(
             merged: Vec::new(),
         })
     });
-    pages.collect()
+    pages.collect::<Result<_, _>>().map(number)
 }
 
 /// Where the save nodes save to in a run, each with its step and name.
@@ -675,6 +718,10 @@ fn run_volume(
                 unpack(node, path, stash.path(), cancel, observer)
             }),
         }?;
+        if volume.is_some() && is_counted(&loaded) {
+            let text = "there are no page numbers in the names, so the first page is 1";
+            observer.note(&step.name, text);
+        }
         most = most.max(loaded.len());
         pages.extend(loaded.into_iter().map(|page| Job::Loaded(page, at)));
     }
@@ -904,6 +951,7 @@ impl<'a> Runner<'a> {
         let page = Page {
             id: (at, place),
             source: pdf.path.join(&name).into(),
+            number: plain_number(Path::new(&name)).map(number_text),
             name: name.into(),
             time: pdf.time,
             content: Content::File(File::Bytes(page.data.into()), Arc::default()),
@@ -1022,7 +1070,7 @@ impl<'a> Runner<'a> {
                 let listed = self.volume.and_then(|volume| volume.color_pages.as_ref());
                 let color = match listed {
                     Some(listed) => {
-                        let found = numbered(&page.name)?;
+                        let found = page.numbered()?;
                         let last = found.last.unwrap_or(found.first);
                         listed.range(found.first..=last).next().is_some()
                     }
@@ -1125,7 +1173,7 @@ impl<'a> Runner<'a> {
                 let Some(volume) = self.volume else {
                     unreachable!("refused before the run without a book")
                 };
-                let found = numbered(&page.name)?;
+                let found = page.numbered()?;
                 let release = volume.release();
                 let numbers: Vec<Number> = volume.chapters.iter().map(|c| c.number).collect();
                 let Some(name) = release.volume_page(
@@ -1188,7 +1236,7 @@ impl<'a> Runner<'a> {
             }
             Node::JoinSpreads { detect: true, .. }
                 if self.listed_spreads().is_none()
-                    && page_of(&page.name).is_some_and(|found| found.last.is_none()) =>
+                    && page.found().is_some_and(|found| found.last.is_none()) =>
             {
                 Found::Edges(Box::new(spreads::features(&page.image()?)?))
             }
@@ -1350,7 +1398,7 @@ impl<'a> Runner<'a> {
         let mut numbers: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         let mut unnamed = Vec::new();
         for (index, Waiting { page, .. }) in waiting.iter().enumerate() {
-            match page_of(&page.name) {
+            match page.found() {
                 Some(found) if found.last.is_none() => {
                     numbers.entry(found.first).or_default().push(index);
                 }
@@ -1461,7 +1509,7 @@ impl<'a> Runner<'a> {
             unreachable!("only `join_spreads` joins")
         };
         let source = pages[0].source.clone();
-        let made = || -> Result<(Image, PathBuf), Box<dyn Error + Send + Sync>> {
+        let made = || -> Result<(Image, PathBuf, String), Box<dyn Error + Send + Sync>> {
             let mut images = pages
                 .iter()
                 .map(Page::image)
@@ -1475,16 +1523,31 @@ impl<'a> Runner<'a> {
                 })
             });
             let (Some(first), Some(last)) = (
-                pages.first().and_then(|page| page_of(&page.name)),
-                pages.last().and_then(|page| page_of(&page.name)),
+                pages.first().and_then(Page::found),
+                pages.last().and_then(Page::found),
             ) else {
                 unreachable!("the pages were found by their numbers")
             };
             let extension = if jpeg { "jpg" } else { "png" };
-            let name = format!("{}.{extension}", first.joined(last.first));
-            Ok((spreads::join(&images, gap)?, name.into()))
+            let number = PageSpan {
+                first: first.first,
+                last: Some(last.first),
+            };
+            let name = match page_of(&pages[0].name) {
+                Some(first) => first.joined(last.first),
+                // It stays in order with the names of the others, such as `i_0004-0005`.
+                None => {
+                    let stem = pages[0].name.file_stem().unwrap_or_default();
+                    let stem = stem.to_string_lossy();
+                    let digits =
+                        stem.len() - stem.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+                    format!("{stem}-{:0width$}", last.first, width = digits.max(3))
+                }
+            };
+            let name = format!("{name}.{extension}").into();
+            Ok((spreads::join(&images, gap)?, name, number_text(number)))
         };
-        let (image, name) = self
+        let (image, name, number) = self
             .work(at, made)
             .map_err(|error| self.failed(at, &source, error))?;
         let mut page = pages.remove(0);
@@ -1493,6 +1556,7 @@ impl<'a> Runner<'a> {
             page.merged.extend(other.merged);
         }
         page.name = name;
+        page.number = Some(number);
         self.observer.pixels_done(at, pixels(&image), None);
         page.changed(image);
         self.emit(at, 0, page)
