@@ -5,6 +5,7 @@ use std::path::Path;
 use lukisan::{JpegOptimizeOptions, PngOptimizeOptions, PngStripChunks};
 
 use crate::codec::{ImageError, encode_jpeg, open_bytes};
+use crate::threads;
 
 /// The quality of a JPEG that is encoded again.
 const AGGRESSIVE_QUALITY: u8 = 97;
@@ -48,7 +49,7 @@ pub fn optimize(
                 grayscale_reduction: reduce,
                 ..png_options(level)
             };
-            lukisan::optimize_png(&data, &options)?
+            threads::in_pool(|| lukisan::optimize_png(&data, &options))?
         }
         Kind::Jpeg => {
             let best = lukisan::optimize_jpeg(&data, &JpegOptimizeOptions::default())?;
@@ -68,7 +69,7 @@ pub fn optimize_gray(data: Vec<u8>, level: u8) -> Result<Vec<u8>, ImageError> {
         color_type_reduction: Some(false),
         ..png_options(level)
     };
-    let best = lukisan::optimize_png(&data, &options)?;
+    let best = threads::in_pool(|| lukisan::optimize_png(&data, &options))?;
     Ok(if best.len() < data.len() { best } else { data })
 }
 

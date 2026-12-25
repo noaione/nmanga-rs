@@ -26,6 +26,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   of the detection. It can detect them in `both_orders`, and tells the scores of the spreads that it found.
 - `infer` in a workflow starts with its first page and runs next to the other nodes. It waited until all other
   branches were done, such as the gray pages of a book when only the color ones are for the GPU.
+- Images that are worked on at the same time share the cores. Optimizing a PNG and making an image smaller took
+  up to all of them for each image.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
 - Building from source needs Rust 1.101 or newer.

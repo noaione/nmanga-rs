@@ -22,6 +22,7 @@ pub use gambaran::Image;
 
 use crate::deblur::to_srgb;
 use crate::resize::{ResizeTarget, resize};
+use crate::threads;
 
 /// About 2.7 gigapixels.
 const MAX_PIXELS: u64 = 8 * ((1 << 30) / 3);
@@ -86,10 +87,13 @@ pub fn open_bytes(data: Vec<u8>) -> Result<Image, ImageError> {
 }
 
 fn open_source(source: Source) -> Result<Image, ImageError> {
-    let options = OpenOptions {
+    let mut options = OpenOptions {
         max_pixels: Some(MAX_PIXELS),
         ..OpenOptions::default()
     };
+    if let Some(limit) = threads::limited() {
+        options.threads = options.threads.min(limit);
+    }
     Ok(gambaran::open(source, options)?)
 }
 

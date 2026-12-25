@@ -15,3 +15,4 @@ pub mod quality;
 pub mod resize;
 pub mod spreads;
 pub mod tag;
+pub mod threads;

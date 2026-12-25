@@ -52,6 +52,8 @@ gambaran-kerangka = { git = "https://github.com/noaione/gambaran-python.git" }
 
 # Encoding and optimizing
 lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "469422c" }
+# What `lukisan` optimizes a PNG with, to say how many threads it may use
+rayon = "1.12.0"
 
 # Levels and sharpening, then finding color pages, spreads and upscaled pages
 mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }

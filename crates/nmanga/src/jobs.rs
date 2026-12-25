@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use nmanga_image::codec::{self, Image, ImageError};
+use nmanga_image::threads::{limit, share_of};
 
 use crate::console;
 
@@ -38,9 +39,12 @@ pub fn run<T: Sync, R: Send>(
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::with_capacity(items.len()));
     let progress = console::progress(label, Some(items.len() as u64));
+    let workers = items.len().min(threads as usize);
+    let share = share_of(workers);
     std::thread::scope(|scope| {
-        for _ in 0..items.len().min(threads as usize) {
+        for _ in 0..workers {
             scope.spawn(|| {
+                limit(share);
                 while !cancel.is_cancelled() {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(index) else {

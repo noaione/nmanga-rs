@@ -19,7 +19,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::thread::available_parallelism;
 use std::time::{Duration, Instant, SystemTime};
 
 use nmanga_core::archive::{ArchiveError, Source};
@@ -40,7 +39,7 @@ use nmanga_image::optimize::{Kind as Optimizable, optimize};
 use nmanga_image::resize::resize;
 use nmanga_image::spreads::{self, DetectOptions, EdgeFeatures, PageFeatures, SpreadResult};
 use nmanga_image::tag::{can_tag, tag_bytes};
-use nmanga_image::{color, posterize};
+use nmanga_image::{color, posterize, threads};
 use tempfile::TempDir;
 
 use crate::book::BookVolume;
@@ -567,7 +566,7 @@ struct Runner<'a> {
     staging: Staging,
     stash: TempDir,
     stashed: AtomicUsize,
-    /// How many threads one encoder may use.
+    /// How many threads one image may use.
     share: usize,
     /// What each node made of a page, if that is only to be looked at.
     shown: Option<Mutex<Vec<Shown>>>,
@@ -885,7 +884,7 @@ fn run_volume(
         sessions,
     );
     runner.pdfs = pdfs;
-    runner.share = (runner.share / pages.len().min(threads).max(1)).max(1);
+    runner.share = threads::share_of(pages.len().min(threads));
     runner.run(pages)
 }
 
@@ -924,7 +923,7 @@ impl<'a> Runner<'a> {
             staging,
             stash,
             stashed: AtomicUsize::new(0),
-            share: available_parallelism().map_or(1, |cores| cores.get()),
+            share: threads::share_of(1),
             shown: None,
             #[cfg(feature = "pgrt")]
             sessions,
@@ -1015,6 +1014,7 @@ impl<'a> Runner<'a> {
     }
 
     fn do_jobs(&self, schedule: &Schedule, mut lane: Lane) {
+        threads::limit(self.share);
         let busy = &self.busy[usize::from(matches!(lane, Lane::Gpu(_)))];
         while let Some((job, running)) = schedule.take(&mut lane, &self.options.cancel) {
             busy.fetch_add(1, Ordering::Relaxed);

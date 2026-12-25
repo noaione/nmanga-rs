@@ -12,6 +12,7 @@ use nmanga_core::archive::{ArchiveError, Image, Source};
 use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec;
 use nmanga_image::resize::{ResizeTarget, resize};
+use nmanga_image::threads::limit;
 
 /// In pixels.
 const WIDEST: u32 = 320;
@@ -99,7 +100,10 @@ impl Thumbnails {
         let threads = available_parallelism().map_or(1, |cores| cores.get() - 1);
         for _ in 0..threads.clamp(1, 6) {
             let (shared, sender, context) = (shared.clone(), sender.clone(), context.clone());
-            thread::spawn(move || shared.work(&sender, &context));
+            thread::spawn(move || {
+                limit(1);
+                shared.work(&sender, &context);
+            });
         }
         Ok(Self {
             shared,
