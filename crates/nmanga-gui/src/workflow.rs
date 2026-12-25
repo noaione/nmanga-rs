@@ -1207,7 +1207,7 @@ mod tests {
     use std::time::Instant;
 
     use eframe::egui::{
-        Event, MouseWheelSource, MouseWheelUnit, PointerButton, Role, Shape,
+        Event, MouseWheelSource, MouseWheelUnit, OutputCommand, PointerButton, Role, Shape,
         TouchPhase, text_selection::LabelSelectionState,
     };
     use egui_kittest::Harness;
@@ -2105,6 +2105,25 @@ mod tests {
         harness.key_press(Key::Delete);
         harness.run_steps(3);
         assert_eq!(harness.state().document.graph.nodes().count(), count - 1);
+    }
+
+    #[test]
+    fn messages_are_copied_and_not_selected() {
+        let mut harness = window();
+        harness.state_mut().say(Level::Error, "a message to copy");
+        harness.run_steps(5);
+        let message = harness.get_by_label("a message to copy");
+        let at = message.rect().center();
+        press(&mut harness, at, at + vec2(40.0, -90.0));
+        let selection = harness.ctx.plugin::<LabelSelectionState>();
+        assert!(!selection.lock().has_selection());
+        harness.get_by_label("a message to copy").click_secondary();
+        harness.run_steps(3);
+        harness.get_by_label("Copy").click();
+        harness.step();
+        let commands = &harness.output().platform_output.commands;
+        let copied = OutputCommand::CopyText("a message to copy".to_owned());
+        assert!(commands.contains(&copied), "{commands:?}");
     }
 
     #[test]

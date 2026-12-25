@@ -6,7 +6,7 @@ use std::process::Command;
 use std::thread;
 
 use eframe::egui::{
-    Color32, Id, Label, Response, RichText, Role, TextEdit, Ui, UiBuilder, WidgetInfo,
+    Color32, Id, Label, Response, RichText, Role, Sense, TextEdit, Ui, UiBuilder, WidgetInfo,
 };
 
 use crate::look::palette;
@@ -43,10 +43,16 @@ pub fn level_color(ui: &Ui, level: Level) -> Color32 {
     }
 }
 
-/// A message, which can be copied.
+/// A message, which can be copied with a right-click. A drag that starts near one selects no text that way.
 pub fn say_in(ui: &mut Ui, level: Level, text: &str) {
-    let text = RichText::new(text).color(level_color(ui, level));
-    ui.add(Label::new(text).selectable(true).wrap());
+    let label = Label::new(RichText::new(text).color(level_color(ui, level)));
+    let response = ui.add(label.wrap().sense(Sense::click()));
+    response.context_menu(|ui| {
+        if ui.button("Copy").clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            ui.close();
+        }
+    });
 }
 
 /// egui tells fields apart by how many things are before them, so a message that comes or goes takes the
