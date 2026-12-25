@@ -87,7 +87,7 @@ impl Epub {
     }
 }
 
-fn check_extension(path: &Path) -> Result<(), UsageError> {
+pub(super) fn check_extension(path: &Path) -> Result<(), UsageError> {
     if path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("epub"))

@@ -1,22 +1,26 @@
 //! `epub render`, from `cli/epub_stuff.py`.
 
+use std::path::PathBuf;
+
 use clap::Args;
 use color_eyre::eyre::{WrapErr, ensure};
-use nmanga_ebook::epub::render::{MAX_SIDE, RenderOptions, render};
+use nmanga_ebook::epub::render::{MAX_SIDE, RenderOptions, render, unpack};
 use nmanga_image::levels::PeakOptions;
+use tempfile::TempDir;
 
 use super::browser::find_or_download;
-use super::epub::step;
+use super::epub::{check_extension, step};
 use super::plural;
 use crate::console::{self, Progress};
-use crate::options::{FolderArg, ForceArg, RequiredOutputFolderArg, percentage};
+use crate::options::{ForceArg, RequiredOutputFolderArg, existing_path, percentage};
 
 const SIDE: &str = "INTEGER RANGE 1<=x<=16384";
 
 #[derive(Debug, Args)]
 pub struct Render {
-    #[command(flatten)]
-    folder: FolderArg,
+    /// An EPUB file, or the folder of an unpacked one
+    #[arg(value_name = "EPUB_PATH", value_parser = existing_path())]
+    epub: PathBuf,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
     /// The width of a page that does not give one, and of a blank one
@@ -83,7 +87,7 @@ pub struct Render {
 
 impl Render {
     pub fn run(self) -> color_eyre::Result<()> {
-        let book = &self.folder.path;
+        let book = &self.epub;
         let output = &self.output.output;
         let peaks = PeakOptions {
             upper_limit: self.upper_limit,
@@ -98,6 +102,18 @@ impl Render {
         };
         // Without this, Ctrl+C would leave the browser and its profile behind.
         let cancel = console::watch_ctrl_c()?;
+        let failed = || format!("cannot render {}", book.display());
+        let temp;
+        let folder = if book.is_file() {
+            check_extension(book)?;
+            temp = TempDir::new()?;
+            // Messages name the folder, which is the book to whoever reads them.
+            let folder = temp.path().join(book.file_name().unwrap_or_default());
+            unpack(book, &folder).wrap_err_with(failed)?;
+            folder
+        } else {
+            book.clone()
+        };
 
         let mut bar: Option<Progress> = None;
         let mut problem = None;
@@ -107,14 +123,14 @@ impl Render {
                 None
             })
         };
-        let found = render(book, output, &options, &cancel, find, |_, total| {
+        let found = render(&folder, output, &options, &cancel, find, |_, total| {
             step("Rendering", &mut bar, total);
         });
         drop(bar);
         if let Some(problem) = problem {
             return Err(problem);
         }
-        let found = found.wrap_err_with(|| format!("cannot render {}", book.display()))?;
+        let found = found.wrap_err_with(failed)?;
 
         let made: Vec<String> = [
             (found.rendered, "rendered"),

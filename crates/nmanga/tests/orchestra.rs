@@ -827,18 +827,19 @@ fn a_pdf_and_an_epub_are_what_their_commands_give() {
         ),
     ];
     if cfg!(feature = "epub-render") {
-        // Pages with only an image need no browser. The command takes an unpacked book.
+        // Pages with only an image need no browser.
         zip::ZipArchive::new(fs::File::open(path("in.epub")).unwrap())
             .unwrap()
             .extract(path("book"))
             .unwrap();
-        cases.push((
+        for command in [
+            "epub render in.epub --default-w 40 --default-h 60",
             "epub render book --default-w 40 --default-h 60",
-            node(
-                "load_epub",
-                json!({"path": "in.epub", "mode": "render", "default_w": 40, "default_h": 60}),
-            ),
-        ));
+        ] {
+            let params =
+                json!({"path": "in.epub", "mode": "render", "default_w": 40, "default_h": 60});
+            cases.push((command, node("load_epub", params)));
+        }
     }
     for (at, (command, load)) in cases.into_iter().enumerate() {
         let (theirs, ours) = (format!("command{at}"), format!("node{at}"));

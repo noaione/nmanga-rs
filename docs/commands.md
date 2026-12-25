@@ -56,7 +56,7 @@ Included in release builds and in source builds with a GPU feature (`vulkan`, `c
 | `epub extract` | Extract all referenced images from an EPUB |
 | `epub merge-images` | Merge replacement images into an unpacked EPUB |
 | `epub diff` | Compare two EPUB files and report differences |
-| `epub render` | Draw the pages of an unpacked EPUB with layered text (requires `epub-render`, included in releases). See [setup.md](setup.md#rendering-epub-pages) |
+| `epub render` | Draw the pages of an EPUB, or of an unpacked one, with layered text (requires `epub-render`, included in releases). See [setup.md](setup.md#rendering-epub-pages) |
 | `pdf expand` | Expand PDF page bounding boxes by a fixed amount |
 | `pdf wide` | Detect spreads cropped down to a fraction of the MediaBox and expand them back out |
 | `pdf recrop` | Show another box of the pages, such as the TrimBox. `--to original` undoes it |

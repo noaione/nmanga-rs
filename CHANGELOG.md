@@ -29,6 +29,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Images that are worked on at the same time share the cores. Optimizing a PNG and making an image smaller took
   up to all of them for each image.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
+- `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
 - Building from source needs Rust 1.101 or newer.
 - Release builds no longer contain the folders of whoever built them.

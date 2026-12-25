@@ -84,9 +84,9 @@ export VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd
 
 ## rendering EPUB pages
 
-Some EPUB files place text on top of their images. `nmanga epub render` draws the pages of an
-unpacked EPUB with that text. It is included in release binaries; from source it requires the
-`epub-render` feature.
+Some EPUB files place text on top of their images. `nmanga epub render` draws the pages with
+that text. It takes an `.epub`, or the folder of an unpacked one. It is included in release
+binaries; from source it requires the `epub-render` feature.
 
 `epub render` uses a Chromium, Google Chrome, Microsoft Edge, Vivaldi or Helium that you already
 have. If it does not find yours, or to pick another, set `CHROME` to the path of its program.
