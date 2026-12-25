@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::emath::{GuiRounding, TSTransform};
 use eframe::egui::{
     Color32, CornerRadius, Frame, Id, Label, LayerId, Margin, Order, Painter, Pos2, Rect, Response,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, Style, Ui, Vec2, vec2,
+    RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Style, Ui, Vec2, vec2,
 };
 use egui_scale::EguiScale;
 use egui_snarl::ui::{
@@ -180,6 +180,8 @@ const LONGEST: usize = 26;
 const FEW: usize = 4;
 const BAR: Vec2 = vec2(110.0, 4.0);
 const LINE: f32 = 1.5;
+/// Between two frames of something that moves.
+const SMOOTH: Duration = Duration::from_millis(33);
 
 fn style(ui: &Ui, palette: &Palette) -> SnarlStyle {
     let visuals = ui.visuals();
@@ -241,6 +243,32 @@ pub struct Viewer<'a> {
     pub around: Rect,
     /// The node that the pointer was just pressed on.
     pub pressed: Option<NodeId>,
+}
+
+impl Viewer<'_> {
+    /// A dotted line that moves around the node while it works.
+    fn mark_work(&self, ui: &Ui, node: NodeId, rect: Rect, is_working: bool) {
+        // Between two pages it often has none for a moment.
+        let id = Id::unique(("work", node));
+        if ui.ctx().animate_bool_with_time(id, is_working, 0.4) == 0.0 {
+            return;
+        }
+        let size = self.view.size;
+        let rect = rect.expand(5.0 * size);
+        let around = [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+            rect.left_top(),
+        ];
+        let (dash, gap) = (7.0 * size, 6.0 * size);
+        let moved = (self.now * 2.5).fract() as f32 * (dash + gap);
+        let stroke = Stroke::new(2.5 * size, self.palette.accent);
+        let line = Shape::dashed_line_with_offset(&around, stroke, &[dash], &[gap], moved);
+        ui.painter().extend(line);
+        ui.ctx().request_repaint_after(SMOOTH);
+    }
 }
 
 fn color(palette: &Palette, kind: Option<Kind>) -> Color32 {
@@ -441,9 +469,16 @@ impl SnarlViewer<Node> for Viewer<'_> {
         });
     }
 
-    fn final_node_rect(&mut self, node: NodeId, rect: Rect, ui: &mut Ui, _: &mut Graph) {
+    fn final_node_rect(&mut self, node: NodeId, rect: Rect, ui: &mut Ui, graph: &mut Graph) {
         self.around = self.around.union(rect);
         self.view.wires.place_node(node, rect);
+        let status = self.statuses.get(&graph[node].name);
+        self.mark_work(
+            ui,
+            node,
+            rect,
+            status.is_some_and(|status| status.is_working),
+        );
         // The last one that is drawn is on top.
         let (is_pressed, at) =
             ui.input(|input| (input.pointer.any_pressed(), input.pointer.interact_pos()));

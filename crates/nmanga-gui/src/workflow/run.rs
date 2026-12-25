@@ -378,6 +378,8 @@ pub struct Status {
     /// From 0 to 1, while it works.
     pub part: Option<f32>,
     pub level: Level,
+    /// It has a page right now.
+    pub is_working: bool,
 }
 
 /// `4 color, 161 gray`, or `165 pages`.
@@ -406,6 +408,7 @@ fn status(node: &NodeProgress, goal: Goal, end: Option<bool>) -> Status {
         text,
         part: None,
         level: Level::Info,
+        is_working: false,
     };
     if end == Some(true) {
         let (text, took) = (pages(node, &node.earlier.passed), clock(node.earlier.took));
@@ -427,6 +430,7 @@ fn status(node: &NodeProgress, goal: Goal, end: Option<bool>) -> Status {
             text: format!("not done, {text}"),
             part: None,
             level: Level::Error,
+            is_working: false,
         };
     }
     if node.waits && node.due.is_none() {
@@ -439,6 +443,7 @@ fn status(node: &NodeProgress, goal: Goal, end: Option<bool>) -> Status {
         text,
         part: goal.pages.map(|goal| at as f32 / goal.max(1) as f32),
         level: Level::Info,
+        is_working: false,
     }
 }
 
@@ -459,7 +464,10 @@ impl Board {
     pub fn statuses(&self) -> HashMap<String, Status> {
         let progress = self.progress();
         let nodes = progress.0.iter().zip(progress.goals());
-        let nodes = nodes.map(|(node, goal)| status(node, goal, self.end));
+        let nodes = nodes.map(|(node, goal)| Status {
+            is_working: self.end.is_none() && node.working > 0,
+            ..status(node, goal, self.end)
+        });
         self.names.iter().cloned().zip(nodes).collect()
     }
 }

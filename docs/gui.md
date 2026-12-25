@@ -86,7 +86,8 @@ Click the background to see the inputs and options on the right. They are not pa
 - "Replace files that exist" is `--force`.
 - "Pages at once" is `--threads`.
 
-"Run" can be used once there are no mistakes. Each node then shows how many of its pages are done.
+"Run" can be used once there are no mistakes. Each node then shows how many of its pages are done, and
+a dotted line moves around those that work on one.
 Changes during a run count from the next one. "Stop", or closing the window, saves nothing of the volume
 that runs.
 
