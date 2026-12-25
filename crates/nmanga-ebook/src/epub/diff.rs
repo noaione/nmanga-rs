@@ -2,10 +2,13 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::panic::resume_unwind;
 use std::path::Path;
+use std::thread::{self, ScopedJoinHandle};
 
 use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec;
+use nmanga_image::threads::{limit, share_of};
 use similar::TextDiff;
 
 use super::{Book, EpubError, Node, Shown, decode, get, read_page, resolve, scan};
@@ -22,6 +25,9 @@ const BINARY: [&str; 30] = [
 const IMAGES: [&str; 10] = [
     "avif", "bmp", "gif", "jpeg", "jpg", "jxl", "png", "tif", "tiff", "webp",
 ];
+
+/// How many images are compared at once. Each pair can need 100 MB.
+const AT_ONCE: usize = 6;
 
 /// For text files whose bytes differ, and not their lines.
 const SAME_LINES: &str = "only line endings, BOM or encoding differ";
@@ -205,19 +211,25 @@ pub fn diff(
     };
 
     let mut pages = Vec::new();
-    for pair in pairs {
-        pages.push(match pair {
-            (Some(i), Some(j)) => diff_page(
-                (&mut old, &old_pages[i]),
-                (&mut new, &new_pages[j]),
-                (i, j),
-                context,
-            )?,
-            (Some(i), None) => alone(&old, &old_pages[i], i, Status::Removed),
-            (None, Some(j)) => alone(&new, &new_pages[j], j, Status::Added),
-            (None, None) => continue,
-        });
-        step()?;
+    for pairs in pairs.chunks(share_of(1).min(AT_ONCE)) {
+        let mut found = Vec::new();
+        for pair in pairs {
+            found.push(match *pair {
+                (Some(i), Some(j)) => diff_page(
+                    (&mut old, &old_pages[i]),
+                    (&mut new, &new_pages[j]),
+                    (i, j),
+                    context,
+                )?,
+                (Some(i), None) => (alone(&old, &old_pages[i], i, Status::Removed), None),
+                (None, Some(j)) => (alone(&new, &new_pages[j], j, Status::Added), None),
+                (None, None) => continue,
+            });
+        }
+        for page in compare_images(found) {
+            pages.push(page);
+            step()?;
+        }
     }
 
     let mut files = Vec::new();
@@ -255,12 +267,47 @@ fn missing(what: &str, old: bool, new: bool) -> Option<String> {
     Some(format!("{what} is missing in {books}"))
 }
 
+/// Two images that are not the same file.
+type Images = (Vec<u8>, Vec<u8>);
+
+/// Adds how the images of the pages differ, each pair on its own thread.
+fn compare_images(pages: Vec<(PageDiff, Option<Images>)>) -> Vec<PageDiff> {
+    thread::scope(|scope| {
+        let compare = |(old, new)| {
+            scope.spawn(move || {
+                limit(1);
+                compare(old, new)
+            })
+        };
+        let pages: Vec<_> = pages
+            .into_iter()
+            .map(|(page, images)| (page, images.map(compare)))
+            .collect();
+        let finish = |(mut page, compared): (PageDiff, Option<ScopedJoinHandle<_>>)| {
+            if let Some(compared) = compared {
+                let (difference, same_pixels): (String, _) =
+                    compared.join().unwrap_or_else(|panic| resume_unwind(panic));
+                if same_pixels && page.status == Status::ImageModified {
+                    page.status = Status::Reencoded;
+                }
+                if !page.detail.is_empty() {
+                    page.detail += "; ";
+                }
+                page.detail += &difference;
+            }
+            page
+        };
+        pages.into_iter().map(finish).collect()
+    })
+}
+
+/// Everything but how the images differ, which [`compare_images`] adds.
 fn diff_page(
     (old, old_page): (&mut Book, &Page),
     (new, new_page): (&mut Book, &Page),
     (old_position, position): (usize, usize),
     context: usize,
-) -> Result<PageDiff, EpubError> {
+) -> Result<(PageDiff, Option<Images>), EpubError> {
     let before = old.read(&old_page.name)?;
     let after = new.read(&new_page.name)?;
     let read = |book: &mut Book, page: &Page| match &page.image {
@@ -290,7 +337,7 @@ fn diff_page(
         diff = text_diff(&old_page.name, &new_page.name, before, after, context);
     }
 
-    let mut status = if before.is_none() && after.is_none() {
+    let status = if before.is_none() && after.is_none() {
         Status::Missing
     } else if !same_page && only_moved {
         Status::Moved
@@ -307,30 +354,26 @@ fn diff_page(
     if status == Status::Modified && before.is_some() && after.is_some() && diff.is_empty() {
         detail.push(SAME_LINES.into());
     }
+    let mut images = None;
     if let Some(image_gone) = image_gone {
         detail.push(image_gone);
     } else if !same_image {
         match (old_image, new_image) {
-            (Some(old), Some(new)) => {
-                let (difference, same_pixels) = compare(old, new);
-                if same_pixels && status == Status::ImageModified {
-                    status = Status::Reencoded;
-                }
-                detail.push(difference);
-            }
+            (Some(old), Some(new)) => images = Some((old, new)),
             (None, _) => detail.push("image added".into()),
             (_, None) => detail.push("image removed".into()),
         }
     }
 
-    Ok(PageDiff {
+    let page = PageDiff {
         position,
         status,
         name: new_page.name.clone(),
         image: new_page.image.clone().or_else(|| old_page.image.clone()),
         detail: detail.join("; "),
         diff,
-    })
+    };
+    Ok((page, images))
 }
 
 /// Whether two pages differ only in numbers, such as `Page #7` and `p007.png`, and each of those

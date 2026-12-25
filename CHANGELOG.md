@@ -40,6 +40,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   stores nothing twice.
 - `epub render` takes less than a third of the time: 15 s and not 50 s for a book of 211 pages. So does `mode`
   `render` of the `load_epub` node.
+- `epub diff` compares images on several threads: 1.8 s and not 7.2 s for 168 images that changed.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.

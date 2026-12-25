@@ -14,7 +14,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 
 | | what | now | after | helps with |
 | --- | --- | --- | --- | --- |
-| 7 | `epub diff`, 168 images that changed | 7.9 s | not tried | speed |
 | 11 | `jpegify -r` from a CB7 | 4.8 s, 528 MB | not tried | I/O, memory |
 | 12 | `use_ssimulacra2` on a gray page | 290 ms | not tried | speed |
 
@@ -22,13 +21,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 of images.
 
 ## should be fixed
-
-### 7. `epub diff` uses one core
-
-`diff` in `crates/nmanga-ebook/src/epub/diff.rs`.
-
-Only images that changed cost time, so this is for a manga that was encoded again. Two versions of a novel with
-42 pages and 2 changed images took 0.12 s. Read the pairs in order, but compare the pixels on several threads.
 
 ## nice to have
 
