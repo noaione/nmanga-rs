@@ -3,17 +3,20 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::num::NonZeroUsize;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
-use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::{ptr, thread};
 
 use bzip2::read::MultiBzDecoder;
 use encoding_rs::SHIFT_JIS;
 use flate2::read::MultiGzDecoder;
 use lzma_rust2::XzReader;
-use sevenz_rust2::{ArchiveReader, Password};
-use tempfile::{NamedTempFile, SpooledTempFile, spooled_tempfile_in};
+use sevenz_rust2::{Archive, ArchiveReader, BlockDecoder, Password};
+use tempfile::{NamedTempFile, SpooledTempFile, TempDir, spooled_tempfile};
 use zip::ZipArchive;
 
 /// What Python's `mimetypes` and its additions in `nmanga` call an image.
@@ -37,6 +40,9 @@ const ZIP_END_LEN: u64 = 22;
 
 /// The most that is unpacked into memory. A larger archive goes to a temporary file instead.
 const MEMORY_LIMIT: usize = 512 * 1024 * 1024;
+
+/// How many blocks of a 7z are unpacked at once. Each can need 64 MB.
+const UNPACK_THREADS: usize = 6;
 
 /// Why a source or one of its images could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -113,7 +119,36 @@ enum Reader {
     /// A tar that is not compressed holds its images as they are.
     Tar(File, Places),
     /// The rest cannot be read at random, so the first read unpacks every image.
-    Packed(Kind, Option<(SpooledTempFile, Places)>),
+    Packed(Kind, Option<Unpacked>),
+}
+
+#[derive(Debug)]
+enum Unpacked {
+    /// All in one, in memory if they fit.
+    Together(SpooledTempFile, Places),
+    /// A file for each image, named by its position in the archive.
+    Apart(TempDir),
+}
+
+/// An image that was taken out of a source.
+#[derive(Debug)]
+pub enum Taken {
+    Data(Vec<u8>),
+    File(PathBuf),
+}
+
+impl Taken {
+    /// Makes the file `to`, which cannot be there yet.
+    pub fn save(self, to: &Path) -> io::Result<()> {
+        match self {
+            Self::Data(data) => File::create_new(to)?.write_all(&data),
+            // Renaming would replace it.
+            Self::File(_) if to.symlink_metadata().is_ok() => {
+                Err(io::ErrorKind::AlreadyExists.into())
+            }
+            Self::File(file) => fs::rename(file, to),
+        }
+    }
 }
 
 /// A folder or an archive of images.
@@ -122,8 +157,8 @@ pub struct Source {
     path: PathBuf,
     reader: Reader,
     images: Arc<[Image]>,
-    /// Where an archive that does not fit in memory is unpacked.
-    temp: PathBuf,
+    /// Where to unpack each image into its own file.
+    temp: Option<PathBuf>,
 }
 
 /// An entry that is a regular file.
@@ -214,7 +249,7 @@ impl Source {
             path,
             reader,
             images: images.into(),
-            temp: std::env::temp_dir(),
+            temp: None,
         })
     }
 
@@ -225,51 +260,71 @@ impl Source {
         Arc::clone(&self.images)
     }
 
-    /// Unpack into `folder` what does not fit in memory, not into the temporary folder of the system.
+    /// For a source whose images all get saved into `folder`. An archive that cannot be read at random is
+    /// then unpacked right there, so [`Source::take`] only has to give the files.
     pub fn unpack_in(&mut self, folder: &Path) {
-        self.temp = folder.to_path_buf();
+        self.temp = Some(folder.to_path_buf());
     }
 
     /// Read one of [`Source::images`], in any order.
     pub fn read(&mut self, image: &Image) -> Result<Vec<u8>, ArchiveError> {
-        let Self {
-            path,
-            reader,
-            images,
-            temp,
-        } = self;
-        let failed = |name: &str, error| ArchiveError::Read {
-            path: path.clone(),
-            image: name.to_string(),
-            error,
-        };
-
-        let result = match reader {
+        self.unpack_once(image)?;
+        let result = match &mut self.reader {
             Reader::Folder => match &image.path {
                 Some(file) => fs::read(file),
                 None => Err(io::ErrorKind::NotFound.into()),
             },
             Reader::Zip(zip) => read_zip(zip, image.index),
             Reader::Tar(file, places) => read_place(file, places, image.index),
-            Reader::Packed(kind, unpacked) => {
-                let (file, places) = match unpacked {
-                    Some(unpacked) => unpacked,
-                    empty => {
-                        let mut current = image.index;
-                        let wanted = images.iter().map(|image| image.index).collect();
-                        // A failure keeps nothing, so half an image is never served.
-                        let done = unpack(*kind, path, &wanted, (MEMORY_LIMIT, temp), &mut current)
-                            .map_err(|error| {
-                                let broken = images.iter().find(|image| image.index == current);
-                                failed(&broken.unwrap_or(image).name, error)
-                            })?;
-                        empty.insert(done)
-                    }
-                };
+            Reader::Packed(_, Some(Unpacked::Together(file, places))) => {
                 read_place(file, places, image.index)
             }
+            Reader::Packed(_, Some(Unpacked::Apart(folder))) => {
+                fs::read(folder.path().join(image.index.to_string()))
+            }
+            Reader::Packed(_, None) => unreachable!("it was unpacked above"),
         };
-        result.map_err(|error| failed(&image.name, error))
+        result.map_err(|error| self.failed(&image.name, error))
+    }
+
+    /// Like [`Source::read`], but after [`Source::unpack_in`] it can give the file of the image. That is
+    /// only there until the source is dropped, and an image can only be taken once.
+    pub fn take(&mut self, image: &Image) -> Result<Taken, ArchiveError> {
+        self.unpack_once(image)?;
+        match &self.reader {
+            Reader::Packed(_, Some(Unpacked::Apart(folder))) => {
+                Ok(Taken::File(folder.path().join(image.index.to_string())))
+            }
+            _ => self.read(image).map(Taken::Data),
+        }
+    }
+
+    fn failed(&self, image: &str, error: io::Error) -> ArchiveError {
+        ArchiveError::Read {
+            path: self.path.clone(),
+            image: image.to_owned(),
+            error,
+        }
+    }
+
+    /// Unpacks what cannot be read at random, if that was not done yet.
+    fn unpack_once(&mut self, image: &Image) -> Result<(), ArchiveError> {
+        let Reader::Packed(kind, None) = self.reader else {
+            return Ok(());
+        };
+        let wanted = self.images.iter().map(|image| image.index).collect();
+        // A failure keeps nothing, so half an image is never served.
+        let mut current = image.index;
+        let done = match &self.temp {
+            Some(folder) => unpack_apart(kind, &self.path, &wanted, folder, &mut current),
+            None => unpack_together(kind, &self.path, &wanted, MEMORY_LIMIT, &mut current),
+        };
+        let done = done.map_err(|error| {
+            let broken = self.images.iter().find(|image| image.index == current);
+            self.failed(&broken.unwrap_or(image).name, error)
+        })?;
+        self.reader = Reader::Packed(kind, Some(done));
+        Ok(())
     }
 
     /// The comment of a zip. Folders, 7z and tar have none, and the one of a rar cannot be read.
@@ -654,30 +709,133 @@ fn read_place(file: &mut (impl Read + Seek), places: &Places, index: usize) -> i
     Ok(data)
 }
 
-/// Unpack the `wanted` entries of an archive one after another, in memory up to `limit` bytes and
-/// in a temporary file in `folder` past that. The bytes are counted as they come, not as the archive says.
+/// Copies an entry into a file.
+type Copy<'a> = &'a mut dyn FnMut(&mut dyn Write) -> io::Result<()>;
+
+/// Unpack into one file, in memory up to `limit` bytes. The bytes are counted as they come, not as the
+/// archive says.
+fn unpack_together(
+    kind: Kind,
+    path: &Path,
+    wanted: &HashSet<usize>,
+    limit: usize,
+    current: &mut usize,
+) -> io::Result<Unpacked> {
+    let mut file = spooled_tempfile(limit);
+    let mut places = Places::new();
+    unpack(kind, path, wanted, current, &mut |index, copy| {
+        let start = file.stream_position()?;
+        copy(&mut file)?;
+        let length = file.stream_position()? - start;
+        places.insert(index, (start, length));
+        Ok(length)
+    })?;
+    Ok(Unpacked::Together(file, places))
+}
+
+/// Unpack into a file for each entry, in a new folder in `folder`.
+fn unpack_apart(
+    kind: Kind,
+    path: &Path,
+    wanted: &HashSet<usize>,
+    folder: &Path,
+    current: &mut usize,
+) -> io::Result<Unpacked> {
+    let files = tempfile::Builder::new()
+        .prefix(".nmanga-")
+        .tempdir_in(folder)?;
+    let save = |index: usize, copy: Copy<'_>| {
+        let file = File::create_new(files.path().join(index.to_string()))?;
+        // They come in small pieces.
+        let mut file = BufWriter::with_capacity(1 << 20, file);
+        copy(&mut file)?;
+        file.flush()?;
+        file.stream_position()
+    };
+    match kind {
+        Kind::SevenZip => unpack_blocks(path, wanted, &save).map_err(|(index, error)| {
+            *current = index.unwrap_or(*current);
+            error
+        })?,
+        _ => unpack(kind, path, wanted, current, &mut { save })?,
+    }
+    Ok(Unpacked::Apart(files))
+}
+
+/// Unpack the blocks of a 7z on several threads. Only a solid one has many images in a block.
+///
+/// An error comes with the entry it is about, if that is known.
+fn unpack_blocks(
+    path: &Path,
+    wanted: &HashSet<usize>,
+    save: &(dyn Fn(usize, Copy<'_>) -> io::Result<u64> + Sync),
+) -> Result<(), (Option<usize>, io::Error)> {
+    let other = |error| (None, io::Error::other(error));
+    let open = || File::open(path).map_err(|error| (None, error));
+    let archive = Archive::read(&mut open()?, &Password::empty()).map_err(other)?;
+    for (index, entry) in archive.files.iter().enumerate() {
+        // These are in no block.
+        if wanted.contains(&index) && !entry.has_stream {
+            save(index, &mut |_| Ok(())).map_err(|error| (Some(index), error))?;
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut file = open()?;
+        loop {
+            let block = next.fetch_add(1, AtomicOrdering::Relaxed);
+            if block >= archive.blocks.len() {
+                return Ok(());
+            }
+            let mut current = None;
+            let password = Password::empty();
+            BlockDecoder::new(1, block, &archive, &password, &mut file)
+                .for_each_entries(&mut |entry, data| {
+                    let index = archive.files.iter().position(|file| ptr::eq(file, entry));
+                    if let Some(index) = index.filter(|index| wanted.contains(index)) {
+                        current = Some(index);
+                        let length = save(index, &mut |file| io::copy(data, file).map(drop))?;
+                        check_size(Some(entry.size), length)?;
+                    }
+                    Ok(true)
+                })
+                .map_err(|error| {
+                    // No other thread has to go on.
+                    next.store(archive.blocks.len(), AtomicOrdering::Relaxed);
+                    (current, io::Error::other(error))
+                })?;
+        }
+    };
+    let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let threads = cores.min(UNPACK_THREADS).min(archive.blocks.len());
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        let mut results = threads.into_iter().map(|thread| {
+            let result = thread.join();
+            result.unwrap_or_else(|panic| resume_unwind(panic))
+        });
+        results.try_for_each(|result| result)
+    })
+}
+
+/// `size` is what the archive says, for the formats that do not check it.
+fn check_size(size: Option<u64>, length: u64) -> io::Result<()> {
+    if size.is_some_and(|size| size != length) {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+/// Give the `wanted` entries of an archive to `save` one after another, which says how long they were.
 ///
 /// `current` is left at the entry being written, to name it if that fails.
 fn unpack(
     kind: Kind,
     path: &Path,
     wanted: &HashSet<usize>,
-    (limit, folder): (usize, &Path),
     current: &mut usize,
-) -> io::Result<(SpooledTempFile, Places)> {
-    let mut file = spooled_tempfile_in(limit, folder);
-    let mut places = Places::new();
-    // `size` is what the archive says, for the formats that do not check it.
-    let mut save = |index, size: Option<u64>, copy: &mut dyn FnMut(&mut SpooledTempFile) -> _| {
-        let start = file.stream_position()?;
-        copy(&mut file)?;
-        let length = file.stream_position()? - start;
-        if size.is_some_and(|size| size != length) {
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-        }
-        places.insert(index, (start, length));
-        Ok(())
-    };
+    save: &mut dyn FnMut(usize, Copy<'_>) -> io::Result<u64>,
+) -> io::Result<()> {
     match kind {
         // Read directly.
         Kind::Folder | Kind::Zip => {}
@@ -687,7 +845,7 @@ fn unpack(
             for index in 0..rar.entries().len() {
                 if wanted.contains(&index) {
                     *current = index;
-                    save(index, None, &mut |file| {
+                    save(index, &mut |file| {
                         rar.extract(index, file).map(drop).map_err(io::Error::other)
                     })?;
                 }
@@ -713,9 +871,8 @@ fn unpack(
                         && wanted.contains(&index)
                     {
                         *current = index;
-                        save(index, Some(entry.size), &mut |file| {
-                            io::copy(data, file).map(drop)
-                        })?;
+                        let length = save(index, &mut |file| io::copy(data, file).map(drop))?;
+                        check_size(Some(entry.size), length)?;
                     }
                     Ok(true)
                 })
@@ -728,15 +885,14 @@ fn unpack(
                 if wanted.contains(&index) {
                     *current = index;
                     let size = entry.size();
-                    save(index, Some(size), &mut |file| {
-                        io::copy(&mut entry, file).map(drop)
-                    })?;
+                    let length = save(index, &mut |file| io::copy(&mut entry, file).map(drop))?;
+                    check_size(Some(size), length)?;
                 }
             }
             io::copy(&mut tar.into_inner(), &mut io::sink())?;
         }
     }
-    Ok((file, places))
+    Ok(())
 }
 
 /// Copy the zip up to its comment, add the new one, and rename the copy over the original.
@@ -1066,11 +1222,13 @@ mod tests {
             let sizes: Vec<usize> = PAGES.iter().map(|(_, page)| page.len()).collect();
             let total = sizes.iter().sum();
             let missing = dir.path().join("missing");
-            assert!(unpack(kind, &path, &wanted, (0, &missing), &mut 0).is_err());
+            assert!(unpack_apart(kind, &path, &wanted, &missing, &mut 0).is_err());
             // Nothing in memory, the change in the middle of a page, and everything in memory.
             for limit in [0, sizes[0] + 1, total] {
-                let (mut pages, places) =
-                    unpack(kind, &path, &wanted, (limit, dir.path()), &mut 0).unwrap();
+                let unpacked = unpack_together(kind, &path, &wanted, limit, &mut 0).unwrap();
+                let Unpacked::Together(mut pages, places) = unpacked else {
+                    unreachable!()
+                };
                 assert_eq!(pages.is_rolled(), limit < total, "{file}: {limit}");
                 // Backwards, as pages can be read in any order.
                 for (image, (_, page)) in images.iter().zip(PAGES).rev() {
@@ -1081,6 +1239,33 @@ mod tests {
         }
         // rar, 7z twice, and three kinds of compressed tar.
         assert!(packed >= 5, "{packed}");
+    }
+
+    #[test]
+    fn images_are_taken_as_files() {
+        let dir = TempDir::new().unwrap();
+        let mut files = 0;
+        // A 7z keeps an empty file apart from the others.
+        const PAGES: Files = &[("p1.jpg", b"one"), ("p2.jpg", b""), ("p3.jpg", b"three")];
+        for (file, data) in every_format(PAGES) {
+            let mut source = Source::open(save_as(&dir, file, &data)).unwrap();
+            let images = source.images();
+            let to = TempDir::new().unwrap();
+            source.unpack_in(to.path());
+            for (image, (_, page)) in images.iter().zip(PAGES).rev() {
+                let taken = source.take(image).unwrap();
+                files += usize::from(matches!(taken, Taken::File(_)));
+                let path = to.path().join(&image.file_name);
+                taken.save(&path).unwrap();
+                assert_eq!(fs::read(&path).unwrap(), *page, "{file}");
+                // Never over another page.
+                let again = Taken::File(path.clone()).save(&path).unwrap_err();
+                assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+            }
+            drop(source);
+            assert_eq!(fs::read_dir(to.path()).unwrap().count(), images.len());
+        }
+        assert!(files >= 5 * PAGES.len(), "{files}");
     }
 
     #[test]
@@ -1176,9 +1361,14 @@ mod tests {
                 let Ok(mut source) = Source::open(&path) else {
                     continue;
                 };
+                let mut apart = Source::open(&path).unwrap();
+                apart.unpack_in(dir.path());
                 for image in source.images().iter() {
-                    if let Ok(read) = source.read(image) {
-                        let (_, right) = SMALL.iter().find(|(n, _)| *n == image.name).unwrap();
+                    let (_, right) = SMALL.iter().find(|(n, _)| *n == image.name).unwrap();
+                    for read in [source.read(image), apart.read(image)]
+                        .into_iter()
+                        .flatten()
+                    {
                         assert_eq!(read, *right, "{file} cut at {length}");
                     }
                 }

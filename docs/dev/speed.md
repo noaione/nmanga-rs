@@ -14,7 +14,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 
 | | what | now | after | helps with |
 | --- | --- | --- | --- | --- |
-| 11 | `jpegify -r` from a CB7 | 4.8 s, 528 MB | not tried | I/O, memory |
 | 12 | `use_ssimulacra2` on a gray page | 290 ms | not tried | speed |
 
 1, 2, 3 and 8 are a few lines each, so they come first. 4, 5 and 6 matter most for books that are not a folder
@@ -23,13 +22,6 @@ of images.
 ## should be fixed
 
 ## nice to have
-
-### 11. archives are unpacked twice
-
-`unpack` in `crates/nmanga-core/src/archive.rs` and `unpack` in `crates/nmanga/src/commands/mod.rs`.
-
-A CB7 or CBR goes into a buffer of up to 512 MB, then into the temporary folder, and is then read again. The same
-volume as a CBZ took 1.8 s and 322 MB. Unpack those two right into the folder.
 
 ### 12. the similarity check does gray pages three times
 

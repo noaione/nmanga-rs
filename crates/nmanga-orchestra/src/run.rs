@@ -622,9 +622,10 @@ fn unpack(
         if Path::new(name).file_name() != Some(name) || image.file_name.contains('\0') {
             return Err(failed("its name cannot be the name of a file".into()));
         }
-        let data = source.read(image)?;
+        let taken = source.take(image)?;
         let path = stash.join(format!("{at}-{place}.{}", image.extension));
-        fs::write(&path, data)
+        taken
+            .save(&path)
             .and_then(|()| set_file_times(&path, time).map_err(std::io::Error::other))
             .map_err(|error| failed(error.into()))?;
         observer.page_passed(at, 0);

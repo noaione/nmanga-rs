@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -447,14 +446,14 @@ fn unpack(archive: &Path) -> color_eyre::Result<(PathBuf, TempDir)> {
             "{} cannot be the name of a file",
             image.name
         );
-        let data = source
+        let taken = source
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .read(image)?;
+            .take(image)?;
         let to = folder.join(name);
         // Two images can have the same name in different folders of the archive.
-        File::create_new(&to)
-            .and_then(|mut file| file.write_all(&data))
+        taken
+            .save(&to)
             .wrap_err_with(|| format!("cannot write {}", image.name))?;
         set_file_times(&to, time)?;
         Ok(())
