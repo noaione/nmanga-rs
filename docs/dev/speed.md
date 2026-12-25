@@ -14,7 +14,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 
 | | what | now | after | helps with |
 | --- | --- | --- | --- | --- |
-| 6 | `epub render`, 211 pages | 49.3 s | not tried | speed, threads |
 | 7 | `epub diff`, 168 images that changed | 7.9 s | not tried | speed |
 | 11 | `jpegify -r` from a CB7 | 4.8 s, 528 MB | not tried | I/O, memory |
 | 12 | `use_ssimulacra2` on a gray page | 290 ms | not tried | speed |
@@ -23,23 +22,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 of images.
 
 ## should be fixed
-
-### 6. `epub render` waits for itself
-
-`render` and `draw` in `crates/nmanga-ebook/src/epub/render.rs`.
-
-A book of 211 pages took 49.3 s, with 193 pages drawn and 18 copied, so about 255 ms for a drawn page. One
-thread does everything in turn. In a profile of 5 seconds:
-
-| part of the time | what it does |
-| --- | --- |
-| 30% | waits for the answer of the browser |
-| 11% | sleeps 10 ms at a time until the page is loaded |
-| 59% | our own work: putting the text on the image, leveling it, and encoding the PNG |
-
-The browser does nothing during the last part. Give the screenshot to other threads, for `composite` and
-`encode_png`, and go on with the next page. About 20 s should be left, which is only calculated. Let only a few
-pages wait, as each screenshot takes memory.
 
 ### 7. `epub diff` uses one core
 

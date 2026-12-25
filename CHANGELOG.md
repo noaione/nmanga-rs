@@ -38,6 +38,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Workflows spend less time on pages that wait for others, such as for `autolevel` or `join_spreads`.
 - Files that stay as they are get copied by the system, which on macOS and some Linux file systems writes and
   stores nothing twice.
+- `epub render` takes less than a third of the time: 15 s and not 50 s for a book of 211 pages. So does `mode`
+  `render` of the `load_epub` node.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.

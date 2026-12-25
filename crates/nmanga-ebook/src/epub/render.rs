@@ -6,6 +6,8 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,7 @@ use nmanga_core::export::write_bytes;
 use nmanga_image::codec::{self, Image};
 use nmanga_image::levels::{self, Levels, PeakOptions};
 use nmanga_image::resize::{ResizeTarget, resize};
+use nmanga_image::threads::{limit, share_of};
 
 pub use super::RenderOptions;
 use super::chromium::{Browser, TIMEOUT};
@@ -32,6 +35,9 @@ use super::{
 
 /// The widest and tallest that a page can be.
 pub const MAX_SIDE: u32 = 16384;
+
+/// How many pages are finished at once, next to the browser. More only wait for it.
+const WORKERS: usize = 3;
 
 /// Where the book is for the browser. The name never leads anywhere, see [`answer`].
 const ORIGIN: &str = "https://epub.invalid";
@@ -138,51 +144,66 @@ pub fn render(
         error,
     })?;
 
-    let mut done = Rendered::default();
-    let mut browser = None;
     let pages = &package.spine;
-    for (number, page) in pages.iter().enumerate() {
-        'page: {
-            let path = match page {
-                Ok(path) => path,
-                Err(name) => {
-                    let reason = "the manifest does not have it".to_owned();
-                    done.failed.push((name.clone(), reason));
-                    break 'page;
+    let mut browser = None;
+    // The browser goes on with the next page while the text is put on the image of the last ones.
+    let mut made = thread::scope(|scope| {
+        let (to_finish, waiting) = sync_channel::<Unfinished>(1);
+        let (finished, results) = channel();
+        let waiting = Arc::new(Mutex::new(waiting));
+        for _ in 0..WORKERS {
+            let (waiting, finished) = (Arc::clone(&waiting), finished.clone());
+            scope.spawn(move || {
+                limit(share_of(WORKERS));
+                loop {
+                    let next = waiting
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .recv();
+                    let Ok(page) = next else { break };
+                    let number = page.number;
+                    if finished
+                        .send((number, page.finish(options.levels)))
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            };
-            let Some(data) = read(&root, path) else {
-                let reason = "it cannot be read".to_owned();
-                done.failed.push((path.clone(), reason));
-                break 'page;
-            };
-            // Only the browser reads what is not UTF-8 or UTF-16.
-            let text = decode(&data).map(|found| found.text).unwrap_or_default();
-            let image = only_image(&text).and_then(|link| resolve(path, &link, exists));
-            let extension = image.as_deref().and_then(|image| {
-                let extension = Path::new(image).extension()?.to_str()?;
-                Some(extension.to_lowercase())
             });
-            let extension = extension.as_deref().unwrap_or("png");
-            let target = output.join(format!("i_{number:04}.{extension}"));
-            if !options.force && target.symlink_metadata().is_ok() {
-                done.skipped += 1;
-                break 'page;
-            }
+        }
+        drop(waiting);
 
-            let data = if let Some(image) = image {
-                match read(&root, &image) {
-                    Some(data) => {
-                        done.copied += 1;
-                        data
-                    }
-                    None => {
-                        let reason = format!("{image} cannot be read");
-                        done.failed.push((path.clone(), reason));
-                        break 'page;
-                    }
+        let mut made = Vec::new();
+        for (number, page) in pages.iter().enumerate() {
+            let mut start = || -> Result<Option<Made>, EpubError> {
+                let failed = |name: &str, reason| Ok(Some(Made::Failed(name.to_owned(), reason)));
+                let path = match page {
+                    Ok(path) => path,
+                    Err(name) => return failed(name, "the manifest does not have it".into()),
+                };
+                let Some(data) = read(&root, path) else {
+                    return failed(path, "it cannot be read".into());
+                };
+                // Only the browser reads what is not UTF-8 or UTF-16.
+                let text = decode(&data).map(|found| found.text).unwrap_or_default();
+                let image = only_image(&text).and_then(|link| resolve(path, &link, exists));
+                let extension = image.as_deref().and_then(|image| {
+                    let extension = Path::new(image).extension()?.to_str()?;
+                    Some(extension.to_lowercase())
+                });
+                let extension = extension.as_deref().unwrap_or("png");
+                let target = output.join(format!("i_{number:04}.{extension}"));
+                if !options.force && target.symlink_metadata().is_ok() {
+                    return Ok(Some(Made::Skipped));
                 }
-            } else {
+                if let Some(image) = image {
+                    let Some(data) = read(&root, &image) else {
+                        return failed(path, format!("{image} cannot be read"));
+                    };
+                    save(&target, &data)?;
+                    return Ok(Some(Made::Copied));
+                }
+
                 let chromium = match &mut browser {
                     Some(chromium) => chromium,
                     None => {
@@ -191,41 +212,100 @@ pub fn render(
                     }
                 };
                 let size = viewport(&text, options.default_size);
-                let drawn = draw(chromium, &root, path, size, options.levels);
-                if drawn.is_err() {
-                    // It may have crashed or hang, so the next page gets a new one.
-                    browser = None;
-                }
-                match drawn {
-                    Ok(Some(data)) => {
-                        done.rendered += 1;
-                        data
+                match draw(chromium, &root, path, size) {
+                    Ok(Some((image, shot))) => {
+                        // Only fails if every worker has panicked, which the scope passes on.
+                        let _ = to_finish.send(Unfinished {
+                            number,
+                            path: path.clone(),
+                            target,
+                            image,
+                            shot,
+                        });
+                        Ok(None)
                     }
                     Ok(None) => match codec::white_png(options.default_size) {
                         Ok(data) => {
-                            done.blank.push(path.clone());
-                            data
+                            save(&target, &data)?;
+                            Ok(Some(Made::Blank(path.clone())))
                         }
-                        Err(error) => {
-                            done.failed.push((path.clone(), error.to_string()));
-                            break 'page;
-                        }
+                        Err(error) => failed(path, error.to_string()),
                     },
                     Err(reason) => {
-                        done.failed.push((path.clone(), reason));
-                        break 'page;
+                        // It may have crashed or hang, so the next page gets a new one.
+                        browser = None;
+                        failed(path, reason)
                     }
                 }
             };
-            write_bytes(&target, &data).map_err(|error| EpubError::Write {
-                path: target,
-                error,
-            })?;
+            let done = start()?.map(|done| (number, Ok(done)));
+            for (number, result) in done.into_iter().chain(results.try_iter()) {
+                made.push((number, result?));
+                progress(made.len(), pages.len());
+            }
+            cancel.check()?;
         }
-        progress(number + 1, pages.len());
-        cancel.check()?;
+        drop((to_finish, finished));
+        for (number, result) in results {
+            made.push((number, result?));
+            progress(made.len(), pages.len());
+            cancel.check()?;
+        }
+        Ok::<_, EpubError>(made)
+    })?;
+
+    // They are not always finished in order.
+    made.sort_by_key(|(number, _)| *number);
+    let mut done = Rendered::default();
+    for (_, made) in made {
+        match made {
+            Made::Rendered => done.rendered += 1,
+            Made::Copied => done.copied += 1,
+            Made::Skipped => done.skipped += 1,
+            Made::Blank(page) => done.blank.push(page),
+            Made::Failed(page, reason) => done.failed.push((page, reason)),
+        }
     }
     Ok(done)
+}
+
+/// What became of a page.
+enum Made {
+    Rendered,
+    Copied,
+    Skipped,
+    Blank(String),
+    Failed(String, String),
+}
+
+/// A page that the browser is done with.
+struct Unfinished {
+    number: usize,
+    path: String,
+    target: PathBuf,
+    image: Image,
+    /// The screenshot of what is on top of the image, in Base64.
+    shot: String,
+}
+
+impl Unfinished {
+    fn finish(self, levels: Option<(PeakOptions, i64)>) -> Result<Made, EpubError> {
+        let page = || {
+            let shot = BASE64_STANDARD.decode(self.shot).map_err(say)?;
+            codec::encode_png(&composite(&self.image, shot, levels)?).map_err(say)
+        };
+        match page() {
+            Ok(data) => save(&self.target, &data).map(|()| Made::Rendered),
+            Err(reason) => Ok(Made::Failed(self.path, reason)),
+        }
+    }
+}
+
+fn save(target: &Path, data: &[u8]) -> Result<(), EpubError> {
+    write_bytes(target, data).map_err(|error| EpubError::Write {
+        path: target.to_path_buf(),
+        error,
+    })
 }
 
 /// The file at `path` in the book, which has no `..`. Nothing is given for one that is linked from
@@ -448,14 +528,13 @@ impl Area {
     }
 }
 
-/// The page as a PNG, or `None` if it has no image to draw it on.
+/// The image of the page and a screenshot of what is on top of it, or `None` without an image.
 fn draw(
     browser: &mut Browser,
     root: &Path,
     path: &str,
     size: (u32, u32),
-    levels: Option<(PeakOptions, i64)>,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<(Image, String)>, String> {
     resize_view(browser, size, 1.0)?;
     let opened = browser.call(page::NavigateParams::new(url(path)))?;
     if let Some(reason) = opened.error_text {
@@ -466,7 +545,8 @@ fn draw(
         match evaluate(browser, FIND)? {
             found if found != "?" => break found,
             _ if start.elapsed() > TIMEOUT => return Err("it takes too long to load".into()),
-            _ => thread::sleep(Duration::from_millis(10)),
+            // Short, as the page only gets its files while a command waits for an answer.
+            _ => thread::sleep(Duration::from_millis(1)),
         }
     };
     if let Some(reason) = found.strip_prefix('!') {
@@ -513,6 +593,7 @@ fn draw(
     resize_view(browser, size, f64::from(image.size().0) / area.width)?;
     let shot = browser.call(page::CaptureScreenshotParams {
         format: Some(page::CaptureScreenshotFormat::Png),
+        optimize_for_speed: Some(true),
         clip: Some(page::Viewport {
             x: area.x,
             y: area.y,
@@ -526,9 +607,7 @@ fn draw(
         ),
         ..Default::default()
     })?;
-    let shot = BASE64_STANDARD.decode(shot.data.0).map_err(say)?;
-    let page = composite(&image, shot, levels)?;
-    codec::encode_png(&page).map(Some).map_err(say)
+    Ok(Some((image, shot.data.0)))
 }
 
 /// `image` with the screenshot of what is on top of it, whose text is leveled.
