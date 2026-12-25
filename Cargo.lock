@@ -1937,7 +1937,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
 dependencies = [
  "thiserror 2.0.24",
  "yuv",
@@ -1957,7 +1957,7 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
@@ -1987,7 +1987,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#50abc71844029ce0c2574397a93e2bb66d66304f"
+source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -1999,18 +1999,18 @@ dependencies = [
 
 [[package]]
 name = "gamut-core"
-version = "3.0.0"
+version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0c77286f49dd3b255466f13fc8aba931e0116288270ec7ba777012dc8a3c8a6"
+checksum = "ab2429bb8cc3e34450dd0c60851ad406c1369f868a19bdfff5f18e9ccf2a77b4"
 dependencies = [
  "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "gamut-ifd"
-version = "3.0.0"
+version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "008b9ce93fe1da27c11082d80443d7bb808ee716c08b5e93239587ae2b676c34"
+checksum = "76608f9a4afcc67caf3de749650a55c9ad512566e858aeb22b7518db3f5b9991"
 dependencies = [
  "gamut-core",
 ]
@@ -6799,29 +6799,29 @@ dependencies = [
 
 [[package]]
 name = "zune-core"
-version = "0.5.5"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.5.6"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 
 [[package]]
 name = "zune-inflate"
-version = "0.2.55"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.2.56"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 dependencies = [
  "simd-adler32",
 ]
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.17"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.5.19"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 dependencies = [
  "zune-core",
 ]
 
 [[package]]
 name = "zune-png"
-version = "0.5.3"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=1a8c3fa8acd460b48a95b028e9b4f0f519750e14#1a8c3fa8acd460b48a95b028e9b4f0f519750e14"
+version = "0.5.4"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
 dependencies = [
  "bytemuck",
  "zune-core",
