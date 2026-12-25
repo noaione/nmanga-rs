@@ -1464,6 +1464,7 @@ mod tests {
 
         click(&mut harness, "Next");
         harness.get_by_label("preview of page 2");
+        harness.get_by_label("Loading page 2");
         wait(&mut harness, |view| view.preview.is_done("002.jpg"));
 
         // Only one node, and what it is set to now.

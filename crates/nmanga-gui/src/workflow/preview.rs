@@ -357,18 +357,22 @@ impl PreviewPanel {
             return ui.ctx().request_repaint_after(rest);
         }
         self.rest_for(&ask);
-        // Another size of the same page comes unnoticed.
-        let is_new = self.asked.as_ref().is_none_or(|(asked, _)| {
-            (asked.volume, asked.place) != (ask.volume, ask.place)
-                || asked.order != ask.order
-                || asked.node != ask.node
-        });
+        let is_new = self.is_other(&ask);
         let worker = self.worker.get_or_insert_with(|| Worker::start(ui.ctx()));
         let cancel = CancelToken::default();
         // If it is gone, the next frame tells that.
         let _ = worker.asks.send((ask.clone(), cancel.clone()));
         self.is_waiting |= is_new;
         (self.asked, self.wanted) = (Some((ask, cancel)), None);
+    }
+
+    /// Another size of the same page comes unnoticed.
+    fn is_other(&self, ask: &Ask) -> bool {
+        self.asked.as_ref().is_none_or(|(asked, _)| {
+            (asked.volume, asked.place) != (ask.volume, ask.place)
+                || asked.order != ask.order
+                || asked.node != ask.node
+        })
     }
 
     /// Stops the page that is being made, unless `next` is about the same one.
@@ -452,9 +456,20 @@ impl PreviewPanel {
             }
         }
         self.seen = seen;
-        if self.is_waiting {
-            let place = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
-            ui.put(place, Spinner::new().size(28.0));
+        // Also while it still waits for the last change.
+        let is_old = self.is_waiting || self.wanted.iter().any(|(ask, _)| self.is_other(ask));
+        let part = ui.ctx().animate_bool(response.id.with("loading"), is_old);
+        if part > 0.0 {
+            let dim = palette(ui).canvas.gamma_multiply(0.75 * part);
+            ui.painter().rect_filled(rect, 0.0, dim);
+        }
+        if is_old {
+            let place = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
+            ui.put(place, Spinner::new().size(48.0).color(palette(ui).accent));
+            let text = format!("Loading page {}", self.place + 1);
+            let below =
+                Rect::from_center_size(place.center_bottom() + vec2(0.0, 22.0), vec2(300.0, 24.0));
+            ui.put(below.intersect(rect), Label::new(look::bold(text)));
         }
     }
 
