@@ -4,39 +4,58 @@ Where the time and the memory go, and what would make it better. Written after a
 crates under it (`gambaran`, `lukisan`, `goresan`, `pemulih-gambar-rt`, `prasasti-gambar`) on 2026-12-25, at
 commit `9b29a2f`.
 
-Remove an entry in the commit that fixes it, and move its numbers to the changelog if a user can feel them.
-Add new ones with what you ran and how long it took.
+Add new entries with what you ran and how long it took. When one is fixed, move its numbers to the table.
 
 The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume of 168 JPEG files of
-1800x2565 (186 MB), and drawn PDF pages of 3023x4298 in gray. "Tried" means that the fix was timed too.
+1800x2565 (186 MB), and drawn PDF pages of 3023x4298 in gray.
 
-## overview
+## what was done
 
-| | what | now | after | helps with |
-| --- | --- | --- | --- | --- |
-| 12 | `use_ssimulacra2` on a gray page | 290 ms | not tried | speed |
+All of it was timed before and after on 2026-12-25, with release builds, and gave the same pages. Only the
+archives and the optimized files are different, as they use other levels.
 
-1, 2, 3 and 8 are a few lines each, so they come first. 4, 5 and 6 matter most for books that are not a folder
-of images.
+| what | before | after |
+| --- | --- | --- |
+| `optimize`, 8 drawn pages with 16 shades | 3.3 s | 1.6 s, files 1.0% larger |
+| `optimize`, 8 drawn pages with all shades | 4.9 s | 2.3 s, files 1.1% larger |
+| `pdf render -b 4`, 48 pages | 22.3 s | 14.4 s |
+| `pack -m cbz`, 168 pages | 2.7 s | 0.5 s, 1.8% larger |
+| `pack -m cb7`, 168 pages | 14.6 s, 211 MB | 0.3 s, 30 MB, 1.8% larger |
+| `jxlify -e 7`, 12 pages | 19.2 s | 14.9 s |
+| preview of the next page of a PDF with 196 pages | 3.8 s | 0.3 s |
+| a workflow with `rescale` and `autolevel`, 8 pages | 0.66 s, 1.5 GB | 0.46 s, 1.2 GB |
+| a workflow that only copies 168 pages | 0.06 to 0.26 s | 0.05 s |
+| `epub render`, 211 pages | 50.4 s | 14.7 s |
+| `epub diff`, 168 images that changed | 6.8 to 7.7 s, 138 MB | 1.8 s, 431 MB |
+| `jpegify -r` from a CB7 with LZMA2 | 4.8 s, 490 MB | 2.0 s, 297 MB |
+| `jpegify -r` from a solid CB7 | 5.6 s, 525 MB | 5.5 s, 332 MB |
 
-## should be fixed
+- The browser of `epub render` was not only waiting for us. The page gets its files while a command waits for an
+  answer, so each sleep of 10 ms held them up. Now it is 1 ms.
+- Making a gray page smaller in `gambaran` freed two buffers too late. That is 200 MB for 48 pages of a PDF.
 
-## nice to have
+## what is left
 
-### 12. the similarity check does gray pages three times
+### the similarity check does gray pages three times
 
 `similarity` in `crates/nmanga-image/src/posterize.rs`.
 
-A gray page becomes RGB, and all three channels are scored although they are the same. It is the slowest step
-after optimizing. It needs a path for one channel in `ssimu2-lite`, which is not ours.
+A gray page of 13 megapixels takes 290 ms. It becomes RGB, and all three channels are scored although they are
+the same. It is the slowest step after optimizing. It needs a path for one channel in `ssimu2-lite`, which is not
+ours.
 
-### smaller ones
+### the first preview of a PDF
 
-- Thumbnails of the window decode the whole page. `Image::thumbnail` of `gambaran` can decode a JPEG at a
-  smaller size: 31 ms and not 51 ms for 4 pages.
-- `optimize` opens each file twice, once for its size in pixels.
-- `autolevel2` decodes each page twice, as the levels depend on all pages.
-- `epub render` could ask for screenshots with `optimize_for_speed`, which nobody has timed.
+It still takes 3.8 s for 196 pages. The content of every page is read three times: for the stencils in
+`black.rs`, for overprint, and for the plans of the pages in `render.rs`.
+
+## tried or looked at, and left as it is
+
+- Preparing a page once for all scores of `pdf render -b auto`: no difference, as most pages need only one.
+- `Image::thumbnail` of `gambaran` for the window, which decodes a JPEG at a smaller size: 0.1 s less for a
+  volume, but it does not average gray as light, so screentones would look darker.
+- `optimize` opens each file twice, once for its size in pixels. That only reads the header.
+- `autolevel2` decodes each page twice, as the levels depend on all pages. Keeping them would need 5 MB for each.
 
 ## already fast
 
@@ -64,4 +83,4 @@ On one thread, for a gray page of 13 megapixels:
 
 - `deblur`, `unsize`, AVIF, RAR files, and all of it on Windows and Linux.
 - The Vulkan, CUDA and HIP code of `pemulih-gambar-rt`, and most of `prasasti-gambar`.
-- How much 1, 8, 9 and 10 change a whole workflow, as only the steps themselves were timed.
+- A real CBR, as there was none here. The tests have small ones.
