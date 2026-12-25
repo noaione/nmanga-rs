@@ -1458,7 +1458,7 @@ impl<'a> Runner<'a> {
             // shortcut: PNG holds no CMYK, float samples become 8 bits, and 10 or 12 bits become
             // 16. Only what `rescale` makes of such a file comes here like that.
             Content::Pixels(image) => {
-                self.stash(&codec::encode_png(image)?, "png".as_ref())?
+                self.stash(&codec::encode_png_fast(image)?, "png".as_ref())?
             }
         };
         page.content = Content::File(file, Arc::default());

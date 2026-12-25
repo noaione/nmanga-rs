@@ -302,6 +302,15 @@ pub fn chop(
 
 /// Encode as PNG. An image with a palette keeps it, and float samples become 8 bits.
 pub fn encode_png(image: &Image) -> Result<Vec<u8>, ImageError> {
+    encode_png_as(image, &PngOptions::default())
+}
+
+/// [`encode_png`] in a seventh of the time, for a file that is larger and soon deleted again.
+pub fn encode_png_fast(image: &Image) -> Result<Vec<u8>, ImageError> {
+    encode_png_as(image, &PngOptions::default().with_ultra_fast(true))
+}
+
+fn encode_png_as(image: &Image, options: &PngOptions) -> Result<Vec<u8>, ImageError> {
     if image.layout().space == Space::Palette {
         let (layout, planes, palette) = image.plane_handles()?;
         let picture = Picture {
@@ -312,10 +321,7 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>, ImageError> {
         };
         let (icc, exif) = (image.icc_profile(), image.exif());
         let image = with_metadata((&picture).into(), icc.as_deref(), exif.as_deref());
-        return Ok(lukisan::gambaran::encode_png(
-            image,
-            &PngOptions::default(),
-        )?);
+        return Ok(lukisan::gambaran::encode_png(image, options)?);
     }
     let image = common_samples(&without_yuv(image)?, Some(8))?;
     if !matches!(image.layout().space, Space::Gray | Space::Rgb) {
@@ -325,7 +331,7 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>, ImageError> {
         });
     }
     encode(&image, |image| {
-        lukisan::gambaran::encode_png(image, &PngOptions::default())
+        lukisan::gambaran::encode_png(image, options)
     })
 }
 
