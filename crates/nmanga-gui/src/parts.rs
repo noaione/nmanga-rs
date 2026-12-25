@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 use std::thread;
 
-use eframe::egui::{Color32, Label, Response, RichText, Role, TextEdit, Ui, WidgetInfo};
+use eframe::egui::{
+    Color32, Id, Label, Response, RichText, Role, TextEdit, Ui, UiBuilder, WidgetInfo,
+};
 
 use crate::look::palette;
 
@@ -45,6 +47,13 @@ pub fn level_color(ui: &Ui, level: Level) -> Color32 {
 pub fn say_in(ui: &mut Ui, level: Level, text: &str) {
     let text = RichText::new(text).color(level_color(ui, level));
     ui.add(Label::new(text).selectable(true).wrap());
+}
+
+/// egui tells fields apart by how many things are before them, so a message that comes or goes takes the
+/// focus from the one that is typed into. The fields in here only depend on `id`.
+pub fn steady<R>(ui: &mut Ui, id: Id, fields: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(UiBuilder::new().scope_id(id), fields)
+        .inner
 }
 
 /// A text field that is red and says why, if there is a mistake in it.

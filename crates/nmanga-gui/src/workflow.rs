@@ -36,7 +36,7 @@ use crate::drops::dropped_on;
 use crate::files::{Next, Now, OpenFile, SAVE, Step};
 use crate::history::{History, typed_into};
 use crate::look::{self, palette};
-use crate::parts::{Level, field, file_name, say_in, show_folder};
+use crate::parts::{Level, field, file_name, say_in, show_folder, steady};
 use crate::plan::count;
 use crate::state::WorkflowState;
 
@@ -860,7 +860,7 @@ impl WorkflowView {
         let params = &mut graph[id].params;
         for param in kind.params {
             ui.add_space(8.0);
-            ui.push_id((id, param.name), |ui| {
+            steady(ui, Id::unique(("param", id, param.name)), |ui| {
                 show_param(ui, param, params, inputs, &mut self.values);
             });
         }
@@ -915,6 +915,7 @@ impl WorkflowView {
             "to run once for each volume",
             ParamKind::File,
             &mut self.book,
+            false,
         );
         let has_book = typed_path(&self.book).is_some();
         if has_book {
@@ -987,7 +988,7 @@ impl WorkflowView {
             "file" => ParamKind::File,
             _ => ParamKind::Text,
         };
-        path_field(ui, &name, "", kind, value);
+        path_field(ui, &name, "", kind, value, false);
         is_removed
     }
 
@@ -1027,8 +1028,16 @@ impl WorkflowView {
     }
 }
 
-/// A text field, with a button for a path or for a word that it takes. `true` if it was changed.
-fn path_field(ui: &mut Ui, name: &str, hint: &str, kind: ParamKind, text: &mut String) -> bool {
+/// A text field, with a button for a path or for a word that it takes. `is_link` is for the name of an
+/// input in it. `true` if it was changed.
+fn path_field(
+    ui: &mut Ui,
+    name: &str,
+    hint: &str,
+    kind: ParamKind,
+    text: &mut String,
+    is_link: bool,
+) -> bool {
     let is_path = matches!(kind, ParamKind::Folder | ParamKind::File);
     let mut is_changed = false;
     let row = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -1064,9 +1073,12 @@ fn path_field(ui: &mut Ui, name: &str, hint: &str, kind: ParamKind, text: &mut S
                 is_changed = true;
             }
         }
-        let edit = TextEdit::singleline(text)
+        let mut edit = TextEdit::singleline(text)
             .desired_width(f32::INFINITY)
             .hint_text(hint);
+        if is_link {
+            edit = edit.text_color(palette(ui).accent);
+        }
         let response = ui.add(edit);
         crate::parts::name_field(ui, &response, name, text);
         is_changed |= response.changed();
@@ -1140,46 +1152,40 @@ fn show_param(
 
     let value = params.get(param.name);
     let default = default_text(param.default);
-    if let Some(input) = value
-        .and_then(Value::as_str)
-        .and_then(|text| text.strip_prefix('$'))
-    {
-        ui.label(RichText::new(format!("from the input {input}")).color(palette(ui).accent));
-    } else {
-        match (param.kind, param.default, value) {
-            (ParamKind::Bool, DefaultValue::Bool(usual), None | Some(Value::Bool(_))) => {
-                let mut on = value.and_then(Value::as_bool).unwrap_or(usual);
-                let name = if on { "on" } else { "off" };
-                if ui.checkbox(&mut on, name).changed() {
-                    match on == usual {
-                        true => params.remove(param.name),
-                        false => params.insert(param.name.into(), on.into()),
-                    };
-                }
+    match (param.kind, param.default, value) {
+        (ParamKind::Bool, DefaultValue::Bool(usual), None | Some(Value::Bool(_))) => {
+            let mut on = value.and_then(Value::as_bool).unwrap_or(usual);
+            let name = if on { "on" } else { "off" };
+            if ui.checkbox(&mut on, name).changed() {
+                match on == usual {
+                    true => params.remove(param.name),
+                    false => params.insert(param.name.into(), on.into()),
+                };
             }
-            (ParamKind::Choice(words), ..) => {
-                let now = value.map(text_of);
-                let shown = now.clone().unwrap_or_else(|| default.clone());
-                let combo = ComboBox::from_id_salt("choice").selected_text(shown);
-                combo.width(ui.available_width()).show_ui(ui, |ui| {
-                    for word in words {
-                        if ui
-                            .selectable_label(now.as_deref() == Some(*word), *word)
-                            .clicked()
-                        {
-                            params.insert(param.name.into(), (*word).into());
-                        }
+        }
+        (ParamKind::Choice(words), ..) => {
+            let now = value.map(text_of);
+            let shown = now.clone().unwrap_or_else(|| default.clone());
+            let combo = ComboBox::from_id_salt("choice").selected_text(shown);
+            combo.width(ui.available_width()).show_ui(ui, |ui| {
+                for word in words {
+                    if ui
+                        .selectable_label(now.as_deref() == Some(*word), *word)
+                        .clicked()
+                    {
+                        params.insert(param.name.into(), (*word).into());
                     }
-                });
-            }
-            _ => {
-                let mut text = value.map(text_of).unwrap_or_default();
-                if path_field(ui, &name, &default, param.kind, &mut text) {
-                    match text.is_empty() {
-                        true => params.remove(param.name),
-                        false => params.insert(param.name.into(), value_of(&text, param.kind)),
-                    };
                 }
+            });
+        }
+        _ => {
+            let mut text = value.map(text_of).unwrap_or_default();
+            let is_link = text.starts_with('$');
+            if path_field(ui, &name, &default, param.kind, &mut text, is_link) {
+                match text.is_empty() {
+                    true => params.remove(param.name),
+                    false => params.insert(param.name.into(), value_of(&text, param.kind)),
+                };
             }
         }
     }
@@ -1711,6 +1717,63 @@ mod tests {
         assert_eq!(read(&path).unwrap(), file);
         click(&mut harness, "New");
         assert_eq!(harness.state().document.graph.nodes().count(), 0);
+    }
+
+    /// One key after the other into the field that has the focus, with the mistakes after each.
+    fn type_keys(harness: &mut Window, keys: &str) {
+        for key in keys.chars() {
+            harness.input_mut().events.push(Event::Text(key.into()));
+            harness.run_steps(3);
+            wait(harness, |view| view.checker.checking.is_none());
+        }
+    }
+
+    #[test]
+    fn a_field_can_be_typed_into_while_it_is_wrong() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        let nodes = json!({
+            "level": {"type": "level", "from": "load"},
+            "last": {"type": "encode_jpeg", "from": "level", "params": {"quality": 9}},
+        });
+        harness.state_mut().open(write_flow(&dir, nodes));
+        harness.run_steps(3);
+        let params = |harness: &Window, name: &str| {
+            harness.state().document.to_json()["nodes"][name]["params"].clone()
+        };
+
+        // It is right, then wrong, and right again.
+        harness.state_mut().selected = Some(node(&harness, "last"));
+        harness.run_steps(2);
+        text(&harness, "Quality").focus();
+        harness.step();
+        type_keys(&mut harness, "000");
+        assert_eq!(params(&harness, "last"), json!({"quality": 9000}));
+        assert!(text(&harness, "Quality").is_focused());
+        for _ in 0..2 {
+            harness.key_press(eframe::egui::Key::Backspace);
+            harness.run_steps(3);
+            wait(&mut harness, |view| view.checker.checking.is_none());
+        }
+        assert_eq!(params(&harness, "last"), json!({"quality": 90}));
+
+        harness.state_mut().selected = Some(node(&harness, "level"));
+        harness.run_steps(2);
+        text(&harness, "Gamma").focus();
+        harness.step();
+        type_keys(&mut harness, "1.005");
+        assert_eq!(params(&harness, "level")["gamma"].to_string(), "1.005");
+
+        // A link is a text like any other.
+        let load = node(&harness, "load");
+        harness.state_mut().document.graph[load].params.clear();
+        harness.state_mut().selected = Some(load);
+        harness.run_steps(2);
+        text(&harness, "Path").focus();
+        harness.step();
+        type_keys(&mut harness, "$output");
+        assert_eq!(params(&harness, "load"), json!({"path": "$output"}));
+        assert!(text(&harness, "Path").is_focused());
     }
 
     #[test]

@@ -147,7 +147,7 @@ impl Findings {
 #[derive(Default)]
 pub struct Checker {
     order: Option<Order>,
-    checking: Option<Receiver<Findings>>,
+    pub(super) checking: Option<Receiver<Findings>>,
     /// `None` until the first check is done.
     pub findings: Option<Findings>,
 }

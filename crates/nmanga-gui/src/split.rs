@@ -21,7 +21,7 @@ use crate::files::Recent;
 use crate::history::{History, Version, typed_into};
 use crate::look::{self, chapter_color, palette};
 use crate::pages::{Facts, Loaded, MARK, PageGrid};
-use crate::parts::{Level, field, file_name, name_field, say_in, show_folder};
+use crate::parts::{Level, field, file_name, name_field, say_in, show_folder, steady};
 use crate::plan::{Column, Plan, Row, count, custom_pages};
 use crate::state::SplitState;
 
@@ -383,13 +383,16 @@ impl SplitView {
             .size_range(400.0..=720.0)
             .frame(frame.inner_margin(Margin::same(16)))
             .show(ui, |ui| {
-                Panel::bottom("result")
-                    .frame(Frame::new().inner_margin(Margin {
-                        top: 14,
-                        ..Margin::ZERO
-                    }))
-                    .show(ui, |ui| self.result(ui));
-                ui.add_enabled_ui(is_free && self.loaded.is_some(), |ui| self.chapters(ui));
+                // The messages above come and go.
+                steady(ui, Id::unique("split fields"), |ui| {
+                    Panel::bottom("result")
+                        .frame(Frame::new().inner_margin(Margin {
+                            top: 14,
+                            ..Margin::ZERO
+                        }))
+                        .show(ui, |ui| self.result(ui));
+                    ui.add_enabled_ui(is_free && self.loaded.is_some(), |ui| self.chapters(ui));
+                });
             });
         let canvas = Frame::new().fill(palette(ui).canvas);
         egui::CentralPanel::default()
@@ -829,7 +832,7 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
-    use eframe::egui::{Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
+    use eframe::egui::{Key, Modifiers, Role, ViewportCommand, ViewportEvent, ViewportId};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use nmanga_core::archive::Source;
@@ -887,6 +890,27 @@ mod tests {
     fn click(harness: &mut Harness<'static, SplitView>, label: &str) {
         harness.get_by_label(label).click();
         harness.run_steps(3);
+    }
+
+    #[test]
+    fn a_message_that_goes_does_not_stop_the_typing() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = open(&dir, &["001.png"]);
+        harness.state_mut().output.clear();
+        // The error is alone, so that all of its panel goes.
+        harness.state_mut().messages.clear();
+        harness.state_mut().say(Level::Error, "not again");
+        harness.run_steps(3);
+        let output = harness.get_by_role_and_label(Role::TextInput, "Output folder");
+        output.focus();
+        harness.step();
+        for key in ["o", "u", "t"] {
+            let key = eframe::egui::Event::Text(key.to_owned());
+            harness.input_mut().events.push(key);
+            harness.run_steps(3);
+        }
+        assert_eq!(harness.state().output, "out");
+        assert_eq!(messages(&harness), "");
     }
 
     fn rows(harness: &Harness<'static, SplitView>) -> Vec<String> {

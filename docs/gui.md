@@ -63,7 +63,8 @@ relative paths, so that they still lead to the same files.
 The color of a dot says what goes through it: yellow for files, red-orange for images that are decoded.
 
 A setting without a value shows its default. "Input" takes the value from an input of the workflow, so
-that it can be different for each run. "Reset" goes back to the default.
+that it can be different for each run. Typing `$` and the name of the input does the same. "Reset" goes back
+to the default.
 
 Nodes have other names here than in the file, where "Load folder" is `load_folder`. Hold the pointer over
 one to see what it does. "Name" is what the file and the messages call this node.

@@ -27,7 +27,7 @@ use crate::files::{Next, Now, OpenFile, SAVE, Step};
 use crate::history::{History, Version, typed_into};
 use crate::look::{chapter_color, palette};
 use crate::pages::{Loaded, MARK, PageGrid};
-use crate::parts::{Level, field, file_name, name_field, say_in};
+use crate::parts::{Level, field, file_name, name_field, say_in, steady};
 use crate::state::BookState;
 
 /// The columns of the chapters. The title gets what they leave.
@@ -340,8 +340,7 @@ impl BookView {
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                         // The bar would be over the fields.
                         ui.set_width(ui.available_width() - 10.0);
-                        // The fields of each volume have their own undo.
-                        ui.push_id(self.at, |ui| self.volume(ui));
+                        self.volume(ui);
                     });
                 });
         }
@@ -505,6 +504,12 @@ impl BookView {
         if let Some(mistake) = self.mistake(&place) {
             say_in(ui, Level::Error, mistake);
         }
+        // The fields of each volume have their own undo.
+        let id = Id::unique(("volume", self.at));
+        steady(ui, id, |ui| self.volume_fields(ui, &place));
+    }
+
+    fn volume_fields(&mut self, ui: &mut Ui, place: &str) {
         let mistakes: Vec<Option<String>> = (1..)
             .take(self.chapters().len())
             .map(|at| self.mistake(&format!("{place}, chapter {at}")))
@@ -772,6 +777,17 @@ struct PageList {
 }
 
 fn page_list(ui: &mut Ui, volume: &mut Object, draft: &mut Option<(Id, String)>, list: &PageList) {
+    // Its mistake is above other fields.
+    let id = ui.scope_id().with(list.key);
+    steady(ui, id, |ui| page_list_fields(ui, volume, draft, list));
+}
+
+fn page_list_fields(
+    ui: &mut Ui,
+    volume: &mut Object,
+    draft: &mut Option<(Id, String)>,
+    list: &PageList,
+) {
     let is_set = volume.contains_key(list.key);
     ui.horizontal(|ui| {
         ui.heading(list.name);
@@ -1125,6 +1141,17 @@ mod tests {
             json(&harness)["volumes"][0]["color_pages"],
             json!([0, 1, 2])
         );
+
+        // The volume is told to be wrong above the field, which keeps the focus.
+        let number = |harness: &Window| json(harness)["volumes"][0]["number"].clone();
+        write(&mut harness, "Number", "-");
+        assert!(harness.state().mistake("volume 1").is_some());
+        for key in ["x", "y"] {
+            let key = eframe::egui::Event::Text(key.to_owned());
+            harness.input_mut().events.push(key);
+            harness.run_steps(3);
+        }
+        assert_eq!(number(&harness), "1-xy");
 
         // Not one of these can be opened.
         let changed = json(&harness);
