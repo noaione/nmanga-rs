@@ -458,11 +458,18 @@ fn unwatermark_removes_every_copy() {
 #[test]
 fn a_form_that_draws_itself_ends() {
     let dir = TempDir::new().unwrap();
-    let page = "/Contents 4 0 R /Resources <</XObject <</F 5 0 R>>>>";
-    let form = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources <</XObject <</F 5 0 R>>>>";
-    let others = [stream("", "/F Do"), stream(form, "/F Do /F Do")];
-    let others = [others[0].as_str(), others[1].as_str()];
-    save(&dir, document("/MediaBox [0 0 600 800]", &[page], &others));
+    let pages = [
+        "/Contents 5 0 R /Resources <</XObject <</F 6 0 R>>>>",
+        "/Contents 7 0 R",
+    ];
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources <</XObject <</F 6 0 R>>>>";
+    let others = [
+        stream("", "/F Do"),
+        stream(form, "/F Do /F Do"),
+        stream("", "0 0 0 1 k 0 0 9 9 re f"),
+    ];
+    let others = [others[0].as_str(), others[1].as_str(), others[2].as_str()];
+    save(&dir, document("/MediaBox [0 0 600 800]", &pages, &others));
     let run = pdf(&dir, "inspect", "");
     assert_eq!(run.code, Some(0), "{}", run.err);
     assert!(
@@ -470,6 +477,15 @@ fn a_form_that_draws_itself_ends() {
         "{}",
         run.err
     );
+
+    // The other pages are still drawn.
+    let run = pdf(&dir, "render", "-o out");
+    assert!(
+        run.err.contains("could not be read on 1 page"),
+        "{}",
+        run.err
+    );
+    assert!(common::names(&dir.path().join("out")).contains(&"i_0002.png".to_owned()));
 }
 
 /// Black ink that became (35, 31, 32), as InDesign writes it, on a page, in a form, and in the

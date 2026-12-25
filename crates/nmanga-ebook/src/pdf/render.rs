@@ -10,6 +10,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use flpdf::ObjectRef;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::{InterpreterSettings, InterpreterWarning, RenderContent};
 use hayro::hayro_syntax::Pdf as Reader;
@@ -25,6 +26,7 @@ use nmanga_image::optimize::{Kind, optimize, optimize_gray};
 use nmanga_image::posterize::{Method, by_bits, similarity};
 use nmanga_image::resize::{ResizeTarget, resize};
 
+use super::black::is_stencil;
 use super::fonts::Fonts;
 pub use super::fonts::{ReplacedFont, Replacement};
 use super::images::{Content, Drawn, Matrix, around};
@@ -169,6 +171,19 @@ struct Plan {
     times: f64,
     /// Whether its content could only be read in part.
     is_damaged: bool,
+    /// Whether it can be another one after the colors of the file were changed: a copy needs the new
+    /// number of its image, and may only be one now. Mixed inks are not a plain image.
+    can_change: bool,
+}
+
+/// All that is needed of what is on a page, as reading that is slow.
+struct Look {
+    plan: Plan,
+    is_stencil: bool,
+    /// Whether a spot ink is on top of others.
+    is_over: bool,
+    /// None if one has no number.
+    fonts: Option<Vec<ObjectRef>>,
 }
 
 /// Draws the pages of a PDF, also many at the same time.
@@ -184,50 +199,36 @@ pub struct Renderer {
 impl PdfFile {
     /// Pages get the resolution of their images, up to what the options say.
     pub fn renderer(mut self, options: Options) -> Result<Renderer, PdfError> {
+        let looks = self.each_page(|file, number| file.look(number, &options))?;
         if options.black {
-            self.ink_to_gray()?;
+            self.ink_to_gray(looks.iter().map(|look| look.is_stencil).collect())?;
         }
-        let used = match options.overprint {
-            true => self.mix_overprint()?,
-            false => self.used_fonts(),
-        };
+        if options.overprint {
+            let pages = (1..).zip(&looks).filter(|(_, look)| look.is_over);
+            self.mix_overprint(pages.map(|(number, _)| number).collect())?;
+        }
+        let (mut plans, used): (Vec<Plan>, Vec<_>) = looks
+            .into_iter()
+            .map(|look| (look.plan, look.fonts))
+            .unzip();
         let fonts = self.find_fonts(used)?;
         if self.changed {
             // The other library only reads files, and the numbers of the objects change.
             self = Self::open(self.written()?)?;
+            // The other plans have no numbers, and new colors do not change them.
+            let old: Vec<bool> = plans.iter().map(|plan| plan.can_change).collect();
+            if old.contains(&true) {
+                let new = self.each_page(|file, number| {
+                    let look = old[number as usize - 1].then(|| file.look(number, &options));
+                    Ok(look.transpose()?.map(|look| look.plan))
+                })?;
+                for (plan, new) in plans.iter_mut().zip(new) {
+                    if let Some(new) = new {
+                        *plan = new;
+                    }
+                }
+            }
         }
-        let plans = self.each_page(|file, number| {
-            let visible = file.boxes(number)?;
-            let (content, is_damaged) = match file.content(number) {
-                Ok(content) => (content, false),
-                Err(_) => (Content::default(), true),
-            };
-            let sharp = sharpest(&content.images, options.coverage);
-            let dots = sharp.and_then(|drawn| dpi(&drawn.image));
-            let times = match dots {
-                Some(dpi) if content.lines => (TEXT_DPI / dpi).ceil().max(1.0),
-                _ => 1.0,
-            };
-            let is_scan = is_scan(&content);
-            let is_gray = sharp.is_some_and(|drawn| drawn.image.color.starts_with("gray"));
-            let is_small = options
-                .limit(is_scan, is_gray)
-                .zip(dots)
-                .is_none_or(|(most, dpi)| !is_above(dpi, most));
-            let copy = (options.copy && visible.turned == 0 && is_scan && is_small)
-                .then(|| copy(&content, visible.visible()?))
-                .flatten();
-            Ok(Plan {
-                copy,
-                image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
-                dpi: dots,
-                is_scan,
-                is_gray,
-                is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
-                times,
-                is_damaged,
-            })
-        })?;
         let mut book: Vec<f64> = plans.iter().filter_map(|plan| plan.dpi).collect();
         book.sort_by(f64::total_cmp);
         let dpi = book.get(book.len() / 2).copied().unwrap_or(DEFAULT_DPI);
@@ -241,6 +242,48 @@ impl PdfFile {
             fonts,
             dpi: dpi.max(TEXT_DPI),
             options,
+        })
+    }
+
+    fn look(&mut self, number: u32, options: &Options) -> Result<Look, PdfError> {
+        let visible = self.boxes(number)?;
+        let (content, is_damaged) = match self.content(number) {
+            Ok(content) => (content, false),
+            Err(_) => (Content::default(), true),
+        };
+        let sharp = sharpest(&content.images, options.coverage);
+        let dots = sharp.and_then(|drawn| dpi(&drawn.image));
+        let times = match dots {
+            Some(dpi) if content.lines => (TEXT_DPI / dpi).ceil().max(1.0),
+            _ => 1.0,
+        };
+        let is_scan = is_scan(&content);
+        let is_gray = sharp.is_some_and(|drawn| drawn.image.color.starts_with("gray"));
+        let is_small = options
+            .limit(is_scan, is_gray)
+            .zip(dots)
+            .is_none_or(|(most, dpi)| !is_above(dpi, most));
+        let copy = (options.copy && visible.turned == 0 && is_scan && is_small)
+            .then(|| copy(&content, visible.visible()?))
+            .flatten();
+        let is_over = content.inks.values().any(|&is_over| is_over);
+        let plan = Plan {
+            copy,
+            image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
+            dpi: dots,
+            is_scan,
+            is_gray,
+            is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
+            times,
+            is_damaged,
+            can_change: is_over || (is_scan && options.copy),
+        };
+        let fonts = content.fonts.iter();
+        Ok(Look {
+            is_stencil: is_stencil(&content),
+            is_over,
+            fonts: fonts.map(|font| font.object.object_ref()).collect(),
+            plan,
         })
     }
 }

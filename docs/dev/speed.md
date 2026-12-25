@@ -22,7 +22,8 @@ archives and the optimized files are different, as they use other levels.
 | `pack -m cbz`, 168 pages | 2.7 s | 0.5 s, 1.8% larger |
 | `pack -m cb7`, 168 pages | 14.6 s, 211 MB | 0.3 s, 30 MB, 1.8% larger |
 | `jxlify -e 7`, 12 pages | 19.2 s | 14.9 s |
-| preview of the next page of a PDF with 196 pages | 3.8 s | 0.3 s |
+| first page of a PDF with 196 pages, drawn or as a preview | 3.8 s | 2.4 s |
+| preview of the next page of it | 3.8 s | 0.3 s |
 | a workflow with `rescale` and `autolevel`, 8 pages | 0.66 s, 1.5 GB | 0.46 s, 1.2 GB |
 | a workflow that only copies 168 pages | 0.06 to 0.26 s | 0.05 s |
 | `epub render`, 211 pages | 50.4 s | 14.7 s |
@@ -30,6 +31,8 @@ archives and the optimized files are different, as they use other levels.
 | `jpegify -r` from a CB7 with LZMA2 | 4.8 s, 490 MB | 2.0 s, 297 MB |
 | `jpegify -r` from a solid CB7 | 5.6 s, 525 MB | 5.5 s, 332 MB |
 
+- The content of a PDF was read three times: for stencils, for overprint and fonts, and to plan the pages. Now one
+  look gives all of it, and only pages that the changes can matter for get a second one.
 - The browser of `epub render` was not only waiting for us. The page gets its files while a command waits for an
   answer, so each sleep of 10 ms held them up. Now it is 1 ms.
 - Making a gray page smaller in `gambaran` freed two buffers too late. That is 200 MB for 48 pages of a PDF.
@@ -44,18 +47,21 @@ A gray page of 13 megapixels takes 290 ms. It becomes RGB, and all three channel
 the same. It is the slowest step after optimizing. It needs a path for one channel in `ssimu2-lite`, which is not
 ours.
 
-### the first preview of a PDF
+### opening a PDF to draw it
 
-It still takes 3.8 s for 196 pages. The content of every page is read three times: for the stencils in
-`black.rs`, for overprint, and for the plans of the pages in `render.rs`.
+Of the 2.4 s that are left for 196 pages, about 0.4 s are the page itself. The rest is mostly in `flpdf`, which is
+not ours: it reads the content once for a first look and once to change black, and then writes and opens the file
+again.
 
 ## tried or looked at, and left as it is
 
 - Preparing a page once for all scores of `pdf render -b auto`: no difference, as most pages need only one.
-- `Image::thumbnail` of `gambaran` for the window, which decodes a JPEG at a smaller size: 0.1 s less for a
-  volume, but it does not average gray as light, so screentones would look darker.
-- `optimize` opens each file twice, once for its size in pixels. That only reads the header.
-- `autolevel2` decodes each page twice, as the levels depend on all pages. Keeping them would need 5 MB for each.
+- `Image::thumbnail` of `gambaran` for the window, which decodes a JPEG at a smaller size: 1.3 s and not 2.2 s of
+  work for 168 pages, so 0.15 s less on 6 threads. It does not average gray as light, so pages are 8 of 255 shades
+  darker on average, and up to 23.
+- `optimize` opens each file twice, once for its size in pixels. That only reads the header: 10 ms for all 168.
+- `autolevel2` decodes each page twice, as the levels depend on all pages. Keeping them would take 0.2 s of 2.0 s
+  away, and need 812 MB more.
 
 ## already fast
 

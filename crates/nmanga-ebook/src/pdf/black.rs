@@ -19,6 +19,7 @@ use hayro::hayro_interpret::Function;
 use hayro::hayro_syntax::Pdf as Reader;
 use hayro::hayro_syntax::object::{FromBytes, Object, ObjectIdentifier};
 
+use super::images::Content;
 use super::{PdfError, PdfFile};
 
 type Rgb = [f32; 3];
@@ -52,26 +53,22 @@ impl PdfFile {
     ///
     /// The pixels of RGB images are left alone, except for those with a palette.
     pub fn fix_black(&mut self) -> Result<BlackFix, PdfError> {
-        self.blacken(false)
+        let are_stencils = self.each_page(|file, number| Ok(is_stencil(&file.content(number)?)))?;
+        self.blacken(false, are_stencils)
     }
 
     /// [`fix_black`](Self::fix_black), and black that is stored as ink becomes gray too.
     ///
     /// For a printer it is right as it is, but a renderer shows it as the dark gray that it is on
     /// paper. Gray with a profile for a press gets lighter in the same way.
-    pub(super) fn ink_to_gray(&mut self) -> Result<(), PdfError> {
-        self.blacken(true)?;
+    pub(super) fn ink_to_gray(&mut self, are_stencils: Vec<bool>) -> Result<(), PdfError> {
+        self.blacken(true, are_stencils)?;
         Ok(())
     }
 
-    fn blacken(&mut self, is_ink: bool) -> Result<BlackFix, PdfError> {
+    /// `are_stencils` says for each page whether it [is one](is_stencil).
+    fn blacken(&mut self, is_ink: bool, are_stencils: Vec<bool>) -> Result<BlackFix, PdfError> {
         let mut fix = BlackFix::default();
-        // Text and lines on a page that is only a stencil are meant to be as black as its image.
-        // Elsewhere a dark color can be on purpose.
-        let are_stencils = self.each_page(|file, number| {
-            let images = file.images(number)?;
-            Ok(!images.is_empty() && images.iter().all(|image| image.color == "stencil"))
-        })?;
         let objects = self.pdf.get_all_objects().map_err(PdfError::Read)?;
         let mut spaces = Vec::new();
         for object in &objects {
@@ -255,6 +252,13 @@ impl PdfFile {
         }
         Ok(())
     }
+}
+
+/// Whether every image of a page is only ink or no ink. Its text and lines are meant to be as black
+/// as those then. Elsewhere a dark color can be on purpose.
+pub(super) fn is_stencil(content: &Content) -> bool {
+    let mut images = content.images.iter();
+    !content.images.is_empty() && images.all(|drawn| drawn.image.color == "stencil")
 }
 
 /// The arrays in an object that can be color spaces. Other objects that it only refers to are not

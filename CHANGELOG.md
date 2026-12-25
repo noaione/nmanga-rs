@@ -35,6 +35,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   larger. So do the node, `releases` and `pdf render`, which takes 30% less time. `-l 2` is what it was before.
 - `jxlify` uses all cores, and takes a fifth less time.
 - The preview of a workflow keeps a PDF open, so the next page of a large one is there after 0.3 s and not 3.8 s.
+- Opening a large PDF to draw it takes 2.4 s and not 3.8 s, for its first preview and for `pdf render`.
 - Workflows spend less time on pages that wait for others, such as for `autolevel` or `join_spreads`.
 - Files that stay as they are get copied by the system, which on macOS and some Linux file systems writes and
   stores nothing twice.
@@ -52,6 +53,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `pdf render` draws the other pages of a PDF if the content of one cannot be read, also when it makes black ink
+  black.
 - `join_spreads`, `rename` and the `color_pages` of a book work on the pages of a PDF or an EPUB in a
   workflow, and on other names without a `p004`. Every page has a number now, see
   [docs/orchestra.md](docs/orchestra.md#the-book-file).
