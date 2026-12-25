@@ -2,7 +2,7 @@
 
 ## config file
 
-Run `nmanga config` to set your defaults interactively.
+Run `nmanga config` to set your defaults interactively, or use the [settings](gui.md#settings) of the window.
 
 The config is stored as JSON at:
 

@@ -44,11 +44,33 @@ pub fn find_or_download(cancel: &CancelToken) -> color_eyre::Result<Option<PathB
     if !answer? {
         return Ok(None);
     }
+    let mut progress = download::on_console(release.size);
     let program = release
-        .install(&agent, &folder, cancel)
+        .install(&agent, &folder, cancel, &mut progress)
         .wrap_err("cannot download a browser")?;
+    drop(progress);
     console::done(&format!("Saved the browser to {}", folder.display()));
     Ok(Some(program))
+}
+
+/// The newest one, for the window. `None` if it was downloaded before.
+#[cfg(feature = "gui")]
+pub fn look() -> color_eyre::Result<Option<nmanga_gui::Offer>> {
+    let folder = nmanga_core::config::local_folder().ok_or_eyre("cannot find your home folder")?;
+    let folder = folder.join("chromium");
+    let platform = platform().ok_or_eyre("Google has none for this kind of computer")?;
+    let agent: Agent = download::settings(true).build().into();
+    let release = Release::newest(&agent, LIST, platform)?;
+    let is_new = !folder.join(&release.version).exists();
+    Ok(is_new.then(|| nmanga_gui::Offer {
+        name: format!("Chrome Headless Shell {}", release.version),
+        notes: String::new(),
+        size: release.size,
+        install: Box::new(move |cancel, progress| {
+            let installed = release.install(&agent, &folder, cancel, progress);
+            installed.map(drop).map_err(|error| format!("{error:#}"))
+        }),
+    }))
 }
 
 /// What Google calls this kind of computer.
@@ -101,11 +123,12 @@ impl Release {
         agent: &Agent,
         folder: &Path,
         cancel: &CancelToken,
+        progress: &mut dyn FnMut(u64),
     ) -> color_eyre::Result<PathBuf> {
         let cannot = || format!("cannot write to {}", folder.display());
         fs::create_dir_all(folder).wrap_err_with(cannot)?;
         let mut archive = tempfile::tempfile_in(folder).wrap_err_with(cannot)?;
-        download::file(agent, &self.url, self.size, cancel, |data| {
+        download::file(agent, &self.url, self.size, cancel, progress, |data| {
             archive.write_all(data).wrap_err_with(cannot)
         })?;
         archive.rewind()?;
@@ -162,7 +185,8 @@ mod tests {
         let list = HashMap::from([("/list".into(), list.to_string().into_bytes())]);
         let list = format!("{}/list", download::tests::serve(list));
         let agent: Agent = download::settings(false).build().into();
-        Release::newest(&agent, &list, "test")?.install(&agent, folder, &CancelToken::default())
+        let release = Release::newest(&agent, &list, "test")?;
+        release.install(&agent, folder, &CancelToken::default(), &mut |_| {})
     }
 
     #[test]

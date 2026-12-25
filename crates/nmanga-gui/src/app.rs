@@ -2,17 +2,22 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eframe::egui::{
-    CentralPanel, Context, Frame, Margin, Panel, Rect, Response, Role, Sense, TextStyle, Ui,
-    ViewportCommand, WidgetInfo, WidgetText, vec2,
+    Align, CentralPanel, Context, Frame, Layout, Margin, Panel, Rect, Response, Role, Sense,
+    TextStyle, Ui, ViewportCommand, WidgetInfo, WidgetText, vec2,
 };
+use nmanga_core::config::{self, Defaults};
 use serde::{Deserialize, Serialize};
 
 use crate::book::{BookView, is_book};
 use crate::drops;
+use crate::fetch::Host;
 use crate::look::{self, palette};
+use crate::settings::{SettingsView, Wish};
 use crate::split::SplitView;
 use crate::state::{Keeper, State, WindowState};
 use crate::workflow::WorkflowView;
@@ -27,6 +32,7 @@ pub enum Tab {
     Workflow,
     Book,
     Split,
+    Settings,
 }
 
 /// How far the window is on the way to being closed.
@@ -45,16 +51,26 @@ pub struct App {
     workflow: WorkflowView,
     book: BookView,
     pub split: SplitView,
+    settings: SettingsView,
     /// Files that were dropped at this time, until it is known where.
     dropped: Option<(Vec<PathBuf>, f64)>,
     closing: Option<Closing>,
+    /// Whether the next close is for a restart.
+    restarts: bool,
+    /// Set when it is closed for a restart, for whoever opened the window.
+    pub starts_again: Arc<AtomicBool>,
     window: WindowState,
     keeper: Keeper,
 }
 
 impl App {
     /// As it was when it was closed, but with `source` if there is one.
-    pub fn restored(keeper: Keeper, source: Option<PathBuf>, context: &Context) -> Self {
+    pub fn restored(
+        keeper: Keeper,
+        source: Option<PathBuf>,
+        host: Host,
+        context: &Context,
+    ) -> Self {
         let mut state = keeper.state().clone();
         if let Some(path) = &source
             && !is_json(path)
@@ -64,17 +80,23 @@ impl App {
             (state.split.source, state.split.chapters) = (Some(path.clone()), Vec::new());
         }
         let mut app = Self {
-            tab: state.tab,
+            settings: SettingsView::new(
+                state.settings,
+                host,
+                config::default_path().filter(|_| !cfg!(test)),
+                context,
+            ),
             window: state.window,
             keeper,
             ..Self::default()
         };
+        app.show_tab(state.tab);
         app.workflow.restore_state(state.workflow);
         app.book.restore_state(state.book);
         app.split.restore_state(state.split, context);
         match source {
             Some(path) if is_json(&path) => app.open(path, context),
-            Some(_) => app.tab = Tab::Split,
+            Some(_) => app.show_tab(Tab::Split),
             None => {}
         }
         app
@@ -87,11 +109,34 @@ impl App {
             workflow: self.workflow.state(),
             book: self.book.state(),
             split: self.split.state(),
+            settings: self.settings.state(),
         }
+    }
+
+    fn show_tab(&mut self, tab: Tab) {
+        if self.tab == Tab::Settings {
+            self.save_settings();
+        }
+        if tab == Tab::Settings {
+            self.settings.read();
+        }
+        self.tab = tab;
+    }
+
+    fn save_settings(&mut self) {
+        if let Some(defaults) = self.settings.save() {
+            self.use_defaults(defaults);
+        }
+    }
+
+    fn use_defaults(&mut self, defaults: Defaults) {
+        self.book.use_defaults(defaults);
+        self.workflow.check_again();
     }
 
     /// Writes down what is open now.
     pub fn keep(&mut self) {
+        self.save_settings();
         self.keeper.write(self.state());
     }
 
@@ -99,13 +144,13 @@ impl App {
     pub fn open(&mut self, path: PathBuf, context: &Context) {
         if is_json(&path) {
             if holds_book(&path) {
-                self.tab = Tab::Book;
+                self.show_tab(Tab::Book);
                 return self.book.open(path);
             }
-            self.tab = Tab::Workflow;
+            self.show_tab(Tab::Workflow);
             return self.workflow.open(path);
         }
-        self.tab = Tab::Split;
+        self.show_tab(Tab::Split);
         self.split.open(path, context);
     }
 
@@ -114,6 +159,9 @@ impl App {
         self.split.update(&context);
         self.workflow.update(&context);
         self.book.update(&context);
+        if let Some(defaults) = self.settings.follow(&context) {
+            self.use_defaults(defaults);
+        }
         self.close_safely(&context);
         let dropped: Vec<PathBuf> = context.input(|input| {
             let files = input.raw.dropped_files.iter();
@@ -136,19 +184,36 @@ impl App {
                         (Tab::Split, "Manual split"),
                     ] {
                         if tab_button(ui, name, self.tab == tab).clicked() {
-                            self.tab = tab;
+                            self.show_tab(tab);
                         }
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let is_open = self.tab == Tab::Settings;
+                        let mut opens = tab_button(ui, "Settings", is_open).clicked();
+                        if let Some(version) = self.settings.newer_version().filter(|_| !is_open) {
+                            opens |= ui.link(format!("{version} is out")).clicked();
+                        }
+                        if opens && !is_open {
+                            self.show_tab(Tab::Settings);
+                        }
+                    });
                 });
             });
         // Each view has its own panels, which must not share their state.
+        let mut wish = Wish::Nothing;
+        let is_busy = self.is_busy();
         CentralPanel::default()
             .frame(Frame::NONE)
             .show(ui, |ui| match self.tab {
                 Tab::Workflow => self.workflow.show(ui),
                 Tab::Book => self.book.show(ui),
                 Tab::Split => self.split.show(ui),
+                Tab::Settings => wish = self.settings.show(ui, is_busy),
             });
+        if wish == Wish::Restart {
+            self.restarts = true;
+            context.send_viewport_cmd(ViewportCommand::Close);
+        }
         if let Some(files) = drops::left(&context) {
             match files.iter().find(|path| is_json(path)) {
                 Some(path) => self.open(path.clone(), &context),
@@ -166,6 +231,13 @@ impl App {
         };
         if self.tab == Tab::Book {
             self.book.drop_files(files);
+            self.dropped = None;
+            return;
+        }
+        if self.tab == Tab::Settings {
+            if let Some(path) = files.first().cloned() {
+                self.open(path, context);
+            }
             self.dropped = None;
             return;
         }
@@ -188,12 +260,20 @@ impl App {
         }
     }
 
+    fn is_busy(&self) -> bool {
+        self.split.is_splitting() || self.workflow.is_running() || self.settings.is_installing()
+    }
+
     fn close_safely(&mut self, context: &Context) {
-        let is_busy = self.split.is_splitting() || self.workflow.is_running();
+        let is_busy = self.is_busy();
         if context.input(|input| input.viewport().close_requested()) {
             if self.closing == Some(Closing::Ready) {
                 return;
             }
+            // Going back, and closing it later, is no restart any more.
+            let restarts = std::mem::take(&mut self.restarts);
+            self.starts_again.store(restarts, Ordering::Relaxed);
+            self.settings.stop();
             self.split.stop();
             self.workflow.stop();
             (self.workflow.file.may_close, self.book.file.may_close) = (false, false);
@@ -202,14 +282,14 @@ impl App {
         }
         if self.closing == Some(Closing::Waiting) && !is_busy {
             if self.workflow.is_changed() {
-                self.tab = Tab::Workflow;
+                self.show_tab(Tab::Workflow);
             }
             self.workflow.close();
             self.closing = Some(Closing::Leaving(Tab::Workflow));
         }
         if self.closing == Some(Closing::Leaving(Tab::Workflow)) && self.workflow.file.may_close {
             if self.book.is_changed() {
-                self.tab = Tab::Book;
+                self.show_tab(Tab::Book);
             }
             self.book.close();
             self.closing = Some(Closing::Leaving(Tab::Book));
@@ -372,8 +452,14 @@ mod tests {
                 .with_step_dt(0.1)
                 .with_context_setup(look::apply)
                 .build_ui(move |ui| {
-                    let restored =
-                        || App::restored(keeper.take().unwrap(), source.take(), ui.ctx());
+                    let restored = || {
+                        App::restored(
+                            keeper.take().unwrap(),
+                            source.take(),
+                            Host::default(),
+                            ui.ctx(),
+                        )
+                    };
                     app.get_or_insert_with(restored).show(ui);
                 })
         };
@@ -499,6 +585,57 @@ mod tests {
         harness.get_by_label("Do not save").click();
         harness.run_steps(3);
         assert!(harness.state().closing == Some(Closing::Ready));
+    }
+
+    #[test]
+    fn a_new_version_is_installed_and_started() {
+        let host = Host {
+            update: Some(|| {
+                Ok(Some(crate::fetch::Offer {
+                    name: "nmanga 9.9.9".to_owned(),
+                    notes: String::new(),
+                    size: 1,
+                    install: Box::new(|_, _| Ok(())),
+                }))
+            }),
+            browser: None,
+        };
+        let mut app = None;
+        let starts_again = Arc::new(AtomicBool::new(false));
+        let asked = starts_again.clone();
+        let mut harness = Harness::builder()
+            .with_size([1280.0, 860.0])
+            .with_context_setup(look::apply)
+            .build_ui(move |ui| {
+                let app = app.get_or_insert_with(|| {
+                    let mut app = App::restored(Keeper::default(), None, host, ui.ctx());
+                    app.starts_again = asked.clone();
+                    app
+                });
+                app.show(ui);
+            });
+        let wait = |harness: &mut Harness<'_>, label: &str| {
+            let start = std::time::Instant::now();
+            while harness.query_by_label(label).is_none() {
+                assert!(start.elapsed().as_secs() < 20, "no {label}");
+                harness.step();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // It is told of in every tab.
+        wait(&mut harness, "nmanga 9.9.9 is out");
+        harness.get_by_label("nmanga 9.9.9 is out").click();
+        wait(&mut harness, "Download and install (1 MB)");
+        harness.get_by_label("Download and install (1 MB)").click();
+        wait(&mut harness, "Restart nmanga");
+        harness.get_by_label("Restart nmanga").click();
+        harness.run_steps(2);
+        // The window system does this.
+        let viewports = &mut harness.input_mut().viewports;
+        let viewport = viewports.get_mut(&ViewportId::ROOT).unwrap();
+        viewport.events.push(ViewportEvent::Close);
+        harness.run_steps(3);
+        assert!(starts_again.load(Ordering::Relaxed));
     }
 
     #[test]

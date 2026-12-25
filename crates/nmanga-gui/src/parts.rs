@@ -6,7 +6,8 @@ use std::process::Command;
 use std::thread;
 
 use eframe::egui::{
-    Color32, Id, Label, Response, RichText, Role, Sense, TextEdit, Ui, UiBuilder, WidgetInfo,
+    Align, Color32, Id, Label, Layout, Response, RichText, Role, Sense, TextEdit, Ui, UiBuilder,
+    WidgetInfo, vec2,
 };
 
 use crate::look::palette;
@@ -77,5 +78,18 @@ pub fn name_field(ui: &Ui, response: &Response, name: &str, text: &str) {
     response.widget_info(|| WidgetInfo {
         current_text_value: Some(text.to_owned()),
         ..WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), name)
+    });
+}
+
+/// A field with its name on the left, which has the same `width` for all that are below each other.
+pub fn named(ui: &mut Ui, width: f32, name: &str, field: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        let left = Layout::left_to_right(Align::Center);
+        let size = vec2(width, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, left, |ui| {
+            ui.set_min_width(width);
+            ui.weak(name);
+        });
+        field(ui);
     });
 }

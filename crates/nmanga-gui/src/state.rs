@@ -15,7 +15,7 @@ use crate::files::Recent;
 use crate::plan::Row;
 
 /// How many seconds something has to be changed before it is written, as typing changes it often.
-const REST: f64 = 1.0;
+pub const REST: f64 = 1.0;
 
 /// Only what loses nothing if it is gone. That files may be replaced is asked for each time, so it is
 /// not in here.
@@ -27,12 +27,42 @@ pub struct State {
     pub workflow: WorkflowState,
     pub book: BookState,
     pub split: SplitState,
+    pub settings: SettingsState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsState {
+    pub theme: Theme,
+    /// Also changed by Ctrl and +.
+    pub zoom: f32,
+    pub looks_for_updates: bool,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            zoom: 1.0,
+            looks_for_updates: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowState {
-    /// Without the frame, and as it is when it is not maximized.
+    /// Without the frame, and as it is when it is not maximized. The zoom does not count, as the window is
+    /// made before that is set.
     pub size: Option<[f32; 2]>,
     pub is_maximized: bool,
 }
@@ -127,6 +157,7 @@ impl Keeper {
 impl WindowState {
     /// As the window is now. What cannot be told stays as it was.
     pub fn follow(&mut self, context: &Context) {
+        let zoom = context.zoom_factor();
         context.input(|input| {
             let window = input.viewport();
             if window.minimized == Some(true) || window.fullscreen == Some(true) {
@@ -134,7 +165,7 @@ impl WindowState {
             }
             self.is_maximized = window.maximized.unwrap_or(self.is_maximized);
             if let Some(inner) = window.inner_rect.filter(|_| !self.is_maximized) {
-                self.size = Some(inner.size().round().into());
+                self.size = Some((inner.size() * zoom).round().into());
             }
         });
     }

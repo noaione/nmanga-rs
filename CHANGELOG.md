@@ -17,6 +17,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
     volume from its pages.
   - Split a volume like `manualsplit`: pick the pages of each chapter by eye, from the grid or
     one large page at a time, then split. Changes can be undone.
+  - Change what `nmanga config` has, the colors and the size of the window in its settings.
+  - See when a new version is out, install it and start it from the settings. They can also download a browser
+    for `load_epub`.
 
 ### Changed
 

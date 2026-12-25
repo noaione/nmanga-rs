@@ -37,7 +37,7 @@ pub struct Order {
 }
 
 /// What the messages say to those who use the command line, and what that is in the window.
-const WORDS: [(&str, &str); 7] = [
+const WORDS: [(&str, &str); 8] = [
     ("no value for the inputs", "Fill in the inputs"),
     (", give each with `--set NAME=VALUE`", ""),
     (", or a book given with `--book`", ", or a book file"),
@@ -48,6 +48,10 @@ const WORDS: [(&str, &str); 7] = [
     (", given with `--book`,", ""),
     ("`--recursive`", "\"Once for each volume inside\""),
     ("`-f`", "\"Replace files that exist\""),
+    (
+        "no Chromium browser was found. Install one,",
+        "no Chromium browser was found. Download one in the settings, or install one,",
+    ),
 ];
 /// How the only mistake starts that is not one of the workflow.
 const NO_VALUE: &str = "Fill in";

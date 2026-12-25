@@ -4,7 +4,7 @@
 use std::env::consts::{ARCH, EXE_SUFFIX, OS};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use color_eyre::eyre::{OptionExt, WrapErr, bail, ensure};
@@ -22,15 +22,7 @@ const ADDRESS: &str = "https://ember.serik.at/nmanga";
 const KEY: &str = include_str!("../../update.pub");
 
 pub fn run(check: bool) -> color_eyre::Result<()> {
-    let updater = Updater {
-        address: ADDRESS,
-        key: KEY,
-        platform: platform().ok_or_eyre(
-            "there are no releases for this kind of computer\n\
-             Update your copy of the repository and run `cargo install` again.",
-        )?,
-        current: Version::parse(env!("CARGO_PKG_VERSION"))?,
-    };
+    let updater = Updater::new()?;
     let latest = updater.latest().wrap_err("cannot look for updates")?;
     if latest.version <= updater.current {
         console::done(&format!("nmanga {} is the newest version", updater.current));
@@ -45,12 +37,12 @@ pub fn run(check: bool) -> color_eyre::Result<()> {
         return Ok(());
     }
 
-    // Not the link, but what it leads to.
-    let program = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .wrap_err("cannot tell where nmanga is installed")?;
+    let program = program()?;
     let cancel = console::watch_ctrl_c()?;
-    let installed = updater.install(&latest, &program, &cancel);
+    let mut progress = download::on_console(latest.size);
+    let installed = updater.install(&latest, &program, &cancel, &mut progress);
+    // It would be drawn over what is said next.
+    drop(progress);
     if cancel.is_cancelled() && installed.is_err() {
         return Err(console::stopped("nothing was changed"));
     }
@@ -61,6 +53,33 @@ pub fn run(check: bool) -> color_eyre::Result<()> {
         latest.version
     ));
     Ok(())
+}
+
+/// A newer release, for the window.
+#[cfg(feature = "gui")]
+pub fn look() -> color_eyre::Result<Option<nmanga_gui::Offer>> {
+    let updater = Updater::new()?;
+    let latest = updater.latest()?;
+    // Asked for now, as Linux gives another name once the file is replaced.
+    let program = program()?;
+    Ok(
+        (latest.version > updater.current).then(|| nmanga_gui::Offer {
+            name: format!("nmanga {}", latest.version),
+            notes: latest.notes.clone(),
+            size: latest.size,
+            install: Box::new(move |cancel, progress| {
+                let installed = updater.install(&latest, &program, cancel, progress);
+                installed.map_err(|error| format!("{error:#}"))
+            }),
+        }),
+    )
+}
+
+/// Where this program is. Not the link, but what it leads to.
+fn program() -> color_eyre::Result<PathBuf> {
+    std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .wrap_err("cannot tell where nmanga is installed")
 }
 
 /// The name of this kind of computer in the files of a release.
@@ -87,6 +106,20 @@ struct Latest {
     path: String,
     size: u64,
     signature: String,
+}
+
+impl Updater<'static> {
+    fn new() -> color_eyre::Result<Self> {
+        Ok(Self {
+            address: ADDRESS,
+            key: KEY,
+            platform: platform().ok_or_eyre(
+                "there are no releases for this kind of computer\n\
+                 Update your copy of the repository and run `cargo install` again.",
+            )?,
+            current: Version::parse(env!("CARGO_PKG_VERSION"))?,
+        })
+    }
 }
 
 impl Updater<'_> {
@@ -126,6 +159,7 @@ impl Updater<'_> {
         latest: &Latest,
         program: &Path,
         cancel: &CancelToken,
+        progress: &mut dyn FnMut(u64),
     ) -> color_eyre::Result<()> {
         let key = PublicKey::decode(self.key).wrap_err("this build has no key to check with")?;
         let signature = Signature::decode(&latest.signature).wrap_err("the signature is broken")?;
@@ -153,7 +187,7 @@ impl Updater<'_> {
             })?;
 
         let url = format!("{}/{}", self.address, latest.path);
-        download::file(&self.agent(), &url, latest.size, cancel, |data| {
+        download::file(&self.agent(), &url, latest.size, cancel, progress, |data| {
             check.update(data);
             file.write_all(data)
                 .wrap_err_with(|| format!("cannot write to {}", folder.display()))
@@ -275,7 +309,9 @@ mod tests {
             }
             let latest = updater.latest().unwrap();
             assert_eq!(latest.version.to_string(), self.version);
-            let result = updater.install(&latest, &program, cancel);
+            let mut done = 0;
+            let result = updater.install(&latest, &program, cancel, &mut |now| done = now);
+            assert!(result.is_err() || done == latest.size);
             // Nothing but the program is left in its folder, whatever happened.
             assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
             (result, fs::read(&program).unwrap())

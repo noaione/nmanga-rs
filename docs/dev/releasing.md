@@ -14,6 +14,8 @@ v0.1.0/nmanga-macos-arm64
 v0.1.0/nmanga-windows-x64.exe
 ```
 
+The window reads `latest.json` too, each time it opens. That can be turned off in its settings.
+
 The server is not trusted. Every binary has the public key from `crates/nmanga/update.pub` inside and
 only installs what the secret key signed. The version and system are signed too, so an old release cannot
 be passed off as a new one. Whoever controls the server can still hide that there is an update.

@@ -36,6 +36,8 @@ nmanga update --check
 nmanga update
 ```
 
+The window can do the same, see [its settings](gui.md#settings).
+
 Binaries built from source do not include `self-update` by default and are updated with Cargo.
 
 ## upscaling and denoising (`pgrt`)
@@ -92,7 +94,7 @@ binaries; from source it requires the `epub-render` feature.
 have. If it does not find yours, or to pick another, set `CHROME` to the path of its program.
 
 Without any of them, it asks in a terminal whether to download Chrome Headless Shell from Google
-(about 100 MB). The browser goes to `~/.cache/nmanga/chromium` on Linux and macOS, or
+(about 100 MB). The [settings](gui.md#settings) of the window can download it too. The browser goes to `~/.cache/nmanga/chromium` on Linux and macOS, or
 `AppData/Local/nmanga/chromium` on Windows, and stays there until you delete that folder. Page
 scripts do not run and nothing outside the book is loaded.
 

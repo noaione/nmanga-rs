@@ -1,12 +1,13 @@
 # the window
 
-`nmanga gui` opens nmanga in a window. It has three tabs:
+`nmanga gui` opens nmanga in a window. It has four tabs:
 
 - **Workflow** edits and runs the workflows of [`orchestra`](orchestra.md).
 - **Book** makes the [book file](orchestra.md#the-book-file) of a release, with the pages of each volume in
   front of you.
 - **Manual split** does what `nmanga manualsplit` does: it splits a volume into chapters, by pages that you
   pick by eye.
+- **Settings** has the defaults for releases, the look of the window, and updates.
 
 ```sh
 nmanga gui
@@ -20,7 +21,7 @@ dropped on the window, and a folder or an archive on "Book" or "Manual split". D
 Wayland.
 
 The window remembers what was open for the next time: the tab, the workflow with its inputs, the book, the
-volume to split with its chapters, and its own size. "Recent" has the last ten of each tab. All of that is in
+volume to split with its chapters, its own size, and its colors. "Recent" has the last ten of each tab. All of that is in
 `gui.json`, in `~/.cache/nmanga`, or in `%LOCALAPPDATA%\nmanga` on Windows. It can be deleted to start over.
 Whether files may be replaced is not remembered.
 
@@ -186,3 +187,32 @@ The numbers come from the file names, such as `001`, `p001` or `p001-002`. For o
 - **Regex**: a group around the page, and a second one for the other page of a spread, such as
   `page(\d+)(?:-(\d+))?`
 - **Pages by name**: a part of the file name and its page, one for each line, such as `cover=1`
+
+## settings
+
+Changes are saved by themselves after a moment.
+
+"Releases" is the [config file](configuration.md#defaults), which `nmanga config` changes too. A credit or an
+email that is empty is not saved. If the file cannot be read, "Start over with the defaults" replaces it, and
+keeps the old one as `config.json.broken`.
+
+| "Releases" | in the file |
+| --- | --- |
+| Credit, Email | `ripper_credit`, `ripper_email` |
+| Brackets | `bracket_type` |
+| Chapter numbers | `chapter_add_c_prefix` |
+| Special chapters | `chapter_special_tag` |
+| Type of volumes, Type of chapters | `release_publication_type`, `release_chapter_publication_type` |
+| LQ up to, HQ from | `lq_threshold`, `hq_threshold` |
+
+"Window" has the colors, and the size of everything in the window. Ctrl or Command with `+`, `-` and `0` changes
+the size too. "Folders" shows where the config and the cache are.
+
+"Downloads" is for what comes from the network:
+
+- **nmanga**: a release binary looks for a new version when the window opens, and tells of one next to
+  "Settings". Nothing is downloaded until you choose "Download and install". It does the same as
+  [`nmanga update`](setup.md#updating), and "Restart nmanga" then opens the new one. Turn off "Look for updates
+  when the window opens" to only look when you press the button.
+- **EPUB browser**: what draws the pages of an EPUB. Without one, Chrome Headless Shell can be downloaded from
+  Google, as in [setup](setup.md#rendering-epub-pages).

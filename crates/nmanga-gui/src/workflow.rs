@@ -31,7 +31,10 @@ use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
 pub use document::on_one_line;
 use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
 use preview::{Choice, PreviewPanel};
-use run::{Board, Checker, Findings, GONE, Job, Order, Told, clock};
+pub use run::GONE;
+#[cfg(feature = "epub-render")]
+pub use run::browser;
+use run::{Board, Checker, Findings, Job, Order, Told, clock};
 
 use crate::drops::dropped_on;
 use crate::files::{Next, Now, OpenFile, SAVE, Step};
@@ -157,6 +160,11 @@ fn default_text(default: DefaultValue) -> String {
 }
 
 impl WorkflowView {
+    /// For when the config was changed.
+    pub fn check_again(&mut self) {
+        self.checker.check_again();
+    }
+
     pub fn is_running(&self) -> bool {
         self.job.is_some()
     }

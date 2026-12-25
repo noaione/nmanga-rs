@@ -27,7 +27,7 @@ use crate::files::{Next, Now, OpenFile, SAVE, Step};
 use crate::history::{History, Version, typed_into};
 use crate::look::{chapter_color, palette};
 use crate::pages::{Loaded, MARK, PageGrid};
-use crate::parts::{Level, field, file_name, name_field, say_in, steady};
+use crate::parts::{Level, field, file_name, name_field, named, say_in, steady};
 use crate::state::BookState;
 
 /// The columns of the chapters. The title gets what they leave.
@@ -297,6 +297,10 @@ impl BookView {
         if let Some((_, Ok(loaded))) = &mut self.loaded {
             loaded.thumbnails.update(context);
         }
+    }
+
+    pub fn use_defaults(&mut self, defaults: Defaults) {
+        (self.defaults, self.checked) = (defaults, None);
     }
 
     /// Belongs into every frame, also while another view is shown.
@@ -711,7 +715,7 @@ impl BookView {
 
 /// A line with a name and a field, for the value at `key`.
 fn entry(ui: &mut Ui, object: &mut Object, key: &str, name: &str, hint: &str, value: Read) {
-    named(ui, name, |ui| {
+    named(ui, NAME, name, |ui| {
         let mut text = text_of(object.get(key));
         let edit = TextEdit::singleline(&mut text).desired_width(f32::INFINITY);
         let response = ui.add(edit.hint_text(hint));
@@ -728,7 +732,7 @@ fn entry(ui: &mut Ui, object: &mut Object, key: &str, name: &str, hint: &str, va
 
 /// The same for one of these words.
 fn choice(ui: &mut Ui, object: &mut Object, key: &str, name: &str, words: &[&str], usual: &str) {
-    named(ui, name, |ui| {
+    named(ui, NAME, name, |ui| {
         let now = text_of(object.get(key));
         let usual = format!("{usual} (default)");
         let shown = if now.is_empty() { &usual } else { &now };
@@ -751,18 +755,6 @@ fn choice(ui: &mut Ui, object: &mut Object, key: &str, name: &str, words: &[&str
         if let Some(new) = new {
             set(object, key, new, facts::text);
         }
-    });
-}
-
-fn named(ui: &mut Ui, name: &str, field: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        let left = Layout::left_to_right(Align::Center);
-        let size = vec2(NAME, ui.spacing().interact_size.y);
-        ui.allocate_ui_with_layout(size, left, |ui| {
-            ui.set_min_width(NAME);
-            ui.weak(name);
-        });
-        field(ui);
     });
 }
 

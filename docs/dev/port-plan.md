@@ -192,8 +192,9 @@ folder came first, then the book file and the nodes for a release. This phase is
 
 The window is part of `nmanga`, behind the `gui` feature, so that there is one file to download and to update.
 `nmanga-gui` is a small program that starts it without a console. The crate uses the libraries and nothing
-from the command line. Manual splitting, the editor for `orchestra` with its runner and the one for book files
-are done, see [gui.md](../gui.md).
+from the command line. Manual splitting, the editor for `orchestra` with its runner, the one for book files and the
+settings are done, see [gui.md](../gui.md). What needs the network comes from `nmanga` as a `Host`, as the crate
+cannot use what depends on it.
 
 Ideas the maintainer wants, in about this order:
 

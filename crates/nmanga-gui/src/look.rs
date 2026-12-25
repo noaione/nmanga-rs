@@ -158,6 +158,7 @@ fn set_style(style: &mut Style, palette: &Palette) {
     visuals.extreme_bg_color = palette.field;
     visuals.text_edit_bg_color = Some(palette.field);
     visuals.weak_text_color = Some(palette.weak);
+    visuals.hyperlink_color = palette.accent;
     visuals.warn_fg_color = palette.warning;
     visuals.error_fg_color = palette.error;
     visuals.selection = Selection {

@@ -33,20 +33,34 @@ pub fn text(agent: &Agent, url: &str) -> color_eyre::Result<String> {
         .wrap_err_with(|| format!("cannot read {url}"))
 }
 
-/// Gives a file of `size` bytes to `write` in pieces, with a progress line. A file of another size is an
-/// error, but `write` has had some of it by then.
+/// A progress line for [`file`].
+pub fn on_console(size: u64) -> impl FnMut(u64) {
+    let (mut line, mut shown) = (None, 0);
+    move |done| {
+        let line = line
+            .get_or_insert_with(|| console::progress("Downloading MB", Some(size.div_ceil(MB))));
+        while shown < done.min(size).div_ceil(MB) {
+            shown += 1;
+            line.inc();
+        }
+    }
+}
+
+/// Gives a file of `size` bytes to `write` in pieces, and tells `progress` how many there were. A file of
+/// another size is an error, but `write` has had some of it by then.
 pub fn file(
     agent: &Agent,
     url: &str,
     size: u64,
     cancel: &CancelToken,
+    progress: &mut dyn FnMut(u64),
     mut write: impl FnMut(&[u8]) -> color_eyre::Result<()>,
 ) -> color_eyre::Result<()> {
     let failed = || format!("cannot download {url}");
     let answer = agent.get(url).call().wrap_err_with(failed)?;
     let mut body = answer.into_body().into_reader().take(size + 1);
-    let progress = console::progress("Downloading MB", Some(size.div_ceil(MB)));
-    let (mut done, mut shown) = (0, 0);
+    let mut done = 0;
+    progress(done);
     let mut buffer = vec![0; 1 << 16];
     loop {
         cancel.check()?;
@@ -56,10 +70,7 @@ pub fn file(
         }
         write(&buffer[..count])?;
         done += count as u64;
-        while shown < done.min(size).div_ceil(MB) {
-            shown += 1;
-            progress.inc();
-        }
+        progress(done);
     }
     ensure!(
         done == size,
