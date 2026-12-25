@@ -5,15 +5,19 @@ mod common;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use common::{Run, color_model, in_child, names, on};
 use lukisan::png::{PngFormat, PngOptions};
 use nmanga::commands::releases::{Finish, release_volume};
 use nmanga_core::archive::Source;
+use nmanga_core::cancel::CancelToken;
 use nmanga_core::naming::{BracketType, MANGA_PUBLICATION_TYPES};
 use nmanga_core::number::ChapterRange;
 use nmanga_core::release::{Quality, QualityMapping, Release, VolumeRelease};
+use nmanga_core::times::set_file_times;
 use nmanga_image::codec;
+use nmanga_orchestra::{Options, Previewer, Setup, load};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -738,6 +742,58 @@ fn the_examples_of_the_guide_are_valid() {
             );
         }
     }
+}
+
+/// Looking through a large PDF takes a while, so only one that changed is opened again.
+#[test]
+fn a_preview_keeps_a_pdf_open() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("in.pdf");
+    let write = |widths: &[u32], time| {
+        let boxes: Vec<_> = widths
+            .iter()
+            .map(|w| format!("/MediaBox [0 0 {w} 60]"))
+            .collect();
+        let pages: Vec<_> = boxes.iter().map(String::as_str).collect();
+        fs::write(&path, common::document("", &pages, &[])).unwrap();
+        set_file_times(&path, time).unwrap();
+    };
+    let options = Options {
+        threads: 1,
+        force: false,
+        cache_dir: None,
+        cancel: CancelToken::default(),
+    };
+    let mut previewer = Previewer::default();
+    // The window reads the workflow again for each page.
+    let mut look = |place, params: Value| {
+        let mut params = params;
+        params["path"] = json!("in.pdf");
+        params["max_dpi"] = json!(72);
+        let nodes = json!({
+            "load": {"type": "load_pdf", "params": params},
+            "save": {"type": "save_folder", "from": "load", "params": {"path": "out"}},
+        });
+        let file = dir.path().join("flow.json");
+        fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
+        let workflow = load(&file, &[], dir.path(), &Setup::default());
+        let workflow = workflow.unwrap_or_else(|error| panic!("{error}"));
+        let preview = previewer.show(&workflow, 0, place, &options, &()).unwrap();
+        (
+            preview.pages,
+            preview.shown[0].after.image().unwrap().size().0,
+        )
+    };
+    let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    write(&[40, 50], first);
+    assert_eq!(look(0, json!({})), (2, 40));
+    // Nothing tells that this is another file, so what is shown is still the open one.
+    write(&[70, 80, 90], first);
+    assert_eq!(look(1, json!({})), (2, 50));
+    // Other settings open it again, and so does another time.
+    assert_eq!(look(1, json!({"reverse": true})), (3, 80));
+    write(&[30], first + Duration::from_secs(2));
+    assert_eq!(look(1, json!({"reverse": true})), (1, 30));
 }
 
 #[test]

@@ -34,6 +34,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `optimize` uses the oxipng preset 1 for PNG and not 2, which takes half the time for files that are about 1%
   larger. So do the node, `releases` and `pdf render`, which takes 30% less time. `-l 2` is what it was before.
 - `jxlify` uses all cores, and takes a fifth less time.
+- The preview of a workflow keeps a PDF open, so the next page of a large one is there after 0.3 s and not 3.8 s.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.

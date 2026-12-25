@@ -538,9 +538,9 @@ struct OpenPdf {
 }
 
 impl OpenPdf {
-    fn new(pdf: Pdf, pages: usize) -> Self {
+    fn new(pdf: Arc<Pdf>, pages: usize) -> Self {
         Self {
-            pdf: Mutex::new(Some(Arc::new(pdf))),
+            pdf: Mutex::new(Some(pdf)),
             left: pages.into(),
         }
     }
@@ -825,7 +825,7 @@ fn run_volume(
             Node::LoadPdf(settings) => {
                 let open = || Pdf::open(&step.name, path, settings, observer);
                 let (pdf, numbers) = work_of(at, 1, observer, open)?;
-                pdfs[at] = Some(OpenPdf::new(pdf, numbers.len()));
+                pdfs[at] = Some(OpenPdf::new(pdf.into(), numbers.len()));
                 observer.pages_due(at, numbers.len());
                 most = most.max(numbers.len());
                 let numbers = numbers.into_iter().enumerate();
@@ -1457,7 +1457,9 @@ impl<'a> Runner<'a> {
             // PNG keeps the depth, the profile and the Exif.
             // shortcut: PNG holds no CMYK, float samples become 8 bits, and 10 or 12 bits become
             // 16. Only what `rescale` makes of such a file comes here like that.
-            Content::Pixels(image) => self.stash(&codec::encode_png(image)?, "png".as_ref())?,
+            Content::Pixels(image) => {
+                self.stash(&codec::encode_png(image)?, "png".as_ref())?
+            }
         };
         page.content = Content::File(file, Arc::default());
         Ok(())

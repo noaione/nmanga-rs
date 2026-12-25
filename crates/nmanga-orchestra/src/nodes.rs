@@ -875,7 +875,7 @@ pub const NODES: &[NodeType] = &[
 ];
 
 /// The value of a parameter.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Arg {
     Bool(bool),
     Int(i64),
@@ -1103,6 +1103,8 @@ impl Node {
 }
 
 pub(crate) struct LoadPdf {
+    /// What the rest was made from, to tell whether another one is the same.
+    pub args: BTreeMap<&'static str, Arg>,
     /// Without one, what the `folder` of the volume names. So for an EPUB.
     pub path: Option<PathBuf>,
     pub pages: Option<PageSelection>,
@@ -1418,6 +1420,7 @@ fn load_pdf(args: &Args) -> Result<LoadPdf, Vec<String>> {
     let is_native = args.word("max_dpi") == "native";
     let model = args.path("color_model").map(|path| color_model(&path));
     Ok(LoadPdf {
+        args: args.values.clone(),
         path: document(args, "pdf")?,
         pages: match args.values.get("pages") {
             Some(Arg::Pages(pages)) => Some(pages.clone()),

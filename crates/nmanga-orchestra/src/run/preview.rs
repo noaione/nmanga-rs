@@ -1,8 +1,9 @@
 //! What a workflow makes of one page, to look at. Nothing is saved.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use nmanga_ebook::epub::RenderOptions;
@@ -13,7 +14,7 @@ use tempfile::TempDir;
 use super::{Content, File, Job, Observer, OpenPdf, Options, Page, RunError, Runner, can_infer};
 use super::{listed, lock, needs_all, unpack};
 use crate::graph::{Workflow, runs};
-use crate::nodes::Node;
+use crate::nodes::{Arg, LoadPdf, Node};
 use crate::open::{Pdf, open_epub};
 use crate::save::Staging;
 
@@ -70,12 +71,30 @@ struct Unpacked {
     _stash: TempDir,
 }
 
+/// A PDF whose pages were all looked through, which takes a while for a large one.
+struct Drawable {
+    step: usize,
+    path: PathBuf,
+    time: Option<SystemTime>,
+    // shortcut: a color model that is replaced under the same name is not noticed, add its time if
+    // somebody trains one with the window open.
+    args: BTreeMap<&'static str, Arg>,
+    pdf: Arc<Pdf>,
+    numbers: Vec<u32>,
+}
+
 /// Shows single pages, and keeps what takes a while to open for the next one.
 #[derive(Default)]
 pub struct Previewer {
     unpacked: Vec<Unpacked>,
+    drawable: Vec<Drawable>,
     #[cfg(feature = "pgrt")]
     sessions: crate::infer::Sessions,
+}
+
+/// When a file was written.
+fn changed(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
 }
 
 fn temp_folder() -> Result<TempDir, RunError> {
@@ -115,12 +134,12 @@ impl Previewer {
                     let found = listed((at, &step.name), path, (None, false), observer)?;
                     pages.extend(found.into_iter().map(|page| Job::Loaded(page, at)));
                 }
-                // shortcut: it is opened again for each page, keep it if a large one takes long.
                 Node::LoadPdf(settings) => {
-                    let (pdf, numbers) = Pdf::open(&step.name, path, settings, observer)?;
-                    pdfs[at] = Some(OpenPdf::new(pdf, numbers.len()));
-                    let numbers = numbers.into_iter().enumerate();
+                    let found = self.drawable((at, &step.name), settings, path, observer)?;
+                    let numbers = found.numbers.iter().copied().enumerate();
                     pages.extend(numbers.map(|page| Job::Draw(at, page)));
+                    pdfs[at] = Some(OpenPdf::new(found.pdf.clone(), found.numbers.len()));
+                    used.push(at);
                 }
                 node => {
                     let found = self.unpacked((at, &step.name), node, path, options, observer)?;
@@ -131,6 +150,7 @@ impl Previewer {
         }
         // What the workflow no longer has can be large.
         self.unpacked.retain(|files| used.contains(&files.step));
+        self.drawable.retain(|file| used.contains(&file.step));
 
         let count = pages.len();
         let mut runner = Runner::new(
@@ -154,6 +174,33 @@ impl Previewer {
         })
     }
 
+    fn drawable(
+        &mut self,
+        (at, name): (usize, &str),
+        settings: &LoadPdf,
+        path: &Path,
+        observer: &dyn Observer,
+    ) -> Result<&Drawable, RunError> {
+        let time = changed(path);
+        let is_same = |file: &Drawable| {
+            file.step == at && file.path == path && file.time == time && file.args == settings.args
+        };
+        if let Some(found) = self.drawable.iter().position(is_same) {
+            return Ok(&self.drawable[found]);
+        }
+        self.drawable.retain(|file| file.step != at);
+        let (pdf, numbers) = Pdf::open(name, path, settings, observer)?;
+        self.drawable.push(Drawable {
+            step: at,
+            path: path.to_path_buf(),
+            time,
+            args: settings.args.clone(),
+            pdf: Arc::new(pdf),
+            numbers,
+        });
+        Ok(&self.drawable[self.drawable.len() - 1])
+    }
+
     fn unpacked(
         &mut self,
         (at, name): (usize, &str),
@@ -162,8 +209,7 @@ impl Previewer {
         options: &Options,
         observer: &dyn Observer,
     ) -> Result<&Unpacked, RunError> {
-        let time = fs::metadata(path).and_then(|metadata| metadata.modified());
-        let time = time.ok();
+        let time = changed(path);
         let render = match node {
             Node::LoadEpub(settings) => settings.render,
             _ => None,

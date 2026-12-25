@@ -14,7 +14,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 
 | | what | now | after | helps with |
 | --- | --- | --- | --- | --- |
-| 4 | preview of one PDF page | 3.9 s, 1.8 GB | not tried | speed, I/O |
 | 6 | `epub render`, 211 pages | 49.3 s | not tried | speed, threads |
 | 7 | `epub diff`, 168 images that changed | 7.9 s | not tried | speed |
 | 9 | saving 3 pages that wait | 215 ms | 29 ms, tried | speed |
@@ -26,14 +25,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 of images.
 
 ## should be fixed
-
-### 4. the preview reads the whole PDF for each page
-
-`Previewer` in `crates/nmanga-orchestra/src/run/preview.rs`, which has a `shortcut:` comment about it.
-
-About 3 of the 3.9 seconds go into the content of every page of the book. It is read three times: for the
-stencils in `black.rs`, for overprint, and for the plans of the pages in `render.rs`. Keep the opened PDF until
-the file or its settings change, as `unpacked` does for archives.
 
 ### 6. `epub render` waits for itself
 
