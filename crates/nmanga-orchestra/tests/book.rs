@@ -577,19 +577,33 @@ fn a_volume_that_fails_leaves_those_before_it() {
 #[test]
 fn targets_of_all_volumes_are_looked_at_first() {
     let (dir, book) = three();
-    fs::create_dir_all(dir.path().join("out/v03")).unwrap();
-    fs::write(dir.path().join("out/v03/old"), "").unwrap();
-    let flow = Flow::new(&dir, book, release());
+    let mut nodes = release();
+    nodes["pack"] = json!({"type": "save_archive", "from": "rename", "params": {"path": "out"}});
+    let flow = Flow::new(&dir, book, nodes);
+    let saved = flow.run().unwrap();
+    let packed = saved.iter().map(|saved| &saved.path);
+    let packed: Vec<_> = packed.filter(|path| path.is_file()).collect();
+    assert_eq!(packed.len(), 3);
+    // Whether the third volume is done cannot be told now. The second one is not, and still does not start.
+    fs::remove_dir_all(dir.path().join("out/v03")).unwrap();
+    fs::remove_dir_all(dir.path().join("out/v02")).unwrap();
+    fs::remove_file(packed[1]).unwrap();
     let error = flow.run().unwrap_err();
     assert!(matches!(error, RunError::NotEmpty(_)), "{error}");
-    assert_eq!(names(&dir.path().join("out")), ["v03"]);
+    let error = error.to_string();
+    assert!(
+        error.contains("`pack`") && error.contains("exists already") && !error.contains("v01"),
+        "{error}"
+    );
+    assert!(!dir.path().join("out/v02").exists());
 
     let flow = Flow {
         force: true,
         ..flow
     };
     flow.run().unwrap();
-    assert_eq!(names(&dir.path().join("out")), ["v01", "v02", "v03"]);
+    // A folder and an archive of each.
+    assert_eq!(names(&dir.path().join("out")).len(), 6);
 }
 
 #[test]
@@ -617,6 +631,20 @@ fn cancelling_in_a_volume_keeps_those_before_it() {
         names(dir.path()),
         ["book.json", "flow.json", "out", "v01", "v02", "v03"]
     );
+
+    // It goes on where it was, and leaves the first one as it is.
+    fs::write(dir.path().join("out/v01/mine.txt"), "mine").unwrap();
+    let watch = Watch::default();
+    let saved = flow.run_with(&watch, &watch.cancel).unwrap();
+    assert_eq!(saved.len(), 2);
+    let told = watch.told();
+    assert!(
+        told.starts_with("Saved already, so not done again: volume 1. Use `-f`"),
+        "{told}"
+    );
+    assert!(!told.contains("start volume 1"), "{told}");
+    assert_eq!(names(&dir.path().join("out")), ["v01", "v02", "v03"]);
+    assert!(dir.path().join("out/v01/mine.txt").is_file());
 }
 
 #[test]
@@ -683,11 +711,9 @@ fn archives_are_saved_and_loaded() {
         !String::from_utf8_lossy(&fs::read(dir.path().join("v01/p1.png")).unwrap()).contains(EMAIL)
     );
 
-    let error = flow.run().unwrap_err().to_string();
-    assert!(
-        error.contains("`pack`") && error.contains("exists already"),
-        "{error}"
-    );
+    let written = fs::metadata(&path).unwrap().modified().unwrap();
+    assert!(flow.run().unwrap().is_empty());
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
     let flow = Flow {
         force: true,
         threads: 8,

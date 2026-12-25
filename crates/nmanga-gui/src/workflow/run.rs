@@ -275,7 +275,7 @@ impl Observer for Teller {
     }
 
     fn warning(&self, text: &str) {
-        self.tell(Told::Say(Level::Warning, text.to_owned()));
+        self.tell(Told::Say(Level::Warning, in_window(text)));
     }
 
     fn pages_due(&self, step: usize, pages: usize) {

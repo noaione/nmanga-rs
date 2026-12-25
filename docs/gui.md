@@ -103,8 +103,8 @@ While something runs, the queue goes on by itself after it. Otherwise "Start" in
 - "Up" and "Down" change the order of those that wait.
 - One that fails does not hold up the others. It tells why, and "Run again" puts it back at the end.
 - "Details" has everything that a run told.
-- "Stop" stops the whole queue. The run it was at waits again, and starts from its beginning next time. If that
-  has several volumes, those that were saved already are in the way then, unless it replaces files.
+- "Stop" stops the whole queue. The run it was at waits again. If that has several volumes, it goes on with those
+  that are not saved yet, unless it replaces files.
 - A `confirm` node holds up the queue until it is answered. It asks over any tab.
 
 What waits is still there after the window was closed, and does not start by itself. A workflow can only be added

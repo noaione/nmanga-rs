@@ -717,6 +717,24 @@ fn recursive_runs_for_each_folder() {
         assert_eq!(names(&out.join("v10")), ["p2.png"]);
         assert_eq!(names(&dir.path().join("packed/v2")), ["book.cbz"]);
     }
+    // Only the one that is not there yet.
+    let page = input.join("out/v1/p1.png");
+    fs::write(&page, "mine").unwrap();
+    for folder in [input.join("out/v10"), dir.path().join("packed/v10")] {
+        fs::remove_dir_all(folder).unwrap();
+    }
+    let saved = run_recursive(&dir, nodes.clone(), false).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(names(&input.join("out")), ["v1", "v10", "v2"]);
+    assert_eq!(fs::read(&page).unwrap(), b"mine");
+    assert!(
+        run_recursive(&dir, nodes.clone(), false)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Without its archive it cannot be told whether that one is done.
+    fs::remove_file(dir.path().join("packed/v2/book.cbz")).unwrap();
     let error = run_recursive(&dir, nodes, false).unwrap_err();
     assert!(error.contains("already has files"), "{error}");
 }

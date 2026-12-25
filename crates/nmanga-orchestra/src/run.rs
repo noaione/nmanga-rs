@@ -741,7 +741,8 @@ fn can_infer(
 }
 
 /// Runs a workflow that was checked, once for each volume of a book or for each folder
-/// and archive if it is recursive. Nothing of one is saved unless all of it works.
+/// and archive if it is recursive. Nothing of one is saved unless all of it works, so without `force`
+/// those that are there already are done, and left out.
 pub fn run(
     workflow: &Workflow,
     options: &Options,
@@ -755,16 +756,32 @@ pub fn run(
         &mut sessions,
     )?;
 
-    let runs = runs(&workflow.volumes, &workflow.folders);
+    let mut runs = runs(&workflow.volumes, &workflow.folders);
     // All targets are looked at before the first volume starts.
     if !options.force {
-        let mut there = Vec::new();
-        for run in &runs {
-            there.extend(with_files(&saves(workflow, *run))?);
+        let (mut left, mut done, mut there) = (Vec::new(), Vec::new(), Vec::new());
+        for run in runs {
+            let saves = saves(workflow, run);
+            let full = with_files(&saves)?;
+            match run.label() {
+                Some(label) if !full.is_empty() && full.len() == saves.len() => done.push(label),
+                // With only some of its targets, it cannot be told whether a volume is done.
+                _ => {
+                    there.extend(full);
+                    left.push(run);
+                }
+            }
         }
         if !there.is_empty() {
             return Err(RunError::NotEmpty(there));
         }
+        if !done.is_empty() {
+            observer.warning(&format!(
+                "Saved already, so not done again: {}. Use `-f` to do them again.",
+                few(&done)
+            ));
+        }
+        runs = left;
     }
     let mut saved = Vec::new();
     for (at, run) in runs.iter().enumerate() {

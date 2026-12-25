@@ -317,9 +317,13 @@ With a book the whole workflow runs once for each volume:
   `load_archive`, a PDF for `load_pdf` and an EPUB for `load_epub`.
 - `save_folder` saves into a folder of the same name below its `path`, without the extension if the
   volume is an archive.
-- The targets of all volumes are checked before the first one starts.
 - A volume is saved when it is done. If a later one fails or is stopped, those before it stay, and
   you are told which ones they are. The ones after it are not started.
+- A volume that is saved already is not done again, and you are told which ones those are. So the same command
+  goes on after a stop. That only looks at whether the targets are there, so use `-f` after a change of the
+  workflow.
+- The targets of all volumes are checked before the first one starts. If a volume has files in only some of
+  its targets, none starts, as it cannot be told whether that one is done.
 
 `rename`, `tag`, and `save_archive` without a `name`, need a book. So does `join_spreads` without
 `detect` or `spreads`.
@@ -341,7 +345,8 @@ nmanga orchestra run clean.json -r --set folder=./volumes --set color_model=./x.
   in a folder inside of the folders.
 - A target that is one of the folders is not run, and neither are the `.nmanga-….tmp` folders of a run.
 - The workflow needs one `load_folder`, and no other node that loads. `-r` cannot be used with `--book`.
-- Each volume is saved when it is done, as with a book, and `autolevel` looks for the black of each one.
+- Each volume is saved when it is done, and one that is saved already is left out, as with a book.
+- `autolevel` looks for the black of each one.
 
 ## the file
 
@@ -385,10 +390,11 @@ is an error.
 - Two pages with the same name in one folder stop the run, also if only the case differs.
 - Pages wait in temporary folders next to the target, and are moved in when the whole run has
   worked. A failed or cancelled run, also with Ctrl+C, leaves your folders as they were.
-- `save_folder` refuses a folder that has files. With `-f` it replaces the files of the same name and
-  leaves the others alone.
-- `save_archive` refuses an archive that exists. With `-f` it replaces it. The pages are in the order
-  of their names, and the email goes into the comment, as for `pack`.
+- `save_folder` refuses a folder that has files, and `save_archive` an archive that exists. With `-r` or a
+  book, the volumes [that are done](#the-book-file) are left out instead.
+- With `-f`, `save_folder` replaces the files of the same name and leaves the others alone.
+- With `-f`, `save_archive` replaces the archive. The pages are in the order of their names, and the email
+  goes into the comment, as for `pack`.
 - It cannot save into a folder that the workflow reads.
 - A page that fails stops the run.
 - `confirm` asks once all pages before it are done, and once for each volume of a book. A no stops

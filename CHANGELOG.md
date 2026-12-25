@@ -26,6 +26,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - `--recursive` also does each `.cbz`, `.cbr` and `.cb7` in the folder, and leaves out folders without images.
   Commands that change images in place only do the folders.
+- `orchestra run` with `--recursive` or `--book` leaves out the volumes that are saved already, so it goes on
+  after a stop. It refused to start. `-f` does them again.
 - `join_spreads` in a workflow takes the `spreads` to join without a book, pages to `skip`, and every limit
   of the detection. It can detect them in `both_orders`, and tells the scores of the spreads that it found.
 - `infer` in a workflow starts with its first page and runs next to the other nodes. It waited until all other
