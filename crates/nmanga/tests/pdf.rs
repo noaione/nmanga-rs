@@ -722,6 +722,46 @@ fn render_copies_a_jpeg_and_draws_the_rest() {
     assert!(pixels(&paper).0[0][0] > 20);
 }
 
+/// So many pages are looked at by several threads.
+#[test]
+fn many_pages_stay_in_order() {
+    let dir = TempDir::new().unwrap();
+    let (_, text) = scan();
+    let is_scan = |page: u32| page % 3 == 1;
+    let pages: Vec<String> = (1..=20)
+        .map(|page| match page {
+            page if is_scan(page) => {
+                "/Contents 24 0 R /Resources <</XObject <</I 23 0 R>>>>".into()
+            }
+            20 => "/Contents 27 0 R /Resources <</XObject <</I 26 0 R>>>>".into(),
+            _ => "/Contents 25 0 R".to_owned(),
+        })
+        .collect();
+    let mask = "/Type /XObject /Subtype /Image /Width 8 /Height 1 /ImageMask true";
+    let others = [
+        stream(COLOR, &text),
+        stream("", "q 40 0 0 60 0 0 cm /I Do Q"),
+        stream("", "0 0 0 1 k 0 0 20 60 re f"),
+        stream(mask, "x"),
+        // The only page with a stencil.
+        stream("", "0.072 0.073 0.036 rg 40 0 0 60 0 0 cm /I Do"),
+    ];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let expected: Vec<String> = (1..=20)
+        .map(|page| format!("i_{page:04}.{}", if is_scan(page) { "jpg" } else { "png" }))
+        .collect();
+    assert_eq!(common::names(&dir.path().join("out")), expected);
+
+    let run = pdf(&dir, "fix-black", "-o out.pdf");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.out.contains("on 020"), "{}", run.out);
+}
+
 #[test]
 fn render_replaces_pages_only_when_told() {
     let dir = TempDir::new().unwrap();

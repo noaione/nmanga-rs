@@ -187,18 +187,20 @@ struct Finder {
 }
 
 impl PdfFile {
-    /// Gets the fonts that are missing from the system, if it has them.
-    pub(super) fn find_fonts(&mut self) -> Result<Fonts, PdfError> {
-        self.find_fonts_in(Finder::default())
+    /// The fonts that each page uses. None for a damaged page, which is told of when it is drawn.
+    pub(super) fn used_fonts(&mut self) -> Vec<Vec<UsedFont>> {
+        let pages = 1..=self.page_count();
+        let fonts = pages.map(|page| self.content(page).map(|content| content.fonts));
+        fonts.map(Result::unwrap_or_default).collect()
     }
 
-    fn find_fonts_in(&mut self, mut finder: Finder) -> Result<Fonts, PdfError> {
+    /// Gets the fonts that are missing from the system, if it has them.
+    pub(super) fn find_fonts(&mut self, used: Vec<Vec<UsedFont>>) -> Result<Fonts, PdfError> {
+        let mut finder = Finder::default();
         let mut fonts = Fonts::default();
-        for page in 1..=self.page_count() {
-            // A damaged page is told of when it is drawn.
-            let used = self.content(page).map(|content| content.fonts);
+        for used in used {
             let mut replaced = Vec::new();
-            for UsedFont { object, .. } in used.unwrap_or_default() {
+            for UsedFont { object, .. } in used {
                 let id = object.object_ref();
                 let found = match id.and_then(|id| finder.known.get(&id)) {
                     Some(known) => known.clone(),

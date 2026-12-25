@@ -11,7 +11,9 @@ pub mod render;
 
 use std::array;
 use std::io::{Cursor, Write};
+use std::panic::resume_unwind;
 use std::sync::Arc;
+use std::thread::available_parallelism;
 
 use flpdf::{
     DecodeLevel, EncryptedError, Error, ObjectHandle, PageDocumentHelper, PageObjectHelper, Pdf,
@@ -144,7 +146,10 @@ pub type Rect = [f64; 4];
 
 impl PdfFile {
     pub fn open(data: Vec<u8>) -> Result<Self, PdfError> {
-        let data: Arc<[u8]> = data.into();
+        Self::open_shared(data.into())
+    }
+
+    fn open_shared(data: Arc<[u8]>) -> Result<Self, PdfError> {
         let options = PdfOpenOptions {
             // They would go to the terminal. `is_repaired` tells of them.
             suppress_warnings: true,
@@ -169,6 +174,42 @@ impl PdfFile {
 
     pub fn page_count(&self) -> u32 {
         u32::try_from(self.pages.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Calls `look` for each page, on several threads. An open file has to stay on its own thread, so
+    /// each of them opens it again. They would not see changes, so with any it is only this one.
+    fn each_page<T: Send>(
+        &mut self,
+        look: impl Fn(&mut Self, u32) -> Result<T, PdfError> + Sync,
+    ) -> Result<Vec<T>, PdfError> {
+        // More of them take longer to open than they save.
+        const THREADS: usize = 4;
+        let count = self.page_count();
+        let threads = available_parallelism().map_or(1, |cores| cores.get().min(THREADS));
+        if self.changed || threads == 1 || count < 16 {
+            return (1..=count).map(|page| look(self, page)).collect();
+        }
+        let data = &self.data;
+        let look = &look;
+        let mut found = std::thread::scope(|scope| {
+            let threads: Vec<_> = (1..=threads as u32)
+                .map(|first| {
+                    scope.spawn(move || {
+                        let mut file = Self::open_shared(data.clone())?;
+                        let pages = (first..=count).step_by(threads);
+                        let found = pages.map(|page| (page, look(&mut file, page)));
+                        Ok(found.collect::<Vec<_>>())
+                    })
+                })
+                .collect();
+            let mut found = Vec::new();
+            for thread in threads {
+                found.extend(thread.join().unwrap_or_else(|panic| resume_unwind(panic))?);
+            }
+            Ok(found)
+        })?;
+        found.sort_by_key(|&(page, _)| page);
+        found.into_iter().map(|(_, found)| found).collect()
     }
 
     /// Whether the file is damaged, so that some of it had to be guessed.

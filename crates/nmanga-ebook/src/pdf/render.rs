@@ -187,33 +187,26 @@ impl PdfFile {
         if options.black {
             self.ink_to_gray()?;
         }
-        if options.overprint {
-            self.mix_overprint()?;
-        }
-        let fonts = self.find_fonts()?;
+        let used = match options.overprint {
+            true => self.mix_overprint()?,
+            false => self.used_fonts(),
+        };
+        let fonts = self.find_fonts(used)?;
         if self.changed {
             // The other library only reads files, and the numbers of the objects change.
             self = Self::open(self.written()?)?;
         }
-        let mut plans = Vec::new();
-        let mut book: Vec<f64> = Vec::new();
-        for number in 1..=self.page_count() {
-            let visible = self.boxes(number)?;
-            let (content, is_damaged) = match self.content(number) {
+        let plans = self.each_page(|file, number| {
+            let visible = file.boxes(number)?;
+            let (content, is_damaged) = match file.content(number) {
                 Ok(content) => (content, false),
                 Err(_) => (Content::default(), true),
             };
             let sharp = sharpest(&content.images, options.coverage);
             let dots = sharp.and_then(|drawn| dpi(&drawn.image));
             let times = match dots {
-                Some(dpi) => {
-                    book.push(dpi);
-                    match content.lines {
-                        true => (TEXT_DPI / dpi).ceil().max(1.0),
-                        false => 1.0,
-                    }
-                }
-                None => 1.0,
+                Some(dpi) if content.lines => (TEXT_DPI / dpi).ceil().max(1.0),
+                _ => 1.0,
             };
             let is_scan = is_scan(&content);
             let is_gray = sharp.is_some_and(|drawn| drawn.image.color.starts_with("gray"));
@@ -224,7 +217,7 @@ impl PdfFile {
             let copy = (options.copy && visible.turned == 0 && is_scan && is_small)
                 .then(|| copy(&content, visible.visible()?))
                 .flatten();
-            plans.push(Plan {
+            Ok(Plan {
                 copy,
                 image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
                 dpi: dots,
@@ -233,8 +226,9 @@ impl PdfFile {
                 is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
                 times,
                 is_damaged,
-            });
-        }
+            })
+        })?;
+        let mut book: Vec<f64> = plans.iter().filter_map(|plan| plan.dpi).collect();
         book.sort_by(f64::total_cmp);
         let dpi = book.get(book.len() / 2).copied().unwrap_or(DEFAULT_DPI);
         let reader = Reader::new(self.data.to_vec()).map_err(|_| PdfError::Render)?;
@@ -448,6 +442,8 @@ impl Renderer {
             ..RasterizerSettings::default()
         };
         context.render_with(&mut pixels, &mut Default::default(), white);
+        // It holds the images of the page, and making the page smaller needs much memory too.
+        drop(context);
 
         let (colors, _) = pixels.data_as_u8_slice().as_chunks::<4>();
         let mut is_gray = colors.iter().all(|[r, g, b, _]| r == g && g == b);

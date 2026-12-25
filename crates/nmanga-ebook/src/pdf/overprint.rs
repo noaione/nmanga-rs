@@ -20,6 +20,7 @@ use flpdf::{
     TokenFilterOutput,
 };
 
+use super::fonts::UsedFont;
 use super::{PdfError, PdfFile};
 
 /// Names for the resources of a page. Nothing else would use them.
@@ -166,17 +167,21 @@ pub(super) fn resource(
 }
 
 impl PdfFile {
-    /// Mixes spot inks with what is below them, on pages that ask for it.
+    /// Mixes spot inks with what is below them, on pages that ask for it. Gives the [fonts of each
+    /// page](Self::used_fonts), as it reads all of them.
     ///
     /// shortcut: a form that is drawn in two ways gets the first one for both, make a copy of it if
     /// a book needs that. Patterns are left as they are.
-    pub(super) fn mix_overprint(&mut self) -> Result<(), PdfError> {
+    pub(super) fn mix_overprint(&mut self) -> Result<Vec<Vec<UsedFont>>, PdfError> {
+        let mut fonts = Vec::new();
         let mut forms: HashMap<ObjectRef, (ObjectHandle, ObjectHandle, Painting)> = HashMap::new();
         for number in 1..=self.page_count() {
             // A damaged page is told of when it is drawn.
             let Ok(content) = self.content(number) else {
+                fonts.push(Vec::new());
                 continue;
             };
+            fonts.push(content.fonts);
             if !content.inks.values().any(|&is_over| is_over) {
                 continue;
             }
@@ -214,7 +219,7 @@ impl PdfFile {
                 })
                 .map_err(PdfError::Read)?;
         }
-        Ok(())
+        Ok(fonts)
     }
 
     /// The spot inks that a page paints with, and whether they are on top of others.

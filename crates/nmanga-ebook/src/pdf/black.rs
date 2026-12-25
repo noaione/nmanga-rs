@@ -66,6 +66,12 @@ impl PdfFile {
 
     fn blacken(&mut self, is_ink: bool) -> Result<BlackFix, PdfError> {
         let mut fix = BlackFix::default();
+        // Text and lines on a page that is only a stencil are meant to be as black as its image.
+        // Elsewhere a dark color can be on purpose.
+        let are_stencils = self.each_page(|file, number| {
+            let images = file.images(number)?;
+            Ok(!images.is_empty() && images.iter().all(|image| image.color == "stencil"))
+        })?;
         let objects = self.pdf.get_all_objects().map_err(PdfError::Read)?;
         let mut spaces = Vec::new();
         for object in &objects {
@@ -74,12 +80,7 @@ impl PdfFile {
         let curves = self.fix_inks(&spaces, is_ink, &mut fix)?;
         self.fix_palettes(&spaces, &curves, &mut fix)?;
 
-        for number in 1..=self.page_count() {
-            let images = self.images(number)?;
-            // Text and lines on such a page are meant to be as black as its image. Elsewhere a
-            // dark color can be on purpose.
-            let is_stencil =
-                !images.is_empty() && images.iter().all(|image| image.color == "stencil");
+        for (number, is_stencil) in (1..).zip(are_stencils) {
             if curves.is_empty() && !is_stencil && !is_ink {
                 continue;
             }
