@@ -261,6 +261,10 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # For the next step. The Cargo that is there already can be too old for our `Cargo.toml`.
+      - name: set up rust
+        uses: dtolnay/rust-toolchain@stable
+
       - name: collect the licenses of what is in the binaries
         run: python3 scripts/third_party_licenses.py dist/THIRD-PARTY-LICENSES.txt
 
