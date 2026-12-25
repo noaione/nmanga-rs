@@ -143,6 +143,12 @@ more than twice as large in our tests.
 | `imops chop` | Crop pixels off the sides of images |
 | `imops deblur` | Sharpen soft pages |
 
+## window
+
+| command | what it does |
+| --- | --- |
+| `gui` | Open the window, for workflows, book files and splitting volumes by hand. See [gui.md](gui.md) |
+
 ## configuration
 
 | command | what it does |

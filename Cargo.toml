@@ -24,6 +24,7 @@ publish = false
 ## This workspace
 nmanga-core = { path = "crates/nmanga-core" }
 nmanga-ebook = { path = "crates/nmanga-ebook" }
+nmanga-gui = { path = "crates/nmanga-gui" }
 nmanga-image = { path = "crates/nmanga-image" }
 nmanga-infer = { path = "crates/nmanga-infer" }
 nmanga-orchestra = { path = "crates/nmanga-orchestra" }

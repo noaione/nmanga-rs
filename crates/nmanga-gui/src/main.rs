@@ -1,78 +1,64 @@
-//! The window of nmanga, for workflows, their book files, and for splitting a volume into chapters by hand.
+//! Opens the window of `nmanga`, which has all of it as `nmanga gui`. This is only for a start without a
+//! terminal, as Windows opens a console for `nmanga` itself.
 
 #![forbid(unsafe_code)]
-// Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod book;
-mod drops;
-mod files;
-mod history;
-mod look;
-mod pages;
-mod parts;
-mod plan;
-mod split;
-mod state;
-mod thumbnails;
-mod workflow;
+use std::env::{self, consts::EXE_SUFFIX};
+use std::io;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
 
-use std::env;
-use std::path::absolute;
-use std::process::ExitCode;
+/// The `nmanga` next to this program or next to what a link to it leads to, or else the one on the `PATH`.
+fn nmanga() -> PathBuf {
+    let name = format!("nmanga{EXE_SUFFIX}");
+    let this = env::current_exe().ok();
+    let real = this.as_ref().and_then(|this| this.canonicalize().ok());
+    let mut places = [this, real].into_iter().flatten();
+    let found = places.find_map(|this| Some(this.with_file_name(&name)).filter(|at| at.is_file()));
+    found.unwrap_or_else(|| name.into())
+}
 
-use eframe::egui::ViewportBuilder;
-use eframe::{Frame, NativeOptions, egui};
+/// Turns into `nmanga`, so this only returns if that fails.
+#[cfg(unix)]
+fn start(command: &mut Command) -> io::Result<ExitCode> {
+    use std::os::unix::process::CommandExt;
+    Err(command.exec())
+}
 
-use app::App;
-use state::Keeper;
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut Frame) {
-        self.show(ui);
+#[cfg(not(unix))]
+fn start(command: &mut Command) -> io::Result<ExitCode> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
     }
-
-    fn on_exit(&mut self) {
-        self.keep();
+    let status = command.status()?;
+    // What it says about an unknown command cannot be seen. The window tells its own errors.
+    if status.code() == Some(2) {
+        return Err(io::Error::other(
+            "it is too old, or was built without the window",
+        ));
     }
-
-    fn raw_input_hook(&mut self, context: &egui::Context, input: &mut egui::RawInput) {
-        drops::follow_pointer(context, input);
-    }
+    Ok(match status.success() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
 }
 
 fn main() -> ExitCode {
-    let source = env::args_os().nth(1);
-    // It is remembered for a window that is opened from another folder.
-    let source = source.map(|source| absolute(&source).unwrap_or_else(|_| source.into()));
-    let keeper = Keeper::open(Keeper::path());
-    let window = &keeper.state().window;
-    let options = NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_inner_size(window.size.unwrap_or([1440.0, 900.0]))
-            .with_maximized(window.is_maximized)
-            .with_min_inner_size([900.0, 560.0]),
-        ..NativeOptions::default()
-    };
-    let start = eframe::run_native(
-        "nmanga",
-        options,
-        Box::new(|context| {
-            look::apply(&context.egui_ctx);
-            let app = App::restored(keeper, source, &context.egui_ctx);
-            Ok(Box::new(app))
-        }),
-    );
-    let Err(error) = start else {
-        return ExitCode::SUCCESS;
-    };
-    // There may be no terminal to read this in.
-    eprintln!("cannot open the window: {error}");
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title("nmanga")
-        .set_description(format!("Cannot open the window: {error}"))
-        .show();
-    ExitCode::FAILURE
+    let program = nmanga();
+    let mut command = Command::new(&program);
+    command.arg("gui").args(env::args_os().skip(1));
+    start(&mut command).unwrap_or_else(|error| {
+        let text = format!("Cannot start {}: {error}", program.display());
+        eprintln!("{text}");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("nmanga")
+            .set_description(text)
+            .show();
+        ExitCode::FAILURE
+    })
 }

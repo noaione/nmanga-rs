@@ -1,6 +1,6 @@
-# nmanga-gui
+# the window
 
-`nmanga-gui` is a program of its own with a window for nmanga. It has three tabs:
+`nmanga gui` opens nmanga in a window. It has three tabs:
 
 - **Workflow** edits and runs the workflows of [`orchestra`](orchestra.md).
 - **Book** makes the [book file](orchestra.md#the-book-file) of a release, with the pages of each volume in
@@ -8,31 +8,39 @@
 - **Manual split** does what `nmanga manualsplit` does: it splits a volume into chapters, by pages that you
   pick by eye.
 
-It is not in the releases yet. Build it from a copy of the repository, with what
-[building from source](setup.md#building-from-source) needs:
-
 ```sh
-cargo install --path crates/nmanga-gui --locked
-nmanga-gui ./clean.json
-nmanga-gui ./book.json
-nmanga-gui ./v01.cbz
+nmanga gui
+nmanga gui ./clean.json
+nmanga gui ./book.json
+nmanga gui ./v01.cbz
 ```
 
 The path is optional. A folder or an archive is opened in "Manual split". A workflow or a book can also be
 dropped on the window, and a folder or an archive on "Book" or "Manual split". Dropping does not work on
 Wayland.
 
-`infer` needs a GPU backend, and drawing the pages of an EPUB needs `epub-render`. They are the same
-[features](setup.md#building-from-source) as those of `nmanga`:
+The window remembers what was open for the next time: the tab, the workflow with its inputs, the book, the
+volume to split with its chapters, and its own size. "Recent" has the last ten of each tab. All of that is in
+`gui.json`, in `~/.cache/nmanga`, or in `%LOCALAPPDATA%\nmanga` on Windows. It can be deleted to start over.
+Whether files may be replaced is not remembered.
+
+The release binaries after 0.0.1 have it. A build [from source](setup.md#building-from-source) needs
+the `gui` feature:
 
 ```sh
-cargo install --path crates/nmanga-gui --locked --features vulkan,epub-render
+cargo install --path crates/nmanga --locked --features gui,vulkan,epub-render
 ```
 
-The window remembers what was open for the next time: the tab, the workflow with its inputs, the book, the
-volume to split with its chapters, and its own size. "Recent" has the last ten of each tab. All of that is in `gui.json`, in `~/.cache/nmanga`, or in
-`%LOCALAPPDATA%\nmanga` on Windows. It can be deleted to start over. Whether files may be replaced is not
-remembered.
+`infer` needs a GPU backend such as `vulkan`, and drawing the pages of an EPUB needs `epub-render`.
+
+## without a console
+
+Windows opens a console for `nmanga gui` if it is not started from one. `nmanga-gui.exe` is a small program
+that opens only the window. It starts the `nmanga.exe` in the same folder, or else the one on the `PATH`, so
+keep both next to each other and make a shortcut to it. Files can be dropped on it, or opened with it. It does
+not change with a new version, and `nmanga update` leaves it alone.
+
+From source, it is `cargo install --path crates/nmanga-gui --locked`, which also works on Linux and macOS.
 
 ## editing a workflow
 

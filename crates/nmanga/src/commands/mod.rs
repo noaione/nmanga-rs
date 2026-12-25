@@ -27,6 +27,8 @@ pub mod completion;
 pub mod config;
 pub mod convert;
 pub mod epub;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod levels;
 pub mod lookup;
 pub mod manualsplit;
@@ -116,6 +118,8 @@ pub const GROUPS: &[(&str, &str, &[&str])] = &[
             "imops",
         ],
     ),
+    #[cfg(feature = "gui")]
+    ("Window", "Commands for using nmanga in a window", &["gui"]),
     (
         "Configuration",
         "Commands for configuring nmanga",
@@ -141,6 +145,9 @@ pub enum Command {
     Epub(epub::Epub),
     /// Force convert all images in a directory to grayscale.
     Forcegray(convert::Forcegray),
+    /// Open the window, for workflows, book files and splitting volumes by hand
+    #[cfg(feature = "gui")]
+    Gui(gui::Gui),
     /// Image operations commands
     #[command(subcommand, arg_required_else_help = true)]
     Imops(convert::Imops),
@@ -214,9 +221,14 @@ impl Command {
         // `config` is how a broken config gets replaced, and an update could be what fixes it.
         // Everything else stops, as in the
         // Python version, so that no command quietly works with the wrong defaults.
-        if !matches!(self, Self::Config | Self::Update(_))
-            && let Some(error) = &SETTINGS.error
-        {
+        let needs_config = match &self {
+            Self::Config | Self::Update(_) => false,
+            // It tells that itself, as there may be no terminal to read it in.
+            #[cfg(feature = "gui")]
+            Self::Gui(_) => false,
+            _ => true,
+        };
+        if needs_config && let Some(error) = &SETTINGS.error {
             let help = format!("{error}\nFix the file, or run `nmanga config` to replace it.");
             return Err(Report::new(error).wrap_err(help));
         }
@@ -304,6 +316,8 @@ impl Command {
             }
             Self::Lookup(command) => timed(|| command.run()),
             Self::Orchestra(command) => command.run(),
+            #[cfg(feature = "gui")]
+            Self::Gui(command) => command.run(),
             Self::Imops(command) => timed(|| command.run()),
             Self::Spreads(command) => timed(|| command.run()),
             #[cfg(feature = "pgrt")]
