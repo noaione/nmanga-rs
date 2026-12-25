@@ -1,13 +1,15 @@
 //! The runner.
 //!
-//! A worker takes one page and carries it as far through the graph as it can, so there are never
-//! more pages in memory than workers. A node that needs every page, such as `autolevel`,
-//! `join_spreads` or `confirm`, keeps what it needs to know of a page, and the page waits as a
-//! file. Once all of them are there, the next round carries them on.
+//! A worker takes one page and carries it as far through the graph as it can, unless other nodes wait
+//! for something else. Then the page waits as a file. So it does in a node that needs every page, such
+//! as `autolevel`, `join_spreads` or `confirm`, which keeps what it needs to know of it.
+//!
+//! `infer` has workers of its own, so that the GPU and the other nodes never wait for each other.
 //!
 //! With a book, each volume is a run of its own, which is saved when it is done.
 
 mod preview;
+mod schedule;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
@@ -46,6 +48,8 @@ use crate::graph::{Scope, Workflow, runs};
 use crate::nodes::{Autolevel, Bits, JoinSpreads, Node, Select, format_of};
 use crate::open::{Pdf, open_epub};
 use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
+
+use schedule::{Lane, Schedule};
 
 pub use preview::{Picture, Preview, Previewer, Shown};
 
@@ -341,6 +345,11 @@ impl Page {
             .ok_or("there is no page number in its name, such as `p004`")
     }
 
+    /// Whether it takes memory while it waits.
+    fn is_in_memory(&self) -> bool {
+        matches!(self.content, Content::Pixels(_))
+    }
+
     fn image(&self) -> Result<Image, ImageError> {
         match &self.content {
             Content::Pixels(image) => Ok((**image).clone()),
@@ -398,10 +407,40 @@ enum Job {
     Draw(usize, (usize, u32)),
     /// The page leaves this step.
     Emit(Page, usize),
-    Infer(Page, usize),
     Level(Page, usize, Option<Levels>),
     /// The pages of a spread for this step, in the order of their numbers.
     Join(Vec<Page>, usize, Order),
+    /// The page has arrived at this step.
+    Enter(Page, usize),
+    /// All pages that can get to this step wait in it.
+    Resolve(usize),
+}
+
+impl Job {
+    fn step(&self) -> usize {
+        match *self {
+            Self::Loaded(_, at)
+            | Self::Draw(at, _)
+            | Self::Emit(_, at)
+            | Self::Level(_, at, _)
+            | Self::Join(_, at, _)
+            | Self::Enter(_, at)
+            | Self::Resolve(at) => at,
+        }
+    }
+
+    /// The `id` of its first page.
+    fn id(&self) -> (usize, usize) {
+        match self {
+            Self::Loaded(page, _)
+            | Self::Emit(page, _)
+            | Self::Level(page, ..)
+            | Self::Enter(page, _) => page.id,
+            Self::Join(pages, ..) => pages[0].id,
+            Self::Draw(at, (place, _)) => (*at, *place),
+            Self::Resolve(at) => (*at, 0),
+        }
+    }
 }
 
 /// Where the first page of a spread is.
@@ -478,14 +517,33 @@ fn scores(spread: &SpreadResult, tells_order: bool) -> Option<String> {
     ))
 }
 
-/// Whether a node waits until every page has arrived. `infer` does not need them all, but what comes
-/// before it then never waits for the GPU, and a model has all of its pages in one go.
+/// How many workers `infer` has. While one page is on the GPU, the other one gets ready or is put
+/// together again.
+const GPU_WORKERS: u32 = 2;
+
+/// Whether a node waits until every page has arrived.
 pub(crate) fn needs_all(node: &Node) -> bool {
     match node {
         // Without the black of the book, each page only goes by its own.
         Node::Autolevel(autolevel) => autolevel.tolerance.is_some(),
-        Node::JoinSpreads(_) | Node::Confirm(_) | Node::Shiftname { .. } | Node::Infer(_) => true,
+        Node::JoinSpreads(_) | Node::Confirm(_) | Node::Shiftname { .. } => true,
         _ => false,
+    }
+}
+
+/// A PDF until its last page is drawn, as it can be large.
+struct OpenPdf {
+    pdf: Mutex<Option<Arc<Pdf>>>,
+    /// How many pages are not drawn yet.
+    left: AtomicUsize,
+}
+
+impl OpenPdf {
+    fn new(pdf: Pdf, pages: usize) -> Self {
+        Self {
+            pdf: Mutex::new(Some(Arc::new(pdf))),
+            left: pages.into(),
+        }
     }
 }
 
@@ -497,13 +555,13 @@ struct Runner<'a> {
     email: &'a str,
     /// For each step and output, the steps that read it.
     readers: Vec<Vec<Vec<usize>>>,
-    /// How many workers there are now.
-    workers: AtomicU32,
+    /// How many workers are busy, and how many of those for the GPU.
+    busy: [AtomicU32; 2],
     /// Pages that a step passed on without changing them.
     unchanged: Vec<Mutex<Vec<Kept>>>,
     waiting: Vec<Mutex<Vec<Waiting>>>,
     /// The PDF of each step that loads one.
-    pdfs: Vec<Option<Pdf>>,
+    pdfs: Vec<Option<OpenPdf>>,
     /// The pages that each `join` has seen, with the way they came.
     joined: Vec<Mutex<HashMap<(usize, usize), Trail>>>,
     staging: Staging,
@@ -753,7 +811,7 @@ fn run_volume(
     let stash = staging.stash()?;
 
     let mut pages = Vec::new();
-    let mut pdfs: Vec<Option<Pdf>> = workflow.steps.iter().map(|_| None).collect();
+    let mut pdfs: Vec<_> = workflow.steps.iter().map(|_| None).collect();
     let mut most = 0;
     for (at, step) in workflow.steps.iter().enumerate() {
         let Some((path, _)) = step.node.source() else {
@@ -768,7 +826,7 @@ fn run_volume(
             Node::LoadPdf(settings) => {
                 let open = || Pdf::open(&step.name, path, settings, observer);
                 let (pdf, numbers) = work_of(at, 1, observer, open)?;
-                pdfs[at] = Some(pdf);
+                pdfs[at] = Some(OpenPdf::new(pdf, numbers.len()));
                 observer.pages_due(at, numbers.len());
                 most = most.max(numbers.len());
                 let numbers = numbers.into_iter().enumerate();
@@ -857,7 +915,7 @@ impl<'a> Runner<'a> {
             observer,
             volume: run.volume(),
             email: &workflow.email,
-            workers: AtomicU32::new(1),
+            busy: Default::default(),
             unchanged: steps.iter().map(|_| Mutex::default()).collect(),
             waiting: steps.iter().map(|_| Mutex::default()).collect(),
             pdfs: steps.iter().map(|_| None).collect(),
@@ -873,39 +931,8 @@ impl<'a> Runner<'a> {
         }
     }
 
-    fn run(mut self, pages: Vec<Job>) -> Result<Vec<Saved>, RunError> {
-        self.round(pages)?;
-        for (step, pdf) in self.workflow.steps.iter().zip(&self.pdfs) {
-            for problem in pdf.iter().flat_map(Pdf::problems) {
-                self.observer
-                    .warning(&format!("`{}`: {problem}", step.name));
-            }
-        }
-        // They can be large, and all of their pages are drawn.
-        self.pdfs.clear();
-
-        // For each step, how many nodes that need every page are on the longest way to it.
-        let mut before: Vec<usize> = Vec::with_capacity(self.workflow.steps.len());
-        for step in &self.workflow.steps {
-            let steps = step.from.iter().map(|link| {
-                let whole = needs_all(&self.workflow.steps[link.step].node);
-                before[link.step] + usize::from(whole)
-            });
-            before.push(steps.max().unwrap_or(0));
-        }
-        // All that can reach such a node have done so once the rounds before its own are over.
-        for round in 0..self.workflow.steps.len() {
-            let mut jobs = Vec::new();
-            for (at, step) in self.workflow.steps.iter().enumerate() {
-                if needs_all(&step.node) && before[at] == round {
-                    let resolved = self.resolve(at)?;
-                    self.observer.pages_due(at, resolved.len());
-                    jobs.extend(resolved);
-                }
-            }
-            self.round(jobs)?;
-        }
-
+    fn run(self, pages: Vec<Job>) -> Result<Vec<Saved>, RunError> {
+        self.carry_all(pages)?;
         self.options.cancel.check()?;
         for (step, kept) in self.workflow.steps.iter().zip(&self.unchanged) {
             let mut kept = std::mem::take(&mut *lock(kept));
@@ -917,7 +944,8 @@ impl<'a> Runner<'a> {
     }
 
     fn work<T>(&self, at: usize, work: impl FnOnce() -> T) -> T {
-        let workers = self.workers.load(Ordering::Relaxed);
+        let is_gpu = matches!(self.workflow.steps[at].node, Node::Infer(_));
+        let workers = self.busy[usize::from(is_gpu)].load(Ordering::Relaxed);
         work_of(at, workers, self.observer, work)
     }
 
@@ -966,54 +994,135 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Calls the runner for each job on the workers. After an error, no more are started.
-    fn round(&self, jobs: Vec<Job>) -> Result<(), RunError> {
-        if jobs.is_empty() {
-            return Ok(());
-        }
-        let workers = jobs.len().min(self.options.threads.max(1) as usize);
-        self.workers.store(workers as u32, Ordering::Relaxed);
-        let queue = Mutex::new(jobs.into_iter().enumerate());
-        // The first page that failed, so that the same one is told whatever finishes first.
-        let failed: Mutex<Option<(usize, RunError)>> = Mutex::new(None);
+    /// Does all jobs, and those that come out of them.
+    fn carry_all(&self, jobs: Vec<Job>) -> Result<(), RunError> {
+        let workers = jobs.len().clamp(1, self.options.threads.max(1) as usize);
+        let is_run = self.shown.is_none();
+        let mut steps = self.workflow.steps.iter();
+        let has_gpu = is_run && steps.any(|step| matches!(step.node, Node::Infer(_)));
+        let schedule = Schedule::new(self.workflow, &self.readers, is_run);
+        schedule.start(jobs);
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| {
-                    while !self.options.cancel.is_cancelled() && lock(&failed).is_none() {
-                        let Some((index, job)) = lock(&queue).next() else {
-                            break;
-                        };
-                        let result = match job {
-                            Job::Loaded(page, at) => self.send(at, 0, page),
-                            Job::Draw(at, page) => self.draw(at, page),
-                            Job::Emit(page, at) => self.emit(at, 0, page),
-                            Job::Infer(page, at) => self.infer(at, page),
-                            Job::Level(page, at, levels) => self.level(at, page, levels),
-                            Job::Join(pages, at, order) => self.join(at, pages, order),
-                        };
-                        if let Err(error) = result {
-                            let mut failed = lock(&failed);
-                            if failed.as_ref().is_none_or(|(first, _)| index < *first) {
-                                *failed = Some((index, error));
-                            }
-                        }
-                    }
-                });
+                scope.spawn(|| self.do_jobs(&schedule, Lane::Cpu));
+            }
+            for _ in 0..if has_gpu { GPU_WORKERS } else { 0 } {
+                scope.spawn(|| self.do_jobs(&schedule, Lane::Gpu(0)));
             }
         });
-        self.workers.store(1, Ordering::Relaxed);
         self.options.cancel.check()?;
-        let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
-        failed.map_or(Ok(()), |(_, error)| Err(error))
+        schedule.end()
     }
 
-    /// Draws a page of a PDF, which then leaves this step.
-    fn draw(&self, at: usize, (place, number): (usize, u32)) -> Result<(), RunError> {
-        let Some(pdf) = &self.pdfs[at] else {
+    fn do_jobs(&self, schedule: &Schedule, mut lane: Lane) {
+        let busy = &self.busy[usize::from(matches!(lane, Lane::Gpu(_)))];
+        while let Some((job, running)) = schedule.take(&mut lane, &self.options.cancel) {
+            busy.fetch_add(1, Ordering::Relaxed);
+            let mut id = job.id();
+            if let Err(error) = self.carry(schedule, job, &lane, &mut id) {
+                schedule.fail(id, error);
+            }
+            busy.fetch_sub(1, Ordering::Relaxed);
+            drop(running);
+        }
+    }
+
+    /// Does a job, and carries its page on until it is saved, waits, or something else comes first.
+    /// `id` is the page it is at.
+    fn carry(
+        &self,
+        schedule: &Schedule,
+        job: Job,
+        lane: &Lane,
+        id: &mut (usize, usize),
+    ) -> Result<(), RunError> {
+        let at = job.step();
+        let is_leaving = !matches!(job, Job::Enter(..));
+        // Those that this worker still has to look at, the last one first.
+        let mut pages = match job {
+            Job::Loaded(page, at) => self.send(at, 0, page),
+            Job::Draw(at, page) => self.emit(at, 0, self.draw(at, page)?),
+            Job::Emit(page, at) => self.emit(at, 0, page),
+            Job::Level(page, at, levels) => self.emit(at, 0, self.level(at, page, levels)?),
+            Job::Join(pages, at, order) => self.emit(at, 0, self.join(at, pages, order)?),
+            Job::Enter(page, at) if matches!(lane, Lane::Gpu(_)) => {
+                let next = self.enter(at, page)?;
+                schedule.passed(at, &next);
+                next
+            }
+            Job::Enter(page, at) => vec![(at, page)],
+            Job::Resolve(at) => {
+                let jobs = self.resolve(at)?;
+                self.observer.pages_due(at, jobs.len());
+                schedule.resolved(at, jobs);
+                return Ok(());
+            }
+        };
+        if is_leaving {
+            schedule.left(at, &pages);
+        }
+        pages.reverse();
+        while let Some((at, page)) = pages.pop() {
+            *id = page.id;
+            self.options.cancel.check()?;
+            let Some((at, page)) = self.put_off(schedule, lane, at, page)? else {
+                continue;
+            };
+            let next = self.enter(at, page)?;
+            schedule.passed(at, &next);
+            pages.extend(next.into_iter().rev());
+        }
+        Ok(())
+    }
+
+    /// Leaves a page to others if that is better, and gives it back if not.
+    fn put_off(
+        &self,
+        schedule: &Schedule,
+        lane: &Lane,
+        at: usize,
+        mut page: Page,
+    ) -> Result<Option<(usize, Page)>, RunError> {
+        // To look at a page, everything is done here.
+        if self.shown.is_some() {
+            return Ok(Some((at, page)));
+        }
+        let source = page.source.clone();
+        let failed = |error| self.failed(at, &source, error);
+        if matches!(self.workflow.steps[at].node, Node::Infer(_)) {
+            // The model takes what a PNG does not hold.
+            // shortcut: these stay in memory, stash them as TIFF if someone has a whole volume.
+            self.put_away(&mut page, codec::fits_png).map_err(failed)?;
+            schedule.push_gpu(at, page);
+            return Ok(None);
+        }
+        // The GPU is to go on, but not to fill the memory with what comes out of it.
+        if matches!(lane, Lane::Gpu(_)) && schedule.in_memory() < self.options.threads as usize {
+            schedule.push(at, page);
+            return Ok(None);
+        }
+        if schedule.has_better_than(at, &page) {
+            // What is saved must not depend on who was busy.
+            self.put_away(&mut page, codec::is_same_as_png)
+                .map_err(failed)?;
+            if !page.is_in_memory() {
+                schedule.push(at, page);
+                return Ok(None);
+            }
+        }
+        Ok(Some((at, page)))
+    }
+
+    /// Draws a page of a PDF.
+    fn draw(&self, at: usize, (place, number): (usize, u32)) -> Result<Page, RunError> {
+        let Some(OpenPdf { pdf, left }) = &self.pdfs[at] else {
             unreachable!("only a step with a PDF has such pages")
         };
-        let drawn = self.work(at, || pdf.draw(number)).map_err(|error| {
-            let page = pdf.path.join(format!("page {number}"));
+        let Some(open) = lock(pdf).clone() else {
+            unreachable!("it is closed after its last page")
+        };
+        let drawn = self.work(at, || open.draw(number)).map_err(|error| {
+            let page = open.path.join(format!("page {number}"));
             self.failed(at, &page, error.into())
         })?;
         let (page, name) = drawn;
@@ -1022,47 +1131,49 @@ impl<'a> Runner<'a> {
             .pixels_done(at, u64::from(width) * u64::from(height), None);
         let page = Page {
             id: (at, place),
-            source: pdf.path.join(&name).into(),
+            source: open.path.join(&name).into(),
             number: plain_number(Path::new(&name)).map(number_text),
             name: name.into(),
-            time: pdf.time,
+            time: open.time,
             content: Content::File(File::Bytes(page.data.into()), Arc::default()),
             trail: Vec::new(),
             done: None,
             merged: Vec::new(),
         };
-        self.emit(at, 0, page)
+        if self.shown.is_none() && left.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let name = &self.workflow.steps[at].name;
+            for problem in open.problems() {
+                self.observer.warning(&format!("`{name}`: {problem}"));
+            }
+            lock(pdf).take();
+        }
+        Ok(page)
     }
 
     /// Sends a page out of an output, to every node that reads it.
-    fn emit(&self, at: usize, output: usize, page: Page) -> Result<(), RunError> {
+    fn emit(&self, at: usize, output: usize, page: Page) -> Vec<(usize, Page)> {
         self.observer.page_passed(at, output);
         self.send(at, output, page)
     }
 
-    fn send(&self, at: usize, output: usize, mut page: Page) -> Result<(), RunError> {
+    fn send(&self, at: usize, output: usize, mut page: Page) -> Vec<(usize, Page)> {
         page.trail.push((at, output));
         self.show_loaded(at, &page);
-        if let Some((&last, others)) = self.readers[at][output].split_last() {
-            for &next in others {
-                self.enter(next, page.clone())?;
-            }
-            self.enter(last, page)?;
-        }
-        Ok(())
+        let Some((&last, others)) = self.readers[at][output].split_last() else {
+            return Vec::new();
+        };
+        let mut next: Vec<(usize, Page)> = others.iter().map(|&at| (at, page.clone())).collect();
+        next.push((last, page));
+        next
     }
 
-    /// A page arrives at a node.
-    fn enter(&self, at: usize, page: Page) -> Result<(), RunError> {
-        self.options.cancel.check()?;
+    /// A page arrives at a node. Gives where it goes from there.
+    fn enter(&self, at: usize, page: Page) -> Result<Vec<(usize, Page)>, RunError> {
         let left = self.work(at, || match &self.shown {
             Some(shown) => self.visit_shown(at, page, shown),
             None => self.visit(at, page),
         })?;
-        match left {
-            Some((page, output)) => self.emit(at, output, page),
-            None => Ok(()),
-        }
+        Ok(left.map_or_else(Vec::new, |(page, output)| self.emit(at, output, page)))
     }
 
     /// The page as it leaves, and the output it leaves through. `None` if it stays here.
@@ -1315,28 +1426,7 @@ impl<'a> Runner<'a> {
             }
             _ => Found::Nothing,
         };
-        page.content = match page.content {
-            Content::File(File::Path(path), _) => Content::File(File::Path(path), Arc::default()),
-            Content::File(File::Bytes(data), _) => {
-                let extension = page.name.extension().unwrap_or_default();
-                Content::File(self.stash(&data, extension)?, Arc::default())
-            }
-            // The model takes what a PNG does not hold.
-            // shortcut: these stay in memory, stash them as TIFF if someone has a whole volume.
-            Content::Pixels(image)
-                if matches!(self.workflow.steps[at].node, Node::Infer(_))
-                    && !codec::fits_png(&image) =>
-            {
-                Content::Pixels(image)
-            }
-            // PNG keeps the depth, the profile and the Exif.
-            // shortcut: PNG holds no CMYK, float samples become 8 bits, and 10 or 12 bits become
-            // 16. Only what `rescale` makes of such a file comes here like that.
-            Content::Pixels(image) => {
-                let data = codec::encode_png(&image)?;
-                Content::File(self.stash(&data, "png".as_ref())?, Arc::default())
-            }
-        };
+        self.put_away(&mut page, |_| true)?;
         // It is a file now, so its size can be read without decoding it.
         if let (
             Node::Shiftname {
@@ -1349,6 +1439,27 @@ impl<'a> Runner<'a> {
             found = Found::Size(image_size(path)?);
         }
         lock(&self.waiting[at]).push(Waiting { page, found });
+        Ok(())
+    }
+
+    /// Makes a file of a page, so that it takes no memory. One that does not fit stays as it is.
+    fn put_away(
+        &self,
+        page: &mut Page,
+        fits: impl Fn(&Image) -> bool,
+    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let file = match &page.content {
+            Content::File(File::Path(path), _) => File::Path(path.clone()),
+            Content::File(File::Bytes(data), _) => {
+                self.stash(data, page.name.extension().unwrap_or_default())?
+            }
+            Content::Pixels(image) if !fits(image) => return Ok(()),
+            // PNG keeps the depth, the profile and the Exif.
+            // shortcut: PNG holds no CMYK, float samples become 8 bits, and 10 or 12 bits become
+            // 16. Only what `rescale` makes of such a file comes here like that.
+            Content::Pixels(image) => self.stash(&codec::encode_png(image)?, "png".as_ref())?,
+        };
+        page.content = Content::File(file, Arc::default());
         Ok(())
     }
 
@@ -1412,21 +1523,8 @@ impl<'a> Runner<'a> {
                     reason,
                 })
             }
-            Node::Infer(_) => {
-                let pages = waiting.into_iter();
-                Ok(pages.map(|waiting| Job::Infer(waiting.page, at)).collect())
-            }
             _ => unreachable!("no other node has pages that wait"),
         }
-    }
-
-    fn infer(&self, at: usize, mut page: Page) -> Result<(), RunError> {
-        self.options.cancel.check()?;
-        let output = self
-            .work(at, || self.process(at, &mut page))
-            .map_err(|error| self.failed(at, &page.source, error))?;
-        self.tell_pixels(at, &mut page);
-        self.emit(at, output, page)
     }
 
     fn levels(&self, at: usize, autolevel: &Autolevel, waiting: Vec<Waiting>) -> Vec<Job> {
@@ -1590,7 +1688,7 @@ impl<'a> Runner<'a> {
     }
 
     /// Makes one page of a spread, which takes the place of its first page.
-    fn join(&self, at: usize, mut pages: Vec<Page>, order: Order) -> Result<(), RunError> {
+    fn join(&self, at: usize, mut pages: Vec<Page>, order: Order) -> Result<Page, RunError> {
         let Node::JoinSpreads(join) = &self.workflow.steps[at].node else {
             unreachable!("only `join_spreads` joins")
         };
@@ -1645,17 +1743,17 @@ impl<'a> Runner<'a> {
         page.number = Some(number);
         self.observer.pixels_done(at, pixels(&image), None);
         page.changed(image);
-        self.emit(at, 0, page)
+        Ok(page)
     }
 
-    fn level(&self, at: usize, mut page: Page, levels: Option<Levels>) -> Result<(), RunError> {
+    fn level(&self, at: usize, mut page: Page, levels: Option<Levels>) -> Result<Page, RunError> {
         let Node::Autolevel(autolevel) = &self.workflow.steps[at].node else {
             unreachable!("only `autolevel` has pages that wait")
         };
         self.work(at, || self.leveled(at, &mut page, autolevel, levels))
             .map_err(|error| self.failed(at, &page.source, error.into()))?;
         self.tell_pixels(at, &mut page);
-        self.emit(at, 0, page)
+        Ok(page)
     }
 
     fn leveled(

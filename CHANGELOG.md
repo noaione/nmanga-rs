@@ -24,6 +24,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   Commands that change images in place only do the folders.
 - `join_spreads` in a workflow takes the `spreads` to join without a book, pages to `skip`, and every limit
   of the detection. It can detect them in `both_orders`, and tells the scores of the spreads that it found.
+- `infer` in a workflow starts with its first page and runs next to the other nodes. It waited until all other
+  branches were done, such as the gray pages of a book when only the color ones are for the GPU.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
 - Building from source needs Rust 1.101 or newer.

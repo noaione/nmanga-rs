@@ -168,10 +168,13 @@ struct Counting {
     worked: Mutex<BTreeMap<usize, (usize, usize)>>,
     pixels: Mutex<BTreeMap<usize, u64>>,
     notes: Mutex<Vec<String>>,
+    /// The nodes in the order they started.
+    order: Mutex<Vec<usize>>,
 }
 
 impl Observer for Counting {
     fn node_started(&self, step: usize) {
+        self.order.lock().unwrap().push(step);
         self.worked.lock().unwrap().entry(step).or_default().0 += 1;
     }
 
@@ -528,6 +531,44 @@ fn pages_wait_without_loss() {
     assert_eq!(kept("deep.png")[24..26], [16, 0]);
     assert_eq!(kept("palette.png")[25], 3);
     assert!(kept("tagged.png").windows(4).any(|chunk| chunk == b"iCCP"));
+}
+
+#[test]
+fn what_others_wait_for_comes_before_slow_branches() {
+    let dir = book();
+    let nodes = json!({
+        "load": load_in(),
+        "detect": detect_color("load"),
+        // All color pages have to be here before one goes on.
+        "names": {"type": "shiftname", "from": "detect.color"},
+        "jpeg": {"type": "encode_jpeg", "from": "names"},
+        "colors": save("jpeg", "colors"),
+        "bits": {"type": "posterize", "from": "detect.gray", "params": {"bits": 4}},
+        "png": {"type": "encode_png", "from": "bits"},
+        "grays": save("png", "grays"),
+    });
+    let mut one = None;
+    for threads in [1, 4] {
+        let observer = Counting::default();
+        run_with(&dir, nodes.clone(), threads, true, &observer).unwrap();
+        let file = dir.path().join("flow.json");
+        let workflow = load(&file, &[], dir.path(), &Setup::default()).unwrap();
+        let order = observer.order.into_inner().unwrap();
+        let order: Vec<&str> = order
+            .iter()
+            .map(|&at| workflow.steps[at].name.as_str())
+            .collect();
+        let first = |name| order.iter().position(|&other| other == name).unwrap();
+        let last = |name| order.iter().rposition(|&other| other == name).unwrap();
+        if threads == 1 {
+            // Not only after the gray pages that came before the last color one.
+            assert!(last("detect") < first("bits"), "{order:?}");
+            assert!(first("jpeg") < first("bits"), "{order:?}");
+        }
+        let saved = ["colors", "grays"].map(|name| files(&dir.path().join(name)));
+        assert_eq!(saved.each_ref().map(Vec::len), [2, 3]);
+        assert!(*one.get_or_insert_with(|| saved.clone()) == saved);
+    }
 }
 
 #[test]

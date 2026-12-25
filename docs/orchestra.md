@@ -412,15 +412,21 @@ found with their scores. Look at them before you trust them:
 
 ## speed and memory
 
-A worker takes one page and carries it as far through the graph as it can, so `-t` is also how many
-pages are in memory. `autolevel` needs the blacks of all pages before it can level one. Its pages
-wait as files in a temporary folder, and are leveled once all of them are measured. With
-`no_book_peak_fallback` each page is leveled on its own, so nothing waits.
+A worker takes one page and carries it as far through the graph as it can, so `-t` is also about how many
+pages are in memory. What other nodes wait for comes first: if the color pages go to `infer` and the gray
+ones to `posterize`, all pages go through `detect_color` before the first gray one goes on. Until then the
+gray ones wait as files in a temporary folder.
 
-`join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. So does
-`infer`, which then has all of its pages at once and never holds up the nodes before it. `load_archive`
-and `load_epub` put all of their pages there first. The pages of a PDF are drawn one by one as the
-workers get to them.
+`infer` has two workers of its own, which `-t` does not count. The GPU starts with the first page that gets
+there, and works while the other nodes do. The pages that come out of it go before those that wait as files.
+
+`autolevel` needs the blacks of all pages before it can level one. Its pages wait as files too, and are
+leveled once all of them are measured. With `no_book_peak_fallback` each page is leveled on its own, so
+nothing waits.
+
+`join_spreads`, `shiftname` and `confirm` also wait for all pages, which wait the same way. `confirm` only
+asks once nothing else is left to do before the answer. `load_archive` and `load_epub` put all of their
+pages there first. The pages of a PDF are drawn one by one as the workers get to them.
 
 They are in a folder named `.nmanga-waiting-….tmp` next to the first target, so they are on the same disk
 as what you save. Pages that a save node has taken are next to its target in `.nmanga-….tmp`, and are

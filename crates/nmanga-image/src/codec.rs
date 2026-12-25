@@ -348,6 +348,14 @@ pub fn fits_png(image: &Image) -> bool {
     layout.space != Space::Cmyk && layout.sample != SampleType::Float
 }
 
+/// Whether an image that was a PNG in between gives the same in every way.
+pub fn is_same_as_png(image: &Image) -> bool {
+    let layout = image.layout();
+    matches!(layout.space, Space::Gray | Space::Rgb)
+        && matches!(layout.depth, 8 | 16)
+        && layout.sample == SampleType::Integer
+}
+
 /// Encode as JPEG, with a quality from 1 to 100. Alpha and Exif are dropped.
 ///
 /// `search` tries every progressive script to find the smallest file.

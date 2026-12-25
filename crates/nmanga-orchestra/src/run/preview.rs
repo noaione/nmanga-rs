@@ -10,7 +10,7 @@ use nmanga_image::codec::{Image, ImageError};
 use nmanga_image::levels;
 use tempfile::TempDir;
 
-use super::{Content, File, Job, Observer, Options, Page, RunError, Runner, can_infer};
+use super::{Content, File, Job, Observer, OpenPdf, Options, Page, RunError, Runner, can_infer};
 use super::{listed, lock, needs_all, unpack};
 use crate::graph::{Workflow, runs};
 use crate::nodes::Node;
@@ -100,7 +100,7 @@ impl Previewer {
         )?;
         let runs = runs(&workflow.volumes, &workflow.folders);
         let run = runs[volume.min(runs.len() - 1)];
-        let mut pdfs: Vec<Option<Pdf>> = workflow.steps.iter().map(|_| None).collect();
+        let mut pdfs: Vec<_> = workflow.steps.iter().map(|_| None).collect();
         let mut pages = Vec::new();
         let mut used = Vec::new();
         for (at, step) in workflow.steps.iter().enumerate() {
@@ -118,7 +118,7 @@ impl Previewer {
                 // shortcut: it is opened again for each page, keep it if a large one takes long.
                 Node::LoadPdf(settings) => {
                     let (pdf, numbers) = Pdf::open(&step.name, path, settings, observer)?;
-                    pdfs[at] = Some(pdf);
+                    pdfs[at] = Some(OpenPdf::new(pdf, numbers.len()));
                     let numbers = numbers.into_iter().enumerate();
                     pages.extend(numbers.map(|page| Job::Draw(at, page)));
                 }
@@ -145,7 +145,7 @@ impl Previewer {
         runner.pdfs = pdfs;
         runner.shown = Some(Mutex::default());
         if let Some(last) = count.checked_sub(1) {
-            runner.round(vec![pages.swap_remove(place.min(last))])?;
+            runner.carry_all(vec![pages.swap_remove(place.min(last))])?;
         }
         let shown = runner.shown.map(|shown| std::mem::take(&mut *lock(&shown)));
         Ok(Preview {
@@ -243,12 +243,6 @@ impl Runner<'_> {
                 self.leveled(at, &mut page, autolevel, found)
                     .map_err(failed)?;
                 (page, 0)
-            }
-            Node::Infer(_) => {
-                let output = self
-                    .process(at, &mut page)
-                    .map_err(|error| self.failed(at, &page.source, error))?;
-                (page, output)
             }
             // They only rename, join or ask, which takes all pages.
             node if needs_all(node) => (page, 0),
