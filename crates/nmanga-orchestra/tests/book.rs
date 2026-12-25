@@ -753,13 +753,16 @@ fn saves_that_would_overwrite_each_other_are_refused() {
 fn spreads_are_detected() {
     let dir = TempDir::new().unwrap();
     fs::create_dir(dir.path().join("in")).unwrap();
-    // One drawing of slanted bands over two pages, and a page that has white edges.
+    // One drawing of slanted bands over two pages, with some grain so that it fits less than perfectly, and
+    // a page that has white edges.
     let band = |x: usize, y: usize| {
-        if ((x + y * 2) / 24).is_multiple_of(2) {
+        let grain = (x * 7919 + y * 104_729) % 41;
+        let shade = if ((x + y * 2) / 24).is_multiple_of(2) {
             20
         } else {
             200
-        }
+        };
+        (shade + grain) as u8
     };
     let page = |sample: &dyn Fn(usize, usize) -> u8| {
         let data: Vec<u8> = (0..200 * 300)
@@ -772,17 +775,94 @@ fn spreads_are_detected() {
     put("p1.png", page(&|x, y| band(x, y))).unwrap();
     put("p2.png", page(&|x, y| band(x + 200, y))).unwrap();
     put("p3.png", page(&|_, _| 255)).unwrap();
-    let nodes = json!({
-        "load": {"type": "load_folder", "params": {"path": "in"}},
-        "spreads": {"type": "join_spreads", "from": "load", "params": {"detect": true}},
-        "png": {"type": "encode_png", "from": "spreads"},
-        "save": save("png", "out"),
-    });
-    let watch = Watch::default();
-    Flow::new(&dir, Value::Null, nodes)
-        .run_with(&watch, &watch.cancel)
-        .unwrap();
-    let told = watch.told();
-    assert!(told.contains("detected the spreads 1-2"), "{told}");
-    assert_eq!(names(&dir.path().join("out")), ["p001-002.png", "p3.png"]);
+    let nodes = |params: Value| {
+        json!({
+            "load": {"type": "load_folder", "params": {"path": "in"}},
+            "spreads": {"type": "join_spreads", "from": "load", "params": params},
+            "png": {"type": "encode_png", "from": "spreads"},
+            "save": save("png", "out"),
+        })
+    };
+    let joined = ["p001-002.png", "p3.png"].as_slice();
+    let alone = ["p1.png", "p2.png", "p3.png"].as_slice();
+    let given = ["p1.png", "p002-003.png"].as_slice();
+    let detected = "detected the spreads 1-2";
+    for (params, note, files) in [
+        (json!({"detect": true}), detected, joined),
+        (
+            json!({"detect": true}),
+            "their scores: 1-2 seam ratio",
+            joined,
+        ),
+        (
+            json!({"detect": true, "skip": "2"}),
+            "detected no spreads",
+            alone,
+        ),
+        (json!({"detect": true, "skip": "3"}), detected, joined),
+        // Without those that are given, the others are still looked at.
+        (
+            json!({"detect": true, "spreads": "2-3"}),
+            "detected no spreads",
+            given,
+        ),
+        (json!({"spreads": " 3-2 "}), "", given),
+        (json!({"spreads": "1-2-3"}), "", &["p001-003.png"]),
+        // Each of them is used.
+        (
+            json!({"detect": true, "max_seam_ratio": 0.1}),
+            "detected no spreads",
+            alone,
+        ),
+        (
+            json!({"detect": true, "min_coverage": 100}),
+            "detected no spreads",
+            alone,
+        ),
+        (
+            json!({"detect": true, "min_variation": 128}),
+            "detected no spreads",
+            alone,
+        ),
+    ] {
+        let watch = Watch::default();
+        let flow = Flow {
+            force: true,
+            ..Flow::new(&dir, Value::Null, nodes(params.clone()))
+        };
+        flow.run_with(&watch, &watch.cancel).unwrap();
+        let told = watch.told();
+        assert!(told.contains(note), "{params}: {told}");
+        let mut found = names(&dir.path().join("out"));
+        found.sort();
+        let mut files = files.to_vec();
+        files.sort();
+        assert_eq!(found, files, "{params}: {told}");
+        fs::remove_dir_all(dir.path().join("out")).unwrap();
+    }
+
+    for (params, mistake) in [
+        (json!({}), "`detect` or `spreads`"),
+        (
+            json!({"spreads": "1-3"}),
+            "`spreads` has \"1-3\": the pages have to follow",
+        ),
+        (
+            json!({"spreads": "1-2,"}),
+            "`spreads` has \"\": not page numbers",
+        ),
+        (
+            json!({"spreads": "1-2,2-3"}),
+            "page 2 is in `spreads` twice",
+        ),
+        (json!({"detect": true, "min_segments": 13}), "from 0 to 12"),
+    ] {
+        let mistakes = Flow::new(&dir, Value::Null, nodes(params))
+            .mistakes()
+            .join("\n");
+        assert!(mistakes.contains(mistake), "{mistakes}");
+    }
+    let flow = Flow::new(&dir, Value::Null, nodes(json!({"spreads": "3-4"})));
+    let error = flow.run().unwrap_err().to_string();
+    assert!(error.contains("there is no page 4"), "{error}");
 }

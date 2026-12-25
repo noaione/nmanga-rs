@@ -292,7 +292,7 @@ Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a 
 | volume | `extra` | a text for the archive title | nothing |
 | volume | `oneshot` | names say `OShot` instead of a volume | `false` |
 | volume | `chapters` | the chapters in reading order | none, which `rename` cannot do without |
-| volume | `spreads` | lists of pages that follow each other, such as `[4, 5]` | none, or detected if `join_spreads` has `detect` |
+| volume | `spreads` | lists of pages that follow each other, such as `[4, 5]` | none, or what `join_spreads` has or detects |
 | volume | `color_pages` | the pages that are in color | `detect_color` looks at each page |
 | volume | `page_names` | names for single pages | none |
 | chapter | `number` | such as `1`, `2.5` or `"1.10"` | |
@@ -303,8 +303,8 @@ Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a 
   named `i_0004`, which is page 4. If no name has a number, the first page is 1 and the others are counted
   from there. A page keeps its number when its name changes.
 - A chapter ends before the next one starts, and the last one at the end of the volume.
-- `"spreads": []` says that a volume has none. Left out, `join_spreads` detects them or warns that it
-  joined nothing.
+- `"spreads": []` says that a volume has none. Left out, `join_spreads` takes those of its own `spreads`,
+  detects them, or warns that it joined nothing.
 - `1.10` comes after `1.9` and is not `1.1`, as everywhere in nmanga. It can also be written as a
   text, `"1.10"`.
 
@@ -322,7 +322,7 @@ With a book the whole workflow runs once for each volume:
   you are told which ones they are. The ones after it are not started.
 
 `rename`, `tag`, and `save_archive` without a `name`, need a book. So does `join_spreads` without
-`detect`.
+`detect` or `spreads`.
 
 ## several folders
 
@@ -393,6 +393,21 @@ is an error.
 - A page that fails stops the run.
 - `confirm` asks once all pages before it are done, and once for each volume of a book. A no stops
   the run as Ctrl+C does. So does a run without a terminal to ask on.
+
+## finding spreads
+
+With `detect`, `join_spreads` compares the edges of pages that follow each other, and tells which spreads it
+found with their scores. Look at them before you trust them:
+
+| what is wrong | what helps |
+| --- | --- |
+| a spread was found that is none | put one of its pages into `skip`, or make the limit stricter that its scores are closest to |
+| a spread was missed | put it into `spreads`, or loosen the limits, `max_distinct` first |
+| many are wrong, or all were missed | turn `reverse` on or off, as it decides which edges are compared. Manga usually needs it, but some PDFs have the left half of a spread first |
+
+- With fewer than 18 pages there is too little to compare a spread with. It then has to have a seam ratio of 2 or
+  less, a correlation of 0.5 and a coverage of 20%, also if the limits are looser than that.
+- `spreads`, `skip` and the limits do nothing for a volume that lists its `spreads` in the book.
 
 ## speed and memory
 
@@ -578,6 +593,15 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `join_spreads` | `detect` | `true` or `false` | `false` | Find the spreads of a volume that lists none |
 | `join_spreads` | `reverse` | `true` or `false` | `false` | Put the page with the higher number on the left, as manga has it |
 | `join_spreads` | `gap` | a whole number from 0 | `0` | Pixels of white on each side of a seam |
+| `join_spreads` | `spreads` | a text |  | Spreads to join for certain in a volume that lists none, such as `4-5,12-13` |
+| `join_spreads` | `skip` | page numbers |  | Pages that `detect` leaves alone, such as `1,20-23`. The parameters below are for it too |
+| `join_spreads` | `max_distinct` | a number above 0 | `0.7` | How well two pages have to fit together compared to all others. Higher finds more, and 1 is no better than another page |
+| `join_spreads` | `max_seam_ratio` | a number above 0 | `2.5` | How much the drawing may change at the seam, where 1 is as little as within a page. Higher finds more |
+| `join_spreads` | `min_correlation` | a number from 0 to 1 | `0.25` | How alike the details on both sides of the seam have to be. Lower finds more |
+| `join_spreads` | `min_coverage` | a number from 0 to 100 | `5.0` | The percentage of the inner edges that has to be drawn on. Lower finds more |
+| `join_spreads` | `min_segments` | a whole number from 0 to 12 | `3` | How many of the 12 parts of the seam need details on both sides. Lower finds more |
+| `join_spreads` | `min_variation` | a number from 0 to 128 | `6.0` | How much the shades have to change along the seam, so that flat margins do not count. Lower finds more |
+| `join_spreads` | `height_tolerance` | a number from 0 to 100 | `2.0` | By which percentage the heights of the two pages may differ |
 | `confirm` | `text` | a text | `Continue?` | What to ask |
 | `shiftname` | `start` | a whole number from 0 | `0` | The number of the first page |
 | `shiftname` | `title` | a text |  | What comes before the number, such as `Some Manga - v01` |

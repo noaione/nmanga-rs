@@ -5,7 +5,7 @@ use gambaran::core::pixel::SampleType;
 use gambaran::edit::{self, Colour, EditError};
 use mangaspreads::{Channels, PageImage, edge_features};
 pub use mangaspreads::{
-    DetectOptions, EdgeFeatures, PageFeatures, SpreadResult, detect_from_features,
+    DetectOptions, DetectionParams, EdgeFeatures, PageFeatures, SpreadResult, detect_from_features,
 };
 
 use crate::codec::{Image, ImageError};

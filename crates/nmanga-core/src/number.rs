@@ -210,6 +210,21 @@ pub fn parse_ch_ranges(data: &str) -> Result<(Vec<u32>, bool), NumberError> {
     Ok((pages, open_ended))
 }
 
+/// The pages of a spread such as `1-2` or `1-2-3`, in page order.
+pub fn parse_spread(text: &str) -> Result<Vec<u32>, &'static str> {
+    let pages = text.trim().split('-').map(digits);
+    let mut pages = pages
+        .collect::<Option<Vec<u32>>>()
+        .filter(|pages| pages.len() > 1)
+        .ok_or("not page numbers such as 1-2")?;
+    pages.sort_unstable();
+    // The name `p001-003` would claim to have page 2 in it.
+    if pages.windows(2).any(|pair| pair[1] - pair[0] != 1) {
+        return Err("the pages have to follow each other, such as 1-2");
+    }
+    Ok(pages)
+}
+
 /// Pages picked by number, or all odd or even ones, such as `odd,10-12`. Pages count from 1.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageSelection {
@@ -310,6 +325,17 @@ mod tests {
 
     fn volume(data: &str) -> Result<Volume, NumberError> {
         data.parse()
+    }
+
+    #[test]
+    fn a_spread_is_only_pages_that_follow_each_other() {
+        assert_eq!(parse_spread(" 2-1 "), Ok(vec![1, 2]));
+        assert_eq!(parse_spread("1000-1001-1002"), Ok(vec![1000, 1001, 1002]));
+        for text in [
+            "", "1", "1-", "-1-2", "1-2abc", "a1-2", "+1-2", "1--2", "1 -2", "1-1", "1-3",
+        ] {
+            assert!(parse_spread(text).is_err(), "{text:?}");
+        }
     }
 
     #[test]

@@ -447,7 +447,7 @@ fn reads_book(node: &Node) -> bool {
         node,
         Node::SaveArchive { name: None, .. }
             | Node::DetectColor(_)
-            | Node::JoinSpreads { .. }
+            | Node::JoinSpreads(_)
             | Node::Rename
             | Node::Tag
     )

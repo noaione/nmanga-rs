@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nmanga_core::export::ExportFormat;
-use nmanga_core::number::PageSelection;
+use nmanga_core::number::{PageSelection, parse_spread};
 use nmanga_ebook::epub::RenderOptions;
 use nmanga_ebook::pdf::{BoxKind, CropTo, render};
 use nmanga_image::codec::JxlTarget;
@@ -16,6 +16,7 @@ use nmanga_image::color::Model;
 use nmanga_image::levels::{self, Levels, PeakOptions, PeakResult};
 use nmanga_image::posterize::Method;
 use nmanga_image::resize::{KERNELS, Mode, ResizeTarget};
+use nmanga_image::spreads::{DetectOptions, DetectionParams};
 use serde_json::Value;
 
 /// What travels along a link.
@@ -693,6 +694,60 @@ pub const NODES: &[NodeType] = &[
                 DefaultValue::Int(0),
                 "Pixels of white on each side of a seam",
             ),
+            param(
+                "spreads",
+                ParamKind::Text,
+                DefaultValue::Unset,
+                "Spreads to join for certain in a volume that lists none, such as `4-5,12-13`",
+            ),
+            param(
+                "skip",
+                ParamKind::Pages,
+                DefaultValue::Unset,
+                "Pages that `detect` leaves alone, such as `1,20-23`. The parameters below are for it too",
+            ),
+            param(
+                "max_distinct",
+                ParamKind::Positive,
+                DefaultValue::Float(0.7),
+                "How well two pages have to fit together compared to all others. Higher finds more, and 1 is no better than another page",
+            ),
+            param(
+                "max_seam_ratio",
+                ParamKind::Positive,
+                DefaultValue::Float(2.5),
+                "How much the drawing may change at the seam, where 1 is as little as within a page. Higher finds more",
+            ),
+            param(
+                "min_correlation",
+                ParamKind::Float(0.0, 1.0),
+                DefaultValue::Float(0.25),
+                "How alike the details on both sides of the seam have to be. Lower finds more",
+            ),
+            param(
+                "min_coverage",
+                PERCENT,
+                DefaultValue::Float(5.0),
+                "The percentage of the inner edges that has to be drawn on. Lower finds more",
+            ),
+            param(
+                "min_segments",
+                ParamKind::Int(0, 12),
+                DefaultValue::Int(3),
+                "How many of the 12 parts of the seam need details on both sides. Lower finds more",
+            ),
+            param(
+                "min_variation",
+                ParamKind::Float(0.0, 128.0),
+                DefaultValue::Float(6.0),
+                "How much the shades have to change along the seam, so that flat margins do not count. Lower finds more",
+            ),
+            param(
+                "height_tolerance",
+                PERCENT,
+                DefaultValue::Float(2.0),
+                "By which percentage the heights of the two pages may differ",
+            ),
         ],
     },
     NodeType {
@@ -998,11 +1053,7 @@ pub(crate) enum Node {
         levels: Levels,
         keep_colorspace: bool,
     },
-    JoinSpreads {
-        detect: bool,
-        reverse: bool,
-        gap: u32,
-    },
+    JoinSpreads(Box<JoinSpreads>),
     /// With what it asks.
     Confirm(String),
     Shiftname {
@@ -1059,6 +1110,17 @@ pub(crate) struct LoadEpub {
     pub path: Option<PathBuf>,
     /// How to draw its pages. Without it, its images are taken out.
     pub render: Option<RenderOptions>,
+}
+
+pub(crate) struct JoinSpreads {
+    pub reverse: bool,
+    pub gap: u32,
+    /// For a volume that lists none.
+    pub spreads: Vec<Vec<u32>>,
+    /// Pages that are not looked at.
+    pub skip: Option<PageSelection>,
+    /// How to find more of them, if it should.
+    pub detect: Option<DetectOptions>,
 }
 
 pub(crate) enum Select {
@@ -1226,16 +1288,7 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
             return Err(vec!["it needs a book, give one with `--book`".into()]);
         }
         "level" => level(args)?,
-        "join_spreads" if !book && !args.flag("detect") => {
-            return Err(vec![
-                "it needs a book with the spreads, given with `--book`, or `detect`".into(),
-            ]);
-        }
-        "join_spreads" => Node::JoinSpreads {
-            detect: args.flag("detect"),
-            reverse: args.flag("reverse"),
-            gap: args.int("gap").unwrap_or_default(),
-        },
+        "join_spreads" => Node::JoinSpreads(Box::new(join_spreads(args, book)?)),
         "confirm" => Node::Confirm(args.text("text").to_owned()),
         "shiftname" => Node::Shiftname {
             start: args.int("start").unwrap_or_default(),
@@ -1295,6 +1348,59 @@ fn document(args: &Args, extension: &str) -> Result<Option<PathBuf>, Vec<String>
         )]);
     }
     Ok(Some(file))
+}
+
+fn join_spreads(args: &Args, book: bool) -> Result<JoinSpreads, Vec<String>> {
+    let mut spreads: Vec<Vec<u32>> = Vec::new();
+    let given = args.text("spreads");
+    for text in given.split(',').filter(|_| !given.is_empty()) {
+        let pages = parse_spread(text)
+            .map_err(|error| vec![format!("`spreads` has {:?}: {error}", text.trim())])?;
+        if let Some(page) = pages
+            .iter()
+            .find(|page| spreads.iter().flatten().any(|p| p == *page))
+        {
+            return Err(vec![format!("page {page} is in `spreads` twice")]);
+        }
+        spreads.push(pages);
+    }
+    if !book && spreads.is_empty() && !args.flag("detect") {
+        return Err(vec![
+            "it needs a book with the spreads, given with `--book`, or `detect` or `spreads`"
+                .into(),
+        ]);
+    }
+    let reverse = args.flag("reverse");
+    let number = |name| args.float(name).unwrap_or_default();
+    let detect = args.flag("detect").then(|| DetectOptions {
+        rtl: reverse,
+        // So that no page of them is taken for another one.
+        pairs: spreads
+            .iter()
+            .flat_map(|pages| pages.windows(2))
+            .map(|pair| (pair[0].into(), pair[1].into()))
+            .collect(),
+        params: DetectionParams {
+            max_distinct: number("max_distinct"),
+            max_seam_ratio: number("max_seam_ratio"),
+            min_coverage: number("min_coverage") / 100.0,
+            min_segments: args.int("min_segments").unwrap_or_default(),
+            height_tol: number("height_tolerance") / 100.0,
+            min_macro_std: number("min_variation"),
+            min_corr: number("min_correlation"),
+        },
+        ..DetectOptions::default()
+    });
+    Ok(JoinSpreads {
+        reverse,
+        gap: args.int("gap").unwrap_or_default(),
+        spreads,
+        skip: match args.values.get("skip") {
+            Some(Arg::Pages(pages)) => Some(pages.clone()),
+            _ => None,
+        },
+        detect,
+    })
 }
 
 fn load_pdf(args: &Args) -> Result<LoadPdf, Vec<String>> {
@@ -1495,5 +1601,44 @@ fn infer(args: &Args) -> Result<Infer, Vec<String>> {
         Ok(infer)
     } else {
         Err(mistakes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_limits_of_a_spread_are_those_of_the_detector() {
+        let kind = NODES.iter().find(|kind| kind.name == "join_spreads");
+        let params = |given: Value| {
+            let mut args = Args::default();
+            for param in kind.unwrap().params {
+                let value = match given.get(param.name) {
+                    Some(value) => Some(param.check(value, Path::new("")).unwrap()),
+                    None => param.unset(),
+                };
+                args.values.extend(value.map(|value| (param.name, value)));
+            }
+            let join = join_spreads(&args, false).unwrap();
+            join.detect.unwrap().params
+        };
+        assert_eq!(params(json!({"detect": true})), DetectionParams::default());
+        let given = json!({
+            "detect": true, "max_distinct": 1.5, "max_seam_ratio": 4, "min_correlation": 0.5,
+            "min_coverage": 50, "min_segments": 7, "min_variation": 9, "height_tolerance": 25,
+        });
+        let expected = DetectionParams {
+            max_distinct: 1.5,
+            max_seam_ratio: 4.0,
+            min_coverage: 0.5,
+            min_segments: 7,
+            height_tol: 0.25,
+            min_macro_std: 9.0,
+            min_corr: 0.5,
+        };
+        assert_eq!(params(given), expected);
     }
 }

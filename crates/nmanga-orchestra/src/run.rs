@@ -36,14 +36,14 @@ use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::levels::{self, Levels, PagePeaks};
 use nmanga_image::optimize::{Kind as Optimizable, optimize};
 use nmanga_image::resize::resize;
-use nmanga_image::spreads::{self, DetectOptions, EdgeFeatures, PageFeatures};
+use nmanga_image::spreads::{self, EdgeFeatures, PageFeatures, SpreadResult};
 use nmanga_image::tag::{can_tag, tag_bytes};
 use nmanga_image::{color, posterize};
 use tempfile::TempDir;
 
 use crate::book::BookVolume;
 use crate::graph::{Scope, Workflow, runs};
-use crate::nodes::{Autolevel, Bits, Node, Select, format_of};
+use crate::nodes::{Autolevel, Bits, JoinSpreads, Node, Select, format_of};
 use crate::open::{Pdf, open_epub};
 use crate::save::{SaveTarget, Saved, Staging, save_target, with_files};
 
@@ -404,15 +404,32 @@ enum Job {
     Join(Vec<Page>, usize),
 }
 
+/// How well a detected spread fits, by the parameters of `join_spreads` that decide on it.
+fn scores(spread: &SpreadResult) -> Option<String> {
+    let score = spread.score.as_ref()?;
+    // With few pages there is nothing to compare it with.
+    let distinct = match score.distinct.is_nan() {
+        true => String::new(),
+        false => format!("distinct {:.2}, ", score.distinct),
+    };
+    Some(format!(
+        "{}-{} {distinct}seam ratio {:.2}, correlation {:.2}, coverage {:.0}%, segments {}",
+        spread.first,
+        spread.second,
+        score.seam_ratio,
+        score.corr,
+        score.coverage * 100.0,
+        score.segments
+    ))
+}
+
 /// Whether a node waits until every page has arrived. `infer` does not need them all, but what comes
 /// before it then never waits for the GPU, and a model has all of its pages in one go.
 pub(crate) fn needs_all(node: &Node) -> bool {
     match node {
         // Without the black of the book, each page only goes by its own.
         Node::Autolevel(autolevel) => autolevel.tolerance.is_some(),
-        Node::JoinSpreads { .. } | Node::Confirm(_) | Node::Shiftname { .. } | Node::Infer(_) => {
-            true
-        }
+        Node::JoinSpreads(_) | Node::Confirm(_) | Node::Shiftname { .. } | Node::Infer(_) => true,
         _ => false,
     }
 }
@@ -1234,8 +1251,9 @@ impl<'a> Runner<'a> {
             Node::Autolevel(autolevel) => {
                 Found::Peaks(levels::measure(&page.image()?, &autolevel.peaks)?)
             }
-            Node::JoinSpreads { detect: true, .. }
-                if self.listed_spreads().is_none()
+            Node::JoinSpreads(join)
+                if join.detect.is_some()
+                    && self.listed_spreads().is_none()
                     && page.found().is_some_and(|found| found.last.is_none()) =>
             {
                 Found::Edges(Box::new(spreads::features(&page.image()?)?))
@@ -1298,9 +1316,7 @@ impl<'a> Runner<'a> {
         let step = &self.workflow.steps[at];
         match &step.node {
             Node::Autolevel(autolevel) => Ok(self.work(at, || self.levels(at, autolevel, waiting))),
-            Node::JoinSpreads {
-                detect, reverse, ..
-            } => self.work(at, || self.pairs(at, *detect, *reverse, waiting)),
+            Node::JoinSpreads(join) => self.work(at, || self.pairs(at, join, waiting)),
             Node::Shiftname {
                 start,
                 head,
@@ -1385,8 +1401,7 @@ impl<'a> Runner<'a> {
     fn pairs(
         &self,
         at: usize,
-        detect: bool,
-        reverse: bool,
+        join: &JoinSpreads,
         waiting: Vec<Waiting>,
     ) -> Result<Vec<Job>, RunError> {
         let node = &self.workflow.steps[at].name;
@@ -1412,16 +1427,18 @@ impl<'a> Runner<'a> {
                 few(&unnamed)
             ));
         }
+        let is_skipped = |page| join.skip.as_ref().is_some_and(|skip| skip.contains(page));
         let spreads = match self.listed_spreads() {
             Some(listed) => listed.clone(),
-            None if detect => {
+            None if join.detect.is_none() && !join.spreads.is_empty() => join.spreads.clone(),
+            None if let Some(options) = &join.detect => {
                 let entries: Vec<PageFeatures> = numbers
                     .iter()
                     .filter_map(|(&number, pages)| match (&pages[..], pages.first()) {
                         ([_], Some(&index)) => match &waiting[index].found {
                             Found::Edges(features) => Some(PageFeatures {
                                 number: number.into(),
-                                features: Some((**features).clone()),
+                                features: (!is_skipped(number)).then(|| (**features).clone()),
                             }),
                             _ => None,
                         },
@@ -1434,13 +1451,11 @@ impl<'a> Runner<'a> {
                         }
                     })
                     .collect();
-                let options = DetectOptions {
-                    rtl: reverse,
-                    ..DetectOptions::default()
-                };
-                let found = spreads::detect_from_features(&entries, &options)
+                let mut found = spreads::detect_from_features(&entries, options)
                     .map_err(|error| failed(format!("cannot detect the spreads: {error}")))?;
-                let found: Vec<Vec<u32>> = found
+                found.retain(|spread| !spread.forced);
+                let scores: Vec<String> = found.iter().filter_map(scores).collect();
+                let mut found: Vec<Vec<u32>> = found
                     .iter()
                     .filter_map(|spread| {
                         let first = u32::try_from(spread.first).ok()?;
@@ -1458,6 +1473,12 @@ impl<'a> Runner<'a> {
                         _ => format!("detected the spreads {}", names.join(", ")),
                     },
                 );
+                if !scores.is_empty() {
+                    self.observer
+                        .note(node, &format!("their scores: {}", scores.join("; ")));
+                }
+                found.extend(join.spreads.iter().cloned());
+                found.sort_unstable();
                 found
             }
             None => {
@@ -1505,7 +1526,7 @@ impl<'a> Runner<'a> {
 
     /// Makes one page of a spread, which takes the place of its first page.
     fn join(&self, at: usize, mut pages: Vec<Page>) -> Result<(), RunError> {
-        let Node::JoinSpreads { reverse, gap, .. } = self.workflow.steps[at].node else {
+        let Node::JoinSpreads(join) = &self.workflow.steps[at].node else {
             unreachable!("only `join_spreads` joins")
         };
         let source = pages[0].source.clone();
@@ -1514,7 +1535,7 @@ impl<'a> Runner<'a> {
                 .iter()
                 .map(Page::image)
                 .collect::<Result<Vec<_>, _>>()?;
-            if reverse {
+            if join.reverse {
                 images.reverse();
             }
             let jpeg = pages.iter().all(|page| {
@@ -1545,7 +1566,7 @@ impl<'a> Runner<'a> {
                 }
             };
             let name = format!("{name}.{extension}").into();
-            Ok((spreads::join(&images, gap)?, name, number_text(number)))
+            Ok((spreads::join(&images, join.gap)?, name, number_text(number)))
         };
         let (image, name, number) = self
             .work(at, made)

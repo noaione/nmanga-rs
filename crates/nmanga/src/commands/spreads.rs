@@ -14,6 +14,7 @@ use clap::{Args, Subcommand};
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::export::write_bytes;
 use nmanga_core::naming::{PageName, parse_page_name};
+use nmanga_core::number::parse_spread;
 use nmanga_core::rename::rename_no_replace;
 use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::spreads::{self, DetectOptions, PageFeatures};
@@ -107,23 +108,7 @@ struct PageOptions {
 struct SpreadPages(Vec<u32>);
 
 fn pages_of_spread(text: &str) -> Result<SpreadPages, &'static str> {
-    let mut pages = text
-        .trim()
-        .split('-')
-        .map(|page| {
-            // `parse` alone would take `+1`.
-            let digits = page.bytes().all(|byte| byte.is_ascii_digit());
-            page.parse().ok().filter(|_| digits)
-        })
-        .collect::<Option<Vec<u32>>>()
-        .filter(|pages| pages.len() > 1)
-        .ok_or("not page numbers such as 1-2")?;
-    pages.sort_unstable();
-    // The name `p001-003` would claim to have page 2 in it.
-    if pages.windows(2).any(|pair| pair[1] - pair[0] != 1) {
-        return Err("the pages have to follow each other, such as 1-2");
-    }
-    Ok(SpreadPages(pages))
+    parse_spread(text).map(SpreadPages)
 }
 
 /// Files that become other files.
@@ -507,18 +492,6 @@ impl Detect {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_whole_text_has_to_be_page_numbers() {
-        let pages = |text| pages_of_spread(text).map(|SpreadPages(pages)| pages);
-        assert_eq!(pages(" 2-1 "), Ok(vec![1, 2]));
-        assert_eq!(pages("1000-1001-1002"), Ok(vec![1000, 1001, 1002]));
-        for text in [
-            "", "1", "1-", "-1-2", "1-2abc", "a1-2", "+1-2", "1--2", "1 -2", "1-1", "1-3",
-        ] {
-            assert!(pages(text).is_err(), "{text:?}");
-        }
-    }
 
     #[test]
     fn a_failed_move_is_undone() {
