@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::Duration;
 
+use eframe::egui;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
-    Align, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, CursorIcon, DragAndDrop,
-    DragValue, Frame, Id, Key, Label, Layout, Margin, Modal, Modifiers, Panel, PopupCloseBehavior,
-    Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, vec2,
+    Align, Align2, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, CursorIcon,
+    DragAndDrop, DragValue, Frame, Id, Key, Label, LayerId, Layout, Margin, Modal, Modifiers,
+    Panel, PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
+    Vec2, vec2,
 };
 use egui_snarl::NodeId;
 use egui_snarl::ui::get_selected_nodes;
@@ -39,6 +41,8 @@ use crate::plan::count;
 use crate::state::WorkflowState;
 
 const EXAMPLE: &str = include_str!("workflow/example.json");
+
+const NO_NODES: &str = "Drag a node or right-click";
 
 /// How often a run is looked at.
 const FRAME: Duration = Duration::from_millis(100);
@@ -673,8 +677,15 @@ impl WorkflowView {
         }
         self.drop_node(ui, canvas);
         if before == 0 {
-            let text = "Drag a node here from the left, or right-click";
-            ui.put(canvas, Label::new(RichText::new(text).weak()));
+            // The graph has a layer above that of the panel, and its grid would go through the text.
+            let layer = LayerId::new(egui::Order::Middle, Id::unique("no nodes"));
+            ui.ctx().layer_painter(layer).with_clip_rect(canvas).text(
+                canvas.center(),
+                Align2::CENTER_CENTER,
+                NO_NODES,
+                TextStyle::Body.resolve(ui.style()),
+                ui.visuals().weak_text_color(),
+            );
         }
         self.fit = match self.fit {
             Fit::In(0) if around.is_finite() => Fit::To(around),
@@ -1852,6 +1863,23 @@ mod tests {
             look(&shape.shape, &mut found);
         }
         found
+    }
+
+    #[test]
+    fn the_grid_is_behind_the_hint() {
+        let mut harness = window();
+        harness.state_mut().document.graph = Default::default();
+        harness.run_steps(5);
+        let shapes = &harness.output().shapes;
+        let hint = shapes.iter().position(
+            |shape| matches!(&shape.shape, Shape::Text(text) if text.galley.text() == NO_NODES),
+        );
+        let is_line = |shape: &Shape| matches!(shape, Shape::LineSegment { .. });
+        let grid = shapes.iter().rposition(|shape| match &shape.shape {
+            Shape::Vec(shapes) => shapes.iter().any(is_line),
+            shape => is_line(shape),
+        });
+        assert!(grid.unwrap() < hint.unwrap(), "{grid:?} {hint:?}");
     }
 
     #[test]
