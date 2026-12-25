@@ -18,7 +18,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 | 5 | drawing 48 PDF pages at 1200 dpi and making them smaller | 26.7 s, 5.3 to 5.7 GB | 21.1 s, 4.6 to 4.7 GB, tried | memory, speed |
 | 6 | `epub render`, 211 pages | 49.3 s | not tried | speed, threads |
 | 7 | `epub diff`, 168 images that changed | 7.9 s | not tried | speed |
-| 8 | `jxlify`, 12 pages with effort 7 | 20.8 s | 16.2 s, tried | threads |
 | 9 | saving 3 pages that wait | 215 ms | 29 ms, tried | speed |
 | 10 | copying 168 pages that stay as they are | 92 to 121 ms | 16 ms, tried | I/O |
 | 11 | `jpegify -r` from a CB7 | 4.8 s, 528 MB | not tried | I/O, memory |
@@ -68,13 +67,6 @@ pages wait, as each screenshot takes memory.
 
 Only images that changed cost time, so this is for a manga that was encoded again. Two versions of a novel with
 42 pages and 2 changed images took 0.12 s. Read the pairs in order, but compare the pixels on several threads.
-
-### 8. `jxlify` leaves cores idle
-
-`Conversion::run_plans` in `crates/nmanga/src/commands/convert.rs`.
-
-It rounds the threads of a page down. With 10 cores and 6 pages at once, each page gets one and 4 cores do
-nothing. `threads::share_of` rounds up, and is used everywhere else.
 
 ## nice to have
 

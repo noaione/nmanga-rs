@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread::available_parallelism;
 
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Subcommand};
@@ -15,6 +14,7 @@ use nmanga_core::times::set_file_times;
 use nmanga_image::codec::{self, Image, ImageError, JxlTarget};
 use nmanga_image::deblur::{MAX_ITERATIONS, Method, Params, deblur};
 use nmanga_image::resize::{KERNELS, Mode, ResizeTarget, resize};
+use nmanga_image::threads::share_of;
 
 use super::{Failure, images_in, output_for, plural, unpacked, volumes, warn_failed};
 use crate::options::{
@@ -809,8 +809,7 @@ impl Conversion<'_> {
             fs::create_dir_all(&output)
                 .wrap_err_with(|| format!("cannot make the folder {}", output.display()))?;
             let at_once = planned.len().min(self.threads as usize).max(1);
-            let cores = available_parallelism().map_or(1, |cores| cores.get());
-            let share = (cores / at_once).max(1);
+            let share = share_of(at_once);
             let results = jobs::run(label, &planned, self.threads, |(from, to)| {
                 let from = folder.join(from.file_name().unwrap_or_default());
                 write_bytes(to, &convert(&from, share).map_err(Into::into)?)
