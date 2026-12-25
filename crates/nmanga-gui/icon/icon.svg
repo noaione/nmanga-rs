@@ -1,0 +1,8 @@
+<!-- An "n" that is a page of manga: its three panels are cut by slanted gutters.
+     `scripts/icon.sh` makes the other files from this. The tile leaves the margin that icons have on macOS. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#1d1311"/>
+  <path fill="#f3e3cb" d="M222 230H480L414 434V794H222Z"/>
+  <path fill="#f0602a" d="M532 230H802V484L610 436H466Z"/>
+  <path fill="#f3e3cb" d="M610 486L802 534V794H610Z"/>
+</svg>

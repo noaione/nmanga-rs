@@ -43,6 +43,15 @@ impl eframe::App for App {
     }
 }
 
+/// `scripts/icon.sh` makes the files. The one for macOS has the margin that icons have there.
+fn icon() -> egui::IconData {
+    let file: &[u8] = match cfg!(target_os = "macos") {
+        true => include_bytes!("../icon/macos.png"),
+        false => include_bytes!("../icon/icon.png"),
+    };
+    eframe::icon_data::from_png_bytes(file).expect("the icon is a PNG")
+}
+
 /// Opens the window, with `source` in it, and comes back when it is closed. This has to be called from the
 /// main thread. Returns whether the program should be started again, for a new version of it.
 pub fn run(source: Option<PathBuf>, host: Host) -> Result<bool, String> {
@@ -52,6 +61,7 @@ pub fn run(source: Option<PathBuf>, host: Host) -> Result<bool, String> {
     let window = &keeper.state().window;
     let options = NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_icon(icon())
             .with_inner_size(window.size.unwrap_or([1440.0, 900.0]))
             .with_maximized(window.is_maximized)
             .with_min_inner_size([900.0, 560.0]),

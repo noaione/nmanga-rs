@@ -21,6 +21,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - Change what `nmanga config` has, the colors and the size of the window in its settings.
   - See when a new version is out, install it and start it from the settings. They can also download a browser
     for `load_epub`.
+- An icon, for the window and for the `.exe` files on Windows.
 
 ### Changed
 
