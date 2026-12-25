@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{
-    Button, Context, Frame, Id, Key, KeyboardShortcut, Label, Modal, Modifiers, RichText, Ui, vec2,
+    Button, Context, Frame, Id, Key, KeyboardShortcut, Label, Modal, Modifiers, RichText,
+    TextStyle, Ui, WidgetText, vec2,
 };
 use nmanga_core::export::write_bytes;
 use rfd::FileDialog;
@@ -222,7 +223,17 @@ impl OpenFile {
             Some(path) => (file_name(path), is_changed.then_some("changed")),
             None => (format!("New {}", self.what), Some("not saved")),
         };
-        let name = ui.add(Label::new(look::bold(name)).truncate());
+        // The state is short, and tells more than the end of a long name.
+        let taken = state.map_or(0.0, |state| {
+            let state = WidgetText::from(state);
+            let state = state.into_galley(ui, None, f32::INFINITY, TextStyle::Body);
+            state.size().x + ui.spacing().item_spacing.x
+        });
+        let name = ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - taken).max(0.0));
+            ui.add(Label::new(look::bold(name)).truncate())
+        });
+        let name = name.inner;
         if let Some(path) = &self.path {
             name.on_hover_text(path.display().to_string());
         }
