@@ -26,7 +26,7 @@ book, the volume to split with its chapters, its own size, and its colors. "Rece
 tab. All of that is in `gui.json`, in `~/.cache/nmanga`, or in `%LOCALAPPDATA%\nmanga` on Windows. It can be
 deleted to start over. Whether files may be replaced is only remembered for what waits in the queue.
 
-The release binaries after 0.0.1 have it. A build [from source](setup.md#building-from-source) needs
+The release binaries have it since 0.1.0. A build [from source](setup.md#building-from-source) needs
 the `gui` feature:
 
 ```sh

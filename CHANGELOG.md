@@ -6,10 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-25
+
+nmanga has a window now, and much of what it does to images, archives, EPUB and PDF files takes less time.
+
 ### Added
 
-- `nmanga gui` opens nmanga in a window, see [docs/gui.md](docs/gui.md). On Windows, `nmanga-gui.exe` does
-  that without a console.
+- `nmanga gui` opens nmanga in a window, see [docs/gui.md](docs/gui.md). On Windows,
+  `nmanga-gui-windows-x64.exe` does that without a console. It is a download of its own, which `nmanga update`
+  does not bring.
   - Edit the workflows of `orchestra` as a graph, and run them with the progress on each node.
   - Go on where the last window was closed, with the same files, inputs and chapters, or open a recent one.
   - Queue up several volumes or workflows, which then run one after another.
