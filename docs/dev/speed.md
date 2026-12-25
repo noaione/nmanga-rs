@@ -33,6 +33,7 @@ archives and the optimized files are different, as they use other levels.
 
 - The content of a PDF was read three times: for stencils, for overprint and fonts, and to plan the pages. Now one
   look gives all of it, and only pages that the changes can matter for get a second one.
+- `optimize` opened each file twice, once for its size in pixels. That was only 10 ms for 168 files.
 - The browser of `epub render` was not only waiting for us. The page gets its files while a command waits for an
   answer, so each sleep of 10 ms held them up. Now it is 1 ms.
 - Making a gray page smaller in `gambaran` freed two buffers too late. That is 200 MB for 48 pages of a PDF.
@@ -58,10 +59,10 @@ again.
 - Preparing a page once for all scores of `pdf render -b auto`: no difference, as most pages need only one.
 - `Image::thumbnail` of `gambaran` for the window, which decodes a JPEG at a smaller size: 1.3 s and not 2.2 s of
   work for 168 pages, so 0.15 s less on 6 threads. It does not average gray as light, so pages are 8 of 255 shades
-  darker on average, and up to 23.
-- `optimize` opens each file twice, once for its size in pixels. That only reads the header: 10 ms for all 168.
-- `autolevel2` decodes each page twice, as the levels depend on all pages. Keeping them would take 0.2 s of 2.0 s
-  away, and need 812 MB more.
+  darker on average, and up to 23. Doing only the first part that way, down to 450 pixels, is still up to 21
+  darker, and down to 900 pixels it is no faster.
+- `autolevel2` decodes each page twice, as the levels depend on all pages. Keeping up to 256 MB of them took 2.06 s
+  and not 2.18 s for 168 pages, but 485 MB and not 320 MB.
 
 ## already fast
 

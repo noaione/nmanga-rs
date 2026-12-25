@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::export::write_bytes;
+use nmanga_image::codec;
 use nmanga_image::optimize::{Kind, optimize};
 
 use super::{Failure, images_in, plural, volumes, warn_failed};
@@ -88,7 +89,9 @@ fn optimize_images(
     let results = jobs::run("Optimizing", &targets, threads, |(path, kind)| {
         let data = fs::read(path).wrap_err("cannot read the file")?;
         // Only reads the header, for the speed. Without it the file can still get smaller.
-        let _ = jobs::open(path);
+        if let Ok(image) = codec::open_bytes(data.clone()) {
+            jobs::count(image.size());
+        }
         let before = data.len();
         let best = optimize(data, *kind, aggressive, level)?;
         if best.len() < before {
