@@ -23,7 +23,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `--recursive` also does each `.cbz`, `.cbr` and `.cb7` in the folder, and leaves out folders without images.
   Commands that change images in place only do the folders.
 - `join_spreads` in a workflow takes the `spreads` to join without a book, pages to `skip`, and every limit
-  of the detection. It also tells the scores of the spreads that it found.
+  of the detection. It can detect them in `both_orders`, and tells the scores of the spreads that it found.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.
 - Building from source needs Rust 1.101 or newer.
 - Release builds no longer contain the folders of whoever built them.

@@ -9,7 +9,7 @@
 
 mod preview;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
@@ -36,7 +36,7 @@ use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::levels::{self, Levels, PagePeaks};
 use nmanga_image::optimize::{Kind as Optimizable, optimize};
 use nmanga_image::resize::resize;
-use nmanga_image::spreads::{self, EdgeFeatures, PageFeatures, SpreadResult};
+use nmanga_image::spreads::{self, DetectOptions, EdgeFeatures, PageFeatures, SpreadResult};
 use nmanga_image::tag::{can_tag, tag_bytes};
 use nmanga_image::{color, posterize};
 use tempfile::TempDir;
@@ -401,19 +401,74 @@ enum Job {
     Infer(Page, usize),
     Level(Page, usize, Option<Levels>),
     /// The pages of a spread for this step, in the order of their numbers.
-    Join(Vec<Page>, usize),
+    Join(Vec<Page>, usize, Order),
+}
+
+/// Where the first page of a spread is.
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    LeftToRight,
+    RightToLeft,
+}
+
+fn order_of(spread: &SpreadResult) -> Order {
+    match spread.left == spread.first {
+        true => Order::LeftToRight,
+        false => Order::RightToLeft,
+    }
+}
+
+/// The spreads that are not given in `options` already.
+fn detect(
+    entries: &[PageFeatures],
+    options: &DetectOptions,
+    both_orders: bool,
+) -> Result<Vec<SpreadResult>, Box<dyn Error>> {
+    let mut found = spreads::detect_from_features(entries, options)?;
+    if both_orders {
+        let other = DetectOptions {
+            rtl: !options.rtl,
+            ..options.clone()
+        };
+        found.extend(spreads::detect_from_features(entries, &other)?);
+    }
+    found.retain(|spread| !spread.forced);
+    // The one that fits best gets a page that is in several, as within one order.
+    let fit = |spread: &SpreadResult| {
+        let score = spread.score.as_ref();
+        score.map_or(f64::INFINITY, |score| match score.distinct.is_nan() {
+            true => score.seam_ratio,
+            false => score.distinct,
+        })
+    };
+    found.sort_by(|one, other| fit(one).total_cmp(&fit(other)));
+    let mut used = HashSet::new();
+    found.retain(|spread| {
+        let is_free = !used.contains(&spread.first) && !used.contains(&spread.second);
+        if is_free {
+            used.extend([spread.first, spread.second]);
+        }
+        is_free
+    });
+    found.sort_by_key(|spread| spread.first);
+    Ok(found)
 }
 
 /// How well a detected spread fits, by the parameters of `join_spreads` that decide on it.
-fn scores(spread: &SpreadResult) -> Option<String> {
+fn scores(spread: &SpreadResult, tells_order: bool) -> Option<String> {
     let score = spread.score.as_ref()?;
     // With few pages there is nothing to compare it with.
     let distinct = match score.distinct.is_nan() {
         true => String::new(),
         false => format!("distinct {:.2}, ", score.distinct),
     };
+    let order = match order_of(spread) {
+        _ if !tells_order => "",
+        Order::LeftToRight => "left to right, ",
+        Order::RightToLeft => "right to left, ",
+    };
     Some(format!(
-        "{}-{} {distinct}seam ratio {:.2}, correlation {:.2}, coverage {:.0}%, segments {}",
+        "{}-{} {order}{distinct}seam ratio {:.2}, correlation {:.2}, coverage {:.0}%, segments {}",
         spread.first,
         spread.second,
         score.seam_ratio,
@@ -934,7 +989,7 @@ impl<'a> Runner<'a> {
                             Job::Emit(page, at) => self.emit(at, 0, page),
                             Job::Infer(page, at) => self.infer(at, page),
                             Job::Level(page, at, levels) => self.level(at, page, levels),
-                            Job::Join(pages, at) => self.join(at, pages),
+                            Job::Join(pages, at, order) => self.join(at, pages, order),
                         };
                         if let Err(error) = result {
                             let mut failed = lock(&failed);
@@ -1428,9 +1483,16 @@ impl<'a> Runner<'a> {
             ));
         }
         let is_skipped = |page| join.skip.as_ref().is_some_and(|skip| skip.contains(page));
-        let spreads = match self.listed_spreads() {
-            Some(listed) => listed.clone(),
-            None if join.detect.is_none() && !join.spreads.is_empty() => join.spreads.clone(),
+        let usual = match join.reverse {
+            true => Order::RightToLeft,
+            false => Order::LeftToRight,
+        };
+        let as_given = |pages: &Vec<u32>| (pages.clone(), usual);
+        let spreads: Vec<(Vec<u32>, Order)> = match self.listed_spreads() {
+            Some(listed) => listed.iter().map(as_given).collect(),
+            None if join.detect.is_none() && !join.spreads.is_empty() => {
+                join.spreads.iter().map(as_given).collect()
+            }
             None if let Some(options) = &join.detect => {
                 let entries: Vec<PageFeatures> = numbers
                     .iter()
@@ -1451,20 +1513,23 @@ impl<'a> Runner<'a> {
                         }
                     })
                     .collect();
-                let mut found = spreads::detect_from_features(&entries, options)
+                let found = detect(&entries, options, join.both_orders)
                     .map_err(|error| failed(format!("cannot detect the spreads: {error}")))?;
-                found.retain(|spread| !spread.forced);
-                let scores: Vec<String> = found.iter().filter_map(scores).collect();
-                let mut found: Vec<Vec<u32>> = found
+                let scores: Vec<String> = found
                     .iter()
-                    .filter_map(|spread| {
-                        let first = u32::try_from(spread.first).ok()?;
-                        Some(vec![first, u32::try_from(spread.second).ok()?])
-                    })
+                    .filter_map(|spread| scores(spread, join.both_orders))
                     .collect();
                 let names: Vec<String> = found
                     .iter()
-                    .map(|pages| format!("{}-{}", pages[0], pages[1]))
+                    .map(|spread| format!("{}-{}", spread.first, spread.second))
+                    .collect();
+                let mut found: Vec<(Vec<u32>, Order)> = found
+                    .iter()
+                    .filter_map(|spread| {
+                        let first = u32::try_from(spread.first).ok()?;
+                        let pages = vec![first, u32::try_from(spread.second).ok()?];
+                        Some((pages, order_of(spread)))
+                    })
                     .collect();
                 self.observer.note(
                     node,
@@ -1477,8 +1542,8 @@ impl<'a> Runner<'a> {
                     self.observer
                         .note(node, &format!("their scores: {}", scores.join("; ")));
                 }
-                found.extend(join.spreads.iter().cloned());
-                found.sort_unstable();
+                found.extend(join.spreads.iter().map(as_given));
+                found.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
                 found
             }
             None => {
@@ -1490,7 +1555,7 @@ impl<'a> Runner<'a> {
         };
 
         let mut problems = Vec::new();
-        for &number in spreads.iter().flatten() {
+        for &number in spreads.iter().flat_map(|(pages, _)| pages) {
             match numbers.get(&number).map(Vec::as_slice) {
                 Some([_]) => {}
                 None | Some([]) => problems.push(format!("there is no page {number}")),
@@ -1512,12 +1577,12 @@ impl<'a> Runner<'a> {
         let mut pages: Vec<Option<Page>> = waiting.into_iter().map(|w| Some(w.page)).collect();
         let mut jobs: Vec<Job> = spreads
             .iter()
-            .map(|spread| {
+            .map(|(spread, order)| {
                 let taken = spread
                     .iter()
                     .filter_map(|number| pages[numbers[number][0]].take())
                     .collect();
-                Job::Join(taken, at)
+                Job::Join(taken, at, *order)
             })
             .collect();
         jobs.extend(pages.into_iter().flatten().map(|page| Job::Emit(page, at)));
@@ -1525,7 +1590,7 @@ impl<'a> Runner<'a> {
     }
 
     /// Makes one page of a spread, which takes the place of its first page.
-    fn join(&self, at: usize, mut pages: Vec<Page>) -> Result<(), RunError> {
+    fn join(&self, at: usize, mut pages: Vec<Page>, order: Order) -> Result<(), RunError> {
         let Node::JoinSpreads(join) = &self.workflow.steps[at].node else {
             unreachable!("only `join_spreads` joins")
         };
@@ -1535,7 +1600,7 @@ impl<'a> Runner<'a> {
                 .iter()
                 .map(Page::image)
                 .collect::<Result<Vec<_>, _>>()?;
-            if join.reverse {
+            if order == Order::RightToLeft {
                 images.reverse();
             }
             let jpeg = pages.iter().all(|page| {

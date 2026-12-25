@@ -404,6 +404,7 @@ found with their scores. Look at them before you trust them:
 | a spread was found that is none | put one of its pages into `skip`, or make the limit stricter that its scores are closest to |
 | a spread was missed | put it into `spreads`, or loosen the limits, `max_distinct` first |
 | many are wrong, or all were missed | turn `reverse` on or off, as it decides which edges are compared. Manga usually needs it, but some PDFs have the left half of a spread first |
+| some have the left half first, and others the right one | `both_orders` |
 
 - With fewer than 18 pages there is too little to compare a spread with. It then has to have a seam ratio of 2 or
   less, a correlation of 0.5 and a coverage of 20%, also if the limits are looser than that.
@@ -594,6 +595,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `join_spreads` | `reverse` | `true` or `false` | `false` | Put the page with the higher number on the left, as manga has it |
 | `join_spreads` | `gap` | a whole number from 0 | `0` | Pixels of white on each side of a seam |
 | `join_spreads` | `spreads` | a text |  | Spreads to join for certain in a volume that lists none, such as `4-5,12-13` |
+| `join_spreads` | `both_orders` | `true` or `false` | `false` | Let `detect` compare pages in both orders, and join each spread in the one that fits. `reverse` is then only for those that are listed |
 | `join_spreads` | `skip` | page numbers |  | Pages that `detect` leaves alone, such as `1,20-23`. The parameters below are for it too |
 | `join_spreads` | `max_distinct` | a number above 0 | `0.7` | How well two pages have to fit together compared to all others. Higher finds more, and 1 is no better than another page |
 | `join_spreads` | `max_seam_ratio` | a number above 0 | `2.5` | How much the drawing may change at the seam, where 1 is as little as within a page. Higher finds more |

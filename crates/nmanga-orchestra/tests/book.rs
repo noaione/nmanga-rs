@@ -841,6 +841,40 @@ fn spreads_are_detected() {
         fs::remove_dir_all(dir.path().join("out")).unwrap();
     }
 
+    // The same drawing again, with its right half first.
+    put("p4.png", page(&|x, y| band(x + 200, y))).unwrap();
+    put("p5.png", page(&|x, y| band(x, y))).unwrap();
+    let both = "detected the spreads 1-2, 4-5";
+    let told_order = "4-5 right to left, seam ratio";
+    for (params, note) in [
+        (json!({"detect": true}), detected),
+        (
+            json!({"detect": true, "reverse": true}),
+            "detected the spreads 4-5",
+        ),
+        (json!({"detect": true, "both_orders": true}), both),
+        (
+            json!({"detect": true, "both_orders": true, "reverse": true}),
+            told_order,
+        ),
+    ] {
+        let watch = Watch::default();
+        let flow = Flow {
+            force: true,
+            ..Flow::new(&dir, Value::Null, nodes(params.clone()))
+        };
+        flow.run_with(&watch, &watch.cancel).unwrap();
+        let told = watch.told();
+        assert!(told.contains(note), "{params}: {told}");
+        let out = dir.path().join("out");
+        if params["both_orders"] == true {
+            let [one, other] =
+                ["p001-002.png", "p004-005.png"].map(|name| fs::read(out.join(name)));
+            assert!(one.unwrap() == other.unwrap(), "{params}");
+        }
+        fs::remove_dir_all(out).unwrap();
+    }
+
     for (params, mistake) in [
         (json!({}), "`detect` or `spreads`"),
         (
@@ -862,7 +896,7 @@ fn spreads_are_detected() {
             .join("\n");
         assert!(mistakes.contains(mistake), "{mistakes}");
     }
-    let flow = Flow::new(&dir, Value::Null, nodes(json!({"spreads": "3-4"})));
+    let flow = Flow::new(&dir, Value::Null, nodes(json!({"spreads": "5-6"})));
     let error = flow.run().unwrap_err().to_string();
-    assert!(error.contains("there is no page 4"), "{error}");
+    assert!(error.contains("there is no page 6"), "{error}");
 }

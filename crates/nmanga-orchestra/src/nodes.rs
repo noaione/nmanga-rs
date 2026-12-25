@@ -700,6 +700,11 @@ pub const NODES: &[NodeType] = &[
                 DefaultValue::Unset,
                 "Spreads to join for certain in a volume that lists none, such as `4-5,12-13`",
             ),
+            flag(
+                "both_orders",
+                false,
+                "Let `detect` compare pages in both orders, and join each spread in the one that fits. `reverse` is then only for those that are listed",
+            ),
             param(
                 "skip",
                 ParamKind::Pages,
@@ -1119,6 +1124,8 @@ pub(crate) struct JoinSpreads {
     pub spreads: Vec<Vec<u32>>,
     /// Pages that are not looked at.
     pub skip: Option<PageSelection>,
+    /// Whether a spread that is found can be in the other order than `reverse` says.
+    pub both_orders: bool,
     /// How to find more of them, if it should.
     pub detect: Option<DetectOptions>,
 }
@@ -1399,6 +1406,7 @@ fn join_spreads(args: &Args, book: bool) -> Result<JoinSpreads, Vec<String>> {
             Some(Arg::Pages(pages)) => Some(pages.clone()),
             _ => None,
         },
+        both_orders: args.flag("both_orders"),
         detect,
     })
 }
