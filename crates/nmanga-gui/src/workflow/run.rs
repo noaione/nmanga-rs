@@ -17,13 +17,14 @@ use nmanga_orchestra::{
     Goal, LoadError, NodeProgress, Observer, Options, Progress, RunError, Saved, Setup, Workflow,
     check_file, run,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::parts::Level;
 use crate::plan::count;
 
 /// A workflow with all that a run depends on.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Order {
     pub file: Value,
     /// Relative paths in the workflow count from its folder.
@@ -462,6 +463,18 @@ impl Board {
         if is_done {
             self.progress().next_volume();
         }
+    }
+
+    /// From 0 to 1, how much of the volume that runs is done. Each node counts the same.
+    pub fn part(&self) -> f32 {
+        let progress = self.progress();
+        let parts = progress.0.iter().zip(progress.goals());
+        let parts = parts.map(|(node, goal)| match goal.pages {
+            _ if goal.reached => 1.0,
+            Some(pages) => (node.sum() as f32 / pages.max(1) as f32).min(1.0),
+            None => 0.0,
+        });
+        parts.sum::<f32>() / progress.0.len().max(1) as f32
     }
 
     /// By the names of the nodes.

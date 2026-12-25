@@ -3,22 +3,21 @@
 mod canvas;
 mod document;
 mod preview;
+mod queue;
 mod run;
 mod wires;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, TryRecvError};
-use std::time::Duration;
 
 use eframe::egui;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
     Align, Align2, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, CursorIcon,
-    DragAndDrop, DragValue, Frame, Id, Key, Label, LayerId, Layout, Margin, Modal, Modifiers,
-    Panel, PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
-    Vec2, vec2,
+    DragAndDrop, DragValue, Frame, Id, Key, Label, LayerId, Layout, Margin, Modifiers, Panel,
+    PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui, Vec2,
+    vec2,
 };
 use egui_snarl::NodeId;
 use egui_snarl::ui::get_selected_nodes;
@@ -31,25 +30,23 @@ use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
 pub use document::on_one_line;
 use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
 use preview::{Choice, PreviewPanel};
+pub use queue::Request;
+use queue::{Entry, Queue, Stage};
 pub use run::GONE;
 #[cfg(feature = "epub-render")]
 pub use run::browser;
-use run::{Board, Checker, Findings, Job, Order, Told, clock};
+use run::{Board, Checker, Findings, Order, clock};
 
 use crate::drops::dropped_on;
 use crate::files::{Next, Now, OpenFile, SAVE, Step};
 use crate::history::{History, typed_into};
 use crate::look::{self, palette};
 use crate::parts::{Level, field, file_name, say_in, show_folder, steady};
-use crate::plan::count;
 use crate::state::WorkflowState;
 
 const EXAMPLE: &str = include_str!("workflow/example.json");
 
 const NO_NODES: &str = "Drag a node or right-click";
-
-/// How often a run is looked at.
-const FRAME: Duration = Duration::from_millis(100);
 
 pub struct WorkflowView {
     document: Document,
@@ -74,13 +71,14 @@ pub struct WorkflowView {
 
     checker: Checker,
     had_focus: bool,
-    job: Option<Job>,
-    board: Option<Board>,
+    pub queue: Queue,
+    /// The run that was seen last, to see when another one starts.
+    last_run: Option<u64>,
+    /// The run of this workflow that is shown.
+    shown: Option<u64>,
+    /// The workflow was changed since it ended, so its numbers and errors do not count any more.
+    is_outdated: bool,
     messages: Vec<(Level, String)>,
-    /// Where the last run saved to.
-    finished: Option<PathBuf>,
-    /// A `confirm` node asks this.
-    question: Option<(String, Sender<bool>)>,
     preview: PreviewPanel,
 }
 
@@ -107,11 +105,11 @@ impl Default for WorkflowView {
             force: false,
             checker: Checker::default(),
             had_focus: false,
-            job: None,
-            board: None,
+            queue: Queue::default(),
+            last_run: None,
+            shown: None,
+            is_outdated: false,
             messages: Vec::new(),
-            finished: None,
-            question: None,
             preview: PreviewPanel::default(),
         }
     }
@@ -166,7 +164,7 @@ impl WorkflowView {
     }
 
     pub fn is_running(&self) -> bool {
-        self.job.is_some()
+        self.queue.is_running()
     }
 
     pub fn is_changed(&self) -> bool {
@@ -185,6 +183,7 @@ impl WorkflowView {
             volumes: self.volumes.clone(),
             is_recursive: self.is_recursive,
             threads: Some(self.threads),
+            queue: self.queue.left(),
         }
     }
 
@@ -192,6 +191,7 @@ impl WorkflowView {
         (self.values, self.book, self.volumes) = (state.inputs, state.book, state.volumes);
         self.is_recursive = state.is_recursive;
         self.file.recent = state.recent;
+        self.queue.restore(state.queue);
         self.threads = state.threads.unwrap_or(self.threads).clamp(1, 1024);
         if let Some(path) = state.file {
             self.open(path);
@@ -206,8 +206,10 @@ impl WorkflowView {
         self.history = History::new(&document);
         self.file.show(self.history.key.clone(), file);
         self.document = document;
-        (self.selected, self.draft, self.board, self.finished) = (None, None, None, None);
+        (self.selected, self.draft) = (None, None);
         self.messages.clear();
+        self.shown = self.last_run.filter(|id| self.is_of_file(*id));
+        self.is_outdated = false;
         self.checker = Checker::default();
         self.preview.forget();
         self.view.wires.selected = None;
@@ -244,9 +246,6 @@ impl WorkflowView {
     }
 
     fn leave(&mut self, next: Next) {
-        if self.job.is_some() {
-            return self.say(Level::Warning, "Stop the run first");
-        }
         let step = self.file.leave(&self.document.to_json(), next);
         self.follow_file(step);
     }
@@ -328,89 +327,105 @@ impl WorkflowView {
         }
     }
 
-    fn can_run(&self) -> bool {
+    /// Whether a run is of the workflow that is open. One without a file is told by what is in it.
+    fn is_of_file(&self, run: u64) -> bool {
+        let entry = self.queue.entry(run);
+        entry.is_some_and(|Entry { request, .. }| {
+            let path = &self.file.path;
+            request.order.path == *path
+                && (path.is_some() || request.order.file == self.order().file)
+        })
+    }
+
+    fn is_fine(&self) -> bool {
         let findings = self.checker.findings.as_ref();
-        self.job.is_none() && findings.is_some_and(|findings| findings.mistakes.is_empty())
+        findings.is_some_and(|findings| findings.mistakes.is_empty())
+    }
+
+    fn can_run(&self) -> bool {
+        !self.is_running() && self.is_fine()
+    }
+
+    fn request(&self) -> Request {
+        let file = self.file.path.as_deref().map(file_name);
+        let name = Some(self.document.name.trim()).filter(|name| !name.is_empty());
+        Request {
+            name: name.map_or_else(|| file.unwrap_or("Workflow".into()), str::to_owned),
+            order: self.order(),
+            threads: self.threads,
+            force: self.force,
+        }
     }
 
     fn run(&mut self, context: &Context) {
-        self.messages.clear();
-        (self.board, self.finished) = (None, None);
-        // The run needs the memory of the GPU.
-        self.preview.rest();
-        self.job = Some(Job::start(self.order(), self.threads, self.force, context));
+        self.queue.run(self.request(), context);
+        self.follow_queue();
     }
 
-    /// Asks a run to stop.
-    pub fn stop(&mut self) {
-        if let Some(job) = &self.job {
-            job.cancel.cancel();
-            // Without an answer the run goes on to where it sees that.
-            self.question = None;
+    fn add_to_queue(&mut self) {
+        self.messages.clear();
+        match self.queue.add(self.request()) {
+            true => self.say(Level::Info, "Added to the queue"),
+            false => self.say(Level::Warning, "The queue has this already"),
         }
+    }
+
+    /// Asks a run to stop, and the queue with it.
+    pub fn stop(&mut self) {
+        self.queue.stop();
+    }
+
+    /// Shows the run that started, if it is one of this workflow.
+    fn follow_queue(&mut self) {
+        let run = self.queue.running().map(|(entry, _)| entry.id);
+        if run == self.last_run {
+            return;
+        }
+        self.last_run = run;
+        // The one before may have written what this workflow reads.
+        self.checker.check_again();
+        let Some(run) = run else {
+            return;
+        };
+        // The run needs the memory of the GPU.
+        self.preview.rest();
+        if self.is_of_file(run) {
+            (self.shown, self.is_outdated) = (Some(run), false);
+            self.messages.clear();
+        }
+    }
+
+    /// The run of this workflow that is shown.
+    fn shown_run(&self) -> Option<&Entry> {
+        self.queue.entry(self.shown?)
     }
 
     /// The numbers and errors of a run are about the workflow as it was.
     fn forget_run(&mut self) {
-        if self.job.is_none() {
-            self.board = None;
-            self.messages.retain(|(level, _)| *level != Level::Error);
-        }
+        self.messages.retain(|(level, _)| *level != Level::Error);
+        let run = self.shown_run();
+        self.is_outdated |= run.is_some_and(|run| run.stage != Stage::Running);
     }
 
-    /// Takes over what the run has done since the last frame.
-    fn follow_job(&mut self) {
-        while let Some(job) = &self.job {
-            match job.told.try_recv() {
-                Err(TryRecvError::Empty) => return,
-                Ok(Told::Started(board)) => self.board = Some(board),
-                Ok(Told::Say(level, text)) => self.say(level, text),
-                Ok(Told::Ask(text, reply)) => {
-                    if !job.cancel.is_cancelled() {
-                        self.question = Some((text, reply));
-                    }
-                }
-                Ok(Told::Done(done)) => self.end(done),
-                Err(TryRecvError::Disconnected) => self.end(Err((Level::Error, GONE.to_owned()))),
-            }
-        }
+    fn board(&self) -> Option<&Board> {
+        let run = self.shown_run().filter(|_| !self.is_outdated);
+        run?.board.as_ref()
     }
 
-    fn end(&mut self, done: Result<Vec<nmanga_orchestra::Saved>, (Level, String)>) {
-        let time = self.job.take().map(|job| job.start.elapsed());
-        if let Some(board) = &mut self.board {
-            board.end(done.is_ok());
-        }
-        match done {
-            Ok(saved) => {
-                for target in saved {
-                    let path = target.path.display();
-                    match target.pages {
-                        0 => self.say(Level::Warning, format!("Nothing to save to {path}")),
-                        pages => {
-                            let text = format!("Saved {} to {path}", count(pages, "page"));
-                            self.say(Level::Info, text);
-                            self.finished = match target.path.is_dir() {
-                                true => Some(target.path),
-                                false => target.path.parent().map(Path::to_path_buf),
-                            };
-                        }
-                    }
-                }
-                let time = clock(time.unwrap_or_default());
-                self.say(Level::Info, format!("Done in {time}"));
-            }
-            Err((level, text)) => self.say(level, text),
-        }
-        self.checker.check_again();
+    /// Those of the run, and then those about the file.
+    fn all_messages(&self) -> Vec<(Level, String)> {
+        let of_run = self.shown_run().map_or(&[][..], |run| &run.messages);
+        let of_run = of_run
+            .iter()
+            .filter(|(level, _)| !self.is_outdated || *level != Level::Error);
+        of_run.chain(&self.messages).cloned().collect()
     }
 
     /// Belongs into every frame, also while another view is shown.
     pub fn update(&mut self, context: &Context) {
-        self.follow_job();
-        if self.job.is_some() {
-            context.request_repaint_after(FRAME);
-        }
+        self.queue.follow(context);
+        self.follow_queue();
+        self.queue.ask(context);
         // Something else may have changed the files meanwhile.
         let has_focus = context.input(|input| input.focused);
         if has_focus && !self.had_focus {
@@ -466,10 +481,11 @@ impl WorkflowView {
             // It does not need the inputs that only a run does.
             others.retain(|(level, _)| *level != Level::Info);
         }
-        if !others.is_empty() || !self.messages.is_empty() {
+        others.extend(self.all_messages());
+        if !others.is_empty() {
             Panel::bottom("workflow messages")
                 .frame(side.inner_margin(Margin::symmetric(16, 10)))
-                .show(ui, |ui| self.messages(ui, &others));
+                .show(ui, |ui| Self::messages(ui, &others));
         }
         CentralPanel::default()
             .frame(Frame::new().fill(palette(ui).canvas))
@@ -477,7 +493,9 @@ impl WorkflowView {
                 true => self.show_preview(ui, order.clone()),
                 false => self.canvas(ui, &by_node),
             });
-        self.ask(ui.ctx());
+        if self.file.is_asking() {
+            self.with_file(|file, now| file.ask(ui.ctx(), now));
+        }
 
         // Not in the middle of a drag.
         if !ui.input(|input| input.pointer.any_down()) {
@@ -489,7 +507,7 @@ impl WorkflowView {
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
-        if self.question.is_some() || self.file.is_asking() {
+        if self.queue.question.is_some() || self.file.is_asking() {
             return;
         }
         let pressed = |shortcut| ui.input_mut(|input| input.consume_shortcut(shortcut));
@@ -532,20 +550,14 @@ impl WorkflowView {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let is_idle = self.job.is_none();
-            if ui.add_enabled(is_idle, Button::new("New")).clicked() {
+            if ui.button("New").clicked() {
                 self.leave(Next::New);
             }
-            if ui
-                .add_enabled(is_idle, Button::new("Open workflow…"))
-                .clicked()
-            {
+            if ui.button("Open workflow…").clicked() {
                 self.leave(Next::Open(None));
             }
-            let picked = ui.add_enabled_ui(is_idle, |ui| {
-                self.file.recent.menu(ui, self.file.path.as_deref())
-            });
-            if let Some(path) = picked.inner {
+            let picked = self.file.recent.menu(ui, self.file.path.as_deref());
+            if let Some(path) = picked {
                 self.open(path);
             }
             if ui.button("Save").clicked() {
@@ -636,14 +648,14 @@ impl WorkflowView {
         (by_node, others)
     }
 
-    fn messages(&self, ui: &mut Ui, mistakes: &[(Level, String)]) {
+    fn messages(ui: &mut Ui, messages: &[(Level, String)]) {
         ui.spacing_mut().item_spacing.y = 3.0;
         ScrollArea::vertical()
             .max_height(132.0)
             .auto_shrink([false, true])
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                for (level, text) in mistakes.iter().chain(&self.messages) {
+                for (level, text) in messages {
                     say_in(ui, *level, text);
                 }
             });
@@ -694,7 +706,7 @@ impl WorkflowView {
 
     fn canvas(&mut self, ui: &mut Ui, mistakes: &ByNode) {
         let palette = palette(ui);
-        let statuses = self.board.as_ref().map(Board::statuses).unwrap_or_default();
+        let statuses = self.board().map(Board::statuses).unwrap_or_default();
         let canvas = ui.max_rect();
         let before = self.document.graph.nodes().count();
         let mut viewer = Viewer {
@@ -754,36 +766,58 @@ impl WorkflowView {
             title: node.kind.title,
         });
         let nodes: Vec<Choice> = nodes.collect();
-        let is_running = self.job.is_some();
+        let is_running = self.is_running();
         self.preview
             .show(ui, order, &nodes, &mut self.selected, is_running);
     }
 
-    /// The button that runs the workflow, or stops it.
+    /// The buttons that run the workflow, or stop it.
     fn runner(&mut self, ui: &mut Ui) {
-        if let Some(folder) = self.finished.clone()
+        let folder = self.shown_run().and_then(|run| run.folder.clone());
+        if let Some(folder) = folder
             && ui.button("Show the folder").clicked()
             && let Err(error) = show_folder(&folder)
         {
             self.say(Level::Error, format!("cannot show the folder: {error}"));
         }
-        let size = vec2(ui.available_width(), 36.0);
-        let Some(job) = &self.job else {
-            if look::primary(ui, self.can_run(), size, "Run").clicked() {
-                self.run(ui.ctx());
+        let running = self.queue.running().map(|(run, job)| {
+            let is_stopping = job.cancel.is_cancelled();
+            let text = match is_stopping {
+                true => "Stopping…".to_owned(),
+                false => format!("Running for {}", clock(job.start.elapsed())),
+            };
+            let name = (self.shown != Some(run.id)).then(|| run.request.name.clone());
+            (text, name, is_stopping)
+        });
+        if let Some((text, name, _)) = &running {
+            if let Some(name) = name {
+                ui.add(Label::new(look::bold(name)).truncate());
             }
-            return;
-        };
-        let text = match job.cancel.is_cancelled() {
-            true => "Stopping…".to_owned(),
-            false => format!("Running for {}", clock(job.start.elapsed())),
-        };
-        let is_stopping = job.cancel.is_cancelled();
-        ui.weak(text);
-        let stop = Button::new((Atom::grow(), "Stop", Atom::grow())).min_size(size);
-        if ui.add_enabled(!is_stopping, stop).clicked() {
-            self.stop();
+            ui.weak(text);
         }
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            let size = vec2(width, 36.0);
+            let wide = |text| Button::new((Atom::grow(), text, Atom::grow())).min_size(size);
+            match running {
+                Some((.., is_stopping)) => {
+                    if ui.add_enabled(!is_stopping, wide("Stop")).clicked() {
+                        self.stop();
+                    }
+                }
+                None => {
+                    if look::primary(ui, self.can_run(), size, "Run").clicked() {
+                        self.run(ui.ctx());
+                    }
+                }
+            }
+            if ui
+                .add_enabled(self.is_fine(), wide("Add to queue"))
+                .clicked()
+            {
+                self.add_to_queue();
+            }
+        });
     }
 
     /// A field for a name that has to fit. Gives the new one once it does.
@@ -1008,41 +1042,6 @@ impl WorkflowView {
         path_field(ui, &name, "", kind, value, false);
         is_removed
     }
-
-    fn ask(&mut self, context: &Context) {
-        if self.file.is_asking() {
-            self.with_file(|file, now| file.ask(context, now));
-        }
-        let Some((text, _)) = &self.question else {
-            return;
-        };
-        let frame = Frame::window(&context.global_style()).inner_margin(20);
-        let modal = Modal::new(Id::unique("workflow question")).frame(frame);
-        // A click next to it is no answer for a run.
-        let (yes, no) = modal
-            .show(context, |ui| {
-                ui.set_width(460.0);
-                ui.heading("Go on?");
-                ui.add_space(4.0);
-                ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| ui.label(text));
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let size = vec2(0.0, ui.spacing().interact_size.y);
-                    let yes = look::primary(ui, true, size, "Go on").clicked();
-                    (yes, ui.button("Stop").clicked())
-                })
-                .inner
-            })
-            .inner;
-        if (yes || no)
-            && let Some((_, reply)) = self.question.take()
-        {
-            // The run may have ended meanwhile.
-            let _ = reply.send(yes);
-        }
-    }
 }
 
 /// A text field, with a button for a path or for a word that it takes. `is_link` is for the name of an
@@ -1212,7 +1211,7 @@ fn show_param(
 #[cfg(test)]
 mod tests {
     use std::thread;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use eframe::egui::{
         Event, MouseWheelSource, MouseWheelUnit, OutputCommand, PointerButton, Role, Shape,
@@ -1268,8 +1267,8 @@ mod tests {
     }
 
     fn messages(harness: &Window) -> String {
-        let messages = harness.state().messages.iter();
-        let messages: Vec<&str> = messages.map(|(_, text)| text.as_str()).collect();
+        let messages = harness.state().all_messages();
+        let messages: Vec<&str> = messages.iter().map(|(_, text)| text.as_str()).collect();
         messages.join("\n")
     }
 
@@ -1342,7 +1341,7 @@ mod tests {
             messages(&harness)
         );
         assert!(output.join("002.jpg").is_file());
-        let statuses = harness.state().board.as_ref().unwrap().statuses();
+        let statuses = harness.state().board().unwrap().statuses();
         assert!(
             statuses["save"].text.starts_with("3 pages · "),
             "{}",
@@ -1841,7 +1840,7 @@ mod tests {
         wait(&mut harness, WorkflowView::can_run);
         for (button, is_saved) in [("Stop", false), ("Go on", true)] {
             click(&mut harness, "Run");
-            wait(&mut harness, |view| view.question.is_some());
+            wait(&mut harness, |view| view.queue.question.is_some());
             // The one of the question comes last.
             harness.get_all_by_label(button).last().unwrap().click();
             wait(&mut harness, |view| !view.is_running());
@@ -1857,7 +1856,7 @@ mod tests {
         harness.state_mut().force = true;
         harness.run_steps(2);
         click(&mut harness, "Run");
-        wait(&mut harness, |view| view.question.is_some());
+        wait(&mut harness, |view| view.queue.question.is_some());
         harness.state_mut().stop();
         wait(&mut harness, |view| !view.is_running());
         assert!(
@@ -1865,6 +1864,58 @@ mod tests {
             "{}",
             messages(&harness)
         );
+    }
+
+    #[test]
+    fn the_queue_goes_on_while_something_else_is_open() {
+        let dir = TempDir::new().unwrap();
+        let mut harness = window();
+        let nodes = json!({"last": {"type": "confirm", "from": "load"}});
+        let flow = write_flow(&dir, nodes);
+        harness.state_mut().open(flow.clone());
+        let outputs = ["one", "two"].map(|name| dir.path().join(name));
+        let set_output = |harness: &mut Window, output: &Path| {
+            let values = &mut harness.state_mut().values;
+            values.insert("output".into(), output.display().to_string());
+            wait(harness, WorkflowView::is_fine);
+        };
+        set_output(&mut harness, &outputs[0]);
+        wait(&mut harness, WorkflowView::can_run);
+        click(&mut harness, "Run");
+        wait(&mut harness, |view| view.queue.question.is_some());
+        set_output(&mut harness, &outputs[1]);
+        for text in ["Added to the queue", "The queue has this already"] {
+            harness.state_mut().add_to_queue();
+            harness.run_steps(3);
+            assert!(messages(&harness).contains(text), "{}", messages(&harness));
+        }
+        assert_eq!(harness.state().queue.len(), 2);
+        // Only what waits is kept, as the other one was not added.
+        let kept = harness.state().state().queue;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].order.values[0].1, outputs[1].display().to_string());
+
+        // Another file has none of its numbers, and the first one gets them back.
+        assert!(harness.state().board().is_some());
+        let other = dir.path().join("other.json");
+        fs::copy(&flow, &other).unwrap();
+        harness.state_mut().open(other);
+        harness.run_steps(3);
+        assert!(harness.state().board().is_none());
+        harness.state_mut().open(flow);
+        harness.run_steps(3);
+        assert!(harness.state().board().is_some());
+
+        for output in &outputs {
+            wait(&mut harness, |view| view.queue.question.is_some());
+            click(&mut harness, "Go on");
+            wait(&mut harness, |_| output.join("001.png").is_file());
+        }
+        wait(&mut harness, |view| !view.is_running());
+        let stages = harness.state().queue.entries.iter();
+        let stages: Vec<Stage> = stages.map(|entry| entry.stage).collect();
+        assert_eq!(stages, [Stage::Done, Stage::Done]);
+        assert!(harness.state().state().queue.is_empty());
     }
 
     #[test]

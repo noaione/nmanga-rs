@@ -12,6 +12,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   that without a console.
   - Edit the workflows of `orchestra` as a graph, and run them with the progress on each node.
   - Go on where the last window was closed, with the same files, inputs and chapters, or open a recent one.
+  - Queue up several volumes or workflows, which then run one after another.
   - Compare a page before and after a workflow, or one of its nodes, without saving anything.
   - Make the book file of a release: pick the chapters, spreads, color pages and page names of each
     volume from its pages.

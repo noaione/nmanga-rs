@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::Tab;
 use crate::files::Recent;
 use crate::plan::Row;
+use crate::workflow::Request;
 
 /// How many seconds something has to be changed before it is written, as typing changes it often.
 pub const REST: f64 = 1.0;
@@ -77,6 +78,8 @@ pub struct WorkflowState {
     pub volumes: String,
     pub is_recursive: bool,
     pub threads: Option<u32>,
+    /// The runs that wait. Each has its own answer to whether files may be replaced, which is seen there.
+    pub queue: Vec<Request>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

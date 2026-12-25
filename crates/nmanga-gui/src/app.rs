@@ -32,6 +32,7 @@ pub enum Tab {
     Workflow,
     Book,
     Split,
+    Queue,
     Settings,
 }
 
@@ -178,10 +179,15 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
+                    let queue = match self.workflow.queue.len() {
+                        0 => "Queue".to_owned(),
+                        left => format!("Queue ({left})"),
+                    };
                     for (tab, name) in [
                         (Tab::Workflow, "Workflow"),
                         (Tab::Book, "Book"),
                         (Tab::Split, "Manual split"),
+                        (Tab::Queue, queue.as_str()),
                     ] {
                         if tab_button(ui, name, self.tab == tab).clicked() {
                             self.show_tab(tab);
@@ -208,6 +214,7 @@ impl App {
                 Tab::Workflow => self.workflow.show(ui),
                 Tab::Book => self.book.show(ui),
                 Tab::Split => self.split.show(ui),
+                Tab::Queue => self.workflow.queue.show(ui),
                 Tab::Settings => wish = self.settings.show(ui, is_busy),
             });
         if wish == Wish::Restart {
@@ -234,7 +241,7 @@ impl App {
             self.dropped = None;
             return;
         }
-        if self.tab == Tab::Settings {
+        if matches!(self.tab, Tab::Queue | Tab::Settings) {
             if let Some(path) = files.first().cloned() {
                 self.open(path, context);
             }

@@ -1,12 +1,13 @@
 # the window
 
-`nmanga gui` opens nmanga in a window. It has four tabs:
+`nmanga gui` opens nmanga in a window. It has five tabs:
 
 - **Workflow** edits and runs the workflows of [`orchestra`](orchestra.md).
 - **Book** makes the [book file](orchestra.md#the-book-file) of a release, with the pages of each volume in
   front of you.
 - **Manual split** does what `nmanga manualsplit` does: it splits a volume into chapters, by pages that you
   pick by eye.
+- **Queue** runs workflows one after another.
 - **Settings** has the defaults for releases, the look of the window, and updates.
 
 ```sh
@@ -20,10 +21,10 @@ The path is optional. A folder or an archive is opened in "Manual split". A work
 dropped on the window, and a folder or an archive on "Book" or "Manual split". Dropping does not work on
 Wayland.
 
-The window remembers what was open for the next time: the tab, the workflow with its inputs, the book, the
-volume to split with its chapters, its own size, and its colors. "Recent" has the last ten of each tab. All of that is in
-`gui.json`, in `~/.cache/nmanga`, or in `%LOCALAPPDATA%\nmanga` on Windows. It can be deleted to start over.
-Whether files may be replaced is not remembered.
+The window remembers what was open for the next time: the tab, the workflow with its inputs, the queue, the
+book, the volume to split with its chapters, its own size, and its colors. "Recent" has the last ten of each
+tab. All of that is in `gui.json`, in `~/.cache/nmanga`, or in `%LOCALAPPDATA%\nmanga` on Windows. It can be
+deleted to start over. Whether files may be replaced is only remembered for what waits in the queue.
 
 The release binaries after 0.0.1 have it. A build [from source](setup.md#building-from-source) needs
 the `gui` feature:
@@ -90,7 +91,24 @@ Click the background to see the inputs and options on the right. They are not pa
 "Run" can be used once there are no mistakes. Each node then shows how many of its pages are done, and
 a dotted line moves around those that work on one. A right-click on a message below copies it.
 Changes during a run count from the next one. "Stop", or closing the window, saves nothing of the volume
-that runs.
+that runs. Other workflows can be opened meanwhile.
+
+## the queue
+
+"Add to queue" keeps the workflow as it is now, with its inputs and options. Then change the inputs for the next
+volume, or open another workflow, and add that too. Later changes do not reach what is in the queue.
+
+While something runs, the queue goes on by itself after it. Otherwise "Start" in the tab "Queue" does. There:
+
+- "Up" and "Down" change the order of those that wait.
+- One that fails does not hold up the others. It tells why, and "Run again" puts it back at the end.
+- "Details" has everything that a run told.
+- "Stop" stops the whole queue. The run it was at waits again, and starts from its beginning next time. If that
+  has several volumes, those that were saved already are in the way then, unless it replaces files.
+- A `confirm` node holds up the queue until it is answered. It asks over any tab.
+
+What waits is still there after the window was closed, and does not start by itself. A workflow can only be added
+once it has no mistakes, so a folder that an earlier run is still to make has to exist already.
 
 ## seeing a page before and after
 
