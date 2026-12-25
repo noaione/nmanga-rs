@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr, bail, ensure};
-use nmanga_core::export::write_bytes;
+use nmanga_core::export::{copy_file, write_bytes};
 use nmanga_core::rename::rename_no_replace;
-use nmanga_core::times::set_file_times;
 use nmanga_image::codec::{self, Image, ImageError, JxlTarget};
 use nmanga_image::deblur::{MAX_ITERATIONS, Method, Params, deblur};
 use nmanga_image::resize::{KERNELS, Mode, ResizeTarget, resize};
@@ -636,7 +635,7 @@ impl Mixmatch {
             if target.exists() {
                 existing.push(target);
             } else {
-                copy(chosen, &target).wrap_err_with(|| {
+                copy_file(chosen, &target).wrap_err_with(|| {
                     format!("cannot copy {} to {}", chosen.display(), target.display())
                 })?;
                 *count += 1;
@@ -653,13 +652,6 @@ impl Mixmatch {
         ));
         Ok(())
     }
-}
-
-/// Copies a file with its times. The copy is either complete or not there.
-pub(super) fn copy(from: &Path, to: &Path) -> color_eyre::Result<()> {
-    write_bytes(to, &fs::read(from)?)?;
-    set_file_times(to, fs::metadata(from)?.modified()?)?;
-    Ok(())
 }
 
 pub(super) fn warn_existing(existing: &[PathBuf], hint: &str) {
@@ -727,7 +719,7 @@ pub(super) fn change_or_copy<T: Sync>(
             return Ok(true);
         }
         let to = own_name(from, to);
-        copy(from, &to).wrap_err_with(|| format!("cannot copy to {}", to.display()))?;
+        copy_file(from, &to).wrap_err_with(|| format!("cannot copy to {}", to.display()))?;
         Ok(false)
     })?;
     Ok(work

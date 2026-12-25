@@ -25,6 +25,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::cancel::Cancelled;
 use crate::rename::{dir_of, fold};
+use crate::times::set_file_times;
 
 pub use unpacked::{PackedFolder, pack_epub_folder};
 
@@ -448,6 +449,22 @@ pub fn write_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) 
         temp.as_file().set_permissions(metadata.permissions())?;
     }
     temp.persist(target)?;
+    Ok(())
+}
+
+/// Copy a file with its times, so that the copy is either complete or not there. A link that has the
+/// name stays a link.
+///
+/// The system does it, which can share the data of both files instead of writing it again.
+pub fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let to = to.canonicalize().unwrap_or_else(|_| to.to_path_buf());
+    let time = fs::metadata(from)?.modified()?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".nmanga-").suffix(".tmp");
+    // A file that is there already could not share anything.
+    let copy = builder.make_in(dir_of(&to), |path| fs::copy(from, path))?;
+    set_file_times(copy.path(), time).map_err(io::Error::other)?;
+    copy.into_temp_path().persist(to)?;
     Ok(())
 }
 

@@ -423,7 +423,8 @@ impl Target {
 }
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    fs::write(to, fs::read(from)?)?;
+    // Not read here, as the system can share the data of both files.
+    fs::copy(from, to)?;
     set_file_times(to, fs::metadata(from)?.modified()?).map_err(io::Error::other)
 }
 

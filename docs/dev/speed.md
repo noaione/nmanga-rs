@@ -16,7 +16,6 @@ The numbers are from an Apple M4 with 10 cores and 16 GB. The pages are a volume
 | --- | --- | --- | --- | --- |
 | 6 | `epub render`, 211 pages | 49.3 s | not tried | speed, threads |
 | 7 | `epub diff`, 168 images that changed | 7.9 s | not tried | speed |
-| 10 | copying 168 pages that stay as they are | 92 to 121 ms | 16 ms, tried | I/O |
 | 11 | `jpegify -r` from a CB7 | 4.8 s, 528 MB | not tried | I/O, memory |
 | 12 | `use_ssimulacra2` on a gray page | 290 ms | not tried | speed |
 
@@ -50,13 +49,6 @@ Only images that changed cost time, so this is for a manga that was encoded agai
 42 pages and 2 changed images took 0.12 s. Read the pairs in order, but compare the pixels on several threads.
 
 ## nice to have
-
-### 10. pages that stay as they are get read and written
-
-`copy` in `crates/nmanga-orchestra/src/save.rs` and in `crates/nmanga/src/commands/convert.rs`.
-
-`fs::copy` lets macOS clone a file without moving its data. The second one also has to stay safe, so copy into
-the temporary file before it is renamed.
 
 ### 11. archives are unpacked twice
 

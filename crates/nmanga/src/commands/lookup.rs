@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::archive::{Source, collect_all_comics};
+use nmanga_core::export::copy_file;
 use nmanga_image::codec::{self, ImageError};
 use nmanga_image::quality::{self, AvifEncoder, Tune};
 
 use super::colorama::Colorama;
-use super::convert::{copy, same_folder, warn_existing};
+use super::convert::{same_folder, warn_existing};
 use super::{
     Failure, images_in, levels, output_for, plural, posterize, unpacked, unsize, volumes,
     warn_failed,
@@ -294,7 +295,7 @@ fn split_off(
             existing.push(target);
             continue;
         }
-        copy(image, &target)
+        copy_file(image, &target)
             .wrap_err_with(|| format!("cannot copy {} to {}", image.display(), output.display()))?;
         if force {
             written.insert(target.canonicalize()?);

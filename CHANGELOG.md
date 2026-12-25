@@ -36,6 +36,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `jxlify` uses all cores, and takes a fifth less time.
 - The preview of a workflow keeps a PDF open, so the next page of a large one is there after 0.3 s and not 3.8 s.
 - Workflows spend less time on pages that wait for others, such as for `autolevel` or `join_spreads`.
+- Files that stay as they are get copied by the system, which on macOS and some Linux file systems writes and
+  stores nothing twice.
 - Drawing the pages of a PDF starts sooner, and needs about a quarter less memory and time.
 - `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
 - `level` in a workflow takes `auto` as its `gamma`. That is what it already did without one.

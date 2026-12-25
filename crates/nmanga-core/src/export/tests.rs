@@ -118,6 +118,24 @@ fn every_format_holds_the_images() {
 }
 
 #[test]
+fn a_copy_is_the_same_file_with_its_date() {
+    let dir = TempDir::new().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    fs::write(path("a"), "new").unwrap();
+    fs::write(path("b"), "old and longer").unwrap();
+    let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    set_file_times(&path("a"), time).unwrap();
+    for to in ["b", "c"] {
+        copy_file(&path("a"), &path(to)).unwrap();
+        assert_eq!(fs::read(path(to)).unwrap(), b"new", "{to}");
+        let metadata = fs::metadata(path(to)).unwrap();
+        assert_eq!(metadata.modified().unwrap(), time, "{to}");
+    }
+    assert!(copy_file(&path("none"), &path("b")).is_err());
+    assert_eq!(listing(dir.path()), ["a", "b", "c"]);
+}
+
+#[test]
 fn archives_keep_the_dates_of_files() {
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("source.png");
