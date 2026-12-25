@@ -48,6 +48,19 @@ pub struct Now<'a> {
     pub moved: fn(&Value, Option<&Path>, &Path) -> Value,
 }
 
+/// The path as a file in `base` has it.
+pub fn relative(path: &Path, base: Option<&Path>) -> String {
+    let inside = base.and_then(|base| path.strip_prefix(base).ok());
+    match inside.filter(|inside| !inside.as_os_str().is_empty()) {
+        // The same on every system.
+        Some(inside) => {
+            let parts = inside.iter().map(|part| part.to_string_lossy());
+            parts.collect::<Vec<_>>().join("/")
+        }
+        None => path.display().to_string(),
+    }
+}
+
 pub struct OpenFile {
     /// Such as `workflow`.
     what: &'static str,

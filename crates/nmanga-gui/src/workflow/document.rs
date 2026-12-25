@@ -3,14 +3,16 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::mem;
+use std::path::Path;
 
 use eframe::egui::{Pos2, pos2, vec2};
 use egui_snarl::{InPinId, NodeId, OutPinId, Snarl};
-use nmanga_orchestra::{Gives, NODES, NodeType, Takes};
+use nmanga_orchestra::{Gives, NODES, NodeType, ParamKind, Takes};
 use serde::Serialize;
 use serde_json::ser::{Formatter, Serializer};
 use serde_json::{Map, Value, json};
 
+use crate::files::relative;
 use crate::history::Version;
 
 pub type Graph = Snarl<Node>;
@@ -228,6 +230,23 @@ impl Document {
         file.insert("nodes".into(), nodes.into());
         file.insert("layout".into(), layout.into());
         file.into()
+    }
+
+    /// Lets the relative paths of the nodes count from another folder than the one that the file was in.
+    pub fn move_paths(&mut self, old: &Path, new: &Path) {
+        for node in self.graph.nodes_mut() {
+            for param in node.kind.params {
+                if let Some(Value::String(path)) = node.params.get_mut(param.name)
+                    && matches!(param.kind, ParamKind::Folder | ParamKind::File)
+                    // The value of an input does not count from the file.
+                    && !path.is_empty()
+                    && !path.starts_with('$')
+                    && Path::new(path).is_relative()
+                {
+                    *path = relative(&old.join(&*path), Some(new));
+                }
+            }
+        }
     }
 
     pub fn has_input(&self, name: &str) -> bool {

@@ -9,6 +9,7 @@ use nmanga_core::chapters::SourcePage;
 use nmanga_core::number::{Number as BookNumber, Volume, format_page_numbers, parse_ch_ranges};
 use serde_json::{Map, Number, Value};
 
+use crate::files::relative;
 use crate::pages::Facts;
 use crate::workflow::on_one_line;
 
@@ -292,19 +293,6 @@ pub fn read_pages(text: &str) -> Result<Value, String> {
     let (pages, _) = parse_ch_ranges(text).map_err(|error| error.to_string())?;
     let pages: BTreeSet<u32> = pages.into_iter().collect();
     Ok(pages.into_iter().collect::<Vec<_>>().into())
-}
-
-/// The folder as a book in `base` has it.
-fn relative(folder: &Path, base: Option<&Path>) -> String {
-    let inside = base.and_then(|base| folder.strip_prefix(base).ok());
-    match inside.filter(|inside| !inside.as_os_str().is_empty()) {
-        // The same on every system.
-        Some(inside) => {
-            let parts = inside.iter().map(|part| part.to_string_lossy());
-            parts.collect::<Vec<_>>().join("/")
-        }
-        None => folder.display().to_string(),
-    }
 }
 
 /// Lets the folders count from another one. The book was in `old`, if it had a file.

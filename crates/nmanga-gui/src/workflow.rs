@@ -255,11 +255,30 @@ impl WorkflowView {
             value: &value,
             name: &self.document.name,
             text: to_text,
-            moved: |file, _, _| file.clone(),
+            moved: |file, old, new| match (Document::from_json(file), old) {
+                (Some(mut document), Some(old)) => {
+                    document.move_paths(old, new);
+                    document.to_json()
+                }
+                // What was typed without a file counts from the first one.
+                _ => file.clone(),
+            },
         };
         let was_saved = value == self.file.saved;
+        let old = self.file.folder().map(Path::to_path_buf);
         let step = what(&mut self.file, &now);
-        if !was_saved && value == self.file.saved {
+        let new = self.file.folder().map(Path::to_path_buf);
+        if let (Some(old), Some(new)) = (old, new)
+            && old != new
+        {
+            // Also after an undo.
+            let change = |document: &mut Document| document.move_paths(&old, &new);
+            self.history.follow(&self.document, None);
+            self.history.change_all(change);
+            change(&mut self.document);
+            self.draft = None;
+        }
+        if !was_saved && self.document.to_json() == self.file.saved {
             self.messages.retain(|(level, _)| *level != Level::Error);
             self.history.follow(&self.document, None);
         }
@@ -1314,6 +1333,60 @@ mod tests {
             "{}",
             messages(&harness)
         );
+    }
+
+    #[test]
+    fn paths_follow_the_file() {
+        let dir = TempDir::new().unwrap();
+        let more = json!({
+            "last": {"type": "encode_png", "from": "load"},
+            "model": {"type": "detect_color", "from": "load", "params": {"color_model": "../x.mclrpack"}},
+            "whole": {"type": "save_folder", "from": "last", "params": {"path": dir.path().join("whole")}},
+        });
+        let mut harness = window();
+        harness.state_mut().open(write_flow(&dir, more));
+        harness.run_steps(3);
+        let load = node(&harness, "load");
+        harness.state_mut().document.graph[load]
+            .params
+            .insert("path".into(), "in/two".into());
+        harness.run_steps(3);
+        let save_to = |harness: &mut Window, path: PathBuf| {
+            harness
+                .state_mut()
+                .with_file(move |file, now| file.write(now, path, None));
+            harness.run_steps(3);
+        };
+        let path_of = |harness: &Window, name: &str, param: &str| {
+            let node = node(harness, name);
+            text_of(&harness.state().document.graph[node].params[param])
+        };
+
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        save_to(&mut harness, other.join("flow.json"));
+        assert!(!harness.state().is_changed());
+        let inside = |path: &str| dir.path().join(path).display().to_string();
+        assert_eq!(path_of(&harness, "load", "path"), inside("in/two"));
+        assert_eq!(path_of(&harness, "whole", "path"), inside("whole"));
+        assert_eq!(path_of(&harness, "save", "path"), "$output");
+        let model = path_of(&harness, "model", "color_model");
+        assert_eq!(model, inside("../x.mclrpack"));
+        let written = read(&other.join("flow.json")).unwrap();
+        assert_eq!(
+            written["nodes"]["load"]["params"]["path"],
+            *inside("in/two")
+        );
+
+        // What is undone counts from there too, and is a change of the file.
+        click(&mut harness, "Undo");
+        assert_eq!(path_of(&harness, "load", "path"), inside("in"));
+        assert!(harness.state().is_changed());
+
+        // Within the same folder they stay as they are.
+        save_to(&mut harness, other.join("again.json"));
+        assert_eq!(path_of(&harness, "load", "path"), inside("in"));
+        assert!(!harness.state().is_changed());
     }
 
     #[test]

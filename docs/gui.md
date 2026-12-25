@@ -37,7 +37,8 @@ remembered.
 ## editing a workflow
 
 The window starts with an example. "Open workflow…" opens a file that `nmanga orchestra` can run, and
-"Save" writes one. The places of the nodes are kept in its `layout`.
+"Save" writes one. The places of the nodes are kept in its `layout`. "Save as…" into another folder changes
+relative paths, so that they still lead to the same files.
 
 | to | do this |
 | --- | --- |
