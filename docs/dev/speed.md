@@ -19,6 +19,8 @@ archives and the optimized files are different, as they use other levels.
 | `optimize`, 8 drawn pages with 16 shades | 3.3 s | 1.6 s, files 1.0% larger |
 | `optimize`, 8 drawn pages with all shades | 4.9 s | 2.3 s, files 1.1% larger |
 | `pdf render -b 4`, 48 pages | 22.3 s | 14.4 s |
+| `pdf render -b auto`, 48 pages | 12.1 s | 7.1 s |
+| `posterize -b 4 --use-ssimulacra2`, 168 pages | 6.7 s, 1.6 GB | 2.9 s, 1.0 GB |
 | `pack -m cbz`, 168 pages | 2.7 s | 0.5 s, 1.8% larger |
 | `pack -m cb7`, 168 pages | 14.6 s, 211 MB | 0.3 s, 30 MB, 1.8% larger |
 | `jxlify -e 7`, 12 pages | 19.2 s | 14.9 s |
@@ -34,19 +36,13 @@ archives and the optimized files are different, as they use other levels.
 - The content of a PDF was read three times: for stencils, for overprint and fonts, and to plan the pages. Now one
   look gives all of it, and only pages that the changes can matter for get a second one.
 - `optimize` opened each file twice, once for its size in pixels. That was only 10 ms for 168 files.
+- The similarity check made a gray page RGB and scored three channels that are the same. `lukisan` scores one now.
+  The scores differ by 0.02 at most.
 - The browser of `epub render` was not only waiting for us. The page gets its files while a command waits for an
   answer, so each sleep of 10 ms held them up. Now it is 1 ms.
 - Making a gray page smaller in `gambaran` freed two buffers too late. That is 200 MB for 48 pages of a PDF.
 
 ## what is left
-
-### the similarity check does gray pages three times
-
-`similarity` in `crates/nmanga-image/src/posterize.rs`.
-
-A gray page of 13 megapixels takes 290 ms. It becomes RGB, and all three channels are scored although they are
-the same. It is the slowest step after optimizing. It needs a path for one channel in `ssimu2-lite`, which is not
-ours.
 
 ### opening a PDF to draw it
 

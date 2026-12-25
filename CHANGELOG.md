@@ -33,6 +33,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   it was before. The text of an EPUB is still compressed. `autosplit` and `manualsplit` do the same.
 - `optimize` uses the oxipng preset 1 for PNG and not 2, which takes half the time for files that are about 1%
   larger. So do the node, `releases` and `pdf render`, which takes 30% less time. `-l 2` is what it was before.
+- `--use-ssimulacra2` of `posterize`, and of the node, scores gray pages about four times as fast: 168 pages take 2.9 s
+  and not 6.7 s. `pdf render -b auto` takes 40% less time.
 - `jxlify` uses all cores, and takes a fifth less time.
 - The preview of a workflow keeps a PDF open, so the next page of a large one is there after 0.3 s and not 3.8 s.
 - Opening a large PDF to draw it takes 2.4 s and not 3.8 s, for its first preview and for `pdf render`.

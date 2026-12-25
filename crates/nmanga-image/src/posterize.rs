@@ -76,10 +76,18 @@ pub fn by_shades(image: &Image, shades: &[u8]) -> Result<Image, ImageError> {
 
 /// The SSIMULACRA2 score, which is 100 if both look the same. It needs 8x8 pixels.
 pub fn similarity(original: &Image, changed: &Image) -> Result<f64, ImageError> {
-    let [original_data, changed_data] = [original, changed]
-        .map(|image| eight_bits(image, false).and_then(|image| Ok(image.tobytes()?)));
+    let both = [original, changed];
+    let gray = both.into_iter().all(is_stored_gray);
+    let [original_data, changed_data] =
+        both.map(|image| eight_bits(image, gray).and_then(|image| Ok(image.tobytes()?)));
+    // Three channels that are the same take three times as long.
+    let score = if gray {
+        lukisan::ssimulacra2_gray
+    } else {
+        lukisan::ssimulacra2
+    };
     let (width, height) = (original.width() as usize, original.height() as usize);
-    lukisan::ssimulacra2(
+    score(
         original_data?.as_slice(),
         changed_data?.as_slice(),
         width,
