@@ -1937,7 +1937,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
+source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
+source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
 dependencies = [
  "thiserror 2.0.24",
  "yuv",
@@ -1957,14 +1957,14 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
+source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
  "gambaran-dasar",
  "gamut-ifd",
  "half",
- "hayro-jpeg2000 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "hayro-jpeg2000",
  "hpvcd",
  "jxl",
  "lerc-core",
@@ -1987,7 +1987,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
+source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -2267,7 +2267,7 @@ dependencies = [
 [[package]]
 name = "hayro"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -2282,12 +2282,12 @@ dependencies = [
 [[package]]
 name = "hayro-ccitt"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 
 [[package]]
 name = "hayro-cmap"
 version = "0.1.2"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 dependencies = [
  "brotli-decompressor",
  "hayro-postscript",
@@ -2296,7 +2296,7 @@ dependencies = [
 [[package]]
 name = "hayro-font"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 dependencies = [
  "bitflags 2.13.2",
  "hayro-cmap",
@@ -2311,7 +2311,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 dependencies = [
  "bitflags 2.13.2",
  "hayro-cmap",
@@ -2328,7 +2328,7 @@ dependencies = [
 [[package]]
 name = "hayro-jbig2"
 version = "0.5.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 dependencies = [
  "fearless_simd",
  "hayro-ccitt",
@@ -2337,16 +2337,7 @@ dependencies = [
 [[package]]
 name = "hayro-jpeg2000"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a290bb5f51468fc428edf8099674e85ce10fdf5257d9b3cc144a3b7eb94f1776"
-dependencies = [
- "fearless_simd",
-]
-
-[[package]]
-name = "hayro-jpeg2000"
-version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 dependencies = [
  "fearless_simd",
 ]
@@ -2354,17 +2345,17 @@ dependencies = [
 [[package]]
 name = "hayro-postscript"
 version = "0.2.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 
 [[package]]
 name = "hayro-syntax"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058#b2a41ae0ee82d0c7bc4e30e836bd71b717748058"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
 dependencies = [
  "brotli-decompressor",
  "hayro-ccitt",
  "hayro-jbig2",
- "hayro-jpeg2000 0.6.0 (git+https://github.com/LaurenzV/hayro.git?rev=b2a41ae0ee82d0c7bc4e30e836bd71b717748058)",
+ "hayro-jpeg2000",
  "memchr",
  "miniz_oxide",
  "rustc-hash 2.1.5",
@@ -4329,9 +4320,9 @@ dependencies = [
 
 [[package]]
 name = "pxfm"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
+checksum = "26c301690eb006f320690710c034b16ae9951e083276b5c0adc6dce26be3d1ae"
 
 [[package]]
 name = "qoi"
