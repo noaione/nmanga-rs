@@ -51,7 +51,8 @@ off. The pixels of CMYK images are not changed.
    that is upright and as large as the page, up to half a point. If something else is on the page, it is
    drawn first, and the JPEG is taken if that gives exactly its pixels. Tags that say it is turned and other
    color profiles are left out of the copy, as a PDF does not follow those.
-2. Other pages become PNG, in gray if they have no color. They get the DPI of their images. The sharpest
+   One in color that shows a gray page loses its colors, but its brightness is not encoded again.
+2. Other pages become PNG, in gray if they have no color, see [below](#gray-or-color). They get the DPI of their images. The sharpest
    ones count first, until they cover 15% of the page, so a small logo does not decide. What a clip or a
    later image of the whole page hides does not count.
 3. A page with text or shapes on an image below 300 DPI gets a multiple of the pixels of that image.
@@ -71,6 +72,18 @@ A font that is not in the PDF is searched for with `fontdb` in the fonts of the 
 There is a warning for the last two. `hayro` asks for a font with its name only for text with a character
 collection, which is what Japanese has. Other text would always get a built-in font, so an installed one is
 put into the copy of the PDF in memory.
+
+## gray or color
+
+A page is gray in these cases, and the first that fits counts:
+
+1. All images and shapes on it are gray.
+2. Red, green and blue of a pixel are never more than 12 apart. In 366 color JPEGs of three books, the 144
+   gray pages had up to 11, and the other 222 had more than 32. Without this rule only 9 were found.
+3. The model says so, if there is one. It agreed on all of these pages, also at 400 pixels high.
+
+One colored pixel is enough for 2, so a small stamp or a yellowed page keeps its color. The color space
+says nothing here, as all of these pages were in RGB.
 
 ## sharp pages with hayro
 

@@ -26,9 +26,11 @@ use hayro::vello_cpu::kurbo::{Affine, Rect};
 use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
 use nmanga_core::number::format_page_numbers;
-use nmanga_image::codec::{Image, ImageError, chop, encode_png, from_pixels, to_gray};
+use nmanga_image::codec::{
+    Image, ImageError, chop, encode_png, from_pixels, open_bytes, rgb8, to_gray,
+};
 use nmanga_image::color::{Model, detect};
-use nmanga_image::optimize::{Kind, optimize, optimize_gray};
+use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
 use nmanga_image::posterize::{Method, by_bits, similarity};
 use nmanga_image::resize::{ResizeTarget, resize};
 
@@ -56,6 +58,9 @@ const FEW_BITS: RangeInclusive<u8> = 4..=6;
 const SIMILAR: f64 = 80.0;
 /// The model answers the same for a small page, and much faster.
 const MODEL_DPI: f64 = 150.0;
+/// How far red, green and blue can be apart in a gray page. JPEG adds as much to one that is stored in
+/// color. In three books with 366 of those, gray pages had up to 11, and the others more than 32.
+const FAINT: u8 = 12;
 /// How many rows are drawn at once. The colors of so few stay in the cache of the processor, where
 /// those of a whole page would be hundreds of MB.
 const BAND: u16 = 256;
@@ -328,9 +333,9 @@ impl PdfFile {
             _ => 1.0,
         };
         let is_scan = is_scan(&content);
-        let is_gray = sharp.is_some_and(|drawn| drawn.image.color.starts_with("gray"));
+        // Whether it is in color is only known when it is read.
         let is_small = options
-            .limit(is_scan, is_gray)
+            .limit(is_scan, true)
             .zip(dots)
             .is_none_or(|(most, dpi)| !is_above(dpi, most));
         let whole = (options.copy && visible.turned == 0)
@@ -509,21 +514,69 @@ impl Renderer {
         });
         let mut drawn = None;
         if let Some((id, jpeg)) = stored {
-            if plan.is_scan {
-                return Ok(copied(jpeg, plan));
+            let mut is_page = plan.is_scan;
+            if !is_page {
+                // What is on it can be hidden, or not on the page.
+                let first = self.draw(place, plan, 1.0)?;
+                is_page = !first.is_incomplete && first.is_only(id, &self.reader.pages()[place]);
+                drawn = (plan.times == 1.0).then_some(first);
             }
-            // What is on it can be hidden, or not on the page.
-            let first = self.draw(place, plan, 1.0)?;
-            if !first.is_incomplete && first.is_only(id, &self.reader.pages()[place]) {
-                return Ok(copied(jpeg, plan));
+            if is_page && let Some(copy) = self.copy(jpeg, plan)? {
+                return Ok(copy);
             }
-            drawn = (plan.times == 1.0).then_some(first);
         }
         let drawn = match drawn {
             Some(drawn) => drawn,
             None => self.draw(place, plan, plan.times)?,
         };
         self.save(place, plan, drawn)
+    }
+
+    /// The page that is only this JPEG. None if it is in color and too large for that.
+    fn copy(&self, jpeg: Jpeg<'_>, plan: &Plan) -> Result<Option<RenderedPage>, RenderError> {
+        let Jpeg {
+            data,
+            size,
+            channels,
+            is_cut,
+        } = jpeg;
+        let dpi = plan.dpi.unwrap_or(TEXT_DPI);
+        let mut data = data.into_owned();
+        let mut is_gray = channels == 1;
+        if !is_gray && !is_cut {
+            // One that cannot be read here can still be shown by others.
+            if let Ok(image) = open_bytes(data.clone())
+                && let Ok((colors, _)) = rgb8(&image)
+                && (are_faint(&colors) || self.is_gray_to_model(&image, dpi)?)
+                && let Ok(gray) = jpeg_to_gray(&data, self.options.optimize)
+            {
+                data = gray;
+                is_gray = true;
+            }
+        }
+        let most = self.options.limit(plan.is_scan, is_gray);
+        if most.is_some_and(|most| is_above(dpi, most)) {
+            return Ok(None);
+        }
+        Ok(Some(RenderedPage {
+            data,
+            is_copy: true,
+            size,
+            dpi,
+            is_gray,
+            is_incomplete: is_cut,
+            replaced: Vec::new(),
+        }))
+    }
+
+    /// Whether the model says that a page in color only shows gray. Without one, it does not.
+    fn is_gray_to_model(&self, image: &Image, dpi: f64) -> Result<bool, ImageError> {
+        let Some(model) = &self.options.model else {
+            return Ok(false);
+        };
+        let small = smaller(image, dpi, MODEL_DPI, false)?;
+        let image = small.as_ref().map_or(image, |(small, _)| small);
+        Ok(!detect(image, Some(model))?.0)
     }
 
     /// The pixels of a page, with `times` as many as its image has.
@@ -637,18 +690,11 @@ impl Renderer {
             mut dpi,
             is_incomplete,
         } = drawn;
+        let is_faint = !is_gray && are_faint(&bytes);
         let mut image = from_pixels(bytes, size)?;
-        if let Some(model) = self.options.model.as_ref().filter(|_| !is_gray) {
-            let small = smaller(&image, dpi, MODEL_DPI, false)?;
-            if !detect(
-                small.as_ref().map_or(&image, |(small, _)| small),
-                Some(model),
-            )?
-            .0
-            {
-                image = to_gray(&image)?;
-                is_gray = true;
-            }
+        if is_faint || (!is_gray && self.is_gray_to_model(&image, dpi)?) {
+            image = to_gray(&image)?;
+            is_gray = true;
         }
         // Drawn on the pixels of its images first, a page also gets smaller without soft edges.
         if let Some(most) = self.options.limit(plan.is_scan, is_gray)
@@ -676,18 +722,6 @@ impl Renderer {
             is_incomplete: plan.is_damaged || is_incomplete,
             replaced: self.fonts.replaced[place].clone(),
         })
-    }
-}
-
-fn copied(jpeg: Jpeg<'_>, plan: &Plan) -> RenderedPage {
-    RenderedPage {
-        is_copy: true,
-        size: jpeg.size,
-        dpi: plan.dpi.unwrap_or(TEXT_DPI),
-        is_gray: jpeg.channels == 1,
-        is_incomplete: jpeg.is_cut,
-        replaced: Vec::new(),
-        data: jpeg.data.into_owned(),
     }
 }
 
@@ -794,6 +828,15 @@ fn are_gray<const CHANNELS: usize>(colors: &[[u8; CHANNELS]]) -> bool {
     colors.chunks(4096).all(|colors| {
         let apart = |color: &[u8; CHANNELS]| (color[0] ^ color[1]) | (color[1] ^ color[2]);
         colors.iter().fold(0, |any, color| any | apart(color)) == 0
+    })
+}
+
+/// Whether pixels of red, green and blue have so little color that it is only noise.
+fn are_faint(bytes: &[u8]) -> bool {
+    let (colors, _) = bytes.as_chunks::<3>();
+    colors.chunks(4096).all(|colors| {
+        let apart = |&[r, g, b]: &[u8; 3]| r.max(g).max(b) - r.min(g).min(b);
+        colors.iter().fold(0, |most, color| apart(color).max(most)) <= FAINT
     })
 }
 

@@ -840,6 +840,45 @@ fn a_jpeg_is_only_copied_if_it_looks_like_the_page() {
     assert!(dir.path().join("cut/i_0001.jpg").is_file());
 }
 
+/// JPEG adds some color to a gray page that is stored in color.
+#[test]
+fn pages_with_hardly_any_color_are_saved_in_gray() {
+    let dir = TempDir::new().unwrap();
+    let image = |tint: u8| {
+        let row = (0..40u8).flat_map(|x| [x * 6 + tint, x * 6, x * 6]);
+        let row: Vec<u8> = row.collect();
+        codec::from_pixels(row.repeat(60), (40, 60)).unwrap()
+    };
+    let whole = "q 40 0 0 60 0 0 cm /I Do Q";
+    let others = [4, 20].map(|tint| {
+        let jpeg = codec::encode_jpeg(&image(tint), 100, false).unwrap();
+        let text: String = jpeg.iter().map(|&byte| char::from(byte)).collect();
+        stream(COLOR, &text)
+    });
+    let page = |image: u32, more: &str| {
+        format!("/Contents 9 0 R /Resources <</XObject <</I {image} 0 R>>>> {more}")
+    };
+    let pages = [
+        page(7, ""),
+        page(8, ""),
+        page(7, "/Rotate 90"),
+        page(8, "/Rotate 90"),
+    ];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let whole = stream("", whole);
+    let others = [&others[0], &others[1], &whole].map(String::as_str);
+    save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let open = |name: &str| codec::open(&dir.path().join("out").join(name)).unwrap();
+    let modes = ["i_0001.jpg", "i_0002.jpg", "i_0003.png", "i_0004.png"].map(|name| {
+        let image = open(name);
+        image.mode().to_owned()
+    });
+    assert_eq!(modes, ["L", "RGB", "L", "RGB"]);
+}
+
 /// Only what can be seen gives a page its resolution.
 #[test]
 fn hidden_images_do_not_make_pages_larger() {

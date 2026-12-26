@@ -12,6 +12,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `--pages`, which no longer prepares the whole file.
 - Making a gray image smaller takes about half of the time with any kernel, and less with `area`. A few pixels
   can be one of 256 shades lighter or darker than before.
+- `pdf render` and `load_pdf` find most gray pages that are stored in color without `--color-model`. A JPEG that
+  is the whole page becomes gray without encoding it again, also if the model finds it.
 - `pdf render` copies the JPEG of more pages: with something on it that cannot be seen, with a mask that hides
   nothing, up to half a point smaller or larger than the page, or described in an unusual way.
 

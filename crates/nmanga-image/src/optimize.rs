@@ -62,6 +62,18 @@ pub fn optimize(
     Ok(if best.len() < data.len() { best } else { data })
 }
 
+/// A JPEG without its colors. Its brightness stays exactly as it is. `is_small` takes longer.
+pub fn jpeg_to_gray(data: &[u8], is_small: bool) -> Result<Vec<u8>, ImageError> {
+    let options = JpegOptimizeOptions {
+        grayscale: true,
+        // It is for red, green and blue.
+        keep_icc: false,
+        progressive_search: is_small,
+        ..JpegOptimizeOptions::default()
+    };
+    Ok(lukisan::optimize_jpeg(data, &options)?)
+}
+
 /// Like [`optimize`], for a PNG in gray that has to stay in gray. A palette can be smaller, but then
 /// others take the page for one in color.
 pub fn optimize_gray(data: Vec<u8>, level: u8) -> Result<Vec<u8>, ImageError> {
