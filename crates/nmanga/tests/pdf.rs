@@ -825,6 +825,33 @@ fn a_page_is_the_same_alone_and_with_the_others() {
 }
 
 #[test]
+fn a_page_with_too_many_pixels_needs_a_limit() {
+    let dir = TempDir::new().unwrap();
+    // 1000 pixels for each point, which are 2400 million on the page.
+    let about = "/Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceGray";
+    let objects = [
+        stream(about, &"0".repeat(100)),
+        stream("", "q .01 0 0 .01 0 0 cm /I Do Q 0 0 20 60 re f"),
+    ];
+    let page = "/Contents 5 0 R /Resources <</XObject <</I 4 0 R>>>>";
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 40 60]", &[page], &objects));
+
+    let run = pdf(&dir, "render", "-o native -md native --min-coverage 0");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(run.err.contains("40000x60000"), "{}", run.err);
+    assert!(run.err.contains("Use a lower --max-dpi"), "{}", run.err);
+    let run = pdf(&dir, "render", "-o small -md 600 --min-coverage 0");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let small = codec::open(&dir.path().join("small/i_0001.png")).unwrap();
+    assert_eq!(small.size(), (333, 500));
+    let (colors, width) = pixels(&small);
+    let middle = &colors[250 * width..][..width];
+    assert_eq!([middle[10], middle[width - 10]], [[0; 3], [255; 3]]);
+}
+
+#[test]
 fn render_replaces_pages_only_when_told() {
     let dir = TempDir::new().unwrap();
     let whole = stream("", "40 0 0 60 0 0 cm /I Do");

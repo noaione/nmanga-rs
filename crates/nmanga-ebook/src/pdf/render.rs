@@ -53,8 +53,8 @@ const MODEL_DPI: f64 = 150.0;
 /// How many rows are drawn at once. The colors of so few stay in the cache of the processor, where
 /// those of a whole page would be hundreds of MB.
 const BAND: u16 = 256;
-/// More pixels than this need several GB for a single page.
-const MOST_PIXELS: f64 = 250_000_000.0;
+/// More pixels than this need several GB for a single page. A3 with 1200 DPI has 279 million.
+const MOST_PIXELS: f64 = 500_000_000.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -487,7 +487,7 @@ impl Renderer {
         let grid = plan
             .image
             .and_then(|(place, pixels)| Grid::of(to_page * Affine::new(place), pixels, plan.times));
-        let grid = grid.unwrap_or_else(|| {
+        let mut grid = grid.unwrap_or_else(|| {
             let image = plan.image.and_then(|(place, [across, down])| {
                 let [a, b, c, d, ..] = place;
                 let dots = (f64::from(across) / a.hypot(b)).max(f64::from(down) / c.hypot(d));
@@ -499,12 +499,24 @@ impl Renderer {
                 start: [0.0; 2],
             }
         });
+        let is_too_large = |grid: &Grid| {
+            let [across, down] = [grid.side(0, width).1, grid.side(1, height).1];
+            f64::from(across) * f64::from(down) > MOST_PIXELS || across.max(down) > u16::MAX.into()
+        };
+        // Drawing it on the pixels of its images and making that smaller looks better, but this is
+        // better than nothing.
+        if is_too_large(&grid)
+            && let Some(most) = self.options.limit(plan.is_scan, true)
+        {
+            grid.limit(most);
+        }
         let (x, across) = grid.side(0, width);
         let (y, down) = grid.side(1, height);
-        let is_too_large = f64::from(across) * f64::from(down) > MOST_PIXELS;
-        let (Ok(across), Ok(down), false) =
-            (u16::try_from(across), u16::try_from(down), is_too_large)
-        else {
+        let (Ok(across), Ok(down), false) = (
+            u16::try_from(across),
+            u16::try_from(down),
+            is_too_large(&grid),
+        ) else {
             return Err(RenderError::TooLarge(across, down));
         };
 
@@ -525,6 +537,7 @@ impl Renderer {
             ..InterpreterSettings::default()
         };
         let [scale_x, scale_y] = grid.scale;
+        let mut dpi = grid.dpi();
         let transform =
             Affine::translate((x, y)) * Affine::scale_non_uniform(scale_x, scale_y) * to_page;
         let size = [across, down];
@@ -553,7 +566,6 @@ impl Renderer {
             rasterize(&context)
         });
         let mut image = from_pixels(bytes, (across.into(), down.into()))?;
-        let mut dpi = scale_x.max(scale_y) * 72.0;
         if let Some(model) = self.options.model.as_ref().filter(|_| !is_gray) {
             let small = smaller(&image, dpi, MODEL_DPI, false)?;
             if !detect(
@@ -805,6 +817,18 @@ impl Grid {
             scale,
             start: [x0 * scale[0], y0 * scale[1]],
         })
+    }
+
+    fn dpi(&self) -> f64 {
+        self.scale[0].max(self.scale[1]) * 72.0
+    }
+
+    /// Makes the pixels larger if there are more than `most` of them for each inch. They are no
+    /// longer those of an image then, so they start at the corner of the page.
+    fn limit(&mut self, most: f64) {
+        let times = (most / self.dpi()).min(1.0);
+        self.scale = self.scale.map(|scale| scale * times);
+        self.start = [0.0; 2];
     }
 
     /// How far to move a side of the page with `length` points, and how many pixels it has. Those
