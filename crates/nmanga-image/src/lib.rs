@@ -8,6 +8,7 @@ pub mod codec;
 pub mod color;
 pub mod deblur;
 pub mod levels;
+mod light;
 pub mod optimize;
 pub mod original_size;
 pub mod posterize;

@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Making a gray image smaller takes less than half of the time with `mitchell-netravalli`, and also with `area`
+  if it becomes a half, a third and so on. A few pixels can be one of 256 shades lighter or darker than before.
+
 ## [0.1.0] - 2026-12-25
 
 nmanga has a window now, and much of what it does to images, archives, EPUB and PDF files takes less time.

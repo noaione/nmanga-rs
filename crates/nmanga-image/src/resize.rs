@@ -1,6 +1,9 @@
 //! Change the size of an image, from `resizer.py`.
 
-use crate::codec::{Image, ImageError};
+use gambaran::core::pixel::SampleType;
+
+use crate::codec::{Image, ImageError, from_pixels};
+use crate::light;
 
 /// The names of the kernels, as gambaran knows them.
 pub const KERNELS: [&str; 60] = [
@@ -154,8 +157,42 @@ pub fn resize(image: &Image, target: ResizeTarget, kernel: &str) -> Result<Image
     let to = target.size((width, height));
     let smaller = to.0 <= width && to.1 <= height && to != (width, height);
     let linear = image.mode() == "L" && smaller;
+    if linear && let Some(small) = smaller_gray(image, to, kernel)? {
+        return Ok(small);
+    }
     let options = image.resize_options(kernel, linear)?;
     Ok(image.resize(to, options)?)
+}
+
+/// A gray image made smaller in a faster way with the same result. None if there is none for it.
+fn smaller_gray(
+    image: &Image,
+    (width, height): (u32, u32),
+    kernel: &str,
+) -> Result<Option<Image>, ImageError> {
+    // What the file says about its pixels would be lost.
+    if image.icc_profile().is_some() || image.exif().is_some() {
+        return Ok(None);
+    }
+    let from = (image.width() as usize, image.height() as usize);
+    let to = (width as usize, height as usize);
+    let block = (from.0 / to.0, from.1 / to.1);
+    let are_blocks = from == (block.0 * to.0, block.1 * to.1) && block.0 * block.1 <= light::MOST;
+    let is_mitchell = kernel == "mitchell-netravalli" && to.0 < from.0 && to.1 < from.1;
+    if !(kernel == "area" && are_blocks || is_mitchell) {
+        return Ok(None);
+    }
+    let (layout, planes, _) = image.plane_handles()?;
+    let plane = &planes[0];
+    if plane.bit_depth != 8 || layout.sample != SampleType::Integer || layout.cicp.is_some() {
+        return Ok(None);
+    }
+    let small = if is_mitchell {
+        light::mitchell(&plane.data, from, to)
+    } else {
+        light::blocks(&plane.data, from.0, block)
+    };
+    from_pixels(small, (width, height)).map(Some)
 }
 
 #[cfg(test)]
@@ -202,6 +239,39 @@ mod tests {
             assert_eq!((small.mode(), small.size()), ("L", (8, 6)), "{kernel}");
         }
         assert!(resize(&gray, ResizeTarget::Width(8), "cubic-b-spline").is_err());
+    }
+
+    #[test]
+    fn the_faster_way_gives_the_same() {
+        // Black and white at the top, and all shades below.
+        let shades = |x: usize, y: usize, _: usize| match y {
+            0..24 => u8::from((x * 7 + y * 3) % 5 < 2) * 255,
+            _ => (x * 37 + y * 11 + x * y) as u8,
+        };
+        let image = open_bytes(page(PngFormat::Gray, (60, 48), shades)).unwrap();
+        for (kernel, to) in [
+            ("area", (30, 24)),
+            ("area", (20, 12)),
+            ("area", (60, 24)),
+            ("area", (1, 1)),
+            ("mitchell-netravalli", (30, 24)),
+            ("mitchell-netravalli", (59, 47)),
+            ("mitchell-netravalli", (7, 11)),
+            ("mitchell-netravalli", (1, 1)),
+        ] {
+            let small = smaller_gray(&image, to, kernel).unwrap().unwrap();
+            assert_eq!((small.mode(), small.size()), ("L", to));
+            let options = image.resize_options(kernel, true).unwrap();
+            let slow = image.resize(to, options).unwrap();
+            let (small, slow) = (small.tobytes().unwrap(), slow.tobytes().unwrap());
+            for (at, (a, b)) in small.iter().zip(&slow).enumerate() {
+                assert!(a.abs_diff(*b) <= 1, "{kernel} {to:?} at {at}: {a} and {b}");
+            }
+        }
+        // One side stays, or a part of a pixel is left over.
+        for (kernel, to) in [("mitchell-netravalli", (60, 24)), ("area", (31, 24))] {
+            assert!(smaller_gray(&image, to, kernel).unwrap().is_none());
+        }
     }
 
     #[test]
