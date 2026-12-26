@@ -18,6 +18,9 @@ use super::{PdfError, PdfFile, Rect, number, overlap, rect};
 const DEEPEST_FORM: usize = 16;
 /// Forms that draw each other many times would take forever without going deep.
 const MOST_FORMS: usize = 10_000;
+/// How many points an image can be off to still be as large as the page, as sizes are often rounded.
+/// That is 2 pixels with 300 DPI.
+pub(super) const CLOSE: f64 = 0.5;
 
 /// An image as a page shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +39,8 @@ pub struct DrawnImage {
     pub masked: bool,
     /// Pixels per inch across and down. None if it is drawn with no size at all.
     pub dpi: Option<[u32; 2]>,
-    /// How much of the visible page the box around it takes, from 0 to 1.
+    /// How much of the visible page the box around it takes, from 0 to 1. What a clip hides is left
+    /// out.
     pub share: f64,
 }
 
@@ -100,13 +104,14 @@ impl PdfFile {
             visible,
             state: State {
                 place: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                seen: visible,
                 is_plain: true,
                 is_hidden_text: false,
                 font: None,
                 painting: Painting::default(),
             },
             saved: Vec::new(),
-            path: Path::Empty,
+            path: Path::default(),
             is_clip: false,
             operands: Vec::new(),
             depth: 0,
@@ -208,6 +213,8 @@ pub(super) type Matrix = [f64; 6];
 struct State {
     /// From what is drawn to points on the page.
     place: Matrix,
+    /// The box around what the page and its clips let through. None if that is nothing.
+    seen: Option<Rect>,
     /// Whether an image looks as it is stored. Not with a clip that hides some of the page, or if
     /// it is mixed with what is below.
     is_plain: bool,
@@ -217,17 +224,33 @@ struct State {
     painting: Painting,
 }
 
-enum Path {
-    Empty,
-    /// The box around a single rectangle.
-    Box(Rect),
-    Other,
+#[derive(Default)]
+struct Path {
+    /// None if it has no points yet.
+    around: Option<Rect>,
+    /// Whether it is a single rectangle.
+    is_box: bool,
+}
+
+impl Path {
+    fn add(&mut self, [x0, y0, x1, y1]: Rect, is_box: bool) {
+        self.is_box = is_box && self.around.is_none();
+        self.around = Some(match self.around {
+            Some(old) => [
+                old[0].min(x0),
+                old[1].min(y0),
+                old[2].max(x1),
+                old[3].max(y1),
+            ],
+            None => [x0, y0, x1, y1],
+        });
+    }
 }
 
 /// Follows the content of a page or form.
 ///
 /// shortcut: images in patterns, annotations and Type 3 fonts are not found, and the share of an
-/// image does not get smaller by a clip or something on top.
+/// image does not get smaller by something on top.
 struct Follow<'a> {
     resources: ObjectHandle,
     /// The part of the page that a viewer shows.
@@ -285,15 +308,18 @@ impl ObjectHandleParserCallbacks for Follow<'_> {
             }
             b"re" => {
                 let numbers: Option<Vec<f64>> = operands.iter().map(number).collect();
-                self.path = match (&self.path, numbers.as_deref()) {
-                    (Path::Empty, Some(&[x, y, width, height])) => Path::Box(around(times(
-                        [width, 0.0, 0.0, height, x, y],
-                        self.state.place,
-                    ))),
-                    _ => Path::Other,
-                };
+                if let Some(&[x, y, width, height]) = numbers.as_deref() {
+                    let square = [width, 0.0, 0.0, height, x, y];
+                    self.path.add(around(times(square, self.state.place)), true);
+                }
             }
-            b"m" | b"l" | b"c" | b"v" | b"y" => self.path = Path::Other,
+            b"m" | b"l" | b"c" | b"v" | b"y" => {
+                let numbers: Option<Vec<f64>> = operands.iter().map(number).collect();
+                for &[x, y] in numbers.unwrap_or_default().as_chunks::<2>().0 {
+                    let point = [0.0, 0.0, 0.0, 0.0, x, y];
+                    self.path.add(around(times(point, self.state.place)), false);
+                }
+            }
             b"W" | b"W*" => self.is_clip = true,
             b"n" => self.end_path(),
             b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" => {
@@ -380,6 +406,7 @@ impl Follow<'_> {
             if let Some([x0, y0, x1, y1]) = rect(&about.try_get_key(b"/BBox")?) {
                 let seen = around(times([x1 - x0, 0.0, 0.0, y1 - y0, x0, y0], state.place));
                 state.is_plain &= self.is_everything(seen);
+                state.seen = state.seen.and_then(|before| overlap(before, seen));
             }
             let resources = if own.try_is_null()? {
                 self.resources.clone()
@@ -396,7 +423,7 @@ impl Follow<'_> {
                 visible: self.visible,
                 state,
                 saved: Vec::new(),
-                path: Path::Empty,
+                path: Path::default(),
                 is_clip: false,
                 operands: Vec::new(),
                 depth: self.depth + 1,
@@ -430,8 +457,6 @@ impl Follow<'_> {
 
     /// Whether a box holds everything that a viewer shows.
     fn is_everything(&self, [x0, y0, x1, y1]: Rect) -> bool {
-        // Less than a pixel, as the size of a page is often rounded.
-        const CLOSE: f64 = 0.1;
         self.visible.is_some_and(|page| {
             x0 <= page[0] + CLOSE
                 && y0 <= page[1] + CLOSE
@@ -441,13 +466,14 @@ impl Follow<'_> {
     }
 
     fn end_path(&mut self) {
+        let path = std::mem::take(&mut self.path);
         if std::mem::take(&mut self.is_clip) {
-            self.state.is_plain &= match self.path {
-                Path::Box(seen) => self.is_everything(seen),
-                _ => false,
-            };
+            self.state.is_plain &=
+                path.is_box && path.around.is_some_and(|seen| self.is_everything(seen));
+            if let Some(seen) = path.around {
+                self.state.seen = self.state.seen.and_then(|before| overlap(before, seen));
+            }
         }
-        self.path = Path::Empty;
     }
 
     fn resource(&self, kind: &str, name: &[u8]) -> flpdf::Result<Option<ObjectHandle>> {
@@ -480,9 +506,11 @@ impl Follow<'_> {
         };
         let dpi = dots(width, a.hypot(b)).zip(dots(height, c.hypot(d)));
         let area = |[x0, y0, x1, y1]: Rect| (x1 - x0) * (y1 - y0);
-        let share = self.visible.map_or(0.0, |page| {
-            overlap(around(self.state.place), page).map_or(0.0, |seen| area(seen) / area(page))
-        });
+        let seen = self.state.seen;
+        let seen = seen.and_then(|seen| overlap(around(self.state.place), seen));
+        let share = seen
+            .zip(self.visible)
+            .map_or(0.0, |(seen, page)| area(seen) / area(page));
         Ok(DrawnImage {
             object: None,
             width,

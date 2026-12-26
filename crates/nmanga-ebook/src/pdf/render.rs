@@ -42,6 +42,11 @@ use super::{PdfError, PdfFile};
 const DEFAULT_DPI: f64 = 600.0;
 /// Text and lines are drawn with at least this, also on top of an image that has less.
 const TEXT_DPI: f64 = 300.0;
+/// The long side of the largest page that is one, which is A2. The size of a larger one says nothing:
+/// some files have one point for each pixel of their images.
+const LARGEST_PAGE: f64 = 1684.0;
+/// The long side of a usual page in a book, which is A5.
+const USUAL_PAGE: f64 = 595.0;
 /// The same that `optimize` uses, as more than that is slow for a little.
 const PNG_LEVEL: u8 = 1;
 /// 16 shades are what a PNG can hold in half of the space. More still make it smaller, up to 64.
@@ -204,8 +209,8 @@ pub struct Renderer {
     places: HashMap<u32, usize>,
     plans: Vec<Plan>,
     fonts: Fonts,
-    /// For pages without images.
-    dpi: f64,
+    /// For pages without images. None if the book has none at all.
+    dpi: Option<f64>,
     options: Options,
 }
 
@@ -269,7 +274,7 @@ impl PdfFile {
         }
         let mut book: Vec<f64> = book.into_iter().flatten().collect();
         book.sort_by(f64::total_cmp);
-        let dpi = book.get(book.len() / 2).copied().unwrap_or(DEFAULT_DPI);
+        let dpi = book.get(book.len() / 2).copied();
         let reader = Reader::new(Arc::new(self.data)).map_err(|_| PdfError::Render)?;
         if reader.pages().len() != plans.len() {
             return Err(PdfError::Render);
@@ -279,7 +284,7 @@ impl PdfFile {
             places,
             plans,
             fonts,
-            dpi: dpi.max(TEXT_DPI),
+            dpi,
             options,
         })
     }
@@ -312,10 +317,15 @@ impl PdfFile {
             Ok(content) => (content, false),
             Err(_) => (Content::default(), true),
         };
-        let sharp = sharpest(&content.images, options.coverage);
+        // What is below a cover cannot be seen.
+        let images = &content.images[content.cover.unwrap_or(0)..];
+        let sharp = sharpest(images, options.coverage);
         let dots = sharp.and_then(|drawn| dpi(&drawn.image));
         let times = match dots {
-            Some(dpi) if content.lines => (TEXT_DPI / dpi).ceil().max(1.0),
+            Some(dpi) if content.lines => {
+                let [x0, y0, x1, y1] = visible.visible().unwrap_or_default();
+                (text_dpi(x1 - x0, y1 - y0) / dpi).ceil().max(1.0)
+            }
             _ => 1.0,
         };
         let is_scan = is_scan(&content);
@@ -333,7 +343,7 @@ impl PdfFile {
             image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
             dpi: dots,
             is_scan,
-            is_alone: is_scan && content.images.len() == 1,
+            is_alone: is_scan && images.len() == 1,
             is_gray,
             is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
             times,
@@ -362,6 +372,16 @@ impl Options {
 /// Whether a resolution is above a limit by more than what rounding does.
 fn is_above(dpi: f64, most: f64) -> bool {
     dpi > most * 1.005
+}
+
+/// How many dots per inch text needs on a page with these sides.
+fn text_dpi(width: f64, height: f64) -> f64 {
+    let long = width.max(height);
+    if long > LARGEST_PAGE {
+        TEXT_DPI * USUAL_PAGE / long
+    } else {
+        TEXT_DPI
+    }
 }
 
 fn dpi(image: &super::DrawnImage) -> Option<f64> {
@@ -465,7 +485,7 @@ impl Renderer {
                     size: plan
                         .image
                         .map_or((0, 0), |(_, [width, height])| (width, height)),
-                    dpi: plan.dpi.unwrap_or(self.dpi),
+                    dpi: plan.dpi.unwrap_or(TEXT_DPI),
                     is_gray: plan.is_gray,
                     is_incomplete: false,
                     replaced: Vec::new(),
@@ -493,7 +513,11 @@ impl Renderer {
                 let dots = (f64::from(across) / a.hypot(b)).max(f64::from(down) / c.hypot(d));
                 dots.is_finite().then_some(dots * plan.times)
             });
-            let dots = image.unwrap_or(self.dpi.min(self.options.most.unwrap_or(f64::MAX)) / 72.0);
+            let dots = image.unwrap_or_else(|| {
+                let text = text_dpi(width, height);
+                let dpi = self.dpi.unwrap_or(DEFAULT_DPI / TEXT_DPI * text).max(text);
+                dpi.min(self.options.most.unwrap_or(f64::MAX)) / 72.0
+            });
             Grid {
                 scale: [dots; 2],
                 start: [0.0; 2],

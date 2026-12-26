@@ -17,6 +17,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - `pdf render` draws A3 pages with 1200 DPI, and says to use a lower `--max-dpi` for larger ones only if that
   helps. Before, it said so even with one.
+- `pdf render` no longer makes a page larger for a sharper image that is hidden or mostly cut off, or for text in
+  a PDF whose pages are as large as posters, as they have one point for each pixel.
 
 ## [0.1.0] - 2026-12-25
 

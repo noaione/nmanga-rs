@@ -738,6 +738,45 @@ fn render_copies_a_jpeg_and_draws_the_rest() {
     assert!(pixels(&paper).0[0][0] > 20);
 }
 
+/// Only what can be seen gives a page its resolution.
+#[test]
+fn hidden_images_do_not_make_pages_larger() {
+    let dir = TempDir::new().unwrap();
+    let (_, text) = scan();
+    let whole = "q 40 0 0 60 0 0 cm /I Do Q";
+    // Twice as sharp, on a quarter of the page.
+    let sharp = "20 0 0 30 0 0 cm /I Do Q";
+    let others = [
+        stream(COLOR, &text),
+        stream("", &format!("q {sharp} {whole}")),
+        stream("", &format!("{whole} q 0 0 5 5 re W n {sharp}")),
+        stream("", &format!("{whole} q {sharp}")),
+        stream("", "0 0 9 9 re f"),
+    ];
+    let page = |content: u32, more: &str| {
+        format!("/Contents {content} 0 R /Resources <</XObject <</I 7 0 R>>>> {more}")
+    };
+    let pages = [
+        page(8, ""),
+        page(9, ""),
+        page(10, ""),
+        // One point for each pixel is not a page of 60x90 cm.
+        page(11, "/MediaBox [0 0 1700 2550]"),
+    ];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+
+    let run = pdf(&dir, "render", "-o out --no-copy");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let sizes = (1..=4).map(|page| {
+        let path = dir.path().join(format!("out/i_{page:04}.png"));
+        codec::open(&path).unwrap().size()
+    });
+    let sizes: Vec<(u32, u32)> = sizes.collect();
+    assert_eq!(sizes, [(40, 60), (40, 60), (80, 120), (1700, 2550)]);
+}
+
 /// So many pages are looked at by several threads.
 #[test]
 fn many_pages_stay_in_order() {
