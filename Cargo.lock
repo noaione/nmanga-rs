@@ -1937,7 +1937,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
+source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
+source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
 dependencies = [
  "thiserror 2.0.24",
  "yuv",
@@ -1957,7 +1957,7 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
+source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
@@ -1987,7 +1987,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#36ef04ea4e9461d25ee7bd9403f9cdf212344e47"
+source = "git+https://github.com/noaione/gambaran-python.git#3914bd945754c747701be230a592fd2972b1992d"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -2880,7 +2880,7 @@ dependencies = [
 [[package]]
 name = "libblur"
 version = "0.24.5"
-source = "git+https://github.com/awxkee/libblur.git?rev=0161aad1bf3d3d92529cf1a41b65dfe4da37a3a4#0161aad1bf3d3d92529cf1a41b65dfe4da37a3a4"
+source = "git+https://github.com/awxkee/libblur.git?rev=e20137c1d6ed4515e86100e0903effee87dbe150#e20137c1d6ed4515e86100e0903effee87dbe150"
 dependencies = [
  "novtb",
  "num-complex",
