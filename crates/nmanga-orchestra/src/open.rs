@@ -69,7 +69,7 @@ impl Pdf {
         if settings.reverse {
             pages.reverse();
         }
-        let renderer = document.renderer(settings.options.clone());
+        let renderer = document.renderer(&pages, settings.options.clone());
         let time = fs::metadata(path).and_then(|metadata| metadata.modified());
         let pdf = Self {
             renderer: renderer.map_err(|error| failed(error.to_string()))?,

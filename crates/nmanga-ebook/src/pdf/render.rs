@@ -5,19 +5,25 @@
 //! have to be scaled, and that makes its edges soft.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flpdf::ObjectRef;
+use flpdf::{ObjectRef, PageDocumentHelper};
+use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::util::TransformExt;
-use hayro::hayro_interpret::{InterpreterSettings, InterpreterWarning, RenderContent};
+use hayro::hayro_interpret::{
+    ClipPath, Context, Device, DrawMode, DrawProps, Image as PdfImage, ImageData, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, InterpreterWarning, Path, RenderContent,
+    TransparencyGroup, interpret_page,
+};
 use hayro::hayro_syntax::Pdf as Reader;
 use hayro::hayro_syntax::object::{ObjectIdentifier, Stream};
+use hayro::hayro_syntax::page::Page;
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::vello_cpu::kurbo::Affine;
-use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, TargetInit};
+use hayro::vello_cpu::kurbo::{Affine, Rect};
+use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
 use nmanga_core::number::format_page_numbers;
 use nmanga_image::codec::{Image, ImageError, chop, encode_png, from_pixels, to_gray};
@@ -44,6 +50,9 @@ const FEW_BITS: RangeInclusive<u8> = 4..=6;
 const SIMILAR: f64 = 80.0;
 /// The model answers the same for a small page, and much faster.
 const MODEL_DPI: f64 = 150.0;
+/// How many rows are drawn at once. The colors of so few stay in the cache of the processor, where
+/// those of a whole page would be hundreds of MB.
+const BAND: u16 = 256;
 /// More pixels than this need several GB for a single page.
 const MOST_PIXELS: f64 = 250_000_000.0;
 
@@ -163,6 +172,8 @@ struct Plan {
     dpi: Option<f64>,
     /// Whether the page is only that image.
     is_scan: bool,
+    /// Whether there are no others below it either.
+    is_alone: bool,
     /// Whether that image is stored in gray.
     is_gray: bool,
     /// Whether that image has only black and white.
@@ -189,6 +200,8 @@ struct Look {
 /// Draws the pages of a PDF, also many at the same time.
 pub struct Renderer {
     reader: Reader,
+    /// Where each page is in the ones below.
+    places: HashMap<u32, usize>,
     plans: Vec<Plan>,
     fonts: Fonts,
     /// For pages without images.
@@ -197,8 +210,27 @@ pub struct Renderer {
 }
 
 impl PdfFile {
-    /// Pages get the resolution of their images, up to what the options say.
-    pub fn renderer(mut self, options: Options) -> Result<Renderer, PdfError> {
+    /// Draws `pages`, which count from 1 and have to exist. They get the resolution of their images,
+    /// up to what the options say.
+    pub fn renderer(mut self, pages: &[u32], options: Options) -> Result<Renderer, PdfError> {
+        let wanted: BTreeSet<u32> = pages.iter().copied().collect();
+        let whole = self.data.clone();
+        // All that follows takes as long as the file is large. If it cannot be cut, that is still
+        // no reason to not show it.
+        let mut is_cut = !self.changed && wanted.len() < self.pages.len();
+        if is_cut {
+            self = match self.only(&wanted) {
+                Ok(small) => small,
+                Err(_) => {
+                    is_cut = false;
+                    Self::open_shared(whole.clone())?
+                }
+            };
+        }
+        let places = match is_cut {
+            true => wanted.into_iter().zip(0..).collect(),
+            false => (1..=self.page_count()).zip(0..).collect(),
+        };
         let looks = self.each_page(|file, number| file.look(number, &options))?;
         if options.black {
             self.ink_to_gray(looks.iter().map(|look| look.is_stencil).collect())?;
@@ -229,20 +261,49 @@ impl PdfFile {
                 }
             }
         }
-        let mut book: Vec<f64> = plans.iter().filter_map(|plan| plan.dpi).collect();
+        let mut book: Vec<Option<f64>> = plans.iter().map(|plan| plan.dpi).collect();
+        if is_cut && book.contains(&None) {
+            // A page without images looks like the rest of the book, also if only it is drawn.
+            book = Self::open_shared(whole)?
+                .each_page(|file, number| Ok(file.look(number, &options)?.plan.dpi))?;
+        }
+        let mut book: Vec<f64> = book.into_iter().flatten().collect();
         book.sort_by(f64::total_cmp);
         let dpi = book.get(book.len() / 2).copied().unwrap_or(DEFAULT_DPI);
-        let reader = Reader::new(self.data.to_vec()).map_err(|_| PdfError::Render)?;
+        let reader = Reader::new(Arc::new(self.data)).map_err(|_| PdfError::Render)?;
         if reader.pages().len() != plans.len() {
             return Err(PdfError::Render);
         }
         Ok(Renderer {
             reader,
+            places,
             plans,
             fonts,
             dpi: dpi.max(TEXT_DPI),
             options,
         })
+    }
+
+    /// A file with only these pages, and without what else leads to the others.
+    fn only(mut self, pages: &BTreeSet<u32>) -> Result<Self, PdfError> {
+        let others = (1..).zip(self.pages.clone());
+        let mut document = PageDocumentHelper::new(&mut self.pdf);
+        for (_, page) in others.filter(|(number, _)| !pages.contains(number)) {
+            document.remove_page(page).map_err(PdfError::PageTree)?;
+        }
+        // Bookmarks, links and the text for screen readers lead to every page. What is hidden is all
+        // that changes how one looks.
+        let root = self.pdf.root_handle().map_err(PdfError::Read)?;
+        for key in root.try_get_keys().map_err(PdfError::Read)? {
+            if !matches!(key.as_slice(), b"/Type" | b"/Pages" | b"/OCProperties") {
+                root.remove_key(&key).map_err(PdfError::Read)?;
+            }
+        }
+        let small = Self::open(self.written()?)?;
+        if small.pages.len() != pages.len() {
+            return Err(PdfError::Render);
+        }
+        Ok(small)
     }
 
     fn look(&mut self, number: u32, options: &Options) -> Result<Look, PdfError> {
@@ -272,6 +333,7 @@ impl PdfFile {
             image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
             dpi: dots,
             is_scan,
+            is_alone: is_scan && content.images.len() == 1,
             is_gray,
             is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
             times,
@@ -388,9 +450,10 @@ fn is_srgb(space: &flpdf::ObjectHandle) -> bool {
 }
 
 impl Renderer {
-    /// A page, which counts from 1 and has to exist.
+    /// One of the pages that this was made for.
     pub fn page(&self, number: u32) -> Result<RenderedPage, RenderError> {
-        let plan = &self.plans[number as usize - 1];
+        let place = self.places[&number];
+        let plan = &self.plans[place];
         if let Some(id) = plan.copy
             && let Some(stream) = self.reader.xref().get::<Stream<'_>>(id)
         {
@@ -409,11 +472,11 @@ impl Renderer {
                 });
             }
         }
-        self.draw(number, plan)
+        self.draw(place, plan)
     }
 
-    fn draw(&self, number: u32, plan: &Plan) -> Result<RenderedPage, RenderError> {
-        let page = &self.reader.pages()[number as usize - 1];
+    fn draw(&self, place: usize, plan: &Plan) -> Result<RenderedPage, RenderError> {
+        let page = &self.reader.pages()[place];
         let to_page = page.initial_transform(true).to_kurbo();
         let (width, height) = page.render_dimensions();
         let (width, height) = (f64::from(width), f64::from(height));
@@ -461,41 +524,34 @@ impl Renderer {
             }),
             ..InterpreterSettings::default()
         };
-        // An image that is on the pixels stays the same. Others that need to grow get no stairs.
-        let how = RenderSettings {
-            force_image_interpolation: true,
-            ..RenderSettings::default()
-        };
-        let mut context = RenderContext::new(across, down);
         let [scale_x, scale_y] = grid.scale;
         let transform =
             Affine::translate((x, y)) * Affine::scale_non_uniform(scale_x, scale_y) * to_page;
-        render_into(
-            page,
-            &RenderCache::new(),
-            &settings,
-            &how,
-            &mut context,
-            transform,
-        );
-        context.flush();
-        let mut pixels = Pixmap::new(across, down);
-        let white = RasterizerSettings {
-            target_init: TargetInit::Clear(WHITE),
-            ..RasterizerSettings::default()
-        };
-        context.render_with(&mut pixels, &mut Default::default(), white);
-        // It holds the images of the page, and making the page smaller needs much memory too.
-        drop(context);
-
-        let (colors, _) = pixels.data_as_u8_slice().as_chunks::<4>();
-        let mut is_gray = colors.iter().all(|[r, g, b, _]| r == g && g == b);
-        let bytes = if is_gray {
-            colors.iter().map(|color| color[0]).collect()
-        } else {
-            colors.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect()
-        };
-        drop(pixels);
+        let size = [across, down];
+        let stored = plan
+            .image
+            .filter(|_| plan.is_alone)
+            .and_then(|(place, pixels)| {
+                let place = transform * Affine::new(place);
+                stored(page, &settings, place, pixels, size)
+            });
+        let (bytes, mut is_gray) = stored.unwrap_or_else(|| {
+            let how = RenderSettings {
+                force_image_interpolation: true,
+                ..RenderSettings::default()
+            };
+            let mut context = RenderContext::new(across, down);
+            render_into(
+                page,
+                &RenderCache::new(),
+                &settings,
+                &how,
+                &mut context,
+                transform,
+            );
+            context.flush();
+            rasterize(&context)
+        });
         let mut image = from_pixels(bytes, (across.into(), down.into()))?;
         let mut dpi = scale_x.max(scale_y) * 72.0;
         if let Some(model) = self.options.model.as_ref().filter(|_| !is_gray) {
@@ -534,9 +590,128 @@ impl Renderer {
             dpi,
             is_gray,
             is_incomplete: plan.is_damaged || is_incomplete.load(Ordering::Relaxed),
-            replaced: self.fonts.replaced[number as usize - 1].clone(),
+            replaced: self.fonts.replaced[place].clone(),
         })
     }
+}
+
+/// The pixels of the only image of a page, without drawing it, and whether they are gray. None if
+/// the page needs more than cutting off its sides.
+fn stored<'a>(
+    page: &'a Page<'a>,
+    settings: &InterpreterSettings,
+    place: Affine,
+    pixels: [u32; 2],
+    [across, down]: [u16; 2],
+) -> Option<(Vec<u8>, bool)> {
+    /// Of a pixel. Which one is drawn is decided in its middle, so it could be a bit more.
+    const CLOSE: f64 = 0.05;
+    let [a, b, c, d, ..] = place.as_coeffs();
+    // An image starts at its top, which is at 1 of the square that `place` moves.
+    let is_upright = a > 0.0 && d < 0.0 && b.abs() < CLOSE && c.abs() < CLOSE;
+    let sides = around(place.as_coeffs());
+    let is_on_pixels = sides.iter().all(|side| (side - side.round()).abs() < CLOSE);
+    let [x0, y0, x1, y1] = sides.map(|side| side.round() as i64);
+    let is_as_large = [x1 - x0, y1 - y0] == pixels.map(i64::from);
+    if !(is_upright && is_on_pixels && is_as_large) {
+        return None;
+    }
+    if x0 > 0 || y0 > 0 || x1 < i64::from(across) || y1 < i64::from(down) {
+        return None;
+    }
+    let mut found = Stored::default();
+    let visible = Rect::new(0.0, 0.0, f64::from(across), f64::from(down));
+    let cache = InterpreterCache::new();
+    let mut context = Context::new(place, visible, &cache, page.xref(), settings.clone());
+    interpret_page(page, &mut context, &mut found);
+    let (data, size, channels) = match found.image? {
+        ImageData::Luma(gray) => (gray.data, [gray.width, gray.height], 1),
+        ImageData::Rgb(rgb) => (rgb.data, [rgb.width, rgb.height], 3),
+    };
+    if size != pixels {
+        return None;
+    }
+    let (left, top) = (-x0 as usize, -y0 as usize);
+    let (across, down) = (usize::from(across), usize::from(down));
+    let width = size[0] as usize;
+    let data = if [width, size[1] as usize] == [across, down] {
+        data
+    } else {
+        let rows = data.chunks_exact(width * channels).skip(top).take(down);
+        let cut = rows.flat_map(|row| &row[left * channels..][..across * channels]);
+        cut.copied().collect()
+    };
+    if channels == 1 {
+        return Some((data, true));
+    }
+    let (colors, _) = data.as_chunks::<3>();
+    if are_gray(colors) {
+        return Some((colors.iter().map(|color| color[0]).collect(), true));
+    }
+    Some((data, false))
+}
+
+/// Whether red, green and blue are the same everywhere. Looking at all of a row at once is much faster
+/// than stopping at the first color.
+fn are_gray<const CHANNELS: usize>(colors: &[[u8; CHANNELS]]) -> bool {
+    colors.chunks(4096).all(|colors| {
+        let apart = |color: &[u8; CHANNELS]| (color[0] ^ color[1]) | (color[1] ^ color[2]);
+        colors.iter().fold(0, |any, color| any | apart(color)) == 0
+    })
+}
+
+/// Takes the image of a page instead of drawing it.
+#[derive(Default)]
+struct Stored {
+    image: Option<ImageData>,
+}
+
+impl Device<'_> for Stored {
+    fn draw_image(&mut self, image: PdfImage<'_, '_>, _: ImageDrawProps<'_>) {
+        if let PdfImage::Raster(image) = image {
+            let take = |image, alpha: Option<_>| self.image = alpha.is_none().then_some(image);
+            image.with_rgba(take, None);
+        }
+    }
+
+    fn draw_path(&mut self, _: &Path, _: DrawProps<'_>, _: &DrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: TransparencyGroup<'_>) {}
+    fn draw_glyph_run(&mut self, _: &GlyphRun<'_, '_>, _: DrawProps<'_>, _: &DrawMode) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// The pixels of what was drawn, on white, and whether they are gray.
+fn rasterize(context: &RenderContext) -> (Vec<u8>, bool) {
+    let (across, down) = (context.width(), context.height());
+    let row = usize::from(across) * 4;
+    let mut band = vec![0; row * usize::from(BAND.min(down))];
+    let mut bytes = Vec::with_capacity(usize::from(across) * usize::from(down));
+    let mut is_gray = true;
+    for top in (0..down).step_by(usize::from(BAND)) {
+        let rows = BAND.min(down - top);
+        let band = &mut band[..row * usize::from(rows)];
+        let settings = RasterizerSettings {
+            target_init: TargetInit::Clear(WHITE),
+            offset: (0, -i32::from(top)),
+            ..RasterizerSettings::default()
+        };
+        if let Some(target) = PixmapMut::new(across, rows, band) {
+            context.render_with(target, &mut Default::default(), settings);
+        }
+        let (colors, _) = band.as_chunks::<4>();
+        if is_gray && !are_gray(colors) {
+            is_gray = false;
+            bytes = bytes.into_iter().flat_map(|gray| [gray; 3]).collect();
+        }
+        if is_gray {
+            bytes.extend(colors.iter().map(|color| color[0]));
+        } else {
+            bytes.extend(colors.iter().flat_map(|&[r, g, b, _]| [r, g, b]));
+        }
+    }
+    (bytes, is_gray)
 }
 
 /// The page with at most so many dots per inch, and how many it has then. None if it has no more

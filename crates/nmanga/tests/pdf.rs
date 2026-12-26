@@ -779,6 +779,52 @@ fn many_pages_stay_in_order() {
 }
 
 #[test]
+fn a_page_is_the_same_alone_and_with_the_others() {
+    let dir = TempDir::new().unwrap();
+    // 300x600 pixels on a page that shows 280x580 of them, so 10 are cut off at each side.
+    let row = |y: usize| (0..300).map(move |x| char::from((x * 7 + y * 3) as u8 % 100 + 20));
+    let shades: String = (0..600).flat_map(row).collect();
+    let about = "/Type /XObject /Subtype /Image /Width 300 /Height 600 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceGray";
+    let objects = [
+        stream(about, &shades),
+        stream("", "30 0 0 60 -1 -1 cm /I Do"),
+        // Without an image, so it is as large as the others.
+        stream("", "0 0 14 58 re f"),
+        // In color, but only below the first rows that are drawn.
+        stream("", "0 0 14 58 re f 1 0 0 rg 14 0 14 5 re f"),
+    ];
+    let image = "/Contents 7 0 R /Resources <</XObject <</I 6 0 R>>>>";
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let pages = [image, "/Contents 8 0 R", "/Contents 9 0 R"];
+    save(&dir, document("/MediaBox [0 0 28 58]", &pages, &objects));
+
+    let render = |options: &str| {
+        let run = pdf(&dir, "render", options);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+    };
+    let read = |file: String| fs::read(dir.path().join(file)).unwrap();
+    render("-o all -md native");
+    for page in 1..=3 {
+        render(&format!("-o one -md native -p {page}"));
+        let file = format!("i_000{page}.png");
+        assert!(read(format!("all/{file}")) == read(format!("one/{file}")));
+    }
+
+    let open = |page: u32| codec::open(&dir.path().join(format!("all/i_000{page}.png"))).unwrap();
+    let cut: Vec<u8> = shades.bytes().collect();
+    let cut = cut.chunks(300).skip(10).take(580);
+    let cut: Vec<u8> = cut.flat_map(|row| row[10..290].to_vec()).collect();
+    assert_eq!(open(1).size(), (280, 580));
+    assert!(open(1).tobytes().unwrap() == cut);
+    assert_eq!((open(2).size(), open(2).mode()), ((280, 580), "L"));
+    let (colors, width) = pixels(&open(3));
+    let at = |x: usize, y: usize| colors[y * width + x];
+    assert_eq!([at(10, 10), at(200, 10)], [[0; 3], [255; 3]]);
+    assert_eq!([at(10, 570), at(200, 570)], [[0; 3], [255, 0, 0]]);
+}
+
+#[test]
 fn render_replaces_pages_only_when_told() {
     let dir = TempDir::new().unwrap();
     let whole = stream("", "40 0 0 60 0 0 cm /I Do");

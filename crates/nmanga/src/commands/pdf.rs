@@ -814,7 +814,7 @@ impl Render {
                 ));
             }
         }
-        let renderer = document.renderer(options).wrap_err_with(cannot)?;
+        let renderer = document.renderer(&pages, options).wrap_err_with(cannot)?;
         let output = self.output.as_deref().filter(|_| !self.dry_run);
         if let Some(output) = output {
             fs::create_dir_all(output)
