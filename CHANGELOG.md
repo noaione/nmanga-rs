@@ -12,9 +12,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `--pages`, which no longer prepares the whole file.
 - Making a gray image smaller takes about half of the time with any kernel, and less with `area`. A few pixels
   can be one of 256 shades lighter or darker than before.
+- `pdf render` copies the JPEG of more pages: with something on it that cannot be seen, with a mask that hides
+  nothing, up to half a point smaller or larger than the page, or described in an unusual way.
 
 ### Fixed
 
+- `pdf render` no longer copies a JPEG that has other colors in the PDF than on its own, or that viewers turn
+  because of its tags. It warns if the end of one is missing.
 - `pdf render` draws A3 pages with 1200 DPI, and says to use a lower `--max-dpi` for larger ones only if that
   helps. Before, it said so even with one.
 - `pdf render` no longer makes a page larger for a sharper image that is hidden or mostly cut off, or for text in

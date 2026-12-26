@@ -738,6 +738,108 @@ fn render_copies_a_jpeg_and_draws_the_rest() {
     assert!(pixels(&paper).0[0][0] > 20);
 }
 
+/// PDF files say things about a JPEG that it does not say itself, and the other way around.
+#[test]
+fn a_jpeg_is_only_copied_if_it_looks_like_the_page() {
+    let dir = TempDir::new().unwrap();
+    let (jpeg, text) = scan();
+    let rest = text.strip_prefix("\u{ff}\u{d8}").unwrap();
+    // An empty list of tags is enough, as all of them are left out.
+    let tags = "\u{ff}\u{e1}\0\u{10}Exif\0\0MM\0*\0\0\0\u{8}";
+    let about = "/Type /XObject /Subtype /Image /Width 40 /Height 60 /BitsPerComponent 8 \
+                 /Filter /DCTDecode";
+    let calibrated =
+        |more: &str| format!("{about} /ColorSpace [/CalRGB <</WhitePoint [0.95 1 1.09] {more}>>]");
+    let srgb = "/Gamma [2.2 2.2 2.2] /Matrix [0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 \
+                0.0722 0.9505]";
+    let mask = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                /ColorSpace /DeviceGray /Filter /ASCIIHexDecode";
+    let whole = "q 40 0 0 60 0 0 cm /I Do Q";
+    // What is said of the image, what is in it, what is on the page, and whether that is a copy.
+    let cases = [
+        (COLOR, text.clone(), "", true),
+        (COLOR, format!("\u{ff}\u{d8}{tags}{rest}"), "", true),
+        (COLOR, format!("\r\n{text}"), "", true),
+        (about, text.clone(), "", true),
+        (
+            &format!("{COLOR} /Decode [0 1 0 1 0 1]"),
+            text.clone(),
+            "",
+            true,
+        ),
+        (
+            &format!("{COLOR} /Decode [1 0 1 0 1 0]"),
+            text.clone(),
+            "",
+            false,
+        ),
+        (
+            &format!("{COLOR} /DecodeParms <</ColorTransform 0>>"),
+            text.clone(),
+            "",
+            false,
+        ),
+        (&calibrated(srgb), text.clone(), "", true),
+        (&calibrated("/Gamma [1 1 1]"), text.clone(), "", false),
+        // The last two objects.
+        (&format!("{COLOR} /SMask 42 0 R"), text.clone(), "", true),
+        (&format!("{COLOR} /SMask 43 0 R"), text.clone(), "", false),
+        // Next to the page, and on it.
+        (COLOR, text.clone(), "0 g 50 0 9 9 re f", true),
+        (COLOR, text.clone(), "0 g 5 0 9 9 re f", false),
+    ];
+    let count = cases.len();
+    let mut others: Vec<String> = Vec::new();
+    for (about, data, _, _) in &cases {
+        others.push(stream(about, data));
+    }
+    for (.., more, _) in &cases {
+        others.push(stream("", &format!("{whole} {more}")));
+    }
+    let first = 3 + count;
+    others.push(stream(mask, "ff>"));
+    others.push(stream(mask, "80>"));
+    let pages: Vec<String> = (first..first + count)
+        .map(|image| {
+            let content = image + count;
+            format!("/Contents {content} 0 R /Resources <</XObject <</I {image} 0 R>>>>")
+        })
+        .collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    for (page, (about, _, more, is_copy)) in (1..).zip(&cases) {
+        let copy = dir.path().join(format!("out/i_{page:04}.jpg"));
+        assert_eq!(copy.is_file(), *is_copy, "page {page}: {about} {more}");
+        if *is_copy {
+            assert_eq!(fs::read(copy).unwrap(), jpeg, "page {page}");
+        }
+    }
+
+    // One without its end is still the best there is.
+    let half: String = text.chars().take(jpeg.len() - 100).collect();
+    let cut = stream(COLOR, &half);
+    let page = "/Contents 5 0 R /Resources <</XObject <</I 4 0 R>>>>";
+    save(
+        &dir,
+        document(
+            "/MediaBox [0 0 40 60]",
+            &[page],
+            &[&cut, &stream("", whole)],
+        ),
+    );
+    let run = pdf(&dir, "render", "-o cut");
+    assert!(
+        run.err.contains("could not be read on 1 page"),
+        "{}",
+        run.err
+    );
+    assert!(dir.path().join("cut/i_0001.jpg").is_file());
+}
+
 /// Only what can be seen gives a page its resolution.
 #[test]
 fn hidden_images_do_not_make_pages_larger() {

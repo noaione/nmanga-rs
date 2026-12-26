@@ -10,7 +10,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flpdf::{ObjectRef, PageDocumentHelper};
+use flpdf::{DecodeLevel, ObjectHandle, ObjectRef, PageDocumentHelper};
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_interpret::{
@@ -35,8 +35,9 @@ use nmanga_image::resize::{ResizeTarget, resize};
 use super::black::is_stencil;
 use super::fonts::Fonts;
 pub use super::fonts::{ReplacedFont, Replacement};
-use super::images::{Content, Drawn, Matrix, around};
-use super::{PdfError, PdfFile};
+use super::images::{CLOSE, Content, Drawn, Matrix, around};
+use super::jpeg::{self, Jpeg, is_srgb};
+use super::{PdfError, PdfFile, number};
 
 /// For a page without images in a book that has none at all.
 const DEFAULT_DPI: f64 = 600.0;
@@ -169,7 +170,7 @@ impl Problems {
 
 /// How to draw a page.
 struct Plan {
-    /// The JPEG that is the whole page.
+    /// A JPEG that is as large as the page. It is the page if that is a scan, or looks the same.
     copy: Option<ObjectIdentifier>,
     /// An image to line up with: where it is, and its size in pixels.
     image: Option<(Matrix, [u32; 2])>,
@@ -179,8 +180,6 @@ struct Plan {
     is_scan: bool,
     /// Whether there are no others below it either.
     is_alone: bool,
-    /// Whether that image is stored in gray.
-    is_gray: bool,
     /// Whether that image has only black and white.
     is_bilevel: bool,
     /// How many dots become one of the image, for text on an image with few of them.
@@ -334,21 +333,20 @@ impl PdfFile {
             .limit(is_scan, is_gray)
             .zip(dots)
             .is_none_or(|(most, dpi)| !is_above(dpi, most));
-        let copy = (options.copy && visible.turned == 0 && is_scan && is_small)
+        let whole = (options.copy && visible.turned == 0)
             .then(|| copy(&content, visible.visible()?))
             .flatten();
         let is_over = content.inks.values().any(|&is_over| is_over);
         let plan = Plan {
-            copy,
+            copy: whole.filter(|_| is_small),
             image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
             dpi: dots,
             is_scan,
             is_alone: is_scan && images.len() == 1,
-            is_gray,
             is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
             times,
             is_damaged,
-            can_change: is_over || (is_scan && options.copy),
+            can_change: is_over || whole.is_some() || (is_scan && options.copy),
         };
         let fonts = content.fonts.iter();
         Ok(Look {
@@ -412,7 +410,7 @@ fn is_scan(content: &Content) -> bool {
             .is_some_and(|last| last + 1 == content.images.len())
 }
 
-/// The JPEG that is the page, for one that [is a scan](is_scan), if it needs no change to be shown.
+/// The last image if it is a JPEG as large as the page, and needs no change to be shown.
 fn copy(content: &Content, page: super::Rect) -> Option<ObjectIdentifier> {
     let Drawn {
         image,
@@ -422,51 +420,80 @@ fn copy(content: &Content, page: super::Rect) -> Option<ObjectIdentifier> {
     let (id, object) = object.as_ref()?;
     let [a, b, c, d, ..] = *place;
     let is_upright = a > 0.0 && d > 0.0 && b == 0.0 && c == 0.0;
-    // Half a pixel, as more would have to be cut off.
     let is_whole = around(*place)
         .iter()
         .zip(page)
-        .enumerate()
-        .all(|(at, (side, edge))| {
-            let pixel = match at % 2 {
-                0 => a / f64::from(image.width),
-                _ => d / f64::from(image.height),
-            };
-            (side - edge).abs() < pixel / 2.0
-        });
+        .all(|(side, edge)| (side - edge).abs() <= CLOSE);
     let about = object.try_get_stream_dict().ok()?;
-    let get = |key: &str| {
+    let get = |about: &ObjectHandle, key: &str| {
         about
             .try_get_key(key.as_bytes())
             .ok()
             .filter(|value| !value.is_null())
     };
-    let filter = get("/Filter")?;
-    let is_only_jpeg = image.format == "jpeg"
-        && filter.as_array().is_none_or(|filters| filters.len() == 1)
-        && get("/Decode").is_none();
+    let filter = get(&about, "/Filter")?;
+    let is_only_jpeg =
+        image.format == "jpeg" && filter.as_array().is_none_or(|filters| filters.len() == 1);
+    // Every other value turns the colors around, or changes them.
+    let is_as_stored = get(&about, "/Decode").is_none_or(|range| {
+        let range = range.as_array().unwrap_or_default();
+        range
+            .iter()
+            .zip([0.0, 1.0].iter().cycle())
+            .all(|(value, usual)| number(value) == Some(*usual))
+    });
+    let space = get(&about, "/ColorSpace");
     // Other color profiles would be lost, as the JPEG itself may not have them.
     let is_right_color = match image.color.as_str() {
-        "gray" | "rgb" => true,
-        "rgb icc" => get("/ColorSpace").is_some_and(|space| is_srgb(&space)),
+        "" => space.is_none(),
+        "gray" | "rgb" => space.is_none_or(|space| is_usual(&space)),
+        "rgb icc" => space.is_some_and(|space| {
+            let profile = space.as_array().and_then(|parts| parts.get(1).cloned());
+            let data =
+                profile.and_then(|profile| profile.get_stream_data(DecodeLevel::Generalized).ok());
+            data.is_some_and(|data| is_srgb(&data))
+        }),
         _ => false,
     };
-    (is_upright && is_whole && is_only_jpeg && is_right_color)
+    // Its red, green and blue are not stored as brightness and color, and only the PDF says so.
+    let is_told = get(&about, "/DecodeParms").is_some_and(|how| {
+        let how = how
+            .as_array()
+            .and_then(|all| all.first().cloned())
+            .unwrap_or(how);
+        get(&how, "/ColorTransform").and_then(|value| value.as_integer()) == Some(0)
+    });
+    (is_upright
+        && is_whole
+        && is_only_jpeg
+        && is_as_stored
+        && is_right_color
+        && (image.color == "gray" || !is_told))
         .then(|| ObjectIdentifier::new(id.number, id.generation.into()))
 }
 
-/// Whether the profile of a color space says that it is sRGB.
-fn is_srgb(space: &flpdf::ObjectHandle) -> bool {
-    let profile = space.as_array().and_then(|parts| parts.get(1).cloned());
-    let data = profile.and_then(|profile| {
-        let data = profile.get_stream_data(flpdf::DecodeLevel::Generalized);
-        data.ok()
+/// Whether a color space of gray or RGB is shown as others show one without a profile. A calibrated one
+/// often says the same as sRGB, but can say anything.
+fn is_usual(space: &ObjectHandle) -> bool {
+    /// The red of sRGB, and what most files round its gamma to.
+    const RED: f64 = 0.4124;
+    const GAMMA: f64 = 2.2;
+    let parts = space.as_array().unwrap_or_default();
+    let family = parts.first().and_then(ObjectHandle::as_name);
+    if !family.is_some_and(|name| name.starts_with(b"Cal")) {
+        return true;
+    }
+    let get = |key: &str| parts.get(1)?.try_get_key(key.as_bytes()).ok();
+    let is_close = |value: Option<f64>, usual: f64| {
+        value.is_some_and(|value| (value / usual - 1.0).abs() < 0.05)
+    };
+    let gammas = get("/Gamma").map_or_else(Vec::new, |gamma| {
+        gamma.as_array().unwrap_or_else(|| vec![gamma])
     });
-    data.is_some_and(|data| {
-        // Newer profiles have two bytes for each letter.
-        let text: Vec<u8> = data.iter().copied().filter(|&byte| byte != 0).collect();
-        text.windows(4).any(|word| word == b"sRGB")
-    })
+    let matrix = get("/Matrix").and_then(|matrix| matrix.as_array());
+    !gammas.is_empty()
+        && gammas.iter().all(|gamma| is_close(number(gamma), GAMMA))
+        && (gammas.len() == 1 || is_close(matrix.and_then(|matrix| number(matrix.first()?)), RED))
 }
 
 impl Renderer {
@@ -474,28 +501,33 @@ impl Renderer {
     pub fn page(&self, number: u32) -> Result<RenderedPage, RenderError> {
         let place = self.places[&number];
         let plan = &self.plans[place];
-        if let Some(id) = plan.copy
-            && let Some(stream) = self.reader.xref().get::<Stream<'_>>(id)
-        {
-            let data = stream.raw_data();
-            if data.starts_with(&[0xFF, 0xD8]) {
-                return Ok(RenderedPage {
-                    data: data.into_owned(),
-                    is_copy: true,
-                    size: plan
-                        .image
-                        .map_or((0, 0), |(_, [width, height])| (width, height)),
-                    dpi: plan.dpi.unwrap_or(TEXT_DPI),
-                    is_gray: plan.is_gray,
-                    is_incomplete: false,
-                    replaced: Vec::new(),
-                });
+        let stored = plan.copy.and_then(|id| {
+            let data = self.reader.xref().get::<Stream<'_>>(id)?.raw_data();
+            // Those with four channels are ink.
+            let jpeg = jpeg::read(data).filter(|jpeg| matches!(jpeg.channels, 1 | 3))?;
+            Some((id, jpeg))
+        });
+        let mut drawn = None;
+        if let Some((id, jpeg)) = stored {
+            if plan.is_scan {
+                return Ok(copied(jpeg, plan));
             }
+            // What is on it can be hidden, or not on the page.
+            let first = self.draw(place, plan, 1.0)?;
+            if !first.is_incomplete && first.is_only(id, &self.reader.pages()[place]) {
+                return Ok(copied(jpeg, plan));
+            }
+            drawn = (plan.times == 1.0).then_some(first);
         }
-        self.draw(place, plan)
+        let drawn = match drawn {
+            Some(drawn) => drawn,
+            None => self.draw(place, plan, plan.times)?,
+        };
+        self.save(place, plan, drawn)
     }
 
-    fn draw(&self, place: usize, plan: &Plan) -> Result<RenderedPage, RenderError> {
+    /// The pixels of a page, with `times` as many as its image has.
+    fn draw(&self, place: usize, plan: &Plan, times: f64) -> Result<Bitmap, RenderError> {
         let page = &self.reader.pages()[place];
         let to_page = page.initial_transform(true).to_kurbo();
         let (width, height) = page.render_dimensions();
@@ -506,12 +538,12 @@ impl Renderer {
 
         let grid = plan
             .image
-            .and_then(|(place, pixels)| Grid::of(to_page * Affine::new(place), pixels, plan.times));
+            .and_then(|(place, pixels)| Grid::of(to_page * Affine::new(place), pixels, times));
         let mut grid = grid.unwrap_or_else(|| {
             let image = plan.image.and_then(|(place, [across, down])| {
                 let [a, b, c, d, ..] = place;
                 let dots = (f64::from(across) / a.hypot(b)).max(f64::from(down) / c.hypot(d));
-                dots.is_finite().then_some(dots * plan.times)
+                dots.is_finite().then_some(dots * times)
             });
             let dots = image.unwrap_or_else(|| {
                 let text = text_dpi(width, height);
@@ -561,7 +593,6 @@ impl Renderer {
             ..InterpreterSettings::default()
         };
         let [scale_x, scale_y] = grid.scale;
-        let mut dpi = grid.dpi();
         let transform =
             Affine::translate((x, y)) * Affine::scale_non_uniform(scale_x, scale_y) * to_page;
         let size = [across, down];
@@ -572,7 +603,7 @@ impl Renderer {
                 let place = transform * Affine::new(place);
                 stored(page, &settings, place, pixels, size)
             });
-        let (bytes, mut is_gray) = stored.unwrap_or_else(|| {
+        let (bytes, is_gray) = stored.unwrap_or_else(|| {
             let how = RenderSettings {
                 force_image_interpolation: true,
                 ..RenderSettings::default()
@@ -589,7 +620,24 @@ impl Renderer {
             context.flush();
             rasterize(&context)
         });
-        let mut image = from_pixels(bytes, (across.into(), down.into()))?;
+        Ok(Bitmap {
+            bytes,
+            is_gray,
+            size: (across.into(), down.into()),
+            dpi: grid.dpi(),
+            is_incomplete: is_incomplete.load(Ordering::Relaxed),
+        })
+    }
+
+    fn save(&self, place: usize, plan: &Plan, drawn: Bitmap) -> Result<RenderedPage, RenderError> {
+        let Bitmap {
+            bytes,
+            mut is_gray,
+            size,
+            mut dpi,
+            is_incomplete,
+        } = drawn;
+        let mut image = from_pixels(bytes, size)?;
         if let Some(model) = self.options.model.as_ref().filter(|_| !is_gray) {
             let small = smaller(&image, dpi, MODEL_DPI, false)?;
             if !detect(
@@ -625,9 +673,62 @@ impl Renderer {
             size: image.size(),
             dpi,
             is_gray,
-            is_incomplete: plan.is_damaged || is_incomplete.load(Ordering::Relaxed),
+            is_incomplete: plan.is_damaged || is_incomplete,
             replaced: self.fonts.replaced[place].clone(),
         })
+    }
+}
+
+fn copied(jpeg: Jpeg<'_>, plan: &Plan) -> RenderedPage {
+    RenderedPage {
+        is_copy: true,
+        size: jpeg.size,
+        dpi: plan.dpi.unwrap_or(TEXT_DPI),
+        is_gray: jpeg.channels == 1,
+        is_incomplete: jpeg.is_cut,
+        replaced: Vec::new(),
+        data: jpeg.data.into_owned(),
+    }
+}
+
+/// The pixels of a page that was drawn.
+struct Bitmap {
+    /// One for each pixel if it is gray, or else red, green and blue.
+    bytes: Vec<u8>,
+    is_gray: bool,
+    size: (u32, u32),
+    dpi: f64,
+    is_incomplete: bool,
+}
+
+impl Bitmap {
+    /// Whether these are exactly the pixels of an image of the page.
+    fn is_only(&self, image: ObjectIdentifier, page: &Page<'_>) -> bool {
+        let mut found = Stored {
+            only: Some(image),
+            image: None,
+        };
+        let visible = Rect::new(0.0, 0.0, f64::from(self.size.0), f64::from(self.size.1));
+        let cache = InterpreterCache::new();
+        let settings = InterpreterSettings::default();
+        let place = page.initial_transform(true).to_kurbo();
+        let mut context = Context::new(place, visible, &cache, page.xref(), settings);
+        interpret_page(page, &mut context, &mut found);
+        match found.image {
+            Some(ImageData::Luma(gray)) => {
+                self.is_gray && (gray.width, gray.height) == self.size && gray.data == self.bytes
+            }
+            Some(ImageData::Rgb(rgb)) if (rgb.width, rgb.height) == self.size => {
+                let (colors, _) = rgb.data.as_chunks::<3>();
+                if self.is_gray {
+                    let mut both = colors.iter().zip(&self.bytes);
+                    both.all(|(color, &gray)| *color == [gray; 3])
+                } else {
+                    rgb.data == self.bytes
+                }
+            }
+            _ => false,
+        }
     }
 }
 
@@ -699,13 +800,21 @@ fn are_gray<const CHANNELS: usize>(colors: &[[u8; CHANNELS]]) -> bool {
 /// Takes the image of a page instead of drawing it.
 #[derive(Default)]
 struct Stored {
+    /// Which one, also if others are on the page or parts of it can be seen through. Else the last one.
+    only: Option<ObjectIdentifier>,
     image: Option<ImageData>,
 }
 
 impl Device<'_> for Stored {
     fn draw_image(&mut self, image: PdfImage<'_, '_>, _: ImageDrawProps<'_>) {
-        if let PdfImage::Raster(image) = image {
-            let take = |image, alpha: Option<_>| self.image = alpha.is_none().then_some(image);
+        let PdfImage::Raster(image) = image else {
+            return;
+        };
+        let is_wanted = self.only.map(|id| image.stream().obj_id() == id);
+        if is_wanted != Some(false) {
+            let take = |image, alpha: Option<_>| {
+                self.image = (is_wanted.is_some() || alpha.is_none()).then_some(image);
+            };
             image.with_rgba(take, None);
         }
     }

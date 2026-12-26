@@ -47,8 +47,10 @@ off. The pixels of CMYK images are not changed.
 
 ## rendering pages
 
-1. A page that is only one JPEG is copied with its bytes. That needs plain gray, RGB or sRGB, an image that
-   is as large as the page and upright, and nothing on top of it but hidden text.
+1. A page that is only one JPEG is copied with its bytes. That needs plain gray, RGB or sRGB, and an image
+   that is upright and as large as the page, up to half a point. If something else is on the page, it is
+   drawn first, and the JPEG is taken if that gives exactly its pixels. Tags that say it is turned and other
+   color profiles are left out of the copy, as a PDF does not follow those.
 2. Other pages become PNG, in gray if they have no color. They get the DPI of their images. The sharpest
    ones count first, until they cover 15% of the page, so a small logo does not decide. What a clip or a
    later image of the whole page hides does not count.
