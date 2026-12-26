@@ -111,13 +111,6 @@ pub fn devices(backend: Backend) -> Result<Vec<Device>, InferError> {
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
 fn metal_device(device: &pemulih_gambar_rt::MetalAdapter) -> Device {
-    let mut features = Vec::new();
-    if let Some(family) = device.apple_family {
-        features.push(format!("Apple{family}"));
-    }
-    if uses_tensor_ops(device.apple_family, device.supports_metal4) {
-        features.push("tensor ops".into());
-    }
     let version = match (device.supports_metal4, device.supports_metal3) {
         (true, _) => "Metal 4",
         (_, true) => "Metal 3",
@@ -133,8 +126,23 @@ fn metal_device(device: &pemulih_gambar_rt::MetalAdapter) -> Device {
             "discrete"
         },
         version: version.into(),
-        features: features.join(", "),
+        features: metal_features(device.apple_family, device.supports_metal4),
     }
+}
+
+#[cfg(any(all(feature = "metal", target_os = "macos"), test))]
+fn metal_features(apple_family: Option<u32>, supports_metal4: bool) -> String {
+    let mut features = Vec::new();
+    if apple_family.is_some_and(|family| family >= 7) {
+        features.push("simd-coop-mat");
+    }
+    if supports_metal4 {
+        features.push("metal4");
+    }
+    if uses_tensor_ops(apple_family, supports_metal4) {
+        features.push("tensor-ops");
+    }
+    features.join(", ")
 }
 
 #[cfg(feature = "vulkan")]
@@ -171,7 +179,7 @@ fn vulkan_device(device: &pemulih_gambar_rt::VulkanAdapter) -> Device {
 
 #[cfg(test)]
 mod tests {
-    use super::uses_tensor_ops;
+    use super::{metal_features, uses_tensor_ops};
 
     #[test]
     fn tensor_ops_need_apple10_with_metal4() {
@@ -180,5 +188,16 @@ mod tests {
         assert!(!uses_tensor_ops(Some(9), true));
         assert!(!uses_tensor_ops(Some(10), false));
         assert!(!uses_tensor_ops(None, true));
+    }
+
+    #[test]
+    fn metal_features_follow_the_gpu_generation() {
+        assert_eq!(metal_features(Some(7), false), "simd-coop-mat");
+        assert_eq!(metal_features(Some(9), true), "simd-coop-mat, metal4");
+        assert_eq!(
+            metal_features(Some(10), true),
+            "simd-coop-mat, metal4, tensor-ops"
+        );
+        assert_eq!(metal_features(None, false), "");
     }
 }
