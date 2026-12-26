@@ -10,8 +10,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - `pdf render` takes less time before it saves the pages, mostly for scans, for books with 1200 DPI, and with
   `--pages`, which no longer prepares the whole file.
-- Making a gray image smaller takes less than half of the time with `mitchell-netravalli`, and also with `area`
-  if it becomes a half, a third and so on. A few pixels can be one of 256 shades lighter or darker than before.
+- Making a gray image smaller takes about half of the time with any kernel, and less with `area`. A few pixels
+  can be one of 256 shades lighter or darker than before.
 
 ### Fixed
 

@@ -178,8 +178,7 @@ fn smaller_gray(
     let to = (width as usize, height as usize);
     let block = (from.0 / to.0, from.1 / to.1);
     let are_blocks = from == (block.0 * to.0, block.1 * to.1) && block.0 * block.1 <= light::MOST;
-    let is_mitchell = kernel == "mitchell-netravalli" && to.0 < from.0 && to.1 < from.1;
-    if !(kernel == "area" && are_blocks || is_mitchell) {
+    if kernel != "area" || !are_blocks {
         return Ok(None);
     }
     let (layout, planes, _) = image.plane_handles()?;
@@ -187,11 +186,7 @@ fn smaller_gray(
     if plane.bit_depth != 8 || layout.sample != SampleType::Integer || layout.cicp.is_some() {
         return Ok(None);
     }
-    let small = if is_mitchell {
-        light::mitchell(&plane.data, from, to)
-    } else {
-        light::blocks(&plane.data, from.0, block)
-    };
+    let small = light::blocks(&plane.data, from.0, block);
     from_pixels(small, (width, height)).map(Some)
 }
 
@@ -249,27 +244,18 @@ mod tests {
             _ => (x * 37 + y * 11 + x * y) as u8,
         };
         let image = open_bytes(page(PngFormat::Gray, (60, 48), shades)).unwrap();
-        for (kernel, to) in [
-            ("area", (30, 24)),
-            ("area", (20, 12)),
-            ("area", (60, 24)),
-            ("area", (1, 1)),
-            ("mitchell-netravalli", (30, 24)),
-            ("mitchell-netravalli", (59, 47)),
-            ("mitchell-netravalli", (7, 11)),
-            ("mitchell-netravalli", (1, 1)),
-        ] {
-            let small = smaller_gray(&image, to, kernel).unwrap().unwrap();
+        for to in [(30, 24), (20, 12), (60, 24), (1, 1)] {
+            let small = smaller_gray(&image, to, "area").unwrap().unwrap();
             assert_eq!((small.mode(), small.size()), ("L", to));
-            let options = image.resize_options(kernel, true).unwrap();
+            let options = image.resize_options("area", true).unwrap();
             let slow = image.resize(to, options).unwrap();
             let (small, slow) = (small.tobytes().unwrap(), slow.tobytes().unwrap());
             for (at, (a, b)) in small.iter().zip(&slow).enumerate() {
-                assert!(a.abs_diff(*b) <= 1, "{kernel} {to:?} at {at}: {a} and {b}");
+                assert!(a.abs_diff(*b) <= 1, "{to:?} at {at}: {a} and {b}");
             }
         }
-        // One side stays, or a part of a pixel is left over.
-        for (kernel, to) in [("mitchell-netravalli", (60, 24)), ("area", (31, 24))] {
+        // Another kernel, or a part of a pixel is left over.
+        for (kernel, to) in [("mitchell-netravalli", (30, 24)), ("area", (31, 24))] {
             assert!(smaller_gray(&image, to, kernel).unwrap().is_none());
         }
     }
