@@ -27,7 +27,7 @@ use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, TargetInit}
 use hayro::{RenderCache, RenderSettings, render_into};
 use nmanga_core::number::format_page_numbers;
 use nmanga_image::codec::{
-    Image, ImageError, chop, encode_png, encode_png_fast, from_pixels, open_bytes, rgb8, to_gray,
+    Image, ImageError, chop, encode_png_fast, from_pixels, open_bytes, rgb8, to_gray,
 };
 use nmanga_image::color::{Model, detect};
 use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
@@ -51,8 +51,9 @@ const TEXT_DPI: f64 = 300.0;
 const LARGEST_PAGE: f64 = 1684.0;
 /// The long side of a usual page in a book, which is A5.
 const USUAL_PAGE: f64 = 595.0;
-/// The same that `optimize` uses, as more than that is slow for a little.
-const PNG_LEVEL: u8 = 1;
+/// The next one takes nearly four times as long for files that are a tenth smaller. `optimize` can still
+/// do that later.
+const PNG_LEVEL: u8 = 0;
 /// 16 shades are what a PNG can hold in half of the space. More still make it smaller, up to 64.
 const FEW_BITS: RangeInclusive<u8> = 4..=6;
 /// The SSIMULACRA2 score from which nobody sees the difference without looking for it.
@@ -99,7 +100,7 @@ pub struct Options {
     /// Says which pages in color only look gray, to save them as that.
     pub model: Option<Arc<Model>>,
     pub shades: Shades,
-    /// Whether to make the PNG files as small as possible, which takes most of the time.
+    /// Whether to make the PNG files small. Without it they are for pages that are changed again.
     pub optimize: bool,
 }
 
@@ -714,17 +715,15 @@ impl Renderer {
         if is_gray {
             image = self.options.shades.of(image)?;
         }
-        let data = if self.options.optimize {
-            // It is compressed again, so a small file would only take longer.
-            let data = encode_png_fast(&image)?;
-            match self.options.shades {
+        // It is compressed again, here or later, so a small file would only take longer.
+        let mut data = encode_png_fast(&image)?;
+        if self.options.optimize {
+            data = match self.options.shades {
                 Shades::All if is_gray => optimize_gray(data, PNG_LEVEL)?,
                 // Shades that are not evenly spaced only fit in a few bits with a palette.
                 _ => optimize(data, Kind::Png, false, PNG_LEVEL)?,
-            }
-        } else {
-            encode_png(&image)?
-        };
+            };
+        }
         Ok(RenderedPage {
             data,
             is_copy: false,

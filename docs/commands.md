@@ -84,7 +84,7 @@ that:
 | `--box media` | Draws another box than the one that viewers show |
 | `--no-overprint` | Lets spot inks, such as a Pantone red, hide the lines below them. Without it they are mixed on pages that ask for it |
 | `--no-copy` | Draws pages that are only one JPEG too |
-| `--no-optimize` | Is much faster, for larger files. Use it if you change the pages afterwards |
+| `--no-optimize` | Is faster, but the files are about twice as large. Use it if you change the pages afterwards |
 
 `--dry-run` shows the size, DPI and file size that each page would have. Try your options on a few
 pages first:
@@ -92,6 +92,8 @@ pages first:
 ```sh
 nmanga pdf render book.pdf --dry-run -p 1-20 --bits auto
 ```
+
+`nmanga optimize` makes the saved pages about a tenth smaller, but takes much longer than drawing them.
 
 For a 1200 DPI scan in black and white, use 600, 400 or 300 as the limit. Then a pixel is exactly 2x2,
 3x3 or 4x4 dots, and the screentones stay even. With a limit in between, such as 625, the files were

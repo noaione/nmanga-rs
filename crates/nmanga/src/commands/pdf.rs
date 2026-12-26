@@ -61,7 +61,7 @@ pub struct Render {
     /// Only show what the pages would become, which takes as long as saving them
     #[arg(long, alias = "dr", help_heading = "Output Options")]
     dry_run: bool,
-    /// Save PNG files without making them as small as possible, which takes most of the time
+    /// Save PNG files that are about twice as large in less time, for pages that you change again
     #[arg(long, alias = "no", help_heading = "Output Options")]
     no_optimize: bool,
     /// Number the last page as the first one, for a PDF that is in the wrong order

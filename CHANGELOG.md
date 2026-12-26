@@ -10,7 +10,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - `pdf render` takes less time before it saves the pages, mostly for scans, for books with 1200 DPI, and with
   `--pages`, which no longer prepares the whole file.
-- `pdf render` saves optimized pages a bit faster, with the same files.
+- `pdf render` takes about a quarter of the time to save optimized pages, and the files are about a tenth
+  larger. `nmanga optimize` still makes them as small as before.
+- `pdf render --no-optimize` and `load_pdf` take less time, for PNG files that are larger than before. They are
+  meant for pages that are changed again.
 - Making a gray image smaller takes about half of the time with any kernel, and less with `area`. A few pixels
   can be one of 256 shades lighter or darker than before.
 - `pdf render` and `load_pdf` find most gray pages that are stored in color without `--color-model`. A JPEG that
