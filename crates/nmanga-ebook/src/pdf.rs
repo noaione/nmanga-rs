@@ -3,6 +3,7 @@
 //! `flpdf` writes the whole file again, as `qpdf` does. The data of images and other streams is
 //! copied as it is, and a file that is encrypted but opens without a password stays encrypted.
 
+mod below;
 mod black;
 mod fonts;
 mod images;

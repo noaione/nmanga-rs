@@ -34,6 +34,7 @@ use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
 use nmanga_image::posterize::{Method, by_bits, similarity};
 use nmanga_image::resize::{ResizeTarget, resize};
 
+use super::below::only_scan;
 use super::black::is_stencil;
 use super::fonts::Fonts;
 pub use super::fonts::{ReplacedFont, Replacement};
@@ -191,6 +192,8 @@ struct Plan {
     is_bilevel: bool,
     /// Whether that image has the four inks, of which black may be the only one that is used.
     is_ink: bool,
+    /// Whether it is the only image and gray, and all else is painted on top of it.
+    is_below: bool,
     /// How many dots become one of the image, for text on an image with few of them.
     times: f64,
     /// Whether its content could only be read in part.
@@ -203,6 +206,8 @@ struct Plan {
 /// All that is needed of what is on a page, as reading that is slow.
 struct Look {
     plan: Plan,
+    /// The image that [`Plan::is_below`] is about.
+    below: Option<ObjectRef>,
     is_stencil: bool,
     /// Whether a spot ink is on top of others.
     is_over: bool,
@@ -213,6 +218,8 @@ struct Look {
 /// Draws the pages of a PDF, also many at the same time.
 pub struct Renderer {
     reader: Reader,
+    /// The same without the images that are below all else. None if there are none.
+    tops: Option<Reader>,
     /// Where each page is in the ones below.
     places: HashMap<u32, usize>,
     plans: Vec<Plan>,
@@ -252,14 +259,26 @@ impl PdfFile {
             let pages = (1..).zip(&looks).filter(|(_, look)| look.is_over);
             self.mix_overprint(pages.map(|(number, _)| number).collect())?;
         }
+        let below: BTreeSet<ObjectRef> = looks.iter().filter_map(|look| look.below).collect();
         let (mut plans, used): (Vec<Plan>, Vec<_>) = looks
             .into_iter()
             .map(|look| (look.plan, look.fonts))
             .unzip();
         let fonts = self.find_fonts(used)?;
-        if self.changed {
-            // The other library only reads files, and the numbers of the objects change.
-            self = Self::open(self.written()?)?;
+        // The other library only reads files.
+        let written = match self.changed {
+            true => Some(self.written()?),
+            false => None,
+        };
+        // All can be drawn without it too, only slower.
+        let tops = match below.is_empty() {
+            true => None,
+            false => self.without(&below).ok(),
+        };
+        let tops = tops.filter(|tops| tops.pages().len() == plans.len());
+        if let Some(written) = written {
+            // The numbers of the objects change.
+            self = Self::open(written)?;
             // The other plans have no numbers, and new colors do not change them.
             let old: Vec<bool> = plans.iter().map(|plan| plan.can_change).collect();
             if old.contains(&true) {
@@ -289,12 +308,22 @@ impl PdfFile {
         }
         Ok(Renderer {
             reader,
+            tops,
             places,
             plans,
             fonts,
             dpi,
             options,
         })
+    }
+
+    /// A file without these images. This one has to be opened again to have them.
+    fn without(&mut self, images: &BTreeSet<ObjectRef>) -> Result<Reader, PdfError> {
+        for &image in images {
+            let image = self.pdf.get_object_handle(image);
+            self.empty(&image)?;
+        }
+        Reader::new(Arc::new(self.written()?)).map_err(|_| PdfError::Render)
     }
 
     /// A file with only these pages, and without what else leads to the others.
@@ -346,6 +375,18 @@ impl PdfFile {
             .then(|| copy(&content, visible.visible()?))
             .flatten();
         let is_over = content.inks.values().any(|&is_over| is_over);
+        let below = match content.images.as_slice() {
+            // Nothing is drawn for a page that is a scan.
+            [only] if content.is_first_plain && times == 1.0 && !is_scan => {
+                let is_gray = matches!(only.image.color.as_str(), "stencil" | "gray" | "gray icc");
+                let object = only
+                    .object
+                    .as_ref()
+                    .filter(|_| is_gray && !only.image.masked);
+                object.map(|(id, _)| *id)
+            }
+            _ => None,
+        };
         let plan = Plan {
             copy: whole.filter(|_| is_small),
             image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
@@ -354,6 +395,7 @@ impl PdfFile {
             is_alone: is_scan && images.len() == 1,
             is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
             is_ink: is_scan && sharp.is_some_and(|drawn| drawn.image.color == "cmyk"),
+            is_below: below.is_some(),
             times,
             is_damaged,
             can_change: is_over || whole.is_some() || (is_scan && options.copy),
@@ -361,6 +403,7 @@ impl PdfFile {
         let fonts = content.fonts.iter();
         Ok(Look {
             is_stencil: is_stencil(&content),
+            below,
             is_over,
             fonts: fonts.map(|font| font.object.object_ref()).collect(),
             plan,
@@ -661,7 +704,14 @@ impl Renderer {
                 let place = transform * Affine::new(place);
                 stored(page, &settings, place, pixels, size)
             });
+        let scan = match &self.tops {
+            Some(tops) if stored.is_none() && plan.is_below => {
+                only_scan(page, &settings, transform, size).zip(tops.pages().get(place))
+            }
+            _ => None,
+        };
         let (bytes, is_gray) = stored.unwrap_or_else(|| {
+            let (scan, page) = scan.map_or((None, page), |(scan, top)| (Some(scan), top));
             let how = RenderSettings {
                 force_image_interpolation: true,
                 ..RenderSettings::default()
@@ -676,7 +726,7 @@ impl Renderer {
                 transform,
             );
             context.flush();
-            rasterize(&context)
+            rasterize(&context, scan)
         });
         Ok(Bitmap {
             bytes,
@@ -882,8 +932,8 @@ impl Device<'_> for Stored {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// The pixels of what was drawn, on white, and whether they are gray.
-fn rasterize(context: &RenderContext) -> (Vec<u8>, bool) {
+/// The pixels of what was drawn, on white or a gray page, and whether they are gray.
+fn rasterize(context: &RenderContext, below: Option<Vec<u8>>) -> (Vec<u8>, bool) {
     let (across, down) = (context.width(), context.height());
     let row = usize::from(across) * 4;
     let mut band = vec![0; row * usize::from(BAND.min(down))];
@@ -892,8 +942,17 @@ fn rasterize(context: &RenderContext) -> (Vec<u8>, bool) {
     for top in (0..down).step_by(usize::from(BAND)) {
         let rows = BAND.min(down - top);
         let band = &mut band[..row * usize::from(rows)];
+        let mut target_init = TargetInit::Clear(WHITE);
+        if let Some(below) = &below {
+            let first = usize::from(top) * usize::from(across);
+            let (colors, _) = band.as_chunks_mut::<4>();
+            for (color, &gray) in colors.iter_mut().zip(&below[first..]) {
+                *color = [gray, gray, gray, u8::MAX];
+            }
+            target_init = TargetInit::SrcOver;
+        }
         let settings = RasterizerSettings {
-            target_init: TargetInit::Clear(WHITE),
+            target_init,
             offset: (0, -i32::from(top)),
             ..RasterizerSettings::default()
         };

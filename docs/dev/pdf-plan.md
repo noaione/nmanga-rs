@@ -118,3 +118,14 @@ with poppler 30.5% and 15.4%. That was one page made for the test, with one font
 
 `pdf render` gave the same pixels as `pdfimages` for all 9 image pages of two sample PDFs, one of them with
 1 bit at 1200 DPI and cut by its page. Compare more real books before relying on it.
+
+### scans with text on top
+
+`hayro` draws with four bytes for each pixel, which took half of the time for a page with 1200 DPI. If the
+only image of a page is a gray or black-and-white scan below all else, its pixels are taken in gray instead.
+`hayro` then only paints the rest on them, from a copy of the file in memory without those scans.
+
+- A straight scan is copied, and gave the same pixels as before on all 129 of those pages in one book.
+- One that is turned by up to about 5 degrees is mixed from the four closest pixels, as `hayro` does. That was
+  up to 4 of 256 shades off on 40 of 42 pages, and at the sides of the scan a few pixels can be missing.
+- Colors, clips, blend modes, masks, several images, or anything below the scan are left to `hayro`.

@@ -75,6 +75,8 @@ pub(super) struct Content {
     pub images: Vec<Drawn>,
     /// The last image that hides everything before it, if there is one.
     pub cover: Option<usize>,
+    /// Whether nothing is below the first image, and it looks as it is stored.
+    pub is_first_plain: bool,
     /// Whether there is text or a shape, not counting what is hidden.
     pub lines: bool,
     /// Of the text that can be seen.
@@ -163,28 +165,34 @@ impl PdfFile {
     /// An empty form takes the place of each one. So nothing that draws it has to change, which
     /// can be in a form that other pages use too.
     pub fn remove_images(&mut self, images: &[&Repeated]) -> Result<BTreeSet<u32>, PdfError> {
-        let nothing = || {
-            let name = |name: &[u8]| ObjectHandle::name(name.to_vec());
-            ObjectHandle::dictionary(vec![
-                (b"/Type".to_vec(), name(b"XObject")),
-                (b"/Subtype".to_vec(), name(b"Form")),
-                (
-                    b"/BBox".to_vec(),
-                    ObjectHandle::array(vec![ObjectHandle::integer(0); 4]),
-                ),
-            ])
-        };
         for object in images.iter().flat_map(|image| image.copies.values()) {
-            object
-                .replace_dict(nothing())
-                .and_then(|()| object.replace_stream_data(Rc::default(), None, None))
-                .map_err(PdfError::Read)?;
-            self.changed = true;
+            self.empty(object)?;
         }
         Ok(images
             .iter()
             .flat_map(|image| image.pages.clone())
             .collect())
+    }
+}
+
+impl PdfFile {
+    /// Makes an image a form that draws nothing.
+    pub(super) fn empty(&mut self, image: &ObjectHandle) -> Result<(), PdfError> {
+        let name = |name: &[u8]| ObjectHandle::name(name.to_vec());
+        let nothing = ObjectHandle::dictionary(vec![
+            (b"/Type".to_vec(), name(b"XObject")),
+            (b"/Subtype".to_vec(), name(b"Form")),
+            (
+                b"/BBox".to_vec(),
+                ObjectHandle::array(vec![ObjectHandle::integer(0); 4]),
+            ),
+        ]);
+        image
+            .replace_dict(nothing)
+            .and_then(|()| image.replace_stream_data(Rc::default(), None, None))
+            .map_err(PdfError::Read)?;
+        self.changed = true;
+        Ok(())
     }
 }
 
@@ -443,6 +451,9 @@ impl Follow<'_> {
             && !image.masked
             && image.color != "stencil"
             && self.is_everything(around(place));
+        if self.found.images.is_empty() {
+            self.found.is_first_plain = self.state.is_plain && !self.found.lines;
+        }
         if is_cover {
             self.found.cover = Some(self.found.images.len());
             self.found.lines = false;

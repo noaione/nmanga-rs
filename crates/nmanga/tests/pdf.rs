@@ -1285,6 +1285,82 @@ fn render_gives_other_files() {
     }
 }
 
+/// Text on top of a scan is painted on its pixels, which is not how other pages are drawn. A shape without
+/// a size below the scan makes a page one of those.
+#[test]
+fn scans_below_text_look_as_if_all_was_drawn() {
+    let dir = TempDir::new().unwrap();
+    let (width, height) = (240, 360);
+    let data = |value: &dyn Fn(usize, usize) -> u8, columns: usize| -> String {
+        let bytes = (0..height).flat_map(|y| (0..columns).map(move |x| value(x, y)));
+        bytes.map(|byte| format!("{byte:02x}")).collect::<String>() + ">"
+    };
+    let about = format!(
+        "/Type /XObject /Subtype /Image /Width {width} /Height {height} /Filter /ASCIIHexDecode"
+    );
+    let stencil = data(&|x, y| (x * 37 + y / 5 * 91) as u8, width / 8);
+    let gray = data(&|x, y| (x + y / 2) as u8, width);
+    let images = [
+        stream(&format!("{about} /ImageMask true"), &stencil),
+        stream(
+            &format!("{about} /BitsPerComponent 8 /ColorSpace /DeviceGray"),
+            &gray,
+        ),
+    ];
+    let straight = "q 40 0 0 60 0 0 cm /I Do Q";
+    let turned = "q 41 0.3 -0.45 62 -0.4 -1.1 cm /I Do Q";
+    let top = "0.5 g 5 5 10 7.3 re f 1 g 12 9 m 30 20 l 8 40 l f";
+    let cases = [
+        (0, format!("{straight} {top}")),
+        (0, format!("{turned} {top}")),
+        (0, format!("0.4 g {turned} {top}")),
+        (0, format!("1 0 0 rg {turned} {top}")),
+        (0, format!("{turned} 1 0 0 rg 10 10 5 5 re f")),
+        (0, format!("q 5 5 20 20 re W n {straight} Q {top}")),
+        (0, format!("{straight} /M gs 0.5 g 5 5 20 30 re f")),
+        (0, format!("{straight} {turned} {top}")),
+        (1, format!("{straight} {top}")),
+        (1, format!("{turned} {top}")),
+    ];
+    let first = 3 + 2 * cases.len();
+    let mut pages = Vec::new();
+    let mut others = Vec::new();
+    for (image, content) in &cases {
+        for below in ["", "0 0 0 0 re f "] {
+            pages.push(format!(
+                "/Contents {} 0 R /Resources <</XObject <</I {} 0 R>> \
+                 /ExtGState <</M <</BM /Multiply>>>>>>",
+                first + others.len(),
+                first + 2 * cases.len() + image
+            ));
+            others.push(stream("", &format!("{below}{content}")));
+        }
+    }
+    others.extend(images);
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let open = |page: usize| {
+        let file = format!("out/i_{page:04}.png");
+        pixels(&codec::open(&dir.path().join(file)).unwrap())
+    };
+    for (at, (_, content)) in cases.iter().enumerate() {
+        let (fast, usual) = (open(2 * at + 1), open(2 * at + 2));
+        assert_eq!(fast.1, usual.1);
+        let shades: BTreeSet<_> = usual.0.iter().collect();
+        assert!(shades.len() > 2, "{content} is empty");
+        let both = fast.0.iter().zip(&usual.0);
+        let is_other = |(a, b): &(&[u8; 3], &[u8; 3])| (0..3).any(|at| a[at].abs_diff(b[at]) > 3);
+        let others = both.filter(is_other).count();
+        // Where the side of a turned image just touches a pixel, it can be there or not.
+        let most = if content.contains(turned) { 5 } else { 0 };
+        assert!(others <= most, "{content}: {others} pixels differ");
+    }
+}
+
 #[test]
 fn render_makes_screentones_smaller_without_new_shades() {
     let dir = TempDir::new().unwrap();
