@@ -6,6 +6,7 @@
 mod black;
 mod fonts;
 mod images;
+mod ink;
 mod jpeg;
 mod overprint;
 pub mod render;

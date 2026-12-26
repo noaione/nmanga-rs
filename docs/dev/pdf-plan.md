@@ -85,6 +85,11 @@ A page is gray in these cases, and the first that fits counts:
 One colored pixel is enough for 2, so a small stamp or a yellowed page keeps its color. The color space
 says nothing here, as all of these pages were in RGB.
 
+`hayro` shows full black ink as (35, 31, 32), also in images. A page that is only a CMYK image without a
+profile, and uses no other ink, gets its amounts of black back. They are found by comparing with the colors
+that `hayro` gives to each amount, as it does not tell the ink. A few are 1 of 256 shades off, because
+neighbours have the same color. `--no-fix-black` keeps the dark gray.
+
 ## sharp pages with hayro
 
 `post-processor` uses poppler by default. For `hayro` it only rounds the page size up as poppler does,

@@ -840,6 +840,41 @@ fn a_jpeg_is_only_copied_if_it_looks_like_the_page() {
     assert!(dir.path().join("cut/i_0001.jpg").is_file());
 }
 
+/// Images for print often have all four inks, and use only black.
+#[test]
+fn an_image_in_black_ink_is_gray_and_black() {
+    let dir = TempDir::new().unwrap();
+    let about = "/Type /XObject /Subtype /Image /Width 40 /Height 60 /BitsPerComponent 8 \
+                 /ColorSpace /DeviceCMYK /Filter /ASCIIHexDecode";
+    let row: String = (0..40)
+        .map(|x| format!("000000{:02x}", x * 255 / 39))
+        .collect();
+    let page = "/Contents 5 0 R /Resources <</XObject <</I 4 0 R>>>>";
+    let others = [
+        stream(about, &(row.repeat(60) + ">")),
+        stream("", "40 0 0 60 0 0 cm /I Do"),
+    ];
+    let others = [&others[0], &others[1]].map(String::as_str);
+    save(&dir, document("/MediaBox [0 0 40 60]", &[page], &others));
+
+    for (options, dark) in [("-o out", 0), ("-o paper --no-fix-black", 32)] {
+        let run = pdf(&dir, "render", options);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        let folder = options.split(' ').nth(1).unwrap();
+        let image = codec::open(&dir.path().join(folder).join("i_0001.png")).unwrap();
+        assert_eq!(image.mode(), "L", "{options}");
+        let row = pixels(&image).0[..40].to_vec();
+        assert_eq!((row[0], row[39]), ([255; 3], [dark; 3]), "{options}");
+        if dark == 0 {
+            let mut inks = (0..40).map(|x| 255 - (x * 255 / 39) as u8).zip(&row);
+            assert!(
+                inks.all(|(ink, color)| ink.abs_diff(color[0]) <= 1),
+                "{row:?}"
+            );
+        }
+    }
+}
+
 /// JPEG adds some color to a gray page that is stored in color.
 #[test]
 fn pages_with_hardly_any_color_are_saved_in_gray() {

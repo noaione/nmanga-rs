@@ -38,6 +38,7 @@ use super::black::is_stencil;
 use super::fonts::Fonts;
 pub use super::fonts::{ReplacedFont, Replacement};
 use super::images::{CLOSE, Content, Drawn, Matrix, around};
+use super::ink;
 use super::jpeg::{self, Jpeg, is_srgb};
 use super::{PdfError, PdfFile, number};
 
@@ -187,6 +188,8 @@ struct Plan {
     is_alone: bool,
     /// Whether that image has only black and white.
     is_bilevel: bool,
+    /// Whether that image has the four inks, of which black may be the only one that is used.
+    is_ink: bool,
     /// How many dots become one of the image, for text on an image with few of them.
     times: f64,
     /// Whether its content could only be read in part.
@@ -349,6 +352,7 @@ impl PdfFile {
             is_scan,
             is_alone: is_scan && images.len() == 1,
             is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
+            is_ink: is_scan && sharp.is_some_and(|drawn| drawn.image.color == "cmyk"),
             times,
             is_damaged,
             can_change: is_over || whole.is_some() || (is_scan && options.copy),
@@ -684,12 +688,17 @@ impl Renderer {
 
     fn save(&self, place: usize, plan: &Plan, drawn: Bitmap) -> Result<RenderedPage, RenderError> {
         let Bitmap {
-            bytes,
+            mut bytes,
             mut is_gray,
             size,
             mut dpi,
             is_incomplete,
         } = drawn;
+        let is_ink = !is_gray && plan.is_ink && self.options.black;
+        if let Some(gray) = is_ink.then(|| ink::black(&bytes)).flatten() {
+            bytes = gray;
+            is_gray = true;
+        }
         let is_faint = !is_gray && are_faint(&bytes);
         let mut image = from_pixels(bytes, size)?;
         if is_faint || (!is_gray && self.is_gray_to_model(&image, dpi)?) {
@@ -738,17 +747,8 @@ struct Bitmap {
 impl Bitmap {
     /// Whether these are exactly the pixels of an image of the page.
     fn is_only(&self, image: ObjectIdentifier, page: &Page<'_>) -> bool {
-        let mut found = Stored {
-            only: Some(image),
-            image: None,
-        };
-        let visible = Rect::new(0.0, 0.0, f64::from(self.size.0), f64::from(self.size.1));
-        let cache = InterpreterCache::new();
         let settings = InterpreterSettings::default();
-        let place = page.initial_transform(true).to_kurbo();
-        let mut context = Context::new(place, visible, &cache, page.xref(), settings);
-        interpret_page(page, &mut context, &mut found);
-        match found.image {
+        match only_image(page, Some(image), &settings) {
             Some(ImageData::Luma(gray)) => {
                 self.is_gray && (gray.width, gray.height) == self.size && gray.data == self.bytes
             }
@@ -790,12 +790,7 @@ fn stored<'a>(
     if x0 > 0 || y0 > 0 || x1 < i64::from(across) || y1 < i64::from(down) {
         return None;
     }
-    let mut found = Stored::default();
-    let visible = Rect::new(0.0, 0.0, f64::from(across), f64::from(down));
-    let cache = InterpreterCache::new();
-    let mut context = Context::new(place, visible, &cache, page.xref(), settings.clone());
-    interpret_page(page, &mut context, &mut found);
-    let (data, size, channels) = match found.image? {
+    let (data, size, channels) = match only_image(page, None, settings)? {
         ImageData::Luma(gray) => (gray.data, [gray.width, gray.height], 1),
         ImageData::Rgb(rgb) => (rgb.data, [rgb.width, rgb.height], 3),
     };
@@ -822,6 +817,23 @@ fn stored<'a>(
     Some((data, false))
 }
 
+/// The stored pixels of an image of a page. If it is not said which one, that is the last, and none if
+/// parts of it can be seen through.
+pub(super) fn only_image<'a>(
+    page: &'a Page<'a>,
+    only: Option<ObjectIdentifier>,
+    settings: &InterpreterSettings,
+) -> Option<ImageData> {
+    let mut found = Stored { only, image: None };
+    let (across, down) = page.render_dimensions();
+    let visible = Rect::new(0.0, 0.0, f64::from(across), f64::from(down));
+    let cache = InterpreterCache::new();
+    let place = page.initial_transform(true).to_kurbo();
+    let mut context = Context::new(place, visible, &cache, page.xref(), settings.clone());
+    interpret_page(page, &mut context, &mut found);
+    found.image
+}
+
 /// Whether red, green and blue are the same everywhere. Looking at all of a row at once is much faster
 /// than stopping at the first color.
 fn are_gray<const CHANNELS: usize>(colors: &[[u8; CHANNELS]]) -> bool {
@@ -841,9 +853,7 @@ fn are_faint(bytes: &[u8]) -> bool {
 }
 
 /// Takes the image of a page instead of drawing it.
-#[derive(Default)]
 struct Stored {
-    /// Which one, also if others are on the page or parts of it can be seen through. Else the last one.
     only: Option<ObjectIdentifier>,
     image: Option<ImageData>,
 }

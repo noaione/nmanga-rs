@@ -68,8 +68,8 @@ Included in release builds and in source builds with a GPU feature (`vulkan`, `c
 ### pages of a PDF
 
 `pdf render` copies a page that is only one JPEG. It draws the others as PNG, on the pixels of their
-images. Pages without color are saved in gray, also if their images are stored in color. Fonts that are not in the PDF are taken from the
-system, with a warning if another one had to be used.
+images. Pages without color are saved in gray, also if their images are stored in color. Fonts that are
+not in the PDF are taken from the system, with a warning if another one had to be used.
 
 Pages have 600 DPI at most, and those that are only one image keep their size. These options change
 that:

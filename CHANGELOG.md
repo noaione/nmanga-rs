@@ -14,6 +14,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   can be one of 256 shades lighter or darker than before.
 - `pdf render` and `load_pdf` find most gray pages that are stored in color without `--color-model`. A JPEG that
   is the whole page becomes gray without encoding it again, also if the model finds it.
+- `pdf render` and `load_pdf` make black real black on pages that are a CMYK image with only black ink, and save
+  them in gray. `--no-fix-black` turns that off.
 - `pdf render` copies the JPEG of more pages: with something on it that cannot be seen, with a mask that hides
   nothing, up to half a point smaller or larger than the page, or described in an unusual way.
 
