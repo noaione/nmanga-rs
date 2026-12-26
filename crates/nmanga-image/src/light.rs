@@ -36,10 +36,17 @@ pub(crate) fn blocks(pixels: &[u8], width: usize, (across, down): (usize, usize)
                     *column += pixel & 1;
                 }
             }
-            small.extend(columns.chunks_exact(across).map(|block| {
+            let white = |block: &[u8]| {
                 let white: usize = block.iter().map(|&column| usize::from(column)).sum();
                 whites[white]
-            }));
+            };
+            // From 1200 to 600 DPI is the usual one, and knowing its size makes it much faster.
+            if across == 2 {
+                let (blocks, _) = columns.as_chunks::<2>();
+                small.extend(blocks.iter().map(|block| white(block)));
+            } else {
+                small.extend(columns.chunks_exact(across).map(white));
+            }
         } else {
             sums.fill(0);
             for row in rows.chunks_exact(width) {
