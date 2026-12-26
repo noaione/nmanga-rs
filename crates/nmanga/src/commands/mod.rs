@@ -199,7 +199,7 @@ pub enum Command {
     /// Manage spreads from a directory of images
     #[command(subcommand, arg_required_else_help = true)]
     Spreads(spreads::Spreads),
-    /// Upscale and denoise images with `.ummodel` packages, on CUDA, HIP or Vulkan
+    /// Upscale and denoise images with `.ummodel` packages, on CUDA, HIP, Metal or Vulkan
     #[cfg(feature = "pgrt")]
     #[command(subcommand, arg_required_else_help = true, alias = "umzi")]
     Pgrt(pgrt::Pgrt),

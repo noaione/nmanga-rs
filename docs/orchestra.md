@@ -562,7 +562,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `select` | `min_height` | a whole number from 1 |  | The least height |
 | `select` | `max_height` | a whole number from 1 |  | The most height |
 | `infer` | `model` | a file | required | The `.ummodel` package to run |
-| `infer` | `backend` | one of `auto`, `cuda`, `hip`, `vulkan` | `auto` | The GPU backend |
+| `infer` | `backend` | one of `auto`, `cuda`, `hip`, `metal`, `vulkan` | `auto` | The GPU backend |
 | `infer` | `device` | a whole number from 0 to 2147483647 | `0` | The GPU in that backend |
 | `infer` | `batch_size` | a whole number from 1 | `1` | Tiles in one call |
 | `infer` | `tile_size` | a whole number from 1 | `512` | The largest tile edge |

@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Metal inference** on macOS arm64 through `pemulih-gambar-rt` 0.4: `nmanga pgrt` and
+  `orchestra`'s `infer` node take `--backend metal`, and `auto` tries Metal before Vulkan on macOS.
+  The macOS release includes it; source builds need the `metal` feature. Apple10 (M5) GPUs turn on
+  the Metal 4 `tensor_ops` option themselves.
+- `--fit-vram` and `fit_vram` work on Vulkan and Metal, which now report their free VRAM.
+- GateRV2 and MoESR packages run at `--precision fp32` on CUDA as well.
+
 ### Changed
 
 - `pdf render` takes less time before it saves the pages, mostly for scans, for books with 1200 DPI, and with

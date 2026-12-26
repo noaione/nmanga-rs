@@ -33,7 +33,7 @@ the `gui` feature:
 cargo install --path crates/nmanga --locked --features gui,vulkan,epub-render
 ```
 
-`infer` needs a GPU backend such as `vulkan`, and drawing the pages of an EPUB needs `epub-render`.
+`infer` needs a GPU backend such as `vulkan` or `metal`, and drawing the pages of an EPUB needs `epub-render`.
 
 ## without a console
 

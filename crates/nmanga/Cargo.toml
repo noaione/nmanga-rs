@@ -26,6 +26,7 @@ pgrt = ["dep:nmanga-infer", "nmanga-gui?/pgrt", "nmanga-orchestra/pgrt"]
 cuda = ["pgrt", "nmanga-infer/cuda"]
 hip = ["pgrt", "nmanga-infer/hip"]
 vulkan = ["pgrt", "nmanga-infer/vulkan"]
+metal = ["pgrt", "nmanga-infer/metal"]
 # `nmanga update`, for the builds that the release workflow makes. Others are updated with Cargo.
 self-update = ["dep:minisign-verify", "dep:self-replace", "dep:semver", "dep:ureq"]
 

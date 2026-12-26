@@ -222,7 +222,7 @@ jobs:
 
       - name: build
         run: |
-          cargo build --release --locked -p nmanga --features vulkan,epub-render,gui,self-update
+          cargo build --release --locked -p nmanga --features metal,vulkan,epub-render,gui,self-update
           mkdir dist
           cp target/release/nmanga dist/nmanga-macos-arm64
 
@@ -232,6 +232,7 @@ jobs:
           ./dist/nmanga-macos-arm64 gui --help
           ./dist/nmanga-macos-arm64 pgrt backends | tee backends.txt
           grep -Eq '^ *vulkan +yes' backends.txt
+          grep -Eq '^ *metal +yes' backends.txt
           otool -L dist/nmanga-macos-arm64
           # Only what every Mac has.
           if otool -L dist/nmanga-macos-arm64 | tail -n +2 | grep -Ev '^\s+(/usr/lib|/System)/'; then exit 1; fi

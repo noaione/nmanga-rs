@@ -40,8 +40,8 @@ and `-ch` for `--chapter`.
 
 ## ML processing
 
-Included in release builds and in source builds with a GPU feature (`vulkan`, `cuda`, `hip`) or
-`pgrt`. Aliased as `umzi`. See [setup.md](setup.md#upscaling-and-denoising-pgrt).
+Included in release builds and in source builds with a GPU feature (`vulkan`, `cuda`, `hip`,
+`metal`) or `pgrt`. Aliased as `umzi`. See [setup.md](setup.md#upscaling-and-denoising-pgrt).
 
 | command | what it does |
 | --- | --- |

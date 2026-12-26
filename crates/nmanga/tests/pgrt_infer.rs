@@ -39,7 +39,6 @@ fn refused_before_the_gpu() {
         "-b 0",
         "-d -1",
         "-th 0",
-        "-be metal",
         "-p bf16",
         "-bg red",
         "-tm diagonal",
@@ -56,8 +55,11 @@ fn refused_before_the_gpu() {
     // The options are all right, so the package is read, which is not one.
     for options in [
         "",
+        "-be metal",
         "-be AUTO -d 1 -b 2 -t 64 -to 31 -cs --tta -bg white -p fp32",
         "-cd cache --no-cache -cg --no-cuda-graph -ko a=1 -ko b=-2 -tm fewest-even -th 2 -r -f",
+        "--fit-vram -be vulkan",
+        "--fit-vram -be metal",
     ] {
         let broken = run("MODEL.UMMODEL", options);
         assert_eq!(broken.code, Some(1), "{options}: {}", broken.err);
@@ -84,7 +86,7 @@ fn a_finished_folder_needs_no_gpu() {
 }
 
 #[test]
-fn fit_vram_is_refused_where_it_cannot_work() {
+fn fit_vram_is_refused_with_tta() {
     let home = TempDir::new().unwrap();
     let work = work(&["in/p001.png"]);
     let path = |name: &str| work.path().join(name);
@@ -93,26 +95,26 @@ fn fit_vram_is_refused_where_it_cannot_work() {
     let flags = ["infer", "-o", "-m"].map(Path::new);
     let paths = [flags[0], &input, flags[1], &output, flags[2], &model];
 
-    for (options, expected) in [
-        ("--fit-vram --tta", "cannot be used together with"),
-        ("--fit-vram -be vulkan", "Vulkan does not tell"),
-    ] {
-        let refused = on(&home, "pgrt", &paths, options);
-        assert_eq!(refused.code, Some(2), "{options}: {}", refused.err);
-        assert!(refused.err.contains(expected), "{}", refused.err);
-    }
+    let refused = on(&home, "pgrt", &paths, "--fit-vram --tta");
+    assert_eq!(refused.code, Some(2), "{}", refused.err);
+    assert!(
+        refused.err.contains("cannot be used together with"),
+        "{}",
+        refused.err
+    );
     assert!(!output.exists());
 
     // With `auto` the backend is only known once the model is open.
     let auto = on(&home, "pgrt", &paths, "--fit-vram --no-cache");
     if auto.err.contains("cannot open") || auto.err.contains("has no GPU backend") {
         eprintln!("skipped, no GPU: {}", auto.err);
-    } else if auto.err.contains("on vulkan") {
-        assert_eq!(auto.code, Some(1), "{}", auto.err);
-        assert!(auto.err.contains("Vulkan does not tell"), "{}", auto.err);
-        assert!(!output.exists());
     } else {
         assert_eq!(auto.code, Some(0), "{}", auto.err);
-        assert!(auto.err.contains("Fitting a 2x2 page into"), "{}", auto.err);
+        assert!(
+            auto.out.contains("Fitting a 2x2 page into"),
+            "{}\n{}",
+            auto.out,
+            auto.err
+        );
     }
 }

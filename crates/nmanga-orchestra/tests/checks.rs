@@ -262,7 +262,7 @@ fn nodes_and_parameters() {
     }));
     let fitted = fitted.join("\n");
     assert!(fitted.contains("cannot be used with `tta`"), "{fitted}");
-    assert!(fitted.contains("Vulkan does not tell"), "{fitted}");
+    assert!(!fitted.contains("does not tell"), "{fitted}");
     let missing = mistakes_of(json!({"a.b": load_in()}));
     assert_one(&missing, &["cannot be empty or have a `.`"]);
     for (kind, params, parts) in [

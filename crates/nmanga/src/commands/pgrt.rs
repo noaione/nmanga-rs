@@ -97,7 +97,7 @@ impl Backends {
                     ]
                 })
                 .collect();
-            let headers = ["device", "name", "driver", "type", "vulkan", "features"];
+            let headers = ["device", "name", "driver", "type", "api", "features"];
             console::table(&format!("GPUs for {name}:"), &headers, &rows);
         }
         match working.first() {

@@ -161,8 +161,8 @@ None of this has been tried on real scans.
 ### 4. inference
 
 Done: `pgrt infer`, `peek`, `backends`. Off by default until the release builds are
-sorted out, with a feature for each of `vulkan`, `cuda` and `hip`. `pgrt` alone builds without a GPU
-backend, which is enough for `peek`.
+sorted out, with a feature for each of `vulkan`, `cuda`, `hip` and `metal`. `pgrt` alone builds
+without a GPU backend, which is enough for `peek`.
 
 Compared with the Python version on a Mac with Vulkan:
 
@@ -174,7 +174,6 @@ Left to do:
 
 - CUDA and HIP were neither built nor run, so `--fit-vram` never picked a tile size on a GPU. They need
   machines that have them.
-- `--fit-vram` on Vulkan. The kernels there give no free VRAM, so the runtime has to add it.
 - Very small tiles, such as `-t 8 -to 3`, crash the Metal driver. The Python version does the same.
 
 ### 5. ebooks

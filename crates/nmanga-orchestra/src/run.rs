@@ -111,7 +111,7 @@ pub struct Options {
 pub enum RunError {
     #[error(
         "`{node}`: this build of nmanga cannot run `infer`\n\
-         It needs to be built with the `vulkan`, `cuda` or `hip` feature."
+         It needs to be built with the `vulkan`, `cuda`, `hip` or `metal` feature."
     )]
     NoInference { node: String },
     #[error(

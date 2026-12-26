@@ -15,6 +15,7 @@ description = "The windows of nmanga"
 cuda = ["pgrt", "nmanga-infer/cuda"]
 epub-render = ["dep:nmanga-ebook", "nmanga-ebook/epub-render", "nmanga-orchestra/epub-render"]
 hip = ["pgrt", "nmanga-infer/hip"]
+metal = ["pgrt", "nmanga-infer/metal"]
 pgrt = ["dep:nmanga-infer", "nmanga-orchestra/pgrt"]
 vulkan = ["pgrt", "nmanga-infer/vulkan"]
 

@@ -29,7 +29,7 @@ pub struct Infer {
     /// The `.ummodel` package to run, a x1 model denoises and a x2/x4 model upscales
     #[arg(short, long, value_name = "FILE", value_parser = existing_file())]
     model: PathBuf,
-    /// The GPU backend to run on, `auto` tries CUDA, AMD HIP, then Vulkan
+    /// The GPU backend to run on, `auto` tries CUDA, AMD HIP, Metal on macOS, then Vulkan
     #[arg(
         long,
         alias = "be",
@@ -39,6 +39,7 @@ pub struct Infer {
             ("auto", Backend::Auto),
             ("cuda", Backend::Cuda),
             ("hip", Backend::Hip),
+            ("metal", Backend::Metal),
             ("vulkan", Backend::Vulkan),
         ])
     )]
@@ -97,7 +98,7 @@ pub struct Infer {
         value_parser = one_of([("black", 0_u32), ("white", 255)])
     )]
     background: u32,
-    /// The precision the session runs at (GateRV2 and MoESR on CUDA only support mixed/fp16)
+    /// The precision the session runs at
     #[arg(
         short,
         long,
@@ -154,8 +155,7 @@ pub struct Infer {
         ])
     )]
     overlap_method: OverlapMethod,
-    /// Raise `--tile-size` to 1024 or 768 for each page that fits that in the free VRAM, not on
-    /// Vulkan
+    /// Raise `--tile-size` to 1024 or 768 for each page that fits that in the free VRAM
     #[arg(long, conflicts_with = "tta")]
     fit_vram: bool,
     #[command(flatten)]
@@ -191,9 +191,6 @@ fn reasons(failures: &[session::Failure]) -> String {
 const OUT_OF_MEMORY: &str =
     "the GPU ran out of memory, use a smaller `--batch-size` or `--tile-size`";
 
-const NO_VRAM: &str = "`--fit-vram` needs the free VRAM, which Vulkan does not tell\n\
-                       Set `--tile-size` instead.";
-
 impl Infer {
     pub fn run(self) -> color_eyre::Result<()> {
         let model = &self.model;
@@ -211,20 +208,8 @@ impl Infer {
             u64::from(self.tile_overlap) * 2 < u64::from(self.tile_size),
             UsageError("`--tile-overlap` must be less than half the `--tile-size`".into())
         );
-        ensure!(
-            !self.fit_vram || backends::reports_vram(self.backend),
-            UsageError(NO_VRAM.into())
-        );
         let family =
             session::family(model).wrap_err_with(|| format!("cannot use {}", model.display()))?;
-        ensure!(
-            session::supports(self.backend, family, self.precision),
-            UsageError(format!(
-                "{} models have no `--precision fp32` on CUDA\n\
-                 Use `mixed` or `fp16`, or another `--backend`.",
-                family.name()
-            ))
-        );
         let mut conversion = Conversion {
             folder: &self.folder.path,
             recursive: self.recursive.recursive,
@@ -241,14 +226,9 @@ impl Infer {
         ensure!(
             !backends::get_providers().is_empty(),
             "this build of nmanga has no GPU backend\n\
-             It needs to be built with the `vulkan`, `cuda` or `hip` feature."
+             It needs to be built with the `vulkan`, `cuda`, `hip` or `metal` feature."
         );
         let session = self.open(model, family)?;
-        // With `--backend auto`, only now is it known.
-        ensure!(
-            !self.fit_vram || backends::reports_vram(session.backend),
-            NO_VRAM
-        );
         if session.scale > 1 {
             conversion.words = ("Upscaling", "Upscaled", "upscale");
         }

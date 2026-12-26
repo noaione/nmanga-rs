@@ -20,6 +20,7 @@ fn backend(word: &str) -> Backend {
     match word {
         "cuda" => Backend::Cuda,
         "hip" => Backend::Hip,
+        "metal" => Backend::Metal,
         "vulkan" => Backend::Vulkan,
         _ => Backend::Auto,
     }
@@ -36,16 +37,7 @@ fn precision(word: &str) -> Precision {
 /// The family of the model, if this build can run it with these settings. No GPU is needed.
 pub(crate) fn check(settings: &SessionSettings) -> Result<ModelFamily, String> {
     let model = settings.model.display();
-    let family =
-        session::family(&settings.model).map_err(|error| format!("cannot use {model}: {error}"))?;
-    let precision = precision(settings.precision);
-    if !session::supports(backend(settings.backend), family, precision) {
-        return Err(format!(
-            "{} models have no `precision` `fp32` on CUDA, use `mixed` or `fp16`",
-            family.name()
-        ));
-    }
-    Ok(family)
+    session::family(&settings.model).map_err(|error| format!("cannot use {model}: {error}"))
 }
 
 /// The sessions, each opened when its first page gets there.
@@ -115,10 +107,6 @@ impl Sessions {
         let _one = (self.opened.len() > 1)
             .then(|| self.gpu.lock().unwrap_or_else(PoisonError::into_inner));
         if settings.fit_vram {
-            // With `auto`, only an open session says which backend it is.
-            if !backends::reports_vram(session.backend) {
-                return Err("`fit_vram` needs the free VRAM, which Vulkan does not tell".into());
-            }
             pages.tiling.tile_size = session.fit_tile_size(image, &pages);
         }
         let made = session.run(image, &pages, || cancel.is_cancelled());

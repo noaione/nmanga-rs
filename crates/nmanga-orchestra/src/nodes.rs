@@ -414,7 +414,7 @@ pub const NODES: &[NodeType] = &[
             ),
             param(
                 "backend",
-                ParamKind::Choice(&["auto", "cuda", "hip", "vulkan"]),
+                ParamKind::Choice(&["auto", "cuda", "hip", "metal", "vulkan"]),
                 DefaultValue::Word("auto"),
                 "The GPU backend",
             ),
@@ -1594,9 +1594,6 @@ fn infer(args: &Args) -> Result<Infer, Vec<String>> {
     }
     if pages.fit_vram && pages.tta {
         mistakes.push("`fit_vram` cannot be used with `tta`".into());
-    }
-    if pages.fit_vram && session.backend == "vulkan" {
-        mistakes.push("`fit_vram` needs the free VRAM, which Vulkan does not tell".into());
     }
     if session
         .cache_dir

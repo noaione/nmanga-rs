@@ -65,8 +65,8 @@ unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "fd724bb" }
 
 ## Inference; only in builds with the `pgrt` feature or one of the GPU features
-pemulih-gambar-rt = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "7b5368d", default-features = false }
-pemulih-gambar-common = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "7b5368d" }
+pemulih-gambar-rt = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "b434b94", default-features = false }
+pemulih-gambar-common = { git = "https://github.com/noaione/pemulih-gambar-rt.git", rev = "b434b94" }
 
 ## Archives; every codec here is Rust, so the core needs dav1d but no C compiler. Check `cargo tree`
 ## after a change

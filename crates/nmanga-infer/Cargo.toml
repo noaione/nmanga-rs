@@ -15,6 +15,7 @@ description = "Upscaling and denoising with .ummodel packages for nmanga"
 cuda = ["pemulih-gambar-rt/cuda"]
 hip = ["pemulih-gambar-rt/hip"]
 vulkan = ["pemulih-gambar-rt/vulkan"]
+metal = ["pemulih-gambar-rt/metal"]
 
 [dependencies]
 nmanga-image.workspace = true

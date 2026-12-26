@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub use pemulih_gambar_rt::{Backend, InferError, available_providers, get_providers};
 
 /// The backends in the order `auto` tries them.
-pub const ORDER: [Backend; 3] = [Backend::Cuda, Backend::Hip, Backend::Vulkan];
+pub const ORDER: [Backend; 4] = [Backend::Cuda, Backend::Hip, Backend::Metal, Backend::Vulkan];
 
 /// The name of a backend as it is given to `--backend`.
 pub fn name(backend: Backend) -> &'static str {
@@ -15,13 +15,34 @@ pub fn name(backend: Backend) -> &'static str {
         Backend::Cuda => "cuda",
         Backend::Hip => "hip",
         Backend::Vulkan => "vulkan",
+        Backend::Metal => "metal",
     }
 }
 
-/// Whether the kernels of `backend` say how much VRAM is free, which fitting tiles to it needs.
-/// The ones of Vulkan give zero.
-pub fn reports_vram(backend: Backend) -> bool {
-    backend != Backend::Vulkan
+/// Whether the Metal GPU `device` is an Apple10 (M5) or newer, which runs the faster Metal 4
+/// MPP `tensor_ops` kernels.
+pub fn metal_tensor_ops(device: i32) -> bool {
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    {
+        use pemulih_gambar_rt::metal_adapters;
+        let Ok(adapters) = metal_adapters() else {
+            return false;
+        };
+        usize::try_from(device)
+            .ok()
+            .and_then(|index| adapters.get(index))
+            .is_some_and(|adapter| uses_tensor_ops(adapter.apple_family, adapter.supports_metal4))
+    }
+    #[cfg(not(all(feature = "metal", target_os = "macos")))]
+    {
+        let _ = device;
+        false
+    }
+}
+
+#[cfg(any(all(feature = "metal", target_os = "macos"), test))]
+fn uses_tensor_ops(apple_family: Option<u32>, supports_metal4: bool) -> bool {
+    supports_metal4 && apple_family.is_some_and(|family| family >= 10)
 }
 
 /// Load the GPU libraries of the backends in this build. `folders` are searched first.
@@ -56,7 +77,7 @@ pub struct Device {
     pub name: String,
     pub driver: String,
     pub kind: &'static str,
-    /// The version of Vulkan.
+    /// The version of the backend's API.
     pub version: String,
     pub features: String,
 }
@@ -79,7 +100,40 @@ pub fn devices(backend: Backend) -> Result<Vec<Device>, InferError> {
                 ..Device::default()
             })
             .collect()),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Backend::Metal => Ok(pemulih_gambar_rt::metal_adapters()?
+            .iter()
+            .map(metal_device)
+            .collect()),
         _ => Ok(Vec::new()),
+    }
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn metal_device(device: &pemulih_gambar_rt::MetalAdapter) -> Device {
+    let mut features = Vec::new();
+    if let Some(family) = device.apple_family {
+        features.push(format!("Apple{family}"));
+    }
+    if uses_tensor_ops(device.apple_family, device.supports_metal4) {
+        features.push("tensor ops".into());
+    }
+    let version = match (device.supports_metal4, device.supports_metal3) {
+        (true, _) => "Metal 4",
+        (_, true) => "Metal 3",
+        _ => "Metal",
+    };
+    Device {
+        index: device.index.to_string(),
+        name: device.device_name.clone(),
+        driver: String::new(),
+        kind: if device.has_unified_memory {
+            "unified"
+        } else {
+            "discrete"
+        },
+        version: version.into(),
+        features: features.join(", "),
     }
 }
 
@@ -112,5 +166,19 @@ fn vulkan_device(device: &pemulih_gambar_rt::VulkanAdapter) -> Device {
             version & 0xfff
         ),
         features: features.join(", "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_tensor_ops;
+
+    #[test]
+    fn tensor_ops_need_apple10_with_metal4() {
+        assert!(uses_tensor_ops(Some(10), true));
+        assert!(uses_tensor_ops(Some(11), true));
+        assert!(!uses_tensor_ops(Some(9), true));
+        assert!(!uses_tensor_ops(Some(10), false));
+        assert!(!uses_tensor_ops(None, true));
     }
 }

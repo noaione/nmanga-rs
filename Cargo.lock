@@ -250,7 +250,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -261,7 +261,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3731,7 +3731,9 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -3911,7 +3913,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3972,8 +3974,8 @@ checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 
 [[package]]
 name = "pemulih-gambar-common"
-version = "0.3.0"
-source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=7b5368d#7b5368d0ee4f7a583848f241481d6dba6568e4d7"
+version = "0.4.0"
+source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b947e644418b9664b75d202c1505bcf7b514"
 dependencies = [
  "sha2",
  "tempfile",
@@ -3982,8 +3984,8 @@ dependencies = [
 
 [[package]]
 name = "pemulih-gambar-cuda"
-version = "0.3.0"
-source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=7b5368d#7b5368d0ee4f7a583848f241481d6dba6568e4d7"
+version = "0.4.0"
+source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b947e644418b9664b75d202c1505bcf7b514"
 dependencies = [
  "libc",
  "libloading 0.9.1",
@@ -3996,22 +3998,35 @@ dependencies = [
 
 [[package]]
 name = "pemulih-gambar-hip"
-version = "0.3.0"
-source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=7b5368d#7b5368d0ee4f7a583848f241481d6dba6568e4d7"
+version = "0.4.0"
+source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b947e644418b9664b75d202c1505bcf7b514"
 dependencies = [
  "libloading 0.9.1",
  "pemulih-gambar-common",
 ]
 
 [[package]]
+name = "pemulih-gambar-metal"
+version = "0.4.0"
+source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b947e644418b9664b75d202c1505bcf7b514"
+dependencies = [
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "pemulih-gambar-rt"
-version = "0.3.0"
-source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=7b5368d#7b5368d0ee4f7a583848f241481d6dba6568e4d7"
+version = "0.4.0"
+source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b947e644418b9664b75d202c1505bcf7b514"
 dependencies = [
  "half",
  "pemulih-gambar-common",
  "pemulih-gambar-cuda",
  "pemulih-gambar-hip",
+ "pemulih-gambar-metal",
  "pemulih-gambar-vulkan",
  "sha2",
  "thiserror 2.0.24",
@@ -4019,8 +4034,8 @@ dependencies = [
 
 [[package]]
 name = "pemulih-gambar-vulkan"
-version = "0.3.0"
-source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=7b5368d#7b5368d0ee4f7a583848f241481d6dba6568e4d7"
+version = "0.4.0"
+source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b947e644418b9664b75d202c1505bcf7b514"
 dependencies = [
  "ash 0.38.0+1.4.352",
  "thiserror 2.0.24",
@@ -4649,7 +4664,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6760,7 +6775,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

@@ -52,19 +52,12 @@ pub fn family(model: &Path) -> Result<ModelFamily, ModelError> {
     }
 }
 
-/// Whether the backend has kernels for the family at this precision. With `auto` the runtime says
-/// so itself, and the next backend is tried.
-pub fn supports(backend: Backend, family: ModelFamily, precision: Precision) -> bool {
-    !(backend == Backend::Cuda
-        && precision == Precision::Fp32
-        && matches!(family, ModelFamily::GateRV2 | ModelFamily::MoESR))
-}
-
 /// The kernel switches that are worth changing from their defaults in the runtime.
 fn recommended(
     backend: Backend,
     family: ModelFamily,
     precision: Precision,
+    tensor_ops: bool,
 ) -> &'static [(&'static str, i64)] {
     match (backend, family, precision) {
         (Backend::Cuda, ModelFamily::GateRV3, _) => &[("tune_projections", 1)],
@@ -72,6 +65,7 @@ fn recommended(
             &[("tune_convolutions", 1), ("fp32_nchw", 1)]
         }
         (Backend::Vulkan, _, Precision::Fp16) => &[("fp16_accumulation", 1)],
+        (Backend::Metal, _, _) if tensor_ops => &[("tensor_ops", 1)],
         _ => &[],
     }
 }
@@ -81,8 +75,9 @@ fn kernel_options(
     family: ModelFamily,
     precision: Precision,
     chosen: &BTreeMap<String, i64>,
+    tensor_ops: bool,
 ) -> BTreeMap<String, i64> {
-    let mut options: BTreeMap<String, i64> = recommended(backend, family, precision)
+    let mut options: BTreeMap<String, i64> = recommended(backend, family, precision, tensor_ops)
         .iter()
         .map(|&(name, value)| (name.to_owned(), value))
         .collect();
@@ -134,8 +129,15 @@ impl Session {
         for backend in tried {
             let mut options = options.clone();
             options.backend = backend;
-            options.kernel_options =
-                kernel_options(backend, family, options.precision, &options.kernel_options);
+            let tensor_ops =
+                backend == Backend::Metal && backends::metal_tensor_ops(options.device_id);
+            options.kernel_options = kernel_options(
+                backend,
+                family,
+                options.precision,
+                &options.kernel_options,
+                tensor_ops,
+            );
             let opened = InferenceSession::open(model, options).and_then(|gpu| {
                 let io = gpu.tensors();
                 let channels = [io.input, io.output].map(|tensor| tensor.shape.dimensions[1]);
@@ -167,9 +169,7 @@ impl Session {
     }
 
     /// The tile size for `image`: the largest one that fits in the free VRAM, or else the one of
-    /// `pages`. It is always the latter on a backend that does not [tell its VRAM].
-    ///
-    /// [tell its VRAM]: backends::reports_vram
+    /// `pages`. It is the latter when the GPU does not say how much is free.
     pub fn fit_tile_size(&self, image: &Image, pages: &Pages) -> u32 {
         let gpu = self.gpu.lock().unwrap_or_else(PoisonError::into_inner);
         let info = gpu.model_info();
@@ -392,31 +392,30 @@ mod tests {
     #[test]
     fn switches_depend_on_the_backend() {
         let chosen = BTreeMap::from([("fp16_accumulation".to_owned(), 0)]);
-        let options = |backend, family, precision, chosen: &_| {
-            let options = kernel_options(backend, family, precision, chosen);
+        let options = |backend, family, precision, chosen: &_, tensor_ops| {
+            let options = kernel_options(backend, family, precision, chosen, tensor_ops);
             options.into_iter().collect::<Vec<_>>()
         };
         let none = BTreeMap::new();
         let (vulkan, cuda) = (Backend::Vulkan, Backend::Cuda);
         let (gate, fp16) = (ModelFamily::GateRV3, Precision::Fp16);
         let accumulation = |value| vec![("fp16_accumulation".to_owned(), value)];
-        assert_eq!(options(vulkan, gate, fp16, &none), accumulation(1));
-        assert_eq!(options(vulkan, gate, fp16, &chosen), accumulation(0));
-        assert_eq!(options(vulkan, gate, Precision::Mixed, &none), []);
+        assert_eq!(options(vulkan, gate, fp16, &none, false), accumulation(1));
+        assert_eq!(options(vulkan, gate, fp16, &chosen, false), accumulation(0));
+        assert_eq!(options(vulkan, gate, Precision::Mixed, &none, false), []);
         let projections = [("tune_projections".to_owned(), 1)];
-        assert_eq!(options(cuda, gate, fp16, &none), projections);
-        assert_eq!(options(Backend::Hip, gate, fp16, &none), []);
-        assert_eq!(options(cuda, ModelFamily::MoSR, fp16, &none), []);
-    }
-
-    #[test]
-    fn only_cuda_lacks_fp32() {
-        for family in ModelFamily::ALL {
-            let lacks = matches!(family, ModelFamily::GateRV2 | ModelFamily::MoESR);
-            assert_eq!(supports(Backend::Cuda, family, Precision::Fp32), !lacks);
-            assert!(supports(Backend::Cuda, family, Precision::Mixed));
-            assert!(supports(Backend::Auto, family, Precision::Fp32));
-        }
+        assert_eq!(options(cuda, gate, fp16, &none, false), projections);
+        assert_eq!(options(Backend::Hip, gate, fp16, &none, false), []);
+        assert_eq!(options(cuda, ModelFamily::MoSR, fp16, &none, false), []);
+        let tensor_ops = [("tensor_ops".to_owned(), 1)];
+        let metal = Backend::Metal;
+        assert_eq!(options(metal, gate, fp16, &none, true), tensor_ops);
+        assert_eq!(options(metal, gate, fp16, &none, false), []);
+        let chosen = BTreeMap::from([("tensor_ops".to_owned(), 0)]);
+        assert_eq!(
+            options(metal, gate, fp16, &chosen, true),
+            [("tensor_ops".to_owned(), 0)]
+        );
     }
 
     #[test]

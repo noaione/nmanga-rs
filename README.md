@@ -16,7 +16,7 @@ external image binary is needed.
 > built on the `serik.at image toolkit`:
 > - [gambaran](https://github.com/noaione/gambaran-python) — image decoding, conversion, resizing, colour management and HDR mapping
 > - [goresan](https://github.com/noaione/goresan-python) — manga page analysis, filtering and optional Vulkan acceleration
-> - [pemulih-gambar-rt](https://github.com/noaione/pemulih-gambar-rt) — upscaling and restoration inference with CUDA/HIP/Vulkan backends
+> - [pemulih-gambar-rt](https://github.com/noaione/pemulih-gambar-rt) — upscaling and restoration inference with CUDA/HIP/Metal/Vulkan backends
 > - [lukisan](https://github.com/noaione/lukisan-python) — still-image encoding, optimization and SSIMULACRA2 scoring
 > - [prasasti-gambar](https://github.com/noaione/prasasti-gambar) — exiftool-like image metadata reader and writer in pure Rust
 
@@ -29,7 +29,7 @@ Download the binary for your system from the
 | --- | --- | --- |
 | `nmanga-windows-x64.exe` | Windows x64 | CUDA, HIP and Vulkan |
 | `nmanga-linux-x64` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
-| `nmanga-macos-arm64` | macOS on Apple silicon | Vulkan |
+| `nmanga-macos-arm64` | macOS on Apple silicon | Metal and Vulkan |
 
 Rename it to `nmanga`, or `nmanga.exe` on Windows, and put it in a folder on your `PATH`. On Linux
 and macOS, also run `chmod +x nmanga`. `nmanga update` installs newer releases. On Windows and Linux,

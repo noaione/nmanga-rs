@@ -9,7 +9,7 @@ Standalone binaries are attached to each
 | --- | --- | --- |
 | `nmanga-windows-x64.exe` | Windows x64 | CUDA, HIP and Vulkan |
 | `nmanga-linux-x64` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
-| `nmanga-macos-arm64` | macOS on Apple silicon | Vulkan |
+| `nmanga-macos-arm64` | macOS on Apple silicon | Metal and Vulkan |
 
 `nmanga-gui-windows-x64.exe` is small and optional: it opens [the window](gui.md) without a console.
 
@@ -58,8 +58,11 @@ Create `.ummodel` packages from `.safetensors` or `.pth` checkpoints with `pemul
 
 ### backend requirements
 
-With `--backend auto` (the default), `nmanga` tries CUDA, then AMD HIP, then Vulkan.
+With `--backend auto` (the default), `nmanga` tries CUDA, then AMD HIP, then Metal on macOS,
+then Vulkan.
 
+- **Metal** (macOS arm64): macOS 14 or newer on Apple silicon, with no extra libraries. The
+  `tensor_ops` option is turned on for Apple10 (M5) GPUs, which need macOS 26 or newer
 - **CUDA** (Windows and Linux x64): NVIDIA GPU with compute capability 7.5 or newer (RTX 20 series
   and up), CUDA 13 runtime, cuBLASLt 13 and cuDNN 9 (plus cuFFT 12 for GFISRv2 and FiGSR). Searches
   `CUDA_PATH`, `CUDA_HOME`, `CUDA_ROOT`, `CUDNN_HOME`, `CUDNN_ROOT`, the OS library path and any
@@ -69,8 +72,9 @@ With `--backend auto` (the default), `nmanga` tries CUDA, then AMD HIP, then Vul
 - **Vulkan** (Windows, Linux and macOS): any GPU with a Vulkan 1.2 driver; no CUDA or HIP libraries
   are needed
 
-On macOS, install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) with its system-wide files,
-or install `vulkan-loader` and `molten-vk` with Homebrew:
+On macOS, Metal needs nothing else. To use Vulkan instead, install the
+[Vulkan SDK](https://vulkan.lunarg.com/sdk/home) with its system-wide files, or install
+`vulkan-loader` and `molten-vk` with Homebrew:
 
 ```sh
 brew install vulkan-loader molten-vk
@@ -132,6 +136,7 @@ Pass any combination with `--features`:
 | feature | what it enables |
 | --- | --- |
 | `vulkan` | `nmanga pgrt` and `orchestra`'s `infer` node over Vulkan; shaders are precompiled |
+| `metal` | `nmanga pgrt` and `infer` over Metal; macOS arm64 only, needs no extra libraries |
 | `cuda` | `nmanga pgrt` and `infer` over CUDA; needs CUDA 13.2+ headers and NVRTC to build |
 | `hip` | `nmanga pgrt` and `infer` over AMD HIP; needs the ROCm 10.2 SDK to build |
 | `pgrt` | `nmanga pgrt peek` without compiling a GPU backend |

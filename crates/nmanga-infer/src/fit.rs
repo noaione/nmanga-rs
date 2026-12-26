@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(fit(512, 233_287_679 + kept, total), 768);
         assert_eq!(fit(512, 160_133_119 + kept, total), 512);
         assert_eq!(fit(512, 0, total), 512);
-        // Vulkan says nothing about its memory.
+        // A GPU that says nothing about its free memory keeps the tile size.
         assert_eq!(fit(512, 0, 0), 512);
         // Only larger tiles are tried.
         assert_eq!(fit(768, total, total), 1024);
