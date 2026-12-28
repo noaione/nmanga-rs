@@ -132,6 +132,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adler32furious"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
+
+[[package]]
 name = "aes"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -202,7 +208,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -755,9 +761,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1427,7 +1433,7 @@ dependencies = [
  "epaint",
  "log",
  "profiling",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "type-map",
  "web-time",
  "wgpu",
@@ -1737,19 +1743,20 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flate2"
-version = "1.1.11"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+ "sirocco",
  "zlib-rs",
 ]
 
 [[package]]
 name = "flpdf"
-version = "0.10.0"
-source = "git+https://github.com/fulgur-rs/flpdf.git?rev=4a35367#4a35367c0ed0d73d854f19522f35a07253c0db74"
+version = "0.11.0"
+source = "git+https://github.com/fulgur-rs/flpdf.git?rev=909263522de8e7ef9cb628b2c0bba7cb2c7b1012#909263522de8e7ef9cb628b2c0bba7cb2c7b1012"
 dependencies = [
  "aes",
  "ar_archive_writer",
@@ -1762,7 +1769,7 @@ dependencies = [
  "same-file",
  "sha2",
  "stacker",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "windows-sys 0.61.2",
  "zlib-rs",
 ]
@@ -1937,7 +1944,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
+source = "git+https://github.com/noaione/gambaran-python.git#6e554a5757f5cdff8be019ccbec49dd742a25763"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -1948,16 +1955,16 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
+source = "git+https://github.com/noaione/gambaran-python.git#6e554a5757f5cdff8be019ccbec49dd742a25763"
 dependencies = [
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "yuv",
 ]
 
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
+source = "git+https://github.com/noaione/gambaran-python.git#6e554a5757f5cdff8be019ccbec49dd742a25763"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
@@ -1987,7 +1994,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#8efb49ffcc3120116fac45c2835ab5c2ba2139bc"
+source = "git+https://github.com/noaione/gambaran-python.git#6e554a5757f5cdff8be019ccbec49dd742a25763"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -2003,7 +2010,7 @@ version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab2429bb8cc3e34450dd0c60851ad406c1369f868a19bdfff5f18e9ccf2a77b4"
 dependencies = [
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -2195,7 +2202,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "windows",
 ]
 
@@ -2267,7 +2274,7 @@ dependencies = [
 [[package]]
 name = "hayro"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -2282,12 +2289,12 @@ dependencies = [
 [[package]]
 name = "hayro-ccitt"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 
 [[package]]
 name = "hayro-cmap"
 version = "0.1.2"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 dependencies = [
  "brotli-decompressor",
  "hayro-postscript",
@@ -2296,7 +2303,7 @@ dependencies = [
 [[package]]
 name = "hayro-font"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 dependencies = [
  "bitflags 2.13.2",
  "hayro-cmap",
@@ -2311,7 +2318,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 dependencies = [
  "bitflags 2.13.2",
  "hayro-cmap",
@@ -2328,7 +2335,7 @@ dependencies = [
 [[package]]
 name = "hayro-jbig2"
 version = "0.5.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 dependencies = [
  "fearless_simd",
  "hayro-ccitt",
@@ -2337,7 +2344,7 @@ dependencies = [
 [[package]]
 name = "hayro-jpeg2000"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 dependencies = [
  "fearless_simd",
 ]
@@ -2345,12 +2352,12 @@ dependencies = [
 [[package]]
 name = "hayro-postscript"
 version = "0.2.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 
 [[package]]
 name = "hayro-syntax"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=e189820e21fb499d20fd61977a6ed9099263a3cf#e189820e21fb499d20fd61977a6ed9099263a3cf"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
 dependencies = [
  "brotli-decompressor",
  "hayro-ccitt",
@@ -2606,9 +2613,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jhm17"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "736b831e6f0c8b15b6efb651f0ff5d748db113dbd7518a11e1a0b41a272e55f0"
+checksum = "959401c29c71db8c4ba7dec771c9b4f160f2d6b4992cc06ff9ff916081dda14c"
 dependencies = [
  "cvvdp-lite",
  "ssimu2-lite",
@@ -2668,9 +2675,9 @@ dependencies = [
 
 [[package]]
 name = "jixel"
-version = "0.5.17"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "294807cfd8641e16200293261882dc9ed028426c4c4a44ca91c3ce6975b493b9"
+checksum = "f30d8fe123851c4db008f3d33858babb37a672f2de57796cfc1136df351906a4"
 dependencies = [
  "cvvdp-lite",
  "msssim-lite",
@@ -2689,7 +2696,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "windows-link 0.100.0",
 ]
 
@@ -2747,11 +2754,11 @@ dependencies = [
 [[package]]
 name = "jpegli-bridge"
 version = "0.0.6"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=c458887#c458887c71da8d995aa10e83ab9185f931836592"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
 dependencies = [
  "cc",
  "cmake",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -2768,7 +2775,7 @@ dependencies = [
 [[package]]
 name = "jxl"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=bb59aeef1314b6e79e4e371864a510e8c8ba734c#bb59aeef1314b6e79e4e371864a510e8c8ba734c"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 dependencies = [
  "array-init",
  "byteorder",
@@ -2777,13 +2784,13 @@ dependencies = [
  "jxl_transforms",
  "num-derive",
  "num-traits",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
 name = "jxl_macros"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=bb59aeef1314b6e79e4e371864a510e8c8ba734c#bb59aeef1314b6e79e4e371864a510e8c8ba734c"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2793,12 +2800,12 @@ dependencies = [
 [[package]]
 name = "jxl_simd"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=bb59aeef1314b6e79e4e371864a510e8c8ba734c#bb59aeef1314b6e79e4e371864a510e8c8ba734c"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 
 [[package]]
 name = "jxl_transforms"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=bb59aeef1314b6e79e4e371864a510e8c8ba734c#bb59aeef1314b6e79e4e371864a510e8c8ba734c"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=78c214928c2f68e7f443f1b793f0f01b9b050a33#78c214928c2f68e7f443f1b793f0f01b9b050a33"
 dependencies = [
  "jxl_simd",
 ]
@@ -2860,18 +2867,19 @@ dependencies = [
 [[package]]
 name = "libaom-bridge"
 version = "0.0.2"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=c458887#c458887c71da8d995aa10e83ab9185f931836592"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
 dependencies = [
  "cc",
  "cmake",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "yuv",
 ]
 
 [[package]]
 name = "libblur"
 version = "0.24.5"
-source = "git+https://github.com/awxkee/libblur.git?rev=e20137c1d6ed4515e86100e0903effee87dbe150#e20137c1d6ed4515e86100e0903effee87dbe150"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a00dccdc7b48c6b5daf4560c27b962318588948620d19a4f2e1b910b9c7fc49"
 dependencies = [
  "novtb",
  "num-complex",
@@ -2915,7 +2923,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0d8a1c652b51dbb85c3c3164b1da63b88dafcc3fc12ecceb52f7577738c21f1"
 dependencies = [
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -2959,10 +2967,10 @@ dependencies = [
 [[package]]
 name = "libwebp-bridge"
 version = "0.0.1"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=c458887#c458887c71da8d995aa10e83ab9185f931836592"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
 dependencies = [
  "libwebp-sys",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -3024,7 +3032,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lukisan"
 version = "0.0.8"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=c458887#c458887c71da8d995aa10e83ab9185f931836592"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
 dependencies = [
  "brotli",
  "flate2",
@@ -3038,7 +3046,7 @@ dependencies = [
  "oxipng",
  "png",
  "ssimu2-lite",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "weezl 0.2.1",
 ]
 
@@ -3066,7 +3074,7 @@ version = "0.2.0"
 source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
 dependencies = [
  "lzma-rust2 0.27.0",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -3080,14 +3088,14 @@ version = "0.1.0"
 source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521adc81342c93c665c5c30d0cd43e1606f2"
 dependencies = [
  "mangafilters",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
 name = "maroontree"
-version = "0.1.18"
+version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f043a9a598d594eff5ad50f8f2f7753d6a04352d61a49fab75fdea7cee0b537"
+checksum = "21a3a8d8d3acc78f544630dade3d7e57ccc1a7d5dae15a62126e4e48fcde125d"
 dependencies = [
  "hashbrown 0.17.2",
 ]
@@ -3208,7 +3216,7 @@ dependencies = [
  "once_cell",
  "rustc-hash 1.1.0",
  "spirv",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "unicode-ident",
 ]
 
@@ -3221,7 +3229,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -3296,7 +3304,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "ureq",
  "zip",
 ]
@@ -3321,7 +3329,7 @@ dependencies = [
  "sevenz-rust2",
  "tar",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "unicode-normalization",
  "zip",
 ]
@@ -3343,7 +3351,7 @@ dependencies = [
  "serde_json",
  "similar",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tungstenite",
  "zip",
 ]
@@ -3382,7 +3390,7 @@ dependencies = [
  "prasasti-gambar",
  "rayon",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "unsize",
 ]
 
@@ -3393,7 +3401,7 @@ dependencies = [
  "nmanga-image",
  "pemulih-gambar-common",
  "pemulih-gambar-rt",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -3408,7 +3416,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -3979,7 +3987,7 @@ source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b
 dependencies = [
  "sha2",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -3992,7 +4000,7 @@ dependencies = [
  "miniz_oxide",
  "pemulih-gambar-common",
  "sha2",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "windows-sys 0.101.0",
 ]
 
@@ -4014,7 +4022,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -4029,7 +4037,7 @@ dependencies = [
  "pemulih-gambar-metal",
  "pemulih-gambar-vulkan",
  "sha2",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -4038,7 +4046,7 @@ version = "0.4.0"
 source = "git+https://github.com/noaione/pemulih-gambar-rt.git?rev=b434b94#b434b947e644418b9664b75d202c1505bcf7b514"
 dependencies = [
  "ash 0.38.0+1.4.352",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -4317,7 +4325,7 @@ version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eae2856fe6ba13ec641ce403ce97bd686310992d7b50ddbd9039de509fa75aca"
 dependencies = [
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -4956,6 +4964,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
+name = "sirocco"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab"
+dependencies = [
+ "adler32furious",
+ "crc32fast",
+]
+
+[[package]]
 name = "skrifa"
 version = "0.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5041,7 +5059,7 @@ dependencies = [
  "log",
  "memmap2",
  "rustix 1.1.7",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "wayland-backend",
  "wayland-client",
  "wayland-csd-frame",
@@ -5199,9 +5217,9 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
 name = "tealdust"
-version = "0.1.8"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83aa96706535c77e42e6417cc225bcf01e8287c210336e93e51db079e95873ab"
+checksum = "1bcfdd8d61596791230dcb4e8ca18d08adeab2eb4a0dcf77fee551dcc4b97150"
 
 [[package]]
 name = "tempfile"
@@ -5236,11 +5254,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "eed097e7ea265c0cc610729d5a2542355ca5767d9611d32047dd348bb81eb622"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.26",
 ]
 
 [[package]]
@@ -5256,9 +5274,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "9123361536d497a5b4cf8fec9ff0206aeeb0279cf109811f238a64a956fa8e16"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5408,7 +5426,7 @@ dependencies = [
  "log",
  "rand",
  "sha1",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -5501,7 +5519,7 @@ source = "git+https://github.com/noaione/goresan-python.git?rev=0e2c521#0e2c521a
 dependencies = [
  "fast_transpose",
  "pxdct",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -5512,9 +5530,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.6.0"
+version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
 dependencies = [
  "base64",
  "log",
@@ -5528,9 +5546,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
 dependencies = [
  "base64",
  "http",
@@ -5602,7 +5620,7 @@ dependencies = [
  "peniko",
  "png",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -5620,7 +5638,7 @@ dependencies = [
  "peniko",
  "png",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -5973,7 +5991,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
  "wgpu-core-deps-wasm",
@@ -6064,7 +6082,7 @@ dependencies = [
  "renderdoc-sys",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "wasm-bindgen",
  "wayland-sys",
  "web-sys",
@@ -6257,10 +6275,8 @@ dependencies = [
 [[package]]
 name = "windows-sys"
 version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link 0.2.1",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -6415,7 +6431,7 @@ dependencies = [
  "log",
  "os_pipe",
  "rustix 1.1.7",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tree_magic_mini",
  "wayland-backend",
  "wayland-client",
@@ -6806,12 +6822,12 @@ dependencies = [
 [[package]]
 name = "zune-core"
 version = "0.5.6"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=c9c46325a7621b1c79086ca4acc7b8ce5f3752d4#c9c46325a7621b1c79086ca4acc7b8ce5f3752d4"
 
 [[package]]
 name = "zune-inflate"
 version = "0.2.56"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=c9c46325a7621b1c79086ca4acc7b8ce5f3752d4#c9c46325a7621b1c79086ca4acc7b8ce5f3752d4"
 dependencies = [
  "simd-adler32",
 ]
@@ -6819,7 +6835,7 @@ dependencies = [
 [[package]]
 name = "zune-jpeg"
 version = "0.5.19"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=c9c46325a7621b1c79086ca4acc7b8ce5f3752d4#c9c46325a7621b1c79086ca4acc7b8ce5f3752d4"
 dependencies = [
  "zune-core",
 ]
@@ -6827,7 +6843,7 @@ dependencies = [
 [[package]]
 name = "zune-png"
 version = "0.5.4"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=8dda5865bfd2a4b6ed483195506ab41bacf2e477#8dda5865bfd2a4b6ed483195506ab41bacf2e477"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=c9c46325a7621b1c79086ca4acc7b8ce5f3752d4#c9c46325a7621b1c79086ca4acc7b8ce5f3752d4"
 dependencies = [
  "bytemuck",
  "zune-core",

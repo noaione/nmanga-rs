@@ -9,6 +9,7 @@ members = [
     "crates/nmanga-infer",
     "crates/nmanga-orchestra",
 ]
+exclude = ["compat/windows-sys-0.61"]
 
 [workspace.package]
 version = "0.1.0"
@@ -51,7 +52,7 @@ gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
 gambaran-kerangka = { git = "https://github.com/noaione/gambaran-python.git" }
 
 # Encoding and optimizing
-lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "c458887" }
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "1a2f1a1" }
 # What `lukisan` optimizes a PNG with, to say how many threads it may use
 rayon = "1.12.0"
 
@@ -88,14 +89,14 @@ zip = { version = "9.10.1", default-features = false, features = [
 
 # Compressed tar files
 bzip2 = "0.6.1"
-flate2 = { version = "1.1.11", features = ["zlib-rs"] }
+flate2 = { version = "1.2.0", features = ["zlib-rs"] }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 
 ## Ebooks
 # MIT or Apache-2.0. Writes PDF files again as qpdf does, without anything in C
 # From git, as the released one needs older versions of what `gambaran` uses
-hayro = { git = "https://github.com/LaurenzV/hayro.git", rev = "e189820e21fb499d20fd61977a6ed9099263a3cf" }
-flpdf = { git = "https://github.com/fulgur-rs/flpdf.git", rev = "4a35367" }
+hayro = { git = "https://github.com/LaurenzV/hayro.git", rev = "670292085ab2c33b8e568b285e3cdc9f87a54e25" }
+flpdf = { git = "https://github.com/fulgur-rs/flpdf.git", rev = "909263522de8e7ef9cb628b2c0bba7cb2c7b1012" }
 # MIT. Finds installed fonts for those that a PDF does not have in it
 fontdb = { version = "0.24.0", default-features = false, features = ["fontconfig", "fs", "memmap", "std"] }
 # Reads XHTML and OPF without expanding entities, and says where each tag is for rewriting.
@@ -117,7 +118,7 @@ minisign-verify = "0.3.2"
 # Replaces a program that runs, which only Windows makes hard
 self-replace = "1.5.1"
 semver = "1.0.28"
-ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
 
 ## Windows; only for `nmanga-gui`
 # MIT or Apache-2.0
@@ -164,7 +165,7 @@ unicode-normalization = "0.1"
 ## Error handling
 # Without tracing, which nothing here uses
 color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }
-thiserror = "2.0.24"
+thiserror = "2.0.26"
 
 [profile.release]
 opt-level = 3
@@ -192,6 +193,9 @@ debug = false
 # `gambaran` and `lukisan` need versions from git, and `hayro` takes the released ones. All can use
 # the same.
 [patch.crates-io]
+# Re-exports the latest `windows-sys` as 0.61, so the crates that accept 0.61 share the one
+# implementation. `winit` pins 0.52, whose handles and COM types the latest one changed.
+windows-sys-0_61 = { package = "windows-sys", path = "compat/windows-sys-0.61" }
 png = { git = "https://github.com/image-rs/image-png.git", rev = "6f79aaacd121e63c31290917a93052df807c29ac" }
-zune-core = { git = "https://github.com/etemesi254/zune-image.git", rev = "8dda5865bfd2a4b6ed483195506ab41bacf2e477" }
-zune-jpeg = { git = "https://github.com/etemesi254/zune-image.git", rev = "8dda5865bfd2a4b6ed483195506ab41bacf2e477" }
+zune-core = { git = "https://github.com/etemesi254/zune-image.git", rev = "c9c46325a7621b1c79086ca4acc7b8ce5f3752d4" }
+zune-jpeg = { git = "https://github.com/etemesi254/zune-image.git", rev = "c9c46325a7621b1c79086ca4acc7b8ce5f3752d4" }
