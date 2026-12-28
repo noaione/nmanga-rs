@@ -17,6 +17,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `posterize`, `autoposterize` and `orchestra`'s `posterize` node take `--check-banding`
   (`check_banding`) with `--max-fc` and `--max-smooth-mae` to skip pages where posterizing would
   cause local false contours or smooth-area tone shift.
+- `orchestra`'s `encode_png` node takes `pack_gray` to pack gray pages with at most 16 shades into
+  1, 2 or 4-bit gray or indexed PNG.
 
 ### Changed
 
@@ -25,6 +27,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `pdf render --bits auto` now checks local banding and smooth-area error instead of running
   SSIMULACRA2 at each depth, which is faster and protects gradient panels on otherwise black-and-white
   pages.
+- `posterize`, `autoposterize` and `pdf render --bits` pack gray pages with at most 16 shades
+  directly into 1, 2 or 4-bit gray or indexed PNG without waiting for `optimize`.
 - `pdf render` takes about a quarter of the time to save optimized pages, and the files are about a tenth
   larger. `nmanga optimize` still makes them as small as before.
 - `pdf render` and `load_pdf` draw gray and black-and-white scans with text on top in about two thirds of the

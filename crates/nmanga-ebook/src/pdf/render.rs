@@ -27,7 +27,8 @@ use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, TargetInit}
 use hayro::{RenderCache, RenderSettings, render_into};
 use nmanga_core::number::format_page_numbers;
 use nmanga_image::codec::{
-    Image, ImageError, chop, encode_png_fast, from_pixels, open_bytes, rgb8, to_gray,
+    Image, ImageError, chop, encode_png_fast, encode_png_fast_packed, from_pixels, open_bytes,
+    rgb8, to_gray,
 };
 use nmanga_image::color::{Model, detect};
 use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
@@ -764,7 +765,11 @@ impl Renderer {
             image = self.options.shades.of(image)?;
         }
         // It is compressed again, here or later, so a small file would only take longer.
-        let mut data = encode_png_fast(&image)?;
+        let mut data = if is_gray && self.options.shades != Shades::All {
+            encode_png_fast_packed(&image)?
+        } else {
+            encode_png_fast(&image)?
+        };
         if self.options.optimize {
             data = match self.options.shades {
                 Shades::All if is_gray => optimize_gray(data, PNG_LEVEL)?,

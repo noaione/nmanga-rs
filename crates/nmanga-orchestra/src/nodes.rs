@@ -840,7 +840,11 @@ pub const NODES: &[NodeType] = &[
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
         gives: Gives::Kind(Kind::Files),
-        params: &[],
+        params: &[flag(
+            "pack_gray",
+            false,
+            "Pack gray pages with at most 16 shades into 1, 2 or 4 bits",
+        )],
     },
     NodeType {
         name: "encode_jpeg",
@@ -1089,7 +1093,9 @@ pub(crate) enum Node {
     },
     Rename,
     Tag,
-    EncodePng,
+    EncodePng {
+        pack_gray: bool,
+    },
     EncodeJpeg {
         quality: u8,
         search: bool,
@@ -1335,7 +1341,9 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
         },
         "rename" => Node::Rename,
         "tag" => Node::Tag,
-        "encode_png" => Node::EncodePng,
+        "encode_png" => Node::EncodePng {
+            pack_gray: args.flag("pack_gray"),
+        },
         "encode_jpeg" => Node::EncodeJpeg {
             quality: args.int("quality").unwrap_or_default(),
             search: args.flag("progressive_search"),

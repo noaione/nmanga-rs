@@ -157,7 +157,7 @@ fn nodes_and_parameters() {
             &["no parameter `qualty`", "`quality`"],
         ),
         (
-            json!({"type": "encode_png", "from": "load", "params": {"level": 2}}),
+            json!({"type": "tag", "from": "load", "params": {"level": 2}}),
             &["takes no parameters"],
         ),
         (

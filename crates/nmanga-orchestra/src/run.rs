@@ -1434,8 +1434,13 @@ impl<'a> Runner<'a> {
                 let tagged = tag_bytes(&page.name, &file.read()?, &title, self.email, page.time)?;
                 page.encoded(tagged);
             }
-            Node::EncodePng => {
-                let data = codec::encode_png(&page.work_on()?)?;
+            Node::EncodePng { pack_gray } => {
+                let image = page.work_on()?;
+                let data = if *pack_gray {
+                    codec::encode_png_packed(&image)?
+                } else {
+                    codec::encode_png(&image)?
+                };
                 page.encoded(data);
                 page.name.set_extension("png");
             }

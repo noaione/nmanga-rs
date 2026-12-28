@@ -188,7 +188,7 @@ impl Posterize {
                 return Ok(None);
             }
         }
-        codec::encode_png(&posterized).map(Some)
+        codec::encode_png_packed(&posterized).map(Some)
     }
 }
 
@@ -221,7 +221,7 @@ impl Autoposterize {
                         "{}: {bits}-bit lossless",
                         console::file_name(path)
                     ));
-                    codec::encode_png(&image).map(Some)
+                    codec::encode_png_packed(&image).map(Some)
                 }
                 AutoPosterize::Posterized {
                     image,
@@ -234,7 +234,7 @@ impl Autoposterize {
                         report.max_block_fc_pct,
                         report.max_block_smooth_mae,
                     ));
-                    codec::encode_png(&image).map(Some)
+                    codec::encode_png_packed(&image).map(Some)
                 }
                 AutoPosterize::Skipped(report) => {
                     console::debug(&format!(
@@ -257,7 +257,7 @@ impl Autoposterize {
         } else {
             posterize::by_shades(&image, &shades)?
         };
-        codec::encode_png(&posterized).map(Some)
+        codec::encode_png_packed(&posterized).map(Some)
     }
 }
 

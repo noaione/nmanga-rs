@@ -230,7 +230,11 @@ fn posterize_and_rescale_are_the_commands() {
         let theirs = work.path(&format!("command{at}"));
         let paths = [&work.input, Path::new("-o"), &theirs];
         work.command(command, &paths, options);
-        let ours = work.workflow(one(kind, params), "png", &format!("node{at}"), "");
+        let mut nodes = one(kind, params);
+        if kind == "posterize" {
+            nodes["png"]["params"] = json!({"pack_gray": true});
+        }
+        let ours = work.workflow(nodes, "png", &format!("node{at}"), "");
         assert_same(&theirs, &ours, unchanged);
     }
 
@@ -242,6 +246,7 @@ fn posterize_and_rescale_are_the_commands() {
         "posterize",
         json!({"bits": 1, "use_ssimulacra2": true, "ssim_min": 70}),
     );
+    nodes["png"]["params"] = json!({"pack_gray": true});
     nodes["load"] = json!({"type": "load_folder", "params": {"path": "in"}});
     nodes["save"] = json!({"type": "save_folder", "from": "png", "params": {"path": "node-ssim"}});
     let file = work.path("flow.json");

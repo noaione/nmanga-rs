@@ -624,6 +624,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `shiftname` | `start` | a whole number from 0 | `0` | The number of the first page |
 | `shiftname` | `title` | a text |  | What comes before the number, such as `Some Manga - v01` |
 | `shiftname` | `spreads_aware` | `true` or `false` | `false` | Give a wide page the numbers of all pages it covers, such as `p004-005` |
+| `encode_png` | `pack_gray` | `true` or `false` | `false` | Pack gray pages with at most 16 shades into 1, 2 or 4 bits |
 | `encode_jpeg` | `quality` | a whole number from 1 to 100 | `98` | The quality |
 | `encode_jpeg` | `progressive_search` | `true` or `false` | `false` | Search for the smallest progressive scan script |
 | `encode_jxl` | `quality` | a whole number from 1 to 100 |  | The quality, instead of a distance |
