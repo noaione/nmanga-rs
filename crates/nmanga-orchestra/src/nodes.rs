@@ -14,7 +14,9 @@ use nmanga_ebook::pdf::{BoxKind, CropTo, render};
 use nmanga_image::codec::JxlTarget;
 use nmanga_image::color::Model;
 use nmanga_image::levels::{self, Levels, PeakOptions, PeakResult};
-use nmanga_image::posterize::Method;
+use nmanga_image::posterize::{
+    AUTO_MAX_BLOCK_FC_PCT, AUTO_MAX_BLOCK_SMOOTH_MAE, BandingLimits, Method,
+};
 use nmanga_image::resize::{KERNELS, Mode, ResizeTarget};
 use nmanga_image::spreads::{DetectOptions, DetectionParams};
 use serde_json::Value;
@@ -618,6 +620,23 @@ pub const NODES: &[NodeType] = &[
                 DefaultValue::Float(80.0),
                 "The lowest SSIMULACRA2 score that is good enough",
             ),
+            flag(
+                "check_banding",
+                false,
+                "Leave pages alone where posterizing would cause banding in smooth areas",
+            ),
+            param(
+                "max_fc",
+                ParamKind::Float(0.0, 100.0),
+                DefaultValue::Float(AUTO_MAX_BLOCK_FC_PCT),
+                "The highest false-contour percentage allowed in any block",
+            ),
+            param(
+                "max_smooth_mae",
+                ParamKind::Float(0.0, 255.0),
+                DefaultValue::Float(AUTO_MAX_BLOCK_SMOOTH_MAE),
+                "The highest smooth-area mean absolute error (0..=255) allowed in any block",
+            ),
         ],
     },
     NodeType {
@@ -1049,6 +1068,7 @@ pub(crate) enum Node {
         bits: Bits,
         method: Method,
         min_score: Option<f64>,
+        banding: Option<BandingLimits>,
     },
     Optimize {
         aggressive: bool,
@@ -1288,6 +1308,12 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
             min_score: args
                 .float("ssim_min")
                 .filter(|_| args.flag("use_ssimulacra2")),
+            banding: args.flag("check_banding").then(|| BandingLimits {
+                max_fc_pct: args.float("max_fc").unwrap_or(AUTO_MAX_BLOCK_FC_PCT),
+                max_smooth_mae: args
+                    .float("max_smooth_mae")
+                    .unwrap_or(AUTO_MAX_BLOCK_SMOOTH_MAE),
+            }),
         },
         "optimize" => Node::Optimize {
             aggressive: args.flag("aggressive"),

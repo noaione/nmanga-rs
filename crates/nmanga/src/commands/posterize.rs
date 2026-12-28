@@ -4,7 +4,9 @@ use std::path::Path;
 
 use clap::Args;
 use nmanga_image::codec::{self, ImageError};
-use nmanga_image::posterize::{self, Method};
+use nmanga_image::posterize::{
+    self, AUTO_MAX_BLOCK_FC_PCT, AUTO_MAX_BLOCK_SMOOTH_MAE, AutoPosterize, BandingLimits, Method,
+};
 
 use super::convert::{change_or_copy, each_folder, plan};
 use super::lookup::Images;
@@ -50,11 +52,47 @@ pub struct Posterize {
     )]
     ssim_min: f64,
     #[command(flatten)]
+    banding: BandingArg,
+    #[command(flatten)]
     output: RequiredOutputFolderArg,
     #[command(flatten)]
     recursive: RecursiveArg,
     #[command(flatten)]
     threads: ShortThreadsArg,
+}
+
+#[derive(Debug, Args)]
+struct BandingArg {
+    /// Check each page for local banding and tone shift, and copy it if it would band
+    #[arg(long, alias = "banding")]
+    check_banding: bool,
+    /// The highest false-contour percentage allowed in any block when checking for banding
+    #[arg(
+        long,
+        value_name = "FLOAT RANGE 0<=x<=100",
+        value_parser = percentage,
+        allow_negative_numbers = true,
+        default_value_t = AUTO_MAX_BLOCK_FC_PCT
+    )]
+    max_fc: f64,
+    /// The highest smooth-area mean absolute error (0..=255) allowed in any block
+    #[arg(
+        long,
+        value_name = "FLOAT RANGE 0<=x<=255",
+        value_parser = shade_error,
+        allow_negative_numbers = true,
+        default_value_t = AUTO_MAX_BLOCK_SMOOTH_MAE
+    )]
+    max_smooth_mae: f64,
+}
+
+impl BandingArg {
+    fn limits(&self) -> Option<BandingLimits> {
+        self.check_banding.then_some(BandingLimits {
+            max_fc_pct: self.max_fc,
+            max_smooth_mae: self.max_smooth_mae,
+        })
+    }
 }
 
 #[derive(Debug, Args)]
@@ -81,6 +119,8 @@ pub struct Autoposterize {
     #[arg(long, alias = "pm")]
     palette_mode: bool,
     #[command(flatten)]
+    banding: BandingArg,
+    #[command(flatten)]
     output: RequiredOutputFolderArg,
     #[command(flatten)]
     recursive: RecursiveArg,
@@ -104,6 +144,14 @@ fn share(text: &str) -> Result<f64, &'static str> {
         .ok_or("not a number above 0 and up to 100")
 }
 
+/// A mean shade error from 0 to 255.
+fn shade_error(text: &str) -> Result<f64, &'static str> {
+    text.parse()
+        .ok()
+        .filter(|value| (0.0..=255.0).contains(value))
+        .ok_or("not a number from 0 to 255")
+}
+
 impl Posterize {
     pub fn run(self) -> color_eyre::Result<()> {
         let threads = self.threads.threads;
@@ -117,7 +165,22 @@ impl Posterize {
 
     fn change(&self, path: &Path) -> Result<Option<Vec<u8>>, ImageError> {
         let image = jobs::open(path)?;
-        let posterized = posterize::by_bits(&image, self.bits, self.method)?;
+        let posterized = if let Some(limits) = self.banding.limits() {
+            let (made, report) =
+                posterize::by_bits_checked(&image, self.bits, self.method, limits)?;
+            console::debug(&format!(
+                "{}: FC {:.2}%, smooth MAE {:.2}",
+                console::file_name(path),
+                report.max_block_fc_pct,
+                report.max_block_smooth_mae,
+            ));
+            let Some(made) = made else {
+                return Ok(None);
+            };
+            made
+        } else {
+            posterize::by_bits(&image, self.bits, self.method)?
+        };
         if self.use_ssimulacra2 {
             let score = posterize::similarity(&image, &posterized)?;
             console::debug(&format!("{}: {score:.2}", console::file_name(path)));
@@ -145,6 +208,44 @@ impl Autoposterize {
         // The shades say nothing about the colors.
         if !codec::looks_gray(&image)? {
             return Ok(None);
+        }
+        if let Some(limits) = self.banding.limits() {
+            let method = if self.palette_mode {
+                Method::Even
+            } else {
+                Method::Lloyd
+            };
+            return match posterize::auto_bits(&image, 4..=4, method, limits)? {
+                AutoPosterize::Lossless { image, bits } => {
+                    console::debug(&format!(
+                        "{}: {bits}-bit lossless",
+                        console::file_name(path)
+                    ));
+                    codec::encode_png(&image).map(Some)
+                }
+                AutoPosterize::Posterized {
+                    image,
+                    report,
+                    bits,
+                } => {
+                    console::debug(&format!(
+                        "{}: {bits}-bit (FC {:.2}%, smooth MAE {:.2})",
+                        console::file_name(path),
+                        report.max_block_fc_pct,
+                        report.max_block_smooth_mae,
+                    ));
+                    codec::encode_png(&image).map(Some)
+                }
+                AutoPosterize::Skipped(report) => {
+                    console::debug(&format!(
+                        "{}: skipped banding (FC {:.2}%, smooth MAE {:.2})",
+                        console::file_name(path),
+                        report.max_block_fc_pct,
+                        report.max_block_smooth_mae,
+                    ));
+                    Ok(None)
+                }
+            };
         }
         let shades = posterize::shades(&image, self.threshold.threshold)?;
         let bits = posterize::bits_for(shades.len());

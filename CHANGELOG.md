@@ -14,11 +14,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the Metal 4 `tensor_ops` option themselves.
 - `--fit-vram` and `fit_vram` work on Vulkan and Metal, which now report their free VRAM.
 - GateRV2 and MoESR packages run at `--precision fp32` on CUDA as well.
+- `posterize`, `autoposterize` and `orchestra`'s `posterize` node take `--check-banding`
+  (`check_banding`) with `--max-fc` and `--max-smooth-mae` to skip pages where posterizing would
+  cause local false contours or smooth-area tone shift.
 
 ### Changed
 
 - `pdf render` takes less time before it saves the pages, mostly for scans, for books with 1200 DPI, and with
   `--pages`, which no longer prepares the whole file.
+- `pdf render --bits auto` now checks local banding and smooth-area error instead of running
+  SSIMULACRA2 at each depth, which is faster and protects gradient panels on otherwise black-and-white
+  pages.
 - `pdf render` takes about a quarter of the time to save optimized pages, and the files are about a tenth
   larger. `nmanga optimize` still makes them as small as before.
 - `pdf render` and `load_pdf` draw gray and black-and-white scans with text on top in about two thirds of the

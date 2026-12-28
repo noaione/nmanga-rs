@@ -627,4 +627,31 @@ fn posterizing_copies_what_it_cannot_improve() {
     ok(&run);
     let expected = "2 images in in:\n  image   shades  bits\n  p1.png       3     2\n  p2.jpg  ";
     assert!(run.out.contains(expected), "{}", run.out);
+
+    // Spatial banding check copies smooth gradients and keeps flat pages.
+    let grad_in = work.path().join("grad-in");
+    fs::create_dir(&grad_in).unwrap();
+    shaded(&grad_in.join("p1.png"), &[0, 90, 255]);
+    let grad_pixels: Vec<u8> = (0..256 * 256).map(|i| (i % 256) as u8).collect();
+    let grad_png = lukisan::encode_png(
+        grad_pixels.as_slice(),
+        256,
+        256,
+        &lukisan::png::PngOptions::new(lukisan::png::PngFormat::Gray),
+    )
+    .unwrap();
+    fs::write(grad_in.join("p2.png"), &grad_png).unwrap();
+    for (cmd, opts, out_name) in [
+        ("posterize", "-b 4 --check-banding", "band-fixed"),
+        ("autoposterize", "--check-banding", "band-auto"),
+    ] {
+        let out = work.path().join(out_name);
+        let paths = [grad_in.as_path(), Path::new("-o"), out.as_path()];
+        let run = on(&home, cmd, &paths, opts);
+        ok(&run);
+        for text in ["● Posterized 1 image\n", "● Copied 1 image without"] {
+            assert!(run.err.contains(text), "{cmd}: {}", run.err);
+        }
+        assert_eq!(fs::read(out.join("p2.png")).unwrap(), grad_png);
+    }
 }

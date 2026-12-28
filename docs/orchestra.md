@@ -598,6 +598,9 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `posterize` | `method` | one of `even`, `lloyd` | `lloyd` | Evenly spaced shades, or the closest to those of the page |
 | `posterize` | `use_ssimulacra2` | `true` or `false` | `false` | Leave pages alone that would look too different |
 | `posterize` | `ssim_min` | a number from 0 to 100 | `80.0` | The lowest SSIMULACRA2 score that is good enough |
+| `posterize` | `check_banding` | `true` or `false` | `false` | Leave pages alone where posterizing would cause banding in smooth areas |
+| `posterize` | `max_fc` | a number from 0 to 100 | `1.5` | The highest false-contour percentage allowed in any block |
+| `posterize` | `max_smooth_mae` | a number from 0 to 255 | `1.5` | The highest smooth-area mean absolute error (0..=255) allowed in any block |
 | `optimize` | `aggressive` | `true` or `false` | `false` | Spend more on PNG, and re-encode a JPEG at quality 97 if smaller |
 | `optimize` | `level` | a whole number from 0 to 6 | `1` | The oxipng preset for PNG |
 | `level` | `black` | a whole number from 0 to 255 | required | The shade that becomes black |

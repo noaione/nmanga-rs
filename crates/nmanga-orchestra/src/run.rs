@@ -982,12 +982,18 @@ impl<'a> Runner<'a> {
                 "`{name}`: did not optimize {pages} page{s}, only PNG and JPEG can be"
             )),
             Node::Posterize {
-                bits, min_score, ..
+                bits,
+                min_score,
+                banding,
+                ..
             } => {
-                let why = match (bits, min_score) {
-                    (Bits::Fixed(_), _) => "that would look too different",
-                    (Bits::Auto(_), None) => "with too many shades for 4 bits",
-                    (Bits::Auto(_), Some(_)) => {
+                let why = match (bits, min_score.is_some(), banding.is_some()) {
+                    (Bits::Fixed(_), _, true) | (Bits::Auto(_), _, true) => {
+                        "that would band or look too different"
+                    }
+                    (Bits::Fixed(_), _, false) => "that would look too different",
+                    (Bits::Auto(_), false, false) => "with too many shades for 4 bits",
+                    (Bits::Auto(_), true, false) => {
                         "with too many shades for 4 bits, or that would look too different"
                     }
                 };
@@ -1323,11 +1329,31 @@ impl<'a> Runner<'a> {
                 bits,
                 method,
                 min_score,
+                banding,
             } => {
                 let image = page.work_on()?;
-                let bits = match bits {
-                    Bits::Fixed(bits) => *bits,
-                    Bits::Auto(threshold) => {
+                let made = match (bits, banding) {
+                    (Bits::Auto(_), Some(limits)) => {
+                        match posterize::auto_bits(&image, 4..=4, *method, *limits)? {
+                            posterize::AutoPosterize::Lossless { image, .. }
+                            | posterize::AutoPosterize::Posterized { image, .. } => image,
+                            posterize::AutoPosterize::Skipped(_) => {
+                                self.keep(at, page);
+                                return Ok(0);
+                            }
+                        }
+                    }
+                    (Bits::Fixed(bits), Some(limits)) => {
+                        let (made, _) =
+                            posterize::by_bits_checked(&image, *bits, *method, *limits)?;
+                        let Some(made) = made else {
+                            self.keep(at, page);
+                            return Ok(0);
+                        };
+                        made
+                    }
+                    (Bits::Fixed(bits), None) => posterize::by_bits(&image, *bits, *method)?,
+                    (Bits::Auto(threshold), None) => {
                         let shades = posterize::shades(&image, *threshold)?.len();
                         let bits = posterize::bits_for(shades);
                         // With 8 bits nothing is gained, and without a shade nothing is known.
@@ -1335,10 +1361,9 @@ impl<'a> Runner<'a> {
                             self.keep(at, page);
                             return Ok(0);
                         }
-                        bits
+                        posterize::by_bits(&image, bits, *method)?
                     }
                 };
-                let made = posterize::by_bits(&image, bits, *method)?;
                 match min_score {
                     Some(least) if posterize::similarity(&image, &made)? < *least => {
                         self.keep(at, page);

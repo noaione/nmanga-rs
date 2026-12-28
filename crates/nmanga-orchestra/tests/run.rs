@@ -402,6 +402,49 @@ fn posterize_finds_the_bits_of_each_page() {
 }
 
 #[test]
+fn posterize_banding_check_skips_gradients_and_keeps_flat_pages() {
+    let gradient = lukisan::encode_png(
+        (0..256 * 256)
+            .map(|i| (i % 256) as u8)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        256,
+        256,
+        &PngOptions::new(PngFormat::Gray),
+    )
+    .unwrap();
+    let flat = png(&PngOptions::new(PngFormat::Gray), |x, _, _| {
+        [0, 80, 170, 255][x % 4]
+    });
+    let dir = work(&[("p1.png", flat), ("p2.png", gradient)]);
+    let observer = Counting::default();
+    run_with(
+        &dir,
+        json!({
+            "load": load_in(),
+            "small": {
+                "type": "posterize",
+                "from": "load",
+                "params": {"bits": "auto", "check_banding": true},
+            },
+            "png": {"type": "encode_png", "from": "small"},
+            "save": save("png", "out"),
+        }),
+        2,
+        false,
+        &observer,
+    )
+    .unwrap();
+    let notes = observer.notes.into_inner().unwrap();
+    assert_eq!(
+        notes,
+        ["small: kept 1 page that would band or look too different"]
+    );
+    let [kept, source] = ["out", "in"].map(|out| pixels(&dir.path().join(out).join("p2.png")));
+    assert_eq!(kept, source);
+}
+
+#[test]
 fn pages_keep_their_name_and_come_in_natural_order() {
     let dir = work(&[
         ("p10.png", gray(10)),
