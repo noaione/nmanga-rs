@@ -31,7 +31,7 @@ use nmanga_image::codec::{
 };
 use nmanga_image::color::{Model, detect};
 use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
-use nmanga_image::posterize::{Method, by_bits, similarity};
+use nmanga_image::posterize::{AutoPosterize, BandingLimits, Method, auto_bits, by_bits};
 use nmanga_image::resize::{ResizeTarget, resize};
 
 use super::below::only_scan;
@@ -57,8 +57,6 @@ const USUAL_PAGE: f64 = 595.0;
 const PNG_LEVEL: u8 = 0;
 /// 16 shades are what a PNG can hold in half of the space. More still make it smaller, up to 64.
 const FEW_BITS: RangeInclusive<u8> = 4..=6;
-/// The SSIMULACRA2 score from which nobody sees the difference without looking for it.
-const SIMILAR: f64 = 80.0;
 /// The model answers the same for a small page, and much faster.
 const MODEL_DPI: f64 = 150.0;
 /// How far red, green and blue can be apart in a gray page. JPEG adds as much to one that is stored in
@@ -1017,16 +1015,11 @@ impl Shades {
             Self::All => Ok(image),
             Self::Bits(bits) => by_bits(&image, bits, Method::Lloyd),
             Self::Auto => {
-                // The score needs 8x8 pixels.
-                if image.width().min(image.height()) >= 8 {
-                    for bits in FEW_BITS {
-                        let fewer = by_bits(&image, bits, Method::Lloyd)?;
-                        if similarity(&image, &fewer)? >= SIMILAR {
-                            return Ok(fewer);
-                        }
-                    }
+                match auto_bits(&image, FEW_BITS, Method::Lloyd, BandingLimits::default())? {
+                    AutoPosterize::Lossless { image, .. }
+                    | AutoPosterize::Posterized { image, .. } => Ok(image),
+                    AutoPosterize::Skipped(_) => Ok(image),
                 }
-                Ok(image)
             }
         }
     }
