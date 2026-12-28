@@ -57,10 +57,10 @@ lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "1a2f1a
 rayon = "1.12.0"
 
 # Levels and sharpening, then finding color pages, spreads and upscaled pages
-mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
-mangacolor = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
-mangaspreads = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
-unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "0e2c521" }
+mangafilters = { git = "https://github.com/noaione/goresan-python.git", rev = "73e7e37" }
+mangacolor = { git = "https://github.com/noaione/goresan-python.git", rev = "73e7e37" }
+mangaspreads = { git = "https://github.com/noaione/goresan-python.git", rev = "73e7e37" }
+unsize = { git = "https://github.com/noaione/goresan-python.git", rev = "73e7e37" }
 
 # Tags
 prasasti-gambar = { git = "https://github.com/noaione/prasasti-gambar.git", rev = "fd724bb" }
