@@ -2,10 +2,17 @@
 //!
 //! All of it works on 8 bits, as no result has more shades than that.
 
+use std::ops::RangeInclusive;
+
 use gambaran::edit::LutInput;
 use mangafilters::gray_shades::analyze_gray_shades;
 use mangafilters::histogram::Histogram;
-use mangafilters::posterize::{lloyd_max_levels, posterize_lut, posterize_lut_from_levels_u8};
+pub use mangafilters::posterize::{
+    AUTO_MAX_BLOCK_FC_PCT, AUTO_MAX_BLOCK_SMOOTH_MAE, BandingReport,
+};
+use mangafilters::posterize::{
+    lloyd_max_levels, measure_lut_banding, posterize_lut, posterize_lut_from_levels_u8,
+};
 
 use crate::codec::{Image, ImageError, eight_bits, is_stored_gray};
 
@@ -16,6 +23,38 @@ pub enum Method {
     Even,
     /// The ones that are closest to those of the page.
     Lloyd,
+}
+
+/// Spatial banding limits that a posterized page must stay within.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandingLimits {
+    /// Worst block false-contour pair percentage.
+    pub max_fc_pct: f64,
+    /// Worst block smooth-interior mean absolute error, in 0..=255 shades.
+    pub max_smooth_mae: f64,
+}
+
+impl Default for BandingLimits {
+    fn default() -> Self {
+        Self {
+            max_fc_pct: AUTO_MAX_BLOCK_FC_PCT,
+            max_smooth_mae: AUTO_MAX_BLOCK_SMOOTH_MAE,
+        }
+    }
+}
+
+/// Outcome of [`auto_bits`].
+pub enum AutoPosterize {
+    /// Already has at most 16 distinct shades (fits in `bits` with no loss).
+    Lossless { bits: u8, image: Image },
+    /// Posterized to `bits` within the banding limits.
+    Posterized {
+        bits: u8,
+        image: Image,
+        report: BandingReport,
+    },
+    /// Kept unchanged because every tested depth would cause banding.
+    Skipped(BandingReport),
 }
 
 /// The shades that more than `threshold` percent of the pixels have, the most common one first.
@@ -50,17 +89,111 @@ pub fn bits_for(shades: usize) -> u8 {
 pub fn by_bits(image: &Image, bits: u8, method: Method) -> Result<Image, ImageError> {
     let image = eight_bits(image, true)?;
     let table = match method {
-        Method::Even => posterize_lut(bits)
-            .ok_or_else(|| ImageError::Edit(format!("cannot posterize to {bits} bits")))?,
+        Method::Even => even_lut(bits)?,
         Method::Lloyd => {
             let (width, height) = (image.width() as usize, image.height() as usize);
-            let histogram = Histogram::from_plane(&image.tobytes()?, width, width, height)
-                .ok_or(ImageError::Count)?;
-            lloyd_max_levels(histogram.counts(), 1 << bits)
-                .and_then(|levels| posterize_lut_from_levels_u8(&levels))
-                .map_err(|error| ImageError::Edit(error.message().to_owned()))?
+            let data = image.tobytes()?;
+            let histogram =
+                Histogram::from_plane(&data, width, width, height).ok_or(ImageError::Count)?;
+            lloyd_lut(histogram.counts(), bits)?
         }
     };
+    apply_lut(&image, &table)
+}
+
+/// Convert to gray with the shades that fit in `bits`, unless spatial banding exceeds `limits`.
+///
+/// The banding check runs on the candidate LUT before building the output image, so skipped pages
+/// pay only one scan of the gray plane.
+pub fn by_bits_checked(
+    image: &Image,
+    bits: u8,
+    method: Method,
+    limits: BandingLimits,
+) -> Result<(Option<Image>, BandingReport), ImageError> {
+    let image = eight_bits(image, true)?;
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let data = image.tobytes()?;
+    let table = match method {
+        Method::Even => even_lut(bits)?,
+        Method::Lloyd => {
+            let histogram =
+                Histogram::from_plane(&data, width, width, height).ok_or(ImageError::Count)?;
+            lloyd_lut(histogram.counts(), bits)?
+        }
+    };
+    let report = measure_lut_banding(&data, width, width, height, &table)
+        .map_err(|error| ImageError::Edit(error.message().to_owned()))?;
+    if report.passes(limits.max_fc_pct, limits.max_smooth_mae) {
+        Ok((Some(apply_lut(&image, &table)?), report))
+    } else {
+        Ok((None, report))
+    }
+}
+
+/// Pick the lowest bit depth in `range` that posterizes `image` without exceeding `limits`.
+///
+/// Pages that already have at most 16 distinct shades return [`AutoPosterize::Lossless`] with no
+/// pixel changes; otherwise each bit depth in `range` is evaluated against the same histogram.
+pub fn auto_bits(
+    image: &Image,
+    range: RangeInclusive<u8>,
+    method: Method,
+    limits: BandingLimits,
+) -> Result<AutoPosterize, ImageError> {
+    let image = eight_bits(image, true)?;
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let data = image.tobytes()?;
+    let histogram = Histogram::from_plane(&data, width, width, height).ok_or(ImageError::Count)?;
+    let counts = histogram.counts();
+    let unique = counts.iter().filter(|&&count| count > 0).count();
+    if unique <= 16 {
+        return Ok(AutoPosterize::Lossless {
+            bits: bits_for(unique),
+            image,
+        });
+    }
+
+    let mut last_report = None;
+    for bits in range {
+        let table = match method {
+            Method::Even => even_lut(bits)?,
+            Method::Lloyd => lloyd_lut(counts, bits)?,
+        };
+        let report = measure_lut_banding(&data, width, width, height, &table)
+            .map_err(|error| ImageError::Edit(error.message().to_owned()))?;
+        if report.passes(limits.max_fc_pct, limits.max_smooth_mae) {
+            return Ok(AutoPosterize::Posterized {
+                bits,
+                image: apply_lut(&image, &table)?,
+                report,
+            });
+        }
+        last_report = Some(report);
+    }
+
+    match last_report {
+        Some(report) => Ok(AutoPosterize::Skipped(report)),
+        None => Err(ImageError::Edit(
+            "posterize bit range must not be empty".to_owned(),
+        )),
+    }
+}
+
+fn even_lut(bits: u8) -> Result<[u8; 256], ImageError> {
+    posterize_lut(bits).ok_or_else(|| ImageError::Edit(format!("cannot posterize to {bits} bits")))
+}
+
+fn lloyd_lut(counts: &[u64], bits: u8) -> Result<[u8; 256], ImageError> {
+    if !(1..=8).contains(&bits) {
+        return Err(ImageError::Edit(format!("cannot posterize to {bits} bits")));
+    }
+    lloyd_max_levels(counts, 1 << bits)
+        .and_then(|levels| posterize_lut_from_levels_u8(&levels))
+        .map_err(|error| ImageError::Edit(error.message().to_owned()))
+}
+
+fn apply_lut(image: &Image, table: &[u8; 256]) -> Result<Image, ImageError> {
     image
         .lut(LutInput::List(table.map(f32::from).to_vec()))
         .map_err(|error| ImageError::Edit(error.to_string()))
@@ -170,5 +303,34 @@ mod tests {
         let score = |bits| similarity(&image, &by_bits(&image, bits, Method::Even).unwrap());
         assert!(similarity(&image, &image).unwrap() > 99.9);
         assert!(score(1).unwrap() < score(5).unwrap());
+    }
+
+    #[test]
+    fn banding_check_rejects_smooth_gradients_and_passes_flat_art() {
+        let gradient = open_bytes(page(PngFormat::Gray, (256, 256), |x, _, _| x as u8)).unwrap();
+        let (made, report) =
+            by_bits_checked(&gradient, 4, Method::Lloyd, BandingLimits::default()).unwrap();
+        assert!(
+            made.is_none(),
+            "expected 4-bit gradient to skip: {report:?}"
+        );
+        assert!(!report.passes_auto());
+
+        // 4-bit only skips; 4..=6 picks 6-bit where smooth error is small.
+        assert!(matches!(
+            auto_bits(&gradient, 4..=4, Method::Lloyd, BandingLimits::default()).unwrap(),
+            AutoPosterize::Skipped(_)
+        ));
+        assert!(matches!(
+            auto_bits(&gradient, 4..=6, Method::Lloyd, BandingLimits::default()).unwrap(),
+            AutoPosterize::Posterized { bits: 6, .. }
+        ));
+
+        // Few shades hit the lossless path directly.
+        let flat = strip(&[0, 80, 170, 255]);
+        assert!(matches!(
+            auto_bits(&flat, 4..=4, Method::Lloyd, BandingLimits::default()).unwrap(),
+            AutoPosterize::Lossless { bits: 2, .. }
+        ));
     }
 }
