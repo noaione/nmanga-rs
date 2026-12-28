@@ -2754,7 +2754,7 @@ dependencies = [
 [[package]]
 name = "jpegli-bridge"
 version = "0.0.6"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=6c7a19b#6c7a19bc57f610a8a8b7a76b1af845429e318b45"
 dependencies = [
  "cc",
  "cmake",
@@ -2867,7 +2867,7 @@ dependencies = [
 [[package]]
 name = "libaom-bridge"
 version = "0.0.2"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=6c7a19b#6c7a19bc57f610a8a8b7a76b1af845429e318b45"
 dependencies = [
  "cc",
  "cmake",
@@ -2967,7 +2967,7 @@ dependencies = [
 [[package]]
 name = "libwebp-bridge"
 version = "0.0.1"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=6c7a19b#6c7a19bc57f610a8a8b7a76b1af845429e318b45"
 dependencies = [
  "libwebp-sys",
  "thiserror 2.0.26",
@@ -3032,7 +3032,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lukisan"
 version = "0.0.8"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=1a2f1a1#1a2f1a1114d56d75070f7df0bbe33fb2069bc527"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=6c7a19b#6c7a19bc57f610a8a8b7a76b1af845429e318b45"
 dependencies = [
  "brotli",
  "flate2",
