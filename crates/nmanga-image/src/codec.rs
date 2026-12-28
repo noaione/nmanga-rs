@@ -305,9 +305,26 @@ pub fn encode_png(image: &Image) -> Result<Vec<u8>, ImageError> {
     encode_png_as(image, &PngOptions::default())
 }
 
+/// Like [`encode_png`], packing 8-bit gray images with at most 16 shades into 1/2/4-bit gray or
+/// indexed PNG.
+pub fn encode_png_packed(image: &Image) -> Result<Vec<u8>, ImageError> {
+    encode_png_as(image, &PngOptions::default().with_pack_gray(true))
+}
+
 /// [`encode_png`] in a seventh of the time, for a file that is larger and soon deleted again.
 pub fn encode_png_fast(image: &Image) -> Result<Vec<u8>, ImageError> {
     encode_png_as(image, &PngOptions::default().with_ultra_fast(true))
+}
+
+/// Like [`encode_png_fast`], packing 8-bit gray images with at most 16 shades into 1/2/4-bit gray
+/// or indexed PNG.
+pub fn encode_png_fast_packed(image: &Image) -> Result<Vec<u8>, ImageError> {
+    encode_png_as(
+        image,
+        &PngOptions::default()
+            .with_ultra_fast(true)
+            .with_pack_gray(true),
+    )
 }
 
 fn encode_png_as(image: &Image, options: &PngOptions) -> Result<Vec<u8>, ImageError> {
@@ -602,6 +619,29 @@ pub(crate) mod tests {
             [255, 0, 255, 0, 0, 0, 0, 255, 128]
         );
         assert!(!looks_gray(&again).unwrap());
+    }
+
+    #[test]
+    fn packed_png_reduces_few_gray_shades_losslessly() {
+        let uniform = open_bytes(page(PngFormat::Gray, (13, 5), |x, y, _| {
+            [0, 85, 170, 255][(x + y) % 4]
+        }))
+        .unwrap();
+        let data = encode_png_packed(&uniform).unwrap();
+        assert_eq!(&data[24..26], &[2, 0]);
+        let again = open_bytes(data).unwrap();
+        assert_eq!(again.mode(), "L");
+        assert_eq!(pixels(&eight_bits(&again, true).unwrap()), pixels(&uniform));
+
+        let custom = open_bytes(page(PngFormat::Gray, (13, 5), |x, y, _| {
+            [0, 23, 140, 255][(x + y) % 4]
+        }))
+        .unwrap();
+        let data = encode_png_packed(&custom).unwrap();
+        assert_eq!(&data[24..26], &[2, 3]);
+        let again = open_bytes(data).unwrap();
+        assert_eq!(again.mode(), "P");
+        assert_eq!(pixels(&eight_bits(&again, true).unwrap()), pixels(&custom));
     }
 
     #[test]
