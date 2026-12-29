@@ -6,6 +6,7 @@ use std::path::Path;
 use clap::Args;
 use color_eyre::eyre::{Report, WrapErr};
 use nmanga_core::config::Defaults;
+use nmanga_core::export::ExportFormat;
 use nmanga_core::naming::MangaPublication;
 use nmanga_core::number::{Number, Volume};
 use nmanga_core::release::{
@@ -16,6 +17,7 @@ use nmanga_core::rename::{Move, RenameError, RenameResult, apply_rename_order};
 use nmanga_core::times::current_year;
 
 use super::optimize::optimize_release;
+use super::pack::pack_folder;
 use super::tag::tag_folder;
 use super::{plural, questions};
 use crate::help::DEPRECATED;
@@ -130,6 +132,9 @@ pub struct Shared {
     /// Do not optimize the images
     #[arg(long, overrides_with = "optimize")]
     no_optimize: bool,
+    /// Pack the folder into a CBZ next to it at the end, as `nmanga pack` does
+    #[arg(long)]
+    pack: bool,
     #[command(flatten)]
     threads: ThreadsArg,
 }
@@ -139,7 +144,9 @@ pub struct Shared {
 pub struct Finish<'a> {
     pub optimize: bool,
     pub tag: bool,
-    /// Goes into the tags.
+    /// Into a CBZ next to the folder.
+    pub pack: bool,
+    /// Goes into the tags and the comment of the CBZ.
     pub email: &'a str,
     pub threads: u32,
 }
@@ -183,6 +190,7 @@ impl Shared {
         Finish {
             optimize: self.optimize,
             tag: !self.no_tag,
+            pack: self.pack,
             email: &self.email.email,
             threads: self.threads.threads,
         }
@@ -289,7 +297,7 @@ pub(super) fn rename(
     })
 }
 
-/// Renames the pages of `plan`, says what was left out, then optimizes and tags.
+/// Renames the pages of `plan`, says what was left out, then optimizes, tags and packs.
 fn apply(folder: &Path, plan: &ReleasePlan, finish: Finish<'_>) -> color_eyre::Result<()> {
     let renamed = rename(&plan.moves, folder, false)?;
     console::done(&format!(
@@ -313,10 +321,15 @@ fn apply(folder: &Path, plan: &ReleasePlan, finish: Finish<'_>) -> color_eyre::R
         optimize_release(folder, finish.threads)
             .wrap_err("the images are renamed, but not optimized or tagged")?;
     }
-    // Last, because optimizing removes some of the tags.
+    // After it, because optimizing removes some of the tags.
     if finish.tag {
         tag_folder(folder, &plan.archive_title, finish.email, finish.threads)
             .wrap_err("the images are renamed, but not tagged")?;
+    }
+    if finish.pack {
+        let title = &plan.archive_title;
+        pack_folder(folder, title, ExportFormat::Cbz, 0, title, finish.email)
+            .wrap_err("the images are renamed, but not packed")?;
     }
     Ok(())
 }

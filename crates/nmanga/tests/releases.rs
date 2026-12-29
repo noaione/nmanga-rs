@@ -4,9 +4,10 @@ mod common;
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
-use common::{in_child, names, on, png, work};
+use common::{entries, in_child, names, on, png, work};
 use nmanga::commands::releases::{Finish, release_volume};
 use nmanga_core::naming::{BracketType, MANGA_PUBLICATION_TYPES};
 use nmanga_core::number::ChapterRange;
@@ -25,6 +26,7 @@ fn header(height: u32) -> Vec<u8> {
 const UNTOUCHED: Finish<'_> = Finish {
     optimize: false,
     tag: false,
+    pack: false,
     email: "",
     threads: 1,
 };
@@ -67,6 +69,41 @@ fn releasesch_renames_and_tags() {
     ] {
         assert!(run.err.contains(message), "{}", run.err);
     }
+}
+
+#[test]
+fn releasesch_packs_what_pack_would() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["c5/p000.png", "c5/p001.png"]);
+    let folder = work.path().join("c5");
+    let run = on(
+        &home,
+        "releasesch",
+        &[&folder],
+        "-t T -pub P -ch 5 -y 2000 -r 2 -e a@b.c --pack",
+    );
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let archive = work.path().join("T 005 (2000) (Digital) (nao) (v2).cbz");
+    let first = fs::read(&archive).unwrap();
+    // The pages in it have their new names and tags.
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
+    assert_eq!(zip.comment(), b"a@b.c");
+    assert_eq!(entries(&archive), names(&folder));
+    for name in names(&folder) {
+        let mut page = Vec::new();
+        zip.by_name(&name).unwrap().read_to_end(&mut page).unwrap();
+        assert_eq!(page, fs::read(folder.join(name)).unwrap());
+    }
+
+    fs::remove_file(&archive).unwrap();
+    let run = on(
+        &home,
+        "pack",
+        &[&folder],
+        "-t T -ch 5 -y 2000 -r 2 -e a@b.c",
+    );
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert_eq!(fs::read(&archive).unwrap().len(), first.len());
 }
 
 #[test]
@@ -245,16 +282,17 @@ fn releases_with_its_answers() {
             "● warning: some page names have no volume",
             "● warning: --omni was given but fewer than 2 volumes",
             "● Tagged 4 images\n",
+            "● Packed 4 pages into ",
         ] {
             assert!(messages.contains(message), "{messages}");
         }
         return;
     }
     let work = work(&[
-        "T - v02 - p000.png",
-        "T - p001.png",
-        "T - v02 - p002.png",
-        "T - v02 - p009.png",
+        "v02/T - v02 - p000.png",
+        "v02/T - p001.png",
+        "v02/T - v02 - p002.png",
+        "v02/T - v02 - p009.png",
     ]);
     let chapters = [chapter("2", 2, 3), chapter("1", 0, 1)];
     let special = HashMap::from([(0, "Cover".to_owned())]);
@@ -267,12 +305,14 @@ fn releases_with_its_answers() {
     let finish = Finish {
         optimize: false,
         tag: true,
+        pack: true,
         email: "a@b.c",
         threads: 3,
     };
-    release_volume(work.path(), &release(), &options, finish).unwrap();
+    let folder = work.path().join("v02");
+    release_volume(&folder, &release(), &options, finish).unwrap();
     assert_eq!(
-        names(work.path()),
+        names(&folder),
         [
             "T - c001 (OShot) - p001 [dig] [P] [me] {LQ}.png",
             "T - c001 (v02) - p000 [Cover] [dig] [P] [me] {LQ}.png",
@@ -280,7 +320,8 @@ fn releases_with_its_answers() {
             "T - v02 - p009.png",
         ]
     );
-    let left = work.path().join("T - v02 - p009.png");
+    assert!(work.path().join("T (2000) (Digital) (me).cbz").is_file());
+    let left = folder.join("T - v02 - p009.png");
     // The title is that of the first page, which has no volume.
     assert!(holds(&left, "T (2000) (Digital) (me)"));
 }

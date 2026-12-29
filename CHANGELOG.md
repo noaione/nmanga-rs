@@ -19,6 +19,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   cause local false contours or smooth-area tone shift.
 - `orchestra`'s `encode_png` node takes `pack_gray` to pack gray pages with at most 16 shades into
   1, 2 or 4-bit gray or indexed PNG.
+- `releases` and `releasesch` take `--pack` to also pack the folder into a CBZ, as `nmanga pack` does.
 
 ### Changed
 

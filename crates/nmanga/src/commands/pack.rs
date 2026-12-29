@@ -157,57 +157,69 @@ impl NameArgs {
 
 impl Pack {
     pub fn run(self) -> color_eyre::Result<()> {
-        let mode = self.mode.mode;
-        let name = self.name.archive_name()?;
-
-        let folder = &self.folder.path;
-        let target = beside(folder, &name, mode);
-        let failed = || format!("cannot pack {}, nothing was written", folder.display());
-        let images = Source::open(folder).wrap_err_with(failed)?.images();
-        ensure!(
-            !images.is_empty(),
-            "there are no images in {}\nNothing was written.",
-            folder.display()
-        );
-
-        let cancel = console::watch_ctrl_c()?;
-        let replaced = target.exists();
-        let level = self.compression.compression_level;
-        let mut exporter = Exporter::in_place(&target, mode, level, &self.name.title.title)
-            .wrap_err_with(failed)?;
-        let email = self.name.email();
-        exporter.set_comment(email).wrap_err_with(failed)?;
-        if mode == ExportFormat::Cb7 && !email.is_empty() {
-            console::warn("a cb7 cannot hold a comment, so the email was left out");
-        }
-        console::info(&format!(
-            "Packing {} from {}",
-            plural(images.len(), "page"),
-            folder.display()
-        ));
-        let progress = console::progress("Packing", Some(images.len() as u64));
-        for image in images.iter() {
-            if cancel.is_cancelled() {
-                drop(progress);
-                return Err(console::stopped("nothing was written"));
-            }
-            let path = image.path.as_deref().ok_or_eyre("a page has no file")?;
-            exporter
-                .add_file(&image.file_name, path)
-                .wrap_err_with(failed)?;
-            progress.inc();
-        }
-        let written = exporter.finish().wrap_err_with(failed)?;
-        drop(progress);
-
-        packed(
-            &plural(images.len(), "page"),
-            &target,
-            replaced,
-            written.not_deleted,
-        );
-        Ok(())
+        pack_folder(
+            &self.folder.path,
+            &self.name.archive_name()?,
+            self.mode.mode,
+            self.compression.compression_level,
+            &self.name.title.title,
+            self.name.email(),
+        )
     }
+}
+
+/// Packs the images of `folder` into an archive called `name` next to it. `title` is only for an EPUB.
+pub(super) fn pack_folder(
+    folder: &Path,
+    name: &str,
+    mode: ExportFormat,
+    level: u8,
+    title: &str,
+    email: &str,
+) -> color_eyre::Result<()> {
+    let target = beside(folder, name, mode);
+    let failed = || format!("cannot pack {}, nothing was written", folder.display());
+    let images = Source::open(folder).wrap_err_with(failed)?.images();
+    ensure!(
+        !images.is_empty(),
+        "there are no images in {}\nNothing was written.",
+        folder.display()
+    );
+
+    let cancel = console::watch_ctrl_c()?;
+    let replaced = target.exists();
+    let mut exporter = Exporter::in_place(&target, mode, level, title).wrap_err_with(failed)?;
+    exporter.set_comment(email).wrap_err_with(failed)?;
+    if mode == ExportFormat::Cb7 && !email.is_empty() {
+        console::warn("a cb7 cannot hold a comment, so the email was left out");
+    }
+    console::info(&format!(
+        "Packing {} from {}",
+        plural(images.len(), "page"),
+        folder.display()
+    ));
+    let progress = console::progress("Packing", Some(images.len() as u64));
+    for image in images.iter() {
+        if cancel.is_cancelled() {
+            drop(progress);
+            return Err(console::stopped("nothing was written"));
+        }
+        let path = image.path.as_deref().ok_or_eyre("a page has no file")?;
+        exporter
+            .add_file(&image.file_name, path)
+            .wrap_err_with(failed)?;
+        progress.inc();
+    }
+    let written = exporter.finish().wrap_err_with(failed)?;
+    drop(progress);
+
+    packed(
+        &plural(images.len(), "page"),
+        &target,
+        replaced,
+        written.not_deleted,
+    );
+    Ok(())
 }
 
 impl Packepub {

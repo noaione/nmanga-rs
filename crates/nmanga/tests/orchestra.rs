@@ -559,6 +559,7 @@ fn a_release_is_the_commands() {
     let finish = Finish {
         optimize: false,
         tag: false,
+        pack: false,
         email: "",
         threads: 2,
     };

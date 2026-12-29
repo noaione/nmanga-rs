@@ -111,6 +111,9 @@ more than twice as large in our tests.
 | `shiftname` | Renumber the images in a folder with a padded start number |
 | `timewizard` | Set the timestamp of images in a folder or of an archive |
 
+`releases` and `releasesch` take `--pack` to also make a CBZ next to the folder at the end. It has the name
+and comment that `nmanga pack` gives it with the same options.
+
 ## packing utilities
 
 | command | what it does |
@@ -184,6 +187,12 @@ Rename the pages of a chapter, then pack them:
 ```sh
 nmanga releasesch ./c012 -t "Some Series" -pub "Some Publisher" -ch 12 -y 2026
 nmanga pack ./c012 -t "Some Series" -ch 12 -y 2026
+```
+
+Or both at once:
+
+```sh
+nmanga releasesch ./c012 -t "Some Series" -pub "Some Publisher" -ch 12 -y 2026 --pack
 ```
 
 See what a rename would do without changing anything:

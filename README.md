@@ -55,8 +55,7 @@ Common tasks:
 
 ```sh
 # rename the pages of a chapter, then pack them
-nmanga releasesch ./c012 -t "Some Series" -pub "Some Publisher" -ch 12 -y 2026
-nmanga pack ./c012 -t "Some Series" -ch 12 -y 2026
+nmanga releasesch ./c012 -t "Some Series" -pub "Some Publisher" -ch 12 -y 2026 --pack
 
 # see what a rename would do without changing anything
 nmanga shiftname ./pages -t "Some Series" -vol 1 --dry-run
