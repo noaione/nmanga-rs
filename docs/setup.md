@@ -34,8 +34,8 @@ nmanga update --check
 nmanga update
 ```
 
-It replaces `nmanga` and the `nmanga-gui` next to it, or adds that one if it is not there. 0.1.0 only
-replaces `nmanga`, so there `nmanga-gui` comes with the update after that.
+It replaces `nmanga` and the `nmanga-gui` next to it, or adds that one if it is not there. 0.1.0 updates to
+0.2.0 first and only replaces `nmanga`. Later versions and `nmanga-gui` come with the next `nmanga update`.
 
 The window can do the same, see [its settings](gui.md#settings).
 

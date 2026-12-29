@@ -87,7 +87,7 @@ jobs:
           # Starts `nmanga gui` without a terminal.
           cargo build --release --locked -p nmanga-gui
           mkdir dist
-          # On its own for `nmanga update` of 0.1.0, which does not know the zip.
+          # On its own for `nmanga update` of 0.1.0. Not needed after 0.2.0, see `docs/dev/releasing.md`.
           cp target/release/nmanga dist/nmanga-linux-x64
           zip -j dist/nmanga-linux-x64.zip target/release/nmanga target/release/nmanga-gui
 
@@ -173,7 +173,7 @@ jobs:
           # Starts `nmanga gui` without a console.
           cargo build --release --locked -p nmanga-gui
           New-Item -ItemType Directory dist | Out-Null
-          # On its own for `nmanga update` of 0.1.0, which does not know the zip.
+          # On its own for `nmanga update` of 0.1.0. Not needed after 0.2.0, see `docs/dev/releasing.md`.
           Copy-Item target/release/nmanga.exe dist/nmanga-windows-x64.exe
           Compress-Archive -Path target/release/nmanga.exe, target/release/nmanga-gui.exe -DestinationPath dist/nmanga-windows-x64.zip
 
@@ -231,7 +231,7 @@ jobs:
           # Starts `nmanga gui` without a terminal.
           cargo build --release --locked -p nmanga-gui
           mkdir dist
-          # On its own for `nmanga update` of 0.1.0, which does not know the zip.
+          # On its own for `nmanga update` of 0.1.0. Not needed after 0.2.0, see `docs/dev/releasing.md`.
           cp target/release/nmanga dist/nmanga-macos-arm64
           zip -j dist/nmanga-macos-arm64.zip target/release/nmanga target/release/nmanga-gui
 

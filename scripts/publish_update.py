@@ -1,7 +1,7 @@
 """Sign the files of a release and put them where `nmanga update` looks for them.
 
-Run by `.github/workflows/publish.yml`, see `docs/dev/releasing.md`. `latest.json` goes last, once the
-files are there for everyone, so that nobody is sent to a file that is missing.
+Run by `.github/workflows/publish.yml`, see `docs/dev/releasing.md`. `manifest.json` goes last, once
+the files are there for everyone, so that nobody is sent to a file that is missing.
 """
 
 import argparse
@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -22,20 +23,29 @@ ADDRESS = "https://ember.serik.at/nmanga"
 BUCKET = "s3://ember.serik.at/nmanga"
 ENDPOINT = "https://s3.eu-central-1.wasabisys.com"
 
-# The platforms are those of `platform` in `self_update.rs`. Newer versions take the zip, which has
-# `nmanga` and `nmanga-gui`. 0.1.0 only knows `files`, so without those it can never update.
-FILES = {
-    "files": {
-        "linux-x64": "nmanga-linux-x64",
-        "macos-arm64": "nmanga-macos-arm64",
-        "windows-x64": "nmanga-windows-x64.exe",
-    },
-    "archives": {
-        "linux-x64": "nmanga-linux-x64.zip",
-        "macos-arm64": "nmanga-macos-arm64.zip",
-        "windows-x64": "nmanga-windows-x64.zip",
-    },
+# The platforms and the format are those of `self_update.rs`.
+ZIPS = {
+    "linux-x64": "nmanga-linux-x64.zip",
+    "macos-arm64": "nmanga-macos-arm64.zip",
+    "windows-x64": "nmanga-windows-x64.zip",
 }
+# The oldest version that can install this release. The one before it has to be able to, so raise this at
+# most to that. Older ones are sent to that one first.
+NEEDS = "0.1.0"
+
+# 0.1.0 only knows `latest.json` with `nmanga` on its own. It is sent to this version, which knows
+# `manifest.json`, so `latest.json` stays as it is after that.
+LAST_OLD = "0.2.0"
+OLD_FILES = {
+    "linux-x64": "nmanga-linux-x64",
+    "macos-arm64": "nmanga-macos-arm64",
+    "windows-x64": "nmanga-windows-x64.exe",
+}
+
+
+def number(version: str) -> tuple[int, ...]:
+    """To compare versions. A pre-release is an error, as it is no update."""
+    return tuple(int(part) for part in version.split("."))
 
 
 def sign(file: Path, comment: str, key: Path) -> str:
@@ -62,6 +72,26 @@ def download(path: str) -> bytes:
         return answer.read()
 
 
+def published() -> list[dict]:
+    """The releases that are in the manifest by now."""
+    try:
+        return json.loads(download("manifest.json"))["releases"]
+    except urllib.error.HTTPError as error:
+        # Wasabi says 403 for a file that is missing. Later on, going on would lose releases.
+        if is_old and error.code in (403, 404):
+            return []
+        raise
+
+
+def with_steps(releases: list[dict]) -> list[dict]:
+    """The newest release, and the older ones that some version has to install first."""
+    kept = []
+    for release in sorted(releases, key=lambda release: number(release["version"]), reverse=True):
+        if not kept or number(release["needs"]) < number(kept[-1]["needs"]):
+            kept.append(release)
+    return kept
+
+
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("tag", help="The tag of the release, such as v1.0.0")
 parser.add_argument("folder", type=Path, help="The folder with the binaries and zips")
@@ -74,41 +104,60 @@ if version != built:
     # The binaries would offer the same update again and again.
     sys.exit(f"the tag is {args.tag}, but the version in Cargo.toml is {built}")
 
+is_old = number(version) <= number(LAST_OLD)
+
+others = [release for release in published() if release["version"] != version]
+if others and number(NEEDS) > max(number(release["version"]) for release in others):
+    sys.exit(f"NEEDS is {NEEDS}, but there is no such release to install first")
+
 secret = os.environ.get("MINISIGN_KEY", "").strip()
 if not secret:
     sys.exit("MINISIGN_KEY is not set")
 
-files = {kind: {} for kind in FILES}
+
+def signed(name: str, comment: str) -> dict:
+    file = args.folder / name
+    return {
+        "path": f"v{version}/{name}",
+        "size": file.stat().st_size,
+        "signature": sign(file, comment, key),
+    }
+
+
 with tempfile.TemporaryDirectory() as folder:
     key = Path(folder) / "minisign.key"
     key.touch(mode=0o600)
     key.write_text(f"{secret}\n")
-    for kind, names in FILES.items():
-        # Signed too, so that neither can be passed off as the other.
-        suffix = " zip" if kind == "archives" else ""
-        for platform, name in names.items():
-            file = args.folder / name
-            files[kind][platform] = {
-                "path": f"v{version}/{name}",
-                "size": file.stat().st_size,
-                "signature": sign(file, f"nmanga {version} {platform}{suffix}", key),
-            }
+    files = [
+        {"platform": platform, "format": "zip"} | signed(name, f"nmanga {version} {platform} zip")
+        for platform, name in ZIPS.items()
+    ]
+    old_files = {
+        platform: signed(name, f"nmanga {version} {platform}")
+        for platform, name in OLD_FILES.items()
+        if is_old
+    }
 
-manifest = args.folder / "latest.json"
 notes = f"https://github.com/noaione/nmanga-rs/releases/tag/{args.tag}"
-manifest.write_text(json.dumps({"version": version, "notes": notes, **files}, indent=2))
+release = {"version": version, "notes": notes, "needs": NEEDS, "files": files}
+lists = {"manifest.json": {"releases": with_steps([release, *others])}}
+if is_old:
+    lists["latest.json"] = {"version": version, "notes": notes, "files": old_files}
+for name, content in lists.items():
+    (args.folder / name).write_text(json.dumps(content, indent=2))
 if args.dry_run:
-    print(manifest.read_text())
+    print(json.dumps(lists, indent=2))
     sys.exit(0)
 
-for name in (name for names in FILES.values() for name in names.values()):
-    path = f"v{version}/{name}"
-    cache = "public, max-age=31536000, immutable"
-    upload(args.folder / name, path, cache, "application/octet-stream")
-    if download(path) != (args.folder / name).read_bytes():
-        sys.exit(f"{ADDRESS}/{path} is not the file that was uploaded, latest.json was not changed")
+for file in [*files, *old_files.values()]:
+    path = file["path"]
+    local = args.folder / Path(path).name
+    upload(local, path, "public, max-age=31536000, immutable", "application/octet-stream")
+    if download(path) != local.read_bytes():
+        sys.exit(f"{ADDRESS}/{path} is not the file that was uploaded, no list was changed")
 
-upload(manifest, "latest.json", "no-cache", "application/json")
-if download("latest.json") != manifest.read_bytes():
-    sys.exit(f"{ADDRESS}/latest.json is still the old one, is it cached?")
+for name in lists:
+    upload(args.folder / name, name, "no-cache", "application/json")
+    if download(name) != (args.folder / name).read_bytes():
+        sys.exit(f"{ADDRESS}/{name} is still the old one, is it cached?")
 print(f"nmanga {version} is out")
