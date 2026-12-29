@@ -1,4 +1,4 @@
-"""Sign the binaries of a release and put them where `nmanga update` looks for them.
+"""Sign the files of a release and put them where `nmanga update` looks for them.
 
 Run by `.github/workflows/publish.yml`, see `docs/dev/releasing.md`. `latest.json` goes last, once the
 files are there for everyone, so that nobody is sent to a file that is missing.
@@ -22,11 +22,19 @@ ADDRESS = "https://ember.serik.at/nmanga"
 BUCKET = "s3://ember.serik.at/nmanga"
 ENDPOINT = "https://s3.eu-central-1.wasabisys.com"
 
-# The names are those of `platform` in `self_update.rs`.
+# The platforms are those of `platform` in `self_update.rs`. Newer versions take the zip, which has
+# `nmanga` and `nmanga-gui`. 0.1.0 only knows `files`, so without those it can never update.
 FILES = {
-    "linux-x64": "nmanga-linux-x64",
-    "macos-arm64": "nmanga-macos-arm64",
-    "windows-x64": "nmanga-windows-x64.exe",
+    "files": {
+        "linux-x64": "nmanga-linux-x64",
+        "macos-arm64": "nmanga-macos-arm64",
+        "windows-x64": "nmanga-windows-x64.exe",
+    },
+    "archives": {
+        "linux-x64": "nmanga-linux-x64.zip",
+        "macos-arm64": "nmanga-macos-arm64.zip",
+        "windows-x64": "nmanga-windows-x64.zip",
+    },
 }
 
 
@@ -56,7 +64,7 @@ def download(path: str) -> bytes:
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("tag", help="The tag of the release, such as v1.0.0")
-parser.add_argument("folder", type=Path, help="The folder with the binaries")
+parser.add_argument("folder", type=Path, help="The folder with the binaries and zips")
 parser.add_argument("--dry-run", action="store_true", help="Sign, but upload nothing")
 args = parser.parse_args()
 
@@ -70,28 +78,31 @@ secret = os.environ.get("MINISIGN_KEY", "").strip()
 if not secret:
     sys.exit("MINISIGN_KEY is not set")
 
-files = {}
+files = {kind: {} for kind in FILES}
 with tempfile.TemporaryDirectory() as folder:
     key = Path(folder) / "minisign.key"
     key.touch(mode=0o600)
     key.write_text(f"{secret}\n")
-    for platform, name in FILES.items():
-        file = args.folder / name
-        files[platform] = {
-            "path": f"v{version}/{name}",
-            "size": file.stat().st_size,
-            "signature": sign(file, f"nmanga {version} {platform}", key),
-        }
+    for kind, names in FILES.items():
+        # Signed too, so that neither can be passed off as the other.
+        suffix = " zip" if kind == "archives" else ""
+        for platform, name in names.items():
+            file = args.folder / name
+            files[kind][platform] = {
+                "path": f"v{version}/{name}",
+                "size": file.stat().st_size,
+                "signature": sign(file, f"nmanga {version} {platform}{suffix}", key),
+            }
 
 manifest = args.folder / "latest.json"
 notes = f"https://github.com/noaione/nmanga-rs/releases/tag/{args.tag}"
-manifest.write_text(json.dumps({"version": version, "notes": notes, "files": files}, indent=2))
+manifest.write_text(json.dumps({"version": version, "notes": notes, **files}, indent=2))
 if args.dry_run:
     print(manifest.read_text())
     sys.exit(0)
 
-for platform, name in FILES.items():
-    path = files[platform]["path"]
+for name in (name for names in FILES.values() for name in names.values()):
+    path = f"v{version}/{name}"
     cache = "public, max-age=31536000, immutable"
     upload(args.folder / name, path, cache, "application/octet-stream")
     if download(path) != (args.folder / name).read_bytes():

@@ -9,16 +9,24 @@ bucket:
 
 ```text
 latest.json                      the newest version, with the size and signature of each file
-v0.1.0/nmanga-linux-x64
-v0.1.0/nmanga-macos-arm64
-v0.1.0/nmanga-windows-x64.exe
+v0.2.0/nmanga-linux-x64.zip
+v0.2.0/nmanga-macos-arm64.zip
+v0.2.0/nmanga-windows-x64.zip
+v0.2.0/nmanga-linux-x64
+v0.2.0/nmanga-macos-arm64
+v0.2.0/nmanga-windows-x64.exe
 ```
+
+`latest.json` has two lists. `archives` has the zips with `nmanga` and `nmanga-gui`, which every version
+after 0.1.0 takes. `files` has `nmanga` on its own for 0.1.0, which knows nothing else, and for a system
+that has no zip. Without `files`, 0.1.0 cannot update anymore. To stop making them, take `files` out of
+`FILES` in `scripts/publish_update.py`, and the files out of `release.yml` and `create_changelog.py`.
 
 The window reads `latest.json` too, each time it opens. That can be turned off in its settings.
 
 The server is not trusted. Every binary has the public key from `crates/nmanga/update.pub` inside and
-only installs what the secret key signed. The version and system are signed too, so an old release cannot
-be passed off as a new one. Whoever controls the server can still hide that there is an update.
+only installs what the secret key signed. The version, the system and whether it is a zip are signed too, so
+an old release cannot be passed off as a new one. Whoever controls the server can still hide that there is an update.
 
 The address and the key are in every binary that is out. If either changes, those binaries cannot
 update anymore.
@@ -26,9 +34,9 @@ update anymore.
 ## making a release
 
 1. Set the version in `Cargo.toml` and `CHANGELOG.md`, commit, and push a tag such as `v0.1.0`.
-2. Run the `Release builds` workflow on that tag. It makes a draft of a release, with the binaries and
+2. Run the `Release builds` workflow on that tag. It makes a draft of a release, with the zips, the binaries and
    `THIRD-PARTY-LICENSES.txt`. That is written by `scripts/third_party_licenses.py`.
-3. Try the binaries of the draft, then publish it on GitHub.
+3. Try the zips of the draft, then publish it on GitHub.
 4. `Publish the update` starts by itself. Approve it, and it signs the files and uploads them, with
    `latest.json` last.
 

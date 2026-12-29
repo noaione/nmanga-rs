@@ -2,26 +2,24 @@
 
 ## prebuilt binaries
 
-Standalone binaries are attached to each
+A zip for each system is attached to each
 [GitHub release](https://github.com/noaione/nmanga-rs/releases/latest):
 
 | file | system | GPU |
 | --- | --- | --- |
-| `nmanga-windows-x64.exe` | Windows x64 | CUDA, HIP and Vulkan |
-| `nmanga-linux-x64` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
-| `nmanga-macos-arm64` | macOS on Apple silicon | Metal and Vulkan |
+| `nmanga-windows-x64.zip` | Windows x64 | CUDA, HIP and Vulkan |
+| `nmanga-linux-x64.zip` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
+| `nmanga-macos-arm64.zip` | macOS on Apple silicon | Metal and Vulkan |
 
-`nmanga-gui-windows-x64.exe` is small and optional: it opens [the window](gui.md) without a console.
+Each has `nmanga`, which works on its own, and `nmanga-gui`, which is small and opens
+[the window](gui.md#without-a-console) without a terminal.
 
 The Windows and Linux binaries need a CPU with AVX2, which Intel has since 2013 and AMD since 2015. The
 image codecs use AVX-512 if the CPU has it.
 
-Rename the file to `nmanga` (or `nmanga.exe` on Windows) and place it in a folder on your `PATH`.
-On Linux and macOS, mark it executable first:
+Unpack both into one folder on your `PATH`.
 
-```sh
-chmod +x nmanga
-```
+The files without `.zip` are only `nmanga`. They are there so that `nmanga update` of 0.1.0 still works.
 
 Release binaries link `dav1d` statically and include GPU inference (`pgrt`), EPUB page rendering
 (`epub render`), the window (`gui`) and self-updating (`update`).
@@ -35,6 +33,9 @@ minisign signature:
 nmanga update --check
 nmanga update
 ```
+
+It replaces `nmanga` and the `nmanga-gui` next to it, or adds that one if it is not there. 0.1.0 only
+replaces `nmanga`, so there `nmanga-gui` comes with the update after that.
 
 The window can do the same, see [its settings](gui.md#settings).
 

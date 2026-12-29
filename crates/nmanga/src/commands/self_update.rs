@@ -3,7 +3,7 @@
 
 use std::env::consts::{ARCH, EXE_SUFFIX, OS};
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,7 +12,9 @@ use minisign_verify::{PublicKey, Signature};
 use nmanga_core::cancel::CancelToken;
 use semver::Version;
 use serde_json::Value;
+use tempfile::{NamedTempFile, TempPath};
 use ureq::Agent;
+use zip::ZipArchive;
 
 use crate::{console, download};
 
@@ -106,6 +108,8 @@ struct Latest {
     path: String,
     size: u64,
     signature: String,
+    /// Whether it is a zip with `nmanga` and `nmanga-gui`, and not `nmanga` itself.
+    is_zip: bool,
 }
 
 impl Updater<'static> {
@@ -135,7 +139,14 @@ impl Updater<'_> {
         let text = download::text(&self.agent(), &url)?;
         let found: Value =
             serde_json::from_str(&text).wrap_err_with(|| format!("{url} is not JSON"))?;
-        let file = &found["files"][self.platform];
+        // 0.1.0 only knows `files`, which has the program itself.
+        let zip = &found["archives"][self.platform];
+        let is_zip = !zip.is_null();
+        let file = if is_zip {
+            zip
+        } else {
+            &found["files"][self.platform]
+        };
         let get = |from: &Value, name: &str| {
             let text = from[name].as_str().map(str::to_owned);
             text.ok_or_eyre(format!("{url} has no `{name}` for {}", self.platform))
@@ -150,10 +161,12 @@ impl Updater<'_> {
                 .as_u64()
                 .ok_or_eyre(format!("{url} has no `size` for {}", self.platform))?,
             signature: get(file, "signature")?,
+            is_zip,
         })
     }
 
-    /// Puts the release in the place of `program`, once it was checked and has run.
+    /// Puts the release in the place of `program`, once it was checked and has run. If it is a zip,
+    /// `nmanga-gui` goes next to it.
     fn install(
         &self,
         latest: &Latest,
@@ -164,7 +177,8 @@ impl Updater<'_> {
         let key = PublicKey::decode(self.key).wrap_err("this build has no key to check with")?;
         let signature = Signature::decode(&latest.signature).wrap_err("the signature is broken")?;
         // Or an older release, or the one for another computer, could be passed off as this one.
-        let expected = format!("nmanga {} {}", latest.version, self.platform);
+        let kind = if latest.is_zip { " zip" } else { "" };
+        let expected = format!("nmanga {} {}{kind}", latest.version, self.platform);
         ensure!(
             signature.trusted_comment() == expected,
             "the signature is for `{}` and not for `{expected}`",
@@ -175,16 +189,19 @@ impl Updater<'_> {
         // In the same folder, so that it can be moved into place. This also shows whether that
         // folder can be changed before anything is downloaded.
         let folder = program.parent().ok_or_eyre("nmanga is in no folder")?;
-        let mut file = tempfile::Builder::new()
-            .prefix(".nmanga-")
-            .suffix(&format!(".tmp{EXE_SUFFIX}"))
-            .tempfile_in(folder)
-            .wrap_err_with(|| {
-                format!(
-                    "cannot write to {}\nRun this as someone who can, or move nmanga elsewhere.",
-                    folder.display()
-                )
-            })?;
+        let temporary = || {
+            tempfile::Builder::new()
+                .prefix(".nmanga-")
+                .suffix(&format!(".tmp{EXE_SUFFIX}"))
+                .tempfile_in(folder)
+                .wrap_err_with(|| {
+                    format!(
+                        "cannot write to {}\nRun this as someone who can, or move nmanga elsewhere.",
+                        folder.display()
+                    )
+                })
+        };
+        let mut file = temporary()?;
 
         let url = format!("{}/{}", self.address, latest.path);
         download::file(&self.agent(), &url, latest.size, cancel, progress, |data| {
@@ -197,12 +214,36 @@ impl Updater<'_> {
             .wrap_err_with(|| format!("{url} is not what was signed"))?;
 
         let permissions = fs::metadata(program)?.permissions();
-        file.as_file().set_permissions(permissions)?;
-        file.as_file().sync_all()?;
-        // Closed, as Linux does not run a file that is open for writing.
-        let file = file.into_temp_path();
+        let ready = |file: NamedTempFile| -> color_eyre::Result<TempPath> {
+            file.as_file().set_permissions(permissions.clone())?;
+            file.as_file().sync_all()?;
+            // Closed, as Linux does not run a file that is open for writing.
+            Ok(file.into_temp_path())
+        };
+        let (file, starter) = if latest.is_zip {
+            let cannot = || format!("cannot unpack {url}");
+            let mut archive = ZipArchive::new(file.as_file()).wrap_err_with(cannot)?;
+            let mut unpack = |name: &str| {
+                let mut unpacked = temporary()?;
+                archive
+                    .by_name(&format!("{name}{EXE_SUFFIX}"))
+                    .map_err(io::Error::from)
+                    .and_then(|mut packed| io::copy(&mut packed, &mut unpacked))
+                    .wrap_err_with(cannot)?;
+                ready(unpacked)
+            };
+            (unpack("nmanga")?, Some(unpack("nmanga-gui")?))
+        } else {
+            (ready(file)?, None)
+        };
         try_out(&file, &latest.version)?;
         cancel.check()?;
+        // First, as a new one works with the old nmanga too, should the rest fail.
+        if let Some(new) = starter {
+            let starter = folder.join(format!("nmanga-gui{EXE_SUFFIX}"));
+            replace_starter(new, &starter)
+                .wrap_err_with(|| format!("cannot replace {}", starter.display()))?;
+        }
         replace(file, program).wrap_err_with(|| format!("cannot replace {}", program.display()))
     }
 }
@@ -227,14 +268,34 @@ fn try_out(program: &Path, version: &Version) -> color_eyre::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace(new: tempfile::TempPath, program: &Path) -> std::io::Result<()> {
+fn replace(new: TempPath, program: &Path) -> io::Result<()> {
     new.persist(program).map_err(|error| error.error)
 }
 
 /// Windows does not replace a program that runs, but renames it. `program` is this one.
 #[cfg(windows)]
-fn replace(new: tempfile::TempPath, _program: &Path) -> std::io::Result<()> {
+fn replace(new: TempPath, _program: &Path) -> io::Result<()> {
     self_replace::self_replace(&new)
+}
+
+/// The window may have been started by the old one, which then still runs. Windows only renames it, and
+/// the next update deletes it.
+fn replace_starter(new: TempPath, starter: &Path) -> io::Result<()> {
+    let old = starter.with_file_name(format!(".nmanga-gui-old{EXE_SUFFIX}"));
+    let moved = match fs::rename(starter, &old) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let done = new.persist(starter).map_err(|error| error.error);
+    if moved {
+        // Neither can be helped if it fails.
+        let _ = match done {
+            Ok(()) => fs::remove_file(&old),
+            Err(_) => fs::rename(&old, starter),
+        };
+    }
+    done
 }
 
 #[cfg(test)]
@@ -259,6 +320,7 @@ mod tests {
         file: &'a [u8],
         size: usize,
         signature: &'a str,
+        is_zip: bool,
     }
 
     impl Default for Release<'_> {
@@ -269,6 +331,7 @@ mod tests {
                 file: GOOD,
                 size: GOOD.len(),
                 signature: GOOD_SIGNATURE,
+                is_zip: false,
             }
         }
     }
@@ -282,13 +345,19 @@ mod tests {
             let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
 
             let platform = self.platform;
-            let manifest = json!({
+            let file = json!({platform: {
+                "path": "v9/program", "size": self.size, "signature": self.signature,
+            }});
+            let mut manifest = json!({
                 "version": self.version,
                 "notes": "https://example.com/",
-                "files": {platform: {
-                    "path": "v9/program", "size": self.size, "signature": self.signature,
-                }},
+                "files": file,
             });
+            if self.is_zip {
+                // What 0.1.0 takes is still there, but is not used.
+                manifest["archives"] = file;
+                manifest["files"] = json!({platform: {"path": "", "size": 0, "signature": ""}});
+            }
             let address = serve(HashMap::from([
                 ("/latest.json".into(), manifest.to_string().into_bytes()),
                 ("/v9/program".into(), self.file.to_vec()),
@@ -302,6 +371,8 @@ mod tests {
             let folder = TempDir::new().unwrap();
             let program = folder.path().join("nmanga");
             fs::write(&program, "old").unwrap();
+            let starter = folder.path().join(format!("nmanga-gui{EXE_SUFFIX}"));
+            fs::write(&starter, "old").unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -312,8 +383,10 @@ mod tests {
             let mut done = 0;
             let result = updater.install(&latest, &program, cancel, &mut |now| done = now);
             assert!(result.is_err() || done == latest.size);
-            // Nothing but the program is left in its folder, whatever happened.
-            assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+            // Nothing but the programs is left in their folder, whatever happened.
+            assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+            let is_new = fs::read(&starter).unwrap() != b"old";
+            assert_eq!(is_new, self.is_zip && result.is_ok());
             (result, fs::read(&program).unwrap())
         }
 
@@ -331,6 +404,33 @@ mod tests {
         let (result, program) = Release::default().install(TEST_KEY, &CancelToken::default());
         result.unwrap();
         assert_eq!(program, GOOD);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signed_zip_replaces_both_programs() {
+        const ZIP: &[u8] = include_bytes!("../../tests/data/update.zip");
+        let release = Release {
+            file: ZIP,
+            size: ZIP.len(),
+            signature: include_str!("../../tests/data/update-zip.minisig"),
+            is_zip: true,
+            ..Release::default()
+        };
+        let (result, program) = release.install(TEST_KEY, &CancelToken::default());
+        result.unwrap();
+        assert_eq!(program, GOOD);
+    }
+
+    #[test]
+    fn a_missing_starter_is_added() {
+        let folder = TempDir::new().unwrap();
+        let new = NamedTempFile::new_in(folder.path()).unwrap();
+        fs::write(new.path(), "new").unwrap();
+        let starter = folder.path().join("nmanga-gui");
+        replace_starter(new.into_temp_path(), &starter).unwrap();
+        assert_eq!(fs::read(&starter).unwrap(), b"new");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
@@ -393,6 +493,14 @@ mod tests {
                     ..Release::default()
                 },
                 "and not for `nmanga 9.9.9 other`",
+            ),
+            (
+                "a program as a zip",
+                Release {
+                    is_zip: true,
+                    ..Release::default()
+                },
+                "and not for `nmanga 9.9.9 test zip`",
             ),
             (
                 "a changed comment",

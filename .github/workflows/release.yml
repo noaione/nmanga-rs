@@ -50,7 +50,7 @@ jobs:
 
       - name: install the native dependencies
         run: |
-          dnf install -y clang cmake gcc-c++ nasm pkgconf-pkg-config
+          dnf install -y clang cmake gcc-c++ nasm pkgconf-pkg-config zip
           "$PYTHON" -m pip install meson ninja
           PATH="$PATH:$(dirname "$PYTHON")" sh scripts/build-dav1d.sh /opt/dav1d
           echo "PKG_CONFIG_PATH=/opt/dav1d/lib/pkgconfig" >> "$GITHUB_ENV"
@@ -84,8 +84,12 @@ jobs:
       - name: build
         run: |
           cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,gui,self-update
+          # Starts `nmanga gui` without a terminal.
+          cargo build --release --locked -p nmanga-gui
           mkdir dist
+          # On its own for `nmanga update` of 0.1.0, which does not know the zip.
           cp target/release/nmanga dist/nmanga-linux-x64
+          zip -j dist/nmanga-linux-x64.zip target/release/nmanga target/release/nmanga-gui
 
       - name: check that the codecs can use AVX-512
         run: sh scripts/check-avx512.sh target/release/build
@@ -100,11 +104,11 @@ jobs:
           ldd dist/nmanga-linux-x64
           if ldd dist/nmanga-linux-x64 | grep -Eq 'dav1d|not found'; then exit 1; fi
 
-      - name: upload the binary
+      - name: upload the binaries
         uses: actions/upload-artifact@v7
         with:
           name: nmanga-linux-x64
-          path: dist/nmanga-linux-x64
+          path: dist/*
           if-no-files-found: error
 
   windows:
@@ -169,8 +173,9 @@ jobs:
           # Starts `nmanga gui` without a console.
           cargo build --release --locked -p nmanga-gui
           New-Item -ItemType Directory dist | Out-Null
+          # On its own for `nmanga update` of 0.1.0, which does not know the zip.
           Copy-Item target/release/nmanga.exe dist/nmanga-windows-x64.exe
-          Copy-Item target/release/nmanga-gui.exe dist/nmanga-gui-windows-x64.exe
+          Compress-Archive -Path target/release/nmanga.exe, target/release/nmanga-gui.exe -DestinationPath dist/nmanga-windows-x64.zip
 
       - name: check that the codecs can use AVX-512
         shell: bash
@@ -189,14 +194,14 @@ jobs:
           $needs = dumpbin /nologo /dependents dist/nmanga-windows-x64.exe
           $needs
           if ($needs -match 'dav1d') { throw 'dav1d is not in the binary' }
-          $headers = dumpbin /nologo /headers dist/nmanga-gui-windows-x64.exe
+          $headers = dumpbin /nologo /headers target/release/nmanga-gui.exe
           if (-not ($headers -match 'Windows GUI')) { throw 'nmanga-gui would open a console' }
 
       - name: upload the binaries
         uses: actions/upload-artifact@v7
         with:
           name: nmanga-windows-x64
-          path: dist/*.exe
+          path: dist/*
           if-no-files-found: error
 
   macos:
@@ -223,8 +228,12 @@ jobs:
       - name: build
         run: |
           cargo build --release --locked -p nmanga --features metal,vulkan,epub-render,gui,self-update
+          # Starts `nmanga gui` without a terminal.
+          cargo build --release --locked -p nmanga-gui
           mkdir dist
+          # On its own for `nmanga update` of 0.1.0, which does not know the zip.
           cp target/release/nmanga dist/nmanga-macos-arm64
+          zip -j dist/nmanga-macos-arm64.zip target/release/nmanga target/release/nmanga-gui
 
       - name: check the binary
         run: |
@@ -237,11 +246,11 @@ jobs:
           # Only what every Mac has.
           if otool -L dist/nmanga-macos-arm64 | tail -n +2 | grep -Ev '^\s+(/usr/lib|/System)/'; then exit 1; fi
 
-      - name: upload the binary
+      - name: upload the binaries
         uses: actions/upload-artifact@v7
         with:
           name: nmanga-macos-arm64
-          path: dist/nmanga-macos-arm64
+          path: dist/*
           if-no-files-found: error
 
   draft:

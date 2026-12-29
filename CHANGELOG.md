@@ -23,6 +23,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Releases are a zip for each system now, with `nmanga` and `nmanga-gui`, which was only there for Windows.
+  `nmanga update` installs both from now on. Updating from 0.1.0 still only replaces `nmanga`.
 - `pdf render` takes less time before it saves the pages, mostly for scans, for books with 1200 DPI, and with
   `--pages`, which no longer prepares the whole file.
 - `pdf render --bits auto` now checks local banding and smooth-area error instead of running

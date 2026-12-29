@@ -25,7 +25,8 @@ If you encounter any problems, please report them on the [issues](https://github
 nmanga update
 ```
 
-Which will automatically download the latest version of `nmanga` and replace the old one.
+Which will automatically download the latest version of `nmanga` and replace the old one. `nmanga-gui` comes with it, but not when
+you update from 0.1.0.
 
 ## Changelog
 """
@@ -34,10 +35,12 @@ OUTER_DESC = """
 ---
 
 Following are the files included in this release:
-- `nmanga-windows-x64.exe` (Windows x64)
-- `nmanga-gui-windows-x64.exe` (optional, opens the window on Windows without a console)
-- `nmanga-linux-x64` (Linux x64)
-- `nmanga-macos-arm64` (macOS arm64)
+- `nmanga-windows-x64.zip` (Windows x64)
+- `nmanga-linux-x64.zip` (Linux x64)
+- `nmanga-macos-arm64.zip` (macOS arm64)
+
+Each has `nmanga`, and `nmanga-gui` which opens the window without a terminal. The files without `.zip` are
+only `nmanga`, for `nmanga update` of 0.1.0.
 
 Please make sure to download the correct file for your system.
 

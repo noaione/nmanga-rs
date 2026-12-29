@@ -39,10 +39,10 @@ cargo install --path crates/nmanga --locked --features gui,vulkan,epub-render
 
 Windows opens a console for `nmanga gui` if it is not started from one. `nmanga-gui.exe` is a small program
 that opens only the window. It starts the `nmanga.exe` in the same folder, or else the one on the `PATH`, so
-keep both next to each other and make a shortcut to it. Files can be dropped on it, or opened with it. It does
-not change with a new version, and `nmanga update` leaves it alone.
+keep both next to each other and make a shortcut to it. Files can be dropped on it, or opened with it.
 
-From source, it is `cargo install --path crates/nmanga-gui --locked`, which also works on Linux and macOS.
+The release for each system has it next to `nmanga`, and `nmanga update` replaces both. From source, it is
+`cargo install --path crates/nmanga-gui --locked`.
 
 ## editing a workflow
 

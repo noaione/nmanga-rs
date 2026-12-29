@@ -22,18 +22,18 @@ external image binary is needed.
 
 ## install
 
-Download the binary for your system from the
+Download the zip for your system from the
 [newest release](https://github.com/noaione/nmanga-rs/releases/latest):
 
 | file | system | GPU |
 | --- | --- | --- |
-| `nmanga-windows-x64.exe` | Windows x64 | CUDA, HIP and Vulkan |
-| `nmanga-linux-x64` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
-| `nmanga-macos-arm64` | macOS on Apple silicon | Metal and Vulkan |
+| `nmanga-windows-x64.zip` | Windows x64 | CUDA, HIP and Vulkan |
+| `nmanga-linux-x64.zip` | Linux x64 with glibc 2.34 or newer | CUDA, HIP and Vulkan |
+| `nmanga-macos-arm64.zip` | macOS on Apple silicon | Metal and Vulkan |
 
-Rename it to `nmanga`, or `nmanga.exe` on Windows, and put it in a folder on your `PATH`. On Linux
-and macOS, also run `chmod +x nmanga`. `nmanga update` installs newer releases. On Windows and Linux,
-the CPU needs AVX2, which most have since 2013 (Intel) or 2015 (AMD).
+Unpack it into a folder on your `PATH`. It has `nmanga`, and the small `nmanga-gui` that opens the window
+without a terminal. `nmanga update` installs newer releases of both. On Windows and Linux, the CPU needs
+AVX2, which most have since 2013 (Intel) or 2015 (AMD).
 
 Release binaries include GPU inference (`nmanga pgrt`), EPUB page rendering (`nmanga epub render`),
 a window (`nmanga gui`) and `nmanga update`. For GPU runtime setup, EPUB browser details or building from source with Cargo,
