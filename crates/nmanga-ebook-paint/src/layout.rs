@@ -83,6 +83,8 @@ pub enum Piece {
     Turned(Rect, Fragment),
     /// What is in front of a part of a list.
     Dot(Rc<Style>, ListStyle, Rect),
+    /// Disclosure triangle for `<summary>` inside `<details>` (`true` = open/down, `false` = closed/right).
+    Triangle(Rc<Style>, Rect, bool),
     /// The next pieces up to another one of these or a block are in a line, from its top to its bottom. Its
     /// middle is without the notes next to it.
     Line(f64, f64, f64),
@@ -929,6 +931,26 @@ impl<'a> Layout<'a> {
         };
         if style.display == Display::ListItem {
             self.mark(node, floats, &edges, &mut content)?;
+        }
+        if self.name(node) == "summary"
+            && let Some(parent) = self.document.nodes[node].parent
+            && self.name(parent) == "details"
+            && let Some(line) = content.first
+        {
+            let open = self
+                .document
+                .element(parent)
+                .is_some_and(|e| e.get("open").is_some());
+            let size = (style.em() * 0.55).clamp(6.0, 12.0);
+            let rect = Rect {
+                x: edges.border[3] + edges.padding[3] * 0.15,
+                y: line.middle - size / 2.0,
+                width: size,
+                height: size,
+            };
+            content
+                .pieces
+                .push(Piece::Triangle(Rc::clone(&style), rect, open));
         }
         let tall = if from_ratio {
             own.unwrap_or(content.height).max(content.height)
@@ -6020,7 +6042,10 @@ fn shift_piece(mut piece: Piece, dx: f64, dy: f64) -> Piece {
     };
     match &mut piece {
         Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = shift(fragment.rect),
-        Piece::Inline(_, rect, _, _) | Piece::Edge(_, rect, _) | Piece::Dot(_, _, rect) => {
+        Piece::Inline(_, rect, _, _)
+        | Piece::Edge(_, rect, _)
+        | Piece::Dot(_, _, rect)
+        | Piece::Triangle(_, rect, _) => {
             *rect = shift(*rect);
         }
         Piece::Turned(rect, _) => *rect = shift(*rect),

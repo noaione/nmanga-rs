@@ -7,6 +7,7 @@ address, article, aside, blockquote, body, center, dd, details, dialog, div, dl,
 figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, main,
 nav, ol, p, pre, section, summary, ul { display: block }
 li { display: list-item }
+details > summary { padding-inline-start: 1em }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-color: #808080; text-indent: 0 }
 caption { display: table-caption; text-align: center; break-after: avoid }

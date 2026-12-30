@@ -829,7 +829,28 @@ impl Collect<'_> {
                     };
                     self.context(child, state, &mut group.front);
                 }
-                Piece::Picture(_) | Piece::Svg(..) | Piece::Dot(..) | Piece::Line(..) => {}
+                Piece::Triangle(style, rect, open) if is_shown => {
+                    let color = style.rgba(style.color);
+                    let (x0, y0, x1, y1) =
+                        (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                    let mut path = BezPath::new();
+                    if *open {
+                        path.move_to((x0, y0 + rect.height * 0.15));
+                        path.line_to((x1, y0 + rect.height * 0.15));
+                        path.line_to(((x0 + x1) / 2.0, y1 - rect.height * 0.1));
+                    } else {
+                        path.move_to((x0 + rect.width * 0.15, y0));
+                        path.line_to((x1 - rect.width * 0.1, (y0 + y1) / 2.0));
+                        path.line_to((x0 + rect.width * 0.15, y1));
+                    }
+                    path.close_path();
+                    group.front.push(op(What::Shape(path, color)));
+                }
+                Piece::Picture(_)
+                | Piece::Svg(..)
+                | Piece::Dot(..)
+                | Piece::Triangle(..)
+                | Piece::Line(..) => {}
             }
         }
     }
@@ -1130,10 +1151,10 @@ fn look_inner<'a>(
                 path
             }
             _ if style.outline_auto => {
-                // Chrome draws `outline: auto` as a 2px rounded focus ring.
+                // Chrome draws `outline: auto` as a 2px rounded focus ring straddling the box edge.
                 let r = 3.0;
-                let (outer, _) = grow(offset + width);
-                let (inner, _) = grow(offset);
+                let (outer, _) = grow(offset + width - 1.0);
+                let (inner, _) = grow(offset - 1.0);
                 let oc = [(r, r); 4];
                 let ir = (r - width).max(0.0);
                 let ic = [(ir, ir); 4];
