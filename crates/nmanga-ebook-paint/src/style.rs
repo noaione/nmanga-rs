@@ -637,6 +637,11 @@ words! {
         "dashed" Dashed,
         "wavy" Wavy,
     }
+    SkipInk {
+        "auto" Auto,
+        "none" None,
+        "all" All,
+    }
 }
 
 /// How thick such a line is.
@@ -820,6 +825,7 @@ properties! {
     "text-decoration-style" DecorationStyle decoration_style: LineStyle = LineStyle::Solid, false;
     "text-decoration-color" DecorationColor decoration_color: Color = Color::Current, false;
     "text-decoration-thickness" DecorationThickness decoration_thickness: Thickness = Thickness::Auto, false;
+    "text-decoration-skip-ink" SkipInk skip_ink: SkipInk = SkipInk::Auto, true;
     "text-underline-offset" UnderlineOffset underline_offset: Auto = None, true;
     "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::Baseline, false;
     "word-break" WordBreak word_break: WordBreak = WordBreak::Normal, true;

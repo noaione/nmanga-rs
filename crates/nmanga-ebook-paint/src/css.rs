@@ -19,9 +19,9 @@ use crate::style::{
     Auto, BorderStyle, BoxSizing, Break, Caps, CaptionSide, Case, Clear, Collapse, Color, Counters,
     Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Hyphens, Layers, Length, LineBreak,
     LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place,
-    Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shape, TableLayout, TextAlign,
-    TextCombine, TextOrientation, TextTransform, Thickness, Toward, Transform, Unit, VerticalAlign,
-    Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shape, SkipInk, TableLayout,
+    TextAlign, TextCombine, TextOrientation, TextTransform, Thickness, Toward, Transform, Unit,
+    VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -133,6 +133,7 @@ const PREFIXED: &[&str] = &[
     "text-decoration",
     "text-decoration-color",
     "text-decoration-line",
+    "text-decoration-skip-ink",
     "text-decoration-style",
     "ruby-position",
     "text-emphasis",
@@ -1226,6 +1227,7 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "text-decoration-style" => Set::DecorationStyle(word(input, LineStyle::parse)?),
         "text-decoration-color" => Set::DecorationColor(color(input)?),
         "text-decoration-thickness" => Set::DecorationThickness(thickness(input)?),
+        "text-decoration-skip-ink" => Set::SkipInk(word(input, SkipInk::parse)?),
         "text-underline-offset" => Set::UnderlineOffset(auto(input)?),
         "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
         "list-style-type" => Set::ListStyle(word(input, ListStyle::parse)?),

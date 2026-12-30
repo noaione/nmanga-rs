@@ -1083,43 +1083,122 @@ fn wave(left: f64, right: f64, middle: f64, thickness: f64) -> BezPath {
     path
 }
 
+/// Horizontal intervals of `[left, right]` that do not overlap `path` in the band `[y0, y1]`.
+fn ink_spans(
+    path: &BezPath,
+    (left, right): (f64, f64),
+    (y0, y1): (f64, f64),
+    pad: f64,
+) -> Vec<(f64, f64)> {
+    let mut gaps: Vec<(f64, f64)> = Vec::new();
+    let (mut start, mut prev) = (Point::ZERO, Point::ZERO);
+    let mut segment = |p0: Point, p1: Point| {
+        if (p0.y < y0 && p1.y < y0) || (p0.y > y1 && p1.y > y1) {
+            return;
+        }
+        let dy = p1.y - p0.y;
+        let (x0, x1) = if dy.abs() < 1e-6 {
+            (p0.x.min(p1.x), p0.x.max(p1.x))
+        } else {
+            let t0 = ((y0 - p0.y) / dy).clamp(0.0, 1.0);
+            let t1 = ((y1 - p0.y) / dy).clamp(0.0, 1.0);
+            let xa = p0.x + (p1.x - p0.x) * t0;
+            let xb = p0.x + (p1.x - p0.x) * t1;
+            (xa.min(xb), xa.max(xb))
+        };
+        gaps.push(((x0 - pad).max(left), (x1 + pad).min(right)));
+    };
+    kurbo::flatten(path.iter(), 0.25, |el| match el {
+        PathEl::MoveTo(p) => {
+            start = p;
+            prev = p;
+        }
+        PathEl::LineTo(p) => {
+            segment(prev, p);
+            prev = p;
+        }
+        PathEl::ClosePath => {
+            segment(prev, start);
+            prev = start;
+        }
+        _ => {}
+    });
+    if gaps.is_empty() {
+        return vec![(left, right)];
+    }
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut spans = Vec::new();
+    let mut at = left;
+    for (g0, g1) in gaps {
+        if g0 > at {
+            spans.push((at, g0));
+        }
+        at = at.max(g1);
+    }
+    if at < right {
+        spans.push((at, right));
+    }
+    spans
+}
+
 /// The lines that go through the letters, or those around them.
-fn render_lines(context: &mut RenderContext, text: &Text, through: bool) {
+fn render_lines(context: &mut RenderContext, text: &Text, path: &BezPath, through: bool) {
     let lines = text.lines.iter().filter(|line| line.0.through == through);
     for (line, color) in lines {
         let (left, right) = (text.x, text.x + text.width);
         // The numbers for all of these are those of Chrome.
         let thickness = line.thickness.floor();
         let top = text.baseline + line.top;
-        let rect = |top: f64| Area::new(left, top, right, top + thickness);
+        let spans = match line.skip_ink {
+            true => ink_spans(
+                path,
+                (left, right),
+                (top, top + thickness.max(1.0)),
+                line.thickness.max(1.5),
+            ),
+            false => vec![(left, right)],
+        };
+        let rect = |from: f64, to: f64, top: f64| Area::new(from, top, to, top + thickness);
         context.set_paint(paint(*color));
-        match line.style {
-            LineStyle::Solid => context.fill_rect(&rect(top)),
-            LineStyle::Double => {
-                context.fill_rect(&rect(top));
-                context.fill_rect(&rect(top + line.second));
+        for (s0, s1) in spans {
+            if s1 <= s0 {
+                continue;
             }
-            style @ (LineStyle::Dotted | LineStyle::Dashed) => {
-                let style = match style {
-                    LineStyle::Dotted => BorderStyle::Dotted,
-                    _ => BorderStyle::Dashed,
-                };
-                let thickness = line.thickness.round();
-                let middle = (top + line.thickness / 2.0).floor() + thickness % 2.0 / 2.0;
-                // Large dots are round, from their middle.
-                let is_round = style == BorderStyle::Dotted && thickness > 3.0;
-                let inset = if is_round { thickness / 2.0 } else { 0.0 };
-                let mut line = BezPath::new();
-                line.move_to((left + inset, middle));
-                line.line_to(((right - inset).max(left + inset), middle));
-                context.fill_path(&dashed(&line, thickness, style));
-            }
-            LineStyle::Wavy => {
-                context
-                    .push_clip_path(&Area::new(left, 0.0, right, f64::from(u16::MAX)).to_path(0.1));
-                context.set_stroke(Stroke::new(line.thickness));
-                context.stroke_path(&wave(left, right, top + line.second, line.thickness));
-                context.pop_clip();
+            match line.style {
+                LineStyle::Solid => context.fill_rect(&rect(s0, s1, top)),
+                LineStyle::Double => {
+                    context.fill_rect(&rect(s0, s1, top));
+                    context.fill_rect(&rect(s0, s1, top + line.second));
+                }
+                style @ (LineStyle::Dotted | LineStyle::Dashed) => {
+                    let style = match style {
+                        LineStyle::Dotted => BorderStyle::Dotted,
+                        _ => BorderStyle::Dashed,
+                    };
+                    let thickness = line.thickness.round();
+                    let middle = (top + line.thickness / 2.0).floor() + thickness % 2.0 / 2.0;
+                    // Large dots are round, from their middle.
+                    let is_round = style == BorderStyle::Dotted && thickness > 3.0;
+                    let inset = if is_round { thickness / 2.0 } else { 0.0 };
+                    let mut bez = BezPath::new();
+                    bez.move_to((left + inset, middle));
+                    bez.line_to(((right - inset).max(left + inset), middle));
+                    if line.skip_ink {
+                        let clip = Area::new(s0, 0.0, s1, f64::from(u16::MAX));
+                        context.push_clip_path(&clip.to_path(0.1));
+                    }
+                    context.fill_path(&dashed(&bez, thickness, style));
+                    if line.skip_ink {
+                        context.pop_clip();
+                    }
+                }
+                LineStyle::Wavy => {
+                    context
+                        .push_clip_path(&Area::new(s0, 0.0, s1, f64::from(u16::MAX)).to_path(0.1));
+                    context.set_stroke(Stroke::new(line.thickness));
+                    context.stroke_path(&wave(left, right, top + line.second, line.thickness));
+                    context.pop_clip();
+                }
             }
         }
     }
@@ -1132,12 +1211,12 @@ fn render_text(context: &mut RenderContext, text: &Text) {
     if text.opacity < 1.0 {
         context.push_opacity_layer(text.opacity as f32);
     }
-    render_lines(context, text, false);
     let mut path = BezPath::new();
     for &(glyph, x, y) in &text.glyphs {
         text.face
             .outline(glyph, text.size, (x, y), text.stand, &mut path);
     }
+    render_lines(context, text, &path, false);
     context.set_paint(paint(text.style.rgba(text.style.color)));
     context.fill_path(&path);
     if let Some(thick) = text.face.bolder(text.size) {
@@ -1146,7 +1225,7 @@ fn render_text(context: &mut RenderContext, text: &Text) {
         context.set_stroke(Stroke::new(thick));
         context.stroke_path(&path);
     }
-    render_lines(context, text, true);
+    render_lines(context, text, &path, true);
     if text.opacity < 1.0 {
         context.pop_layer();
     }

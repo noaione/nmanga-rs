@@ -23,8 +23,8 @@ use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
     Auto, BoxSizing, Caps, Case, Clear, Color, Display, Float, Hyphens, Length, LineBreak,
     LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition,
-    Style, Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign,
-    WhiteSpace, WordBreak, WritingMode, px,
+    SkipInk, Style, Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit,
+    VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -3359,19 +3359,23 @@ impl<'a> Layout<'a> {
             false => (next.round(), next.floor()),
         };
         let side = |is_above: bool| if is_above { -next } else { next };
+        let skip = style.skip_ink;
+        let skip_under = !self.stands() && skip != SkipInk::None;
+        let skip_over = skip == SkipInk::All;
         let lines = [
-            (under, first + shift, side(is_above), false),
-            (over, other, side(!is_above), false),
-            (through, middle, next_middle, true),
+            (under, first + shift, side(is_above), false, skip_under),
+            (over, other, side(!is_above), false, skip_over),
+            (through, middle, next_middle, true, false),
         ];
         let lines = lines.into_iter().filter(|line| line.0);
-        lines.map(move |(_, top, second, through)| {
+        lines.map(move |(_, top, second, through, skip_ink)| {
             let line = Line {
                 top,
                 thickness: exact,
                 style: style.decoration_style,
                 second,
                 through,
+                skip_ink,
             };
             (line, color)
         })

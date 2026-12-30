@@ -125,6 +125,8 @@ pub struct Line {
     pub second: f64,
     /// Whether it goes through the text, and so is on top of it.
     pub through: bool,
+    /// Whether it leaves gaps where glyph outlines cross it.
+    pub skip_ink: bool,
 }
 
 /// A glyph from where the last one ended, in pixels, with y going up.

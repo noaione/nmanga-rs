@@ -2593,3 +2593,29 @@ fn logical_border_radius_follows_writing_mode() {
         &[(1, 1, WHITE), (38, 1, RED), (1, 38, RED)],
     );
 }
+
+#[test]
+fn underline_skips_descenders_unless_turned_off() {
+    let body = "<p>g</p>";
+    let base = "body { margin: 0 } p { margin: 0; font-family: 'f'; font-size: 60px; color: black; text-decoration: underline; text-decoration-color: red; text-underline-offset: 2px; text-decoration-thickness: 4px } @font-face { font-family: 'f'; src: url('font.ttf') }";
+    let count_red = |css: &str| {
+        let image = draw(&format!("{base} {css}"), body)
+            .unwrap()
+            .image()
+            .unwrap();
+        let (pixels, (width, height)) = codec::rgb8(&image).unwrap();
+        let mut count = 0;
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let at = (y * width as usize + x) * 3;
+                if pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    let auto = count_red("p { text-decoration-skip-ink: auto }");
+    let none = count_red("p { text-decoration-skip-ink: none }");
+    assert!(auto < none, "auto={auto} none={none}");
+}
