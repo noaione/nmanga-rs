@@ -642,7 +642,13 @@ impl Collect<'_> {
             .any(|piece| matches!(piece, Piece::Picture(_) | Piece::Svg(..)));
         let round_clip = fragment.style.is_round() && (fragment.style.clips() || has_image);
         if fragment.style.clips() || round_clip {
-            let [top, right, bottom, left] = fragment.style.border();
+            let [bt, br, bb, bl] = fragment.style.border();
+            let [pt, pr, pb, pl] = if has_image && !fragment.style.clips() {
+                fragment.style.padding(fragment.rect.width)
+            } else {
+                [0.0; 4]
+            };
+            let (top, right, bottom, left) = (bt + pt, br + pr, bb + pb, bl + pl);
             let (width, height) = (fragment.rect.width, fragment.rect.height);
             let inside = Area::new(
                 left,
@@ -871,9 +877,21 @@ fn look_inner<'a>(
     let round = style.corners((rect.width, rect.height));
     let is_round = style.is_round();
     if fill && draw_chrome {
+        let is_vertical = style.is_vertical();
+        let box_offset = |x: f64, y: f64| -> (f64, f64) {
+            if is_vertical {
+                match style.writing_mode {
+                    WritingMode::VerticalLeft => (y, x),
+                    WritingMode::SidewaysLeft => (-y, x),
+                    _ => (y, -x),
+                }
+            } else {
+                (x, y)
+            }
+        };
         for shadow in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             let spread = shadow.spread.value.clamp(-512.0, 512.0);
-            let (ox, oy) = (shadow.x.value, shadow.y.value);
+            let (ox, oy) = box_offset(shadow.x.value, shadow.y.value);
             let shifted = Area::new(
                 whole.x0 + ox - spread,
                 whole.y0 + oy - spread,
@@ -899,12 +917,56 @@ fn look_inner<'a>(
             false => add(What::Fill(clip_area, color)),
         }
     }
+    let mut vbg_ops: Vec<(Affine, What<'a>)> = Vec::new();
     if fill && !style.background_image.is_empty() {
         let (origin_area, _) = bg_box(style.background_origin, whole, border, round, style);
         let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
         let shape = rounded(clip_area, clip_round);
-        tiles(style, origin_area, &shape, images, bg_images).for_each(&mut add);
+        if style.is_vertical() {
+            let whole_rect = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: rect.width,
+                height: rect.height,
+            };
+            let own = off_page(whole_rect, style);
+            let inv = own.inverse();
+            let to_phys = |a: Area| {
+                let p0 = inv * Point::new(a.x0, a.y0);
+                let p1 = inv * Point::new(a.x1, a.y1);
+                Area::new(
+                    p0.x.min(p1.x),
+                    p0.y.min(p1.y),
+                    p0.x.max(p1.x),
+                    p0.y.max(p1.y),
+                )
+            };
+            let phys_origin = to_phys(origin_area);
+            let mut phys_shape = shape.clone();
+            phys_shape.apply_affine(inv);
+            let place = state.place * own;
+            vbg_ops.extend(
+                tiles(style, phys_origin, &phys_shape, images, bg_images).map(|w| (place, w)),
+            );
+        } else {
+            tiles(style, origin_area, &shape, images, bg_images).for_each(&mut add);
+        }
     }
+    drop(add);
+    for (place, what) in vbg_ops {
+        out.push(Op {
+            place,
+            clips: Rc::clone(&state.clips),
+            what,
+        });
+    }
+    let mut add = |what| {
+        out.push(Op {
+            place: state.place,
+            clips: Rc::clone(&state.clips),
+            what,
+        });
+    };
     if fill && draw_chrome {
         let (padding_area, padding_round) = bg_box(BgBox::Padding, whole, border, round, style);
         for shadow in style.box_shadow.iter().rev().filter(|s| s.inset) {
@@ -1349,6 +1411,10 @@ fn render_ops(
                     }
                     context.pop_clip();
                 } else {
+                    let pad = (f64::from(std_dev) * 3.0).clamp(2.0, 512.0);
+                    let mut cutout = outer.inflate(pad, pad).to_path(0.1);
+                    cutout.extend(rounded(*inner, *inner_round).reverse_subpaths());
+                    context.push_clip_path(&cutout);
                     let uniform = outer_round[0].0;
                     let is_uniform = outer_round
                         .iter()
@@ -1366,6 +1432,7 @@ fn render_ops(
                     } else {
                         context.fill_path(&rounded(*outer, *outer_round));
                     }
+                    context.pop_clip();
                 }
             }
             What::Ring(path, color) => {

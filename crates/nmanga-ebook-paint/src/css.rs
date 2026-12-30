@@ -2343,10 +2343,22 @@ fn initial_letter(input: &mut Parser) -> Parsed<Option<(f64, i32)>> {
     if size < 1.0 || !size.is_finite() {
         return Err(input.new_error_for_next_token());
     }
-    let sink = match input.try_parse(|input| input.expect_integer()) {
-        Ok(n) if n >= 1 => n,
-        Ok(_) => return Err(input.new_error_for_next_token()),
-        Err(_) => size.floor().max(1.0) as i32,
+    let sink = if input
+        .try_parse(|input| input.expect_ident_matching("drop"))
+        .is_ok()
+    {
+        size.floor().max(1.0) as i32
+    } else if input
+        .try_parse(|input| input.expect_ident_matching("raise"))
+        .is_ok()
+    {
+        1
+    } else {
+        match input.try_parse(|input| input.expect_integer()) {
+            Ok(n) if n >= 1 => n,
+            Ok(_) => return Err(input.new_error_for_next_token()),
+            Err(_) => size.floor().max(1.0) as i32,
+        }
     };
     Ok(Some((size, sink)))
 }
@@ -3118,7 +3130,19 @@ fn shape_outside(input: &mut Parser) -> Parsed<ShapeOutside> {
             };
             Ok(ShapeOutside::Ellipse { rx, ry, center })
         }
-        "inset" => Ok(ShapeOutside::Inset(four(input, not_negative)?)),
+        "inset" => {
+            let sides = four(input, not_negative)?;
+            if input
+                .try_parse(|input| input.expect_ident_matching("round"))
+                .is_ok()
+            {
+                let _ = four(input, not_negative)?;
+                if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+                    let _ = four(input, not_negative)?;
+                }
+            }
+            Ok(ShapeOutside::Inset(sides))
+        }
         "polygon" => {
             let _ = input.try_parse(|input| {
                 word(input, |w| matches!(w, "nonzero" | "evenodd").then_some(()))

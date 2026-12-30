@@ -3084,7 +3084,11 @@ impl<'a> Layout<'a> {
                 sizes: &sizes[start..end],
                 splits: &units.splits,
                 width,
-                room: room.1,
+                room: if has_floats || !self.floats.is_empty() {
+                    room.1
+                } else {
+                    width
+                },
                 indent,
                 last: forced || end == units.all.len(),
                 place: (room.0 - self.flow.0, place.1 + y),

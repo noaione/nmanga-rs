@@ -1685,12 +1685,15 @@ pub fn styles(
                     LineHeight::Is(l) => l.value,
                     LineHeight::Normal => around.em() * 1.2,
                 };
-                style.font_size = px((line_h * size).max(1.0));
-                style.line_height = LineHeight::Times(1.0);
+                // Approximate cap-height (~0.7em) so `size` lines span cap-top of line 1 to baseline of line `size`.
+                let cap_ratio = 0.7;
+                let cap_h = (size - 1.0) * line_h + around.em() * cap_ratio;
+                style.font_size = px((cap_h / cap_ratio).max(1.0));
+                style.line_height = LineHeight::Times(0.9);
                 if style.float == Float::None {
                     style.float = Float::Left;
                 }
-                let raise = size - f64::from(sink);
+                let raise = (size - f64::from(sink)).max(0.0);
                 if raise > 0.0 {
                     style.margin_top = Some(px(-raise * line_h));
                 }
