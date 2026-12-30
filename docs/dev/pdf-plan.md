@@ -67,8 +67,9 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
    600 DPI, with sharper edges and more even screentones. A page counts as one if less than 2% of its pixels
    have another shade, as some of these scans are stored in gray.
 6. Such a scan gets 5 shades if its pixels did not become one in blocks of 2x2 or more, which only have so
-   many anyway. Each shade gets the light that its pixels had together, and the ones between make up for those
-   that became black or white. The closest shades made pages up to 0.4% lighter. If `--check-banding` of
+   many anyway. They are evenly spaced in light, as those of blocks are. Spaced by how they look, 3% of the pixels
+   lost a faint gray to white. Each shade gets the light that its pixels had together, and the ones between make
+   up for those that joined the darkest or lightest one. The closest shades made pages up to 0.4% lighter. If `--check-banding` of
    `posterize` would skip the page, it gets 16 evenly spaced shades, or keeps all if that is not enough either.
    Blocks keep their shades, as moving those to the closest of 16 made pages 0.2% darker.
 
@@ -196,14 +197,6 @@ Findings from reviewing the `hayro` rendering and B&W scan changes:
   `optimize_gray` then forbids a palette and the shades are not multiples of 17, so the page stays 8-bit gray
   while 1050 to 600 DPI gets a 4-bit palette. Packing block-downscaled scans with 16 or fewer shades (2x2 or
   3x3) would save space without changing a pixel.
-- **`light_lut` bins in sRGB, which clips highlights.** With 5 shades, `(shade * 4 + 127) / 255` maps
-  `224..=255` (25.5% of linear light) to white and `0..=31` (1.4%) to black. Light screentones and fine dots
-  at 1050 to 600 DPI can vanish into white, and redistributing `missing` globally darkens midtones elsewhere
-  on the page to keep the overall brightness the same. `measure_lut_banding` does not catch this on
-  screentones. Try binning in linear light (or linear-light Lloyd-Max), where white only clips `241..=255`
-  and matches 2x2 blocks.
-- **`by_light` panics on `count < 2`.** `usize::from(count) - 1` underflows for `0` and overwrites black with
-  white for `1`. Return `ImageError::Edit` when `count < 3` (or `< 2`), as `even_lut` and `lloyd_lut` do.
 - **`below.rs` ignores stencil alpha and transparency group opacity or soft masks.** `to_rgba8()` drops the
   alpha byte on stencils, and `push_transparency_group` only checks `blend_mode`, not `alpha < 1.0` or
   `mask.is_some()`.

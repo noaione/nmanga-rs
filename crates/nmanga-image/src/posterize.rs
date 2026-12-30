@@ -142,7 +142,7 @@ pub fn by_light(
     let (width, height) = (image.width() as usize, image.height() as usize);
     let data = image.tobytes()?;
     let histogram = Histogram::from_plane(&data, width, width, height).ok_or(ImageError::Count)?;
-    let table = light_lut(histogram.counts(), count);
+    let table = light_lut(histogram.counts(), count)?;
     if let Some(limits) = limits {
         let report = measure_lut_banding(&data, width, width, height, &table)
             .map_err(|error| ImageError::Edit(error.message().to_owned()))?;
@@ -206,12 +206,30 @@ fn even_lut(bits: u8) -> Result<[u8; 256], ImageError> {
     posterize_lut(bits).ok_or_else(|| ImageError::Edit(format!("cannot posterize to {bits} bits")))
 }
 
-/// Each shade gets the light that its pixels have together. Those that become black or white cannot, so the
-/// ones between make up for them.
-fn light_lut(counts: &[u64], count: u8) -> [u8; 256] {
+/// The shades are evenly spaced in light, as those of blocks of pixels in black and white are. By how they look,
+/// faint dots would become white.
+///
+/// Each one gets the light that its pixels have together. The darkest and lightest shade of the page stay, so the
+/// ones between make up for what joins those.
+fn light_lut(counts: &[u64], count: u8) -> Result<[u8; 256], ImageError> {
+    if count < 3 {
+        return Err(ImageError::Edit(format!(
+            "cannot posterize to {count} shades with the same light"
+        )));
+    }
     let last = usize::from(count) - 1;
     let light = decoded().map(|light| f64::from(light) / f64::from(FULL));
-    let group = |shade: usize| (shade * last + 127) / 255;
+    let is_used = |&shade: &usize| counts[shade] > 0;
+    let darkest = (0..256).find(is_used).ok_or(ImageError::Count)?;
+    let lightest = (0..256).rfind(is_used).ok_or(ImageError::Count)?;
+    if darkest == lightest {
+        return Ok(std::array::from_fn(|shade| shade as u8));
+    }
+    let (dark, bright) = (light[darkest], light[lightest]);
+    let group = |shade: usize| {
+        let part = (light[shade] - dark) / (bright - dark);
+        (part.clamp(0.0, 1.0) * last as f64).round() as usize
+    };
     let mut pixels = vec![0.0; last + 1];
     let mut sums = vec![0.0; last + 1];
     for (shade, &count) in counts.iter().enumerate() {
@@ -221,11 +239,11 @@ fn light_lut(counts: &[u64], count: u8) -> [u8; 256] {
     let mut levels: Vec<f64> = pixels
         .iter()
         .zip(&sums)
-        .map(|(&pixels, sum)| if pixels > 0.0 { sum / pixels } else { 0.0 })
+        .map(|(&pixels, sum)| if pixels > 0.0 { sum / pixels } else { dark })
         .collect();
-    (levels[0], levels[last]) = (0.0, 1.0);
-    let missing = sums[0] + sums[last] - pixels[last];
-    let room = |level: f64| level.min(1.0 - level);
+    (levels[0], levels[last]) = (dark, bright);
+    let missing = sums[0] - pixels[0] * dark + sums[last] - pixels[last] * bright;
+    let room = |level: f64| (level - dark).min(bright - level);
     let between: f64 = (1..last).map(|at| pixels[at] * room(levels[at])).sum();
     if between > 0.0 {
         // More than half of the room would no longer look like the same shade.
@@ -235,7 +253,9 @@ fn light_lut(counts: &[u64], count: u8) -> [u8; 256] {
         }
     }
     let shades = encoded();
-    std::array::from_fn(|shade| shades[(levels[group(shade)] * f64::from(FULL)).round() as usize])
+    Ok(std::array::from_fn(|shade| {
+        shades[(levels[group(shade)] * f64::from(FULL)).round() as usize]
+    }))
 }
 
 fn lloyd_lut(counts: &[u64], bits: u8) -> Result<[u8; 256], ImageError> {
@@ -345,9 +365,21 @@ mod tests {
         // The closest shades are not that good.
         let closest = by_bits(&dots, 2, Method::Lloyd).unwrap();
         assert!((sum(&dots) - sum(&closest)).abs() > 0.004);
-        // Nothing is left that could make up for the light.
-        let ends = by_light(&strip(&[10, 250]), 5, None).unwrap();
-        assert_eq!(distinct(&ends.unwrap()), BTreeSet::from([0, 255]));
+        // Faint dots do not become white, and the ink of the page stays as it is.
+        let mut scan = [255; 32];
+        scan[..6].copy_from_slice(&[40, 40, 40, 40, 120, 232]);
+        let few = by_light(&strip(&scan), 5, None).unwrap().unwrap();
+        let shades = distinct(&few);
+        assert!(shades.contains(&40) && shades.contains(&255));
+        assert!(
+            shades.iter().any(|shade| (200..250).contains(shade)),
+            "{shades:?}"
+        );
+        assert_eq!(
+            distinct(&by_light(&strip(&[70]), 5, None).unwrap().unwrap()),
+            BTreeSet::from([70])
+        );
+        assert!((0..3).all(|count| by_light(&dots, count, None).is_err()));
         // Smooth shades would become stripes.
         let gradient = open_bytes(page(PngFormat::Gray, (256, 256), |x, _, _| x as u8)).unwrap();
         let few = by_light(&gradient, 5, Some(BandingLimits::default())).unwrap();
