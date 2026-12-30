@@ -3926,7 +3926,7 @@ impl<'a> Layout<'a> {
                 Unit::Letters(_) | Unit::Break(_) | Unit::Float(_) | Unit::Text(..) => {}
             }
         }
-        for (node, start, first) in started.into_iter().rev() {
+        for (idx, (node, start, first)) in started.into_iter().enumerate().rev() {
             let clone = self.style(node).box_decoration_break == BoxDecorationBreak::Clone;
             let split = row.splits.iter().find(|s| s.node == node);
             let sides = if clone {
@@ -3940,7 +3940,24 @@ impl<'a> Layout<'a> {
             } else {
                 x
             };
-            back.push(self.behind(row, node, (start, end), baseline, sides)?);
+            let mut piece = self.behind(row, node, (start, end), baseline, sides)?;
+            let (dx, dy) = if open.is_empty() {
+                (0.0, 0.0)
+            } else {
+                rel_shift(&open[..=idx.min(open.len() - 1)])
+            };
+            if let Some(piece) = &mut piece
+                && (dx, dy) != (0.0, 0.0)
+            {
+                *piece = shift_piece(piece.clone(), dx, dy);
+            }
+            if let Some(piece) = &mut piece {
+                let by = inline_shift(node);
+                if by != 0.0 {
+                    *piece = shift_piece(piece.clone(), 0.0, -by);
+                }
+            }
+            back.push(piece);
         }
         if !is_real {
             return Ok(0.0);
