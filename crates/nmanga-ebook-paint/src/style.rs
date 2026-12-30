@@ -301,6 +301,11 @@ words! {
         "strict" Strict,
         "anywhere" Anywhere,
     }
+    Hyphens {
+        "none" None,
+        "manual" Manual,
+        "auto" Auto,
+    }
     ListStyle {
         "none" None,
         "disc" Disc,
@@ -819,6 +824,7 @@ properties! {
     "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::Baseline, false;
     "word-break" WordBreak word_break: WordBreak = WordBreak::Normal, true;
     "line-break" LineBreak line_break: LineBreak = LineBreak::Auto, true;
+    "hyphens" Hyphens hyphens: Hyphens = Hyphens::Manual, true;
     "list-style-type" ListStyle list_style: ListStyle = ListStyle::Disc, true;
     "list-style-position" ListPlace list_place: ListPlace = ListPlace::Outside, true;
     "border-collapse" BorderCollapse border_collapse: Collapse = Collapse::Separate, true;

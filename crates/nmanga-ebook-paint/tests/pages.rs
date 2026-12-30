@@ -2519,3 +2519,35 @@ fn a_part_of_the_view_is_without_the_margins_of_paper() {
     let pages = flow(css, &format!("<div>{image}</div><p>a</p>")).unwrap();
     assert_eq!(pages.len(), 2);
 }
+
+#[test]
+fn missed_spacing_wrapping_and_shape_properties_are_refused() {
+    for (prop, ok_value, bad_value) in [
+        ("box-decoration-break", "slice", "clone"),
+        ("hanging-punctuation", "none", "first"),
+        ("shape-outside", "none", "circle()"),
+        ("tab-size", "8", "4"),
+        ("text-autospace", "no-autospace", "normal"),
+        ("text-spacing-trim", "normal", "space-all"),
+        ("text-wrap", "wrap", "balance"),
+        ("text-wrap-mode", "wrap", "nowrap"),
+        ("text-wrap-style", "auto", "pretty"),
+    ] {
+        let ok = draw(&format!("p {{ {prop}: {ok_value} }}"), "<p>a</p>");
+        assert!(ok.is_ok(), "{prop}: {ok_value} => {:?}", ok.err());
+        let err = draw(&format!("p {{ {prop}: {bad_value} }}"), "<p>a</p>")
+            .err()
+            .map(|error| error.to_string());
+        assert!(
+            err.as_deref()
+                .is_some_and(|error| error.contains(&format!("`{prop}: {bad_value}`"))),
+            "{prop}: {bad_value} => {err:?}"
+        );
+    }
+    // `hyphens: none` ignores soft hyphens; `manual` breaks at them.
+    let soft = "<p style='width: 25px'>aa\u{AD}bb</p>";
+    let none = draw("p { hyphens: none }", soft).unwrap().words;
+    let manual = draw("p { hyphens: manual }", soft).unwrap().words;
+    assert_eq!(none.len(), 1, "{none:?}");
+    assert_eq!(manual.len(), 2, "{manual:?}");
+}

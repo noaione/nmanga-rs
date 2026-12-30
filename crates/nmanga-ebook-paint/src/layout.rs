@@ -21,10 +21,10 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Caps, Case, Clear, Color, Display, Float, Length, LineBreak, LineHeight,
-    LineStyle, ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition, Style,
-    Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WhiteSpace,
-    WordBreak, WritingMode, px,
+    Auto, BoxSizing, Caps, Case, Clear, Color, Display, Float, Hyphens, Length, LineBreak,
+    LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition,
+    Style, Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign,
+    WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -2181,6 +2181,9 @@ impl<'a> Layout<'a> {
                 }
                 let mut hyphen = None;
                 if letters == "\u{AD}" {
+                    if style.hyphens == Hyphens::None {
+                        continue;
+                    }
                     let dash = face.shape("-", style.em(), false)?;
                     placed = dash
                         .iter()
