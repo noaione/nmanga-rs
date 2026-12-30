@@ -79,7 +79,7 @@ that:
 | `--max-dpi 600` | Also makes pages smaller that are only one image. `native` keeps every page at the resolution of its images |
 | `--color-dpi 300` | A lower limit for pages in color |
 | `--min-coverage 15` | How much of a page the sharpest images have to cover, in percent, to give it their resolution |
-| `--bits 4` | Saves gray pages with 16 shades. `auto` uses as few as still look the same, for each page |
+| `--bits 4` | Saves gray pages with 16 shades. `auto` uses as few as still look the same, for each page, and `8` keeps all |
 | `--color-model x.mclrpack` | Finds pages in color that only show gray, and saves them in gray |
 | `--box media` | Draws another box than the one that viewers show |
 | `--no-overprint` | Lets spot inks, such as a Pantone red, hide the lines below them. Without it they are mixed on pages that ask for it |
@@ -97,7 +97,11 @@ nmanga pdf render book.pdf --dry-run -p 1-20 --bits auto
 
 For a 1200 DPI scan in black and white, use 600, 400 or 300 as the limit. Then a pixel is exactly 2x2,
 3x3 or 4x4 dots, and the screentones stay even. With a limit in between, such as 625, the files were
-more than twice as large in our tests.
+about 60% larger in our tests.
+
+If the DPI of such a scan is not a multiple of the limit, such as 1050 with a limit of 600, the page is saved
+with 16 shades of gray. That takes about half of the space. Pages with smooth shades keep all of them.
+Use `--bits 8` to keep them on every page.
 
 ## release management
 

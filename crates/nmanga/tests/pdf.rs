@@ -1581,6 +1581,72 @@ fn render_keeps_edges_sharp_at_any_size() {
     assert_eq!(row, [255, 255, 255, 255, 0, 0, 0, 0]);
 }
 
+/// The same dots as a scan with 1 bit, and as one that is stored in gray.
+#[test]
+fn render_needs_few_shades_for_black_and_white() {
+    let dir = TempDir::new().unwrap();
+    let (width, height) = (240, 360);
+    let dots = |x: usize, y: usize| (x % 9).pow(2) + (y % 9).pow(2) < 30;
+    let bits = (0..height).flat_map(|y| {
+        (0..width / 8)
+            .map(move |x| (0..8).fold(0, |bits, at| bits << 1 | u8::from(!dots(x * 8 + at, y))))
+    });
+    let gray = (0..height).flat_map(|y| (0..width).map(move |x| if dots(x, y) { 0 } else { 255 }));
+    let hex = |bytes: Vec<u8>| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            + ">"
+    };
+    let image = |bits: u8, data: String| {
+        let about = format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent {bits} \
+             /ColorSpace /DeviceGray /Filter /ASCIIHexDecode"
+        );
+        stream(&about, &data)
+    };
+    let page = |image: u8| format!("/Contents 5 0 R /Resources <</XObject <</I {image} 0 R>>>>");
+    let pages = [page(6), page(7)];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    // 1050 DPI.
+    let whole = stream("", "16.45714 0 0 24.68571 0 0 cm /I Do");
+    let (bits, gray) = (image(1, hex(bits.collect())), image(8, hex(gray.collect())));
+    let document = document(
+        "/MediaBox [0 0 16.45714 24.68571]",
+        &pages,
+        &[&whole, &bits, &gray],
+    );
+    save(&dir, document);
+    let render = |options: &str| {
+        let run = pdf(&dir, "render", &format!("-o out -f -md 600 {options}"));
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        let [first, second] = [1, 2].map(|page| {
+            let file = dir.path().join(format!("out/i_000{page}.png"));
+            let shades: BTreeSet<u8> = pixels(&codec::open(&file).unwrap())
+                .0
+                .iter()
+                .map(|color| color[0])
+                .collect();
+            // Of the header: the bits, and what a pixel is. That is 0 for gray, and 3 for a palette.
+            (shades, fs::read(file).unwrap()[24..26].to_vec())
+        });
+        assert_eq!(first, second);
+        first
+    };
+    let (shades, header) = render("");
+    assert!(
+        shades.len() > 5 && shades.iter().all(|shade| shade % 17 == 0),
+        "{shades:?}"
+    );
+    assert_eq!(header, [4, 0]);
+    for all in ["-b 8", "--no-optimize"] {
+        let (shades, header) = render(all);
+        assert!(shades.len() > 16, "{shades:?}");
+        assert_eq!(header, [8, 0]);
+    }
+}
+
 /// `hayro` would mix the shades of these.
 #[test]
 fn turned_parts_of_a_scan_stay_black_and_white() {

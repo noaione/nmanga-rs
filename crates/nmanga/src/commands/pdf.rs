@@ -115,7 +115,8 @@ pub struct Render {
     )]
     min_coverage: f64,
     /// How many bits the shades of gray pages have to fit in, such as 4 for 16 shades. `auto` finds
-    /// the fewest from 4 to 6 with which a page still looks the same (default: all shades)
+    /// the fewest from 4 to 6 with which a page still looks the same, and 8 keeps all (default: 4 for
+    /// scans in black and white that get smaller, or else all)
     #[arg(
         short,
         long,
@@ -169,8 +170,14 @@ fn shades(text: &str) -> Result<Shades, &'static str> {
         return Ok(Shades::Auto);
     }
     let bits = text.parse().ok().filter(|bits| (1..=8).contains(bits));
-    bits.map(Shades::Bits)
-        .ok_or("not `auto` or a number from 1 to 8")
+    bits.map(|bits| {
+        if bits == 8 {
+            Shades::All
+        } else {
+            Shades::Bits(bits)
+        }
+    })
+    .ok_or("not `auto` or a number from 1 to 8")
 }
 
 #[derive(Debug, Args)]
@@ -792,7 +799,12 @@ impl Render {
                 .map(color_model)
                 .transpose()?
                 .map(Arc::new),
-            shades: self.bits.unwrap_or(Shades::All),
+            // Pages that are changed afterwards need all of them.
+            shades: self.bits.unwrap_or(if self.no_optimize {
+                Shades::All
+            } else {
+                Shades::Usual
+            }),
             optimize: !self.no_optimize,
         })
     }

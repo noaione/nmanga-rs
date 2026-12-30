@@ -32,7 +32,9 @@ use nmanga_image::codec::{
 };
 use nmanga_image::color::{Model, detect};
 use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
-use nmanga_image::posterize::{AutoPosterize, BandingLimits, Method, auto_bits, by_bits};
+use nmanga_image::posterize::{
+    AutoPosterize, BandingLimits, Method, auto_bits, by_bits, by_bits_checked,
+};
 use nmanga_image::resize::{ResizeTarget, resize};
 
 use super::below::only_scan;
@@ -111,6 +113,8 @@ pub struct Options {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shades {
     All,
+    /// 16 for scans in black and white that got smaller, if they still look the same, and all for others.
+    Usual,
     /// As many as fit in these bits, from 1 to 8.
     Bits(u8),
     /// From 16 to 64, the fewest with which the page still looks the same, or all.
@@ -194,7 +198,7 @@ struct Plan {
     is_bilevel: bool,
     /// Whether that image has the four inks, of which black may be the only one that is used.
     is_ink: bool,
-    /// Whether it is the only image and gray, and all else is painted on top of it.
+    /// Whether it is the only image and gray, or all images are stencils, and all else is painted on top.
     is_below: bool,
     /// How many dots become one of the image, for text on an image with few of them.
     times: f64,
@@ -788,6 +792,9 @@ impl Renderer {
             is_gray = true;
         }
         let is_faint = !is_gray && are_faint(&bytes);
+        // Some scans in black and white are stored in gray.
+        let is_line_art = is_gray && are_few_shades(&bytes);
+        let mut can_lose_shades = false;
         let mut image = from_pixels(bytes, size)?;
         if is_faint || (!is_gray && self.is_gray_to_model(&image, dpi)?) {
             image = to_gray(&image)?;
@@ -795,24 +802,28 @@ impl Renderer {
         }
         // Drawn on the pixels of its images first, a page also gets smaller without soft edges.
         if let Some(most) = self.options.limit(plan.is_scan, is_gray)
-            && let Some(small) = smaller(&image, dpi, most, plan.is_bilevel)?
+            && let Some(small) = smaller(&image, dpi, most, plan.is_bilevel || is_line_art)?
         {
+            // Blocks of pixels only have a few shades, and other ones would change how light they are.
+            can_lose_shades = is_line_art && blocks(dpi, most).is_none();
             (image, dpi) = small;
         }
         if is_gray {
-            image = self.options.shades.of(image)?;
+            image = self.options.shades.of(image, can_lose_shades)?;
         }
         // It is compressed again, here or later, so a small file would only take longer.
-        let mut data = if is_gray && self.options.shades != Shades::All {
+        let has_all = matches!(self.options.shades, Shades::All | Shades::Usual);
+        let mut data = if is_gray && !has_all {
             encode_png_fast_packed(&image)?
         } else {
             encode_png_fast(&image)?
         };
         if self.options.optimize {
-            data = match self.options.shades {
-                Shades::All if is_gray => optimize_gray(data, PNG_LEVEL)?,
+            data = if is_gray && has_all {
+                optimize_gray(data, PNG_LEVEL)?
+            } else {
                 // Shades that are not evenly spaced only fit in a few bits with a palette.
-                _ => optimize(data, Kind::Png, false, PNG_LEVEL)?,
+                optimize(data, Kind::Png, false, PNG_LEVEL)?
             };
         }
         Ok(RenderedPage {
@@ -936,6 +947,17 @@ fn are_gray<const CHANNELS: usize>(colors: &[[u8; CHANNELS]]) -> bool {
     })
 }
 
+fn is_shade(pixel: u8) -> bool {
+    pixel != 0 && pixel != u8::MAX
+}
+
+/// Whether nearly all gray pixels are black or white. On pages of three books, up to 0.7% of those of a scan
+/// in black and white were not, and 61% or more of a gray one.
+fn are_few_shades(bytes: &[u8]) -> bool {
+    let shades = bytes.iter().filter(|&&pixel| is_shade(pixel)).count();
+    shades * 50 < bytes.len()
+}
+
 /// Whether pixels of red, green and blue have so little color that it is only noise.
 fn are_faint(bytes: &[u8]) -> bool {
     let (colors, _) = bytes.as_chunks::<3>();
@@ -1029,12 +1051,9 @@ fn smaller(
     if !is_above(dpi, most) {
         return Ok(None);
     }
-    let times = (dpi / most).round();
     let (width, height) = image.size();
-    let block = times as u32;
     if is_bilevel
-        && !is_above(dpi / times, most)
-        && dpi / times > most * 0.995
+        && let Some(block) = blocks(dpi, most)
         && width.min(height) >= block
     {
         let whole = chop(image, 0, 0, width % block, height % block)?;
@@ -1042,7 +1061,10 @@ fn smaller(
             width: width / block,
             height: height / block,
         };
-        return Ok(Some((resize(&whole, size, "area")?, dpi / times)));
+        return Ok(Some((
+            resize(&whole, size, "area")?,
+            dpi / f64::from(block),
+        )));
     }
     // Black and white are as sharp as they can be, so a soft kernel only adds shades around them.
     let kernel = if is_bilevel {
@@ -1054,10 +1076,21 @@ fn smaller(
     Ok(Some((small, most)))
 }
 
+/// How many pixels on each side become one, if that is a whole number.
+fn blocks(dpi: f64, most: f64) -> Option<u32> {
+    let times = (dpi / most).round();
+    (!is_above(dpi / times, most) && dpi / times > most * 0.995).then_some(times as u32)
+}
+
 impl Shades {
-    fn of(self, image: Image) -> Result<Image, ImageError> {
+    fn of(self, image: Image, can_lose_shades: bool) -> Result<Image, ImageError> {
         match self {
-            Self::All => Ok(image),
+            // Evenly spaced, 16 fit in half of the space without a palette.
+            Self::Usual if can_lose_shades => {
+                let (few, _) = by_bits_checked(&image, 4, Method::Even, BandingLimits::default())?;
+                Ok(few.unwrap_or(image))
+            }
+            Self::All | Self::Usual => Ok(image),
             Self::Bits(bits) => by_bits(&image, bits, Method::Lloyd),
             Self::Auto => {
                 match auto_bits(&image, FEW_BITS, Method::Lloyd, BandingLimits::default())? {

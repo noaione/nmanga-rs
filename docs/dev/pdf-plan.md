@@ -64,7 +64,13 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
    as some files have one point for each pixel. Text is drawn as if it was A5 then, here and in 3.
 5. `--max-dpi` makes a page smaller after it was drawn. Black-and-white scans are averaged over the exact area
    of each pixel. Compared to the softer kernel for other pages, six pages with 1050 DPI were 15 to 19% smaller at
-   600 DPI, with sharper edges and more even screentones.
+   600 DPI, with sharper edges and more even screentones. A page counts as one if less than 2% of its pixels
+   have another shade, as some of these scans are stored in gray.
+6. Such a scan gets 16 evenly spaced shades if its pixels did not become one in blocks of 2x2 or more, and if
+   `--check-banding` of `posterize` would not skip it. In two books with 1050 DPI that nearly halved the files.
+   A pixel changed by less than 1 of 256 shades on average, and the light by 0.1% at most. Shades that fit
+   the page better need a palette to be as small, and others take that for a page in color. Blocks only give a
+   few shades, and moving those to the closest of 16 made pages 0.2% darker for files that are 8% smaller.
 
 Annotations are left out on purpose.
 
