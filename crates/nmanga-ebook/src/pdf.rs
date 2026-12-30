@@ -11,6 +11,7 @@ mod ink;
 mod jpeg;
 mod marks;
 mod overprint;
+mod profile;
 pub mod render;
 
 use std::array;

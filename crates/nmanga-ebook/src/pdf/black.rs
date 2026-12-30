@@ -20,6 +20,7 @@ use hayro::hayro_syntax::Pdf as Reader;
 use hayro::hayro_syntax::object::{FromBytes, Object, ObjectIdentifier};
 
 use super::images::Content;
+use super::profile::{self, Gray};
 use super::{PdfError, PdfFile};
 
 type Rgb = [f32; 3];
@@ -27,7 +28,7 @@ type Rgb = [f32; 3];
 /// Colors are stored with 8 bits, or as text with a few decimals.
 const CLOSE: f32 = 1.5 / 255.0;
 /// A black that is no darker than this needs no fixing.
-const BLACK: f32 = 2.0 / 255.0;
+pub(super) const BLACK: f32 = 2.0 / 255.0;
 /// The most that a press black has. Paper shows through, so it can be quite light.
 const DARK: f32 = 0.25;
 /// How far the channels of a black can be apart. The known ones are at 13 of 255.
@@ -60,7 +61,7 @@ impl PdfFile {
     /// [`fix_black`](Self::fix_black), and black that is stored as ink becomes gray too.
     ///
     /// For a printer it is right as it is, but a renderer shows it as the dark gray that it is on
-    /// paper. Gray with a profile for a press gets lighter in the same way.
+    /// paper. Gray with a profile for a press gets lighter in the same way, and keeps the rest of it.
     pub(super) fn ink_to_gray(&mut self, are_stencils: Vec<bool>) -> Result<(), PdfError> {
         self.blacken(true, are_stencils)?;
         Ok(())
@@ -132,9 +133,16 @@ impl PdfFile {
                 && channels(space) == Some(1)
                 && parts[0].as_name().as_deref() == Some(b"ICCBased")
             {
-                space
-                    .set_array_items(vec![device_gray()])
-                    .map_err(PdfError::Read)?;
+                let data = parts[1].get_stream_data(DecodeLevel::Generalized);
+                let written = match data.ok().and_then(|data| profile::check(&data)) {
+                    Some(Gray::Kept) => continue,
+                    Some(Gray::Fixed(new)) => {
+                        let none = || Some(ObjectHandle::null());
+                        parts[1].replace_stream_data(Rc::new(new), none(), none())
+                    }
+                    Some(Gray::Usual) | None => space.set_array_items(vec![device_gray()]),
+                };
+                written.map_err(PdfError::Read)?;
                 self.changed = true;
                 continue;
             }

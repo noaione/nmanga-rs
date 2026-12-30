@@ -61,6 +61,8 @@ release now is a zip that has `nmanga-gui`.
 - `pdf render` and `load_pdf` no longer change the resolution of a page for crop marks, file names and other
   things around the page that cannot be seen, also with `--box trim`. A scan with 1200 DPI and such marks
   became 600 DPI, and one with 150 DPI got twice its size.
+- `pdf render` and `load_pdf` keep the shades of gray images with a color profile, and only make their black real
+  black. Before, the profile was left out, so other grays could be too dark or too light.
 - `pdf render` draws letters whose name has a suffix, such as `h.smcp`, in fonts that are not in the PDF, and
   reads more PDF files with an unusual table of objects.
 - `pdf render` no longer makes a page larger for a sharper image that is hidden or mostly cut off, or for text in

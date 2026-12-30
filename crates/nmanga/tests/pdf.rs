@@ -1026,6 +1026,94 @@ fn marks_that_cannot_be_seen_do_not_make_pages_larger() {
     }
 }
 
+/// A profile can say that gray is lighter or darker than usual, and that black is not black.
+#[test]
+fn gray_with_a_profile_keeps_its_shades() {
+    let dir = TempDir::new().unwrap();
+    let profile = |light: &dyn Fn(f64) -> f64| {
+        let short = |value: f64| (value * 65535.0).round() as u16;
+        let curve = (0..256).flat_map(|at| short(light(f64::from(at) / 255.0)).to_be_bytes());
+        let curve: Vec<u8> = curve.collect();
+        let mut data = vec![0; 128];
+        data[..4].copy_from_slice(&(176 + curve.len() as u32).to_be_bytes());
+        data[8] = 2;
+        data[12..24].copy_from_slice(b"prtrGRAYXYZ ");
+        data[36..40].copy_from_slice(b"acsp");
+        // The white of all profiles.
+        let white: Vec<u8> = [0xF6D6u32, 0x10000, 0xD32D]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        data[68..80].copy_from_slice(&white);
+        data.extend(2u32.to_be_bytes());
+        for (name, start, length) in [(b"wtpt", 156, 20), (b"kTRC", 176, 12 + curve.len() as u32)] {
+            data.extend(name);
+            data.extend([start, length].into_iter().flat_map(u32::to_be_bytes));
+        }
+        data.extend(b"XYZ \0\0\0\0");
+        data.extend(white);
+        data.extend(b"curv\0\0\0\0");
+        data.extend(256u32.to_be_bytes());
+        data.extend(curve);
+        let text: String = data.into_iter().map(char::from).collect();
+        stream("/N 1", &text)
+    };
+    let about = "/Type /XObject /Subtype /Image /Width 5 /Height 5 /BitsPerComponent 8 \
+                 /Filter /ASCIIHexDecode /ColorSpace [/ICCBased";
+    let image = |profile: u32| {
+        stream(
+            &format!("{about} {profile} 0 R]"),
+            &("004080C0FF".repeat(5) + ">"),
+        )
+    };
+    let others = [
+        stream("", "5 0 0 5 0 0 cm /I Do"),
+        profile(&|value| value.powf(1.8)),
+        profile(&|value| 0.02 + 0.98 * value.powf(2.8)),
+        profile(&|value| value.powf(2.2)),
+        image(7),
+        image(8),
+        image(9),
+    ];
+    let pages = [10, 11, 12]
+        .map(|image| format!("/Contents 6 0 R /Resources <</XObject <</I {image} 0 R>>>>"));
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 5 5]", &pages, &others));
+
+    for (options, shades) in [
+        (
+            "-o out",
+            [
+                [0, 81, 146, 203, 255],
+                [0, 39, 106, 179, 255],
+                [0, 64, 128, 192, 255],
+            ],
+        ),
+        (
+            "-o paper --no-fix-black",
+            [
+                [0, 81, 146, 203, 255],
+                [39, 57, 112, 181, 255],
+                [0, 62, 129, 193, 255],
+            ],
+        ),
+    ] {
+        let run = pdf(&dir, "render", options);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        for (page, shades) in (1..).zip(shades) {
+            let folder = dir.path().join(options.split(' ').nth(1).unwrap());
+            let image = codec::open(&folder.join(format!("i_{page:04}.png"))).unwrap();
+            let row = pixels(&image).0[..5].to_vec();
+            let is_same = row
+                .iter()
+                .zip(shades)
+                .all(|(color, shade)| color[0].abs_diff(shade) <= 1);
+            assert!(is_same, "{options}, page {page}: {row:?} and {shades:?}");
+        }
+    }
+}
+
 /// So many pages are looked at by several threads.
 #[test]
 fn many_pages_stay_in_order() {

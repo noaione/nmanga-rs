@@ -42,8 +42,9 @@ that is written into the page itself, one in a pattern or annotation, and a wate
 - Black ink with a CMYK alternative and the pixels of RGB images are not changed.
 
 `render` also changes black ink that is stored as ink, but only for the images that it makes: colors in CMYK
-with only black, black ink with a CMYK alternative, and gray with an ICC profile. `--no-fix-black` turns that
-off. The pixels of CMYK images are not changed.
+with only black, black ink with a CMYK alternative, and the black of gray with an ICC profile. The other
+shades of such a profile stay as light as it says, and one that is nearly sRGB or gamma 2.2 counts as plain
+gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed.
 
 ## rendering pages
 
