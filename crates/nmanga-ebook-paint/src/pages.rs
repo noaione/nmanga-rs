@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::PaintError;
 use crate::layout::{Fragment, Piece, Rect};
-use crate::style::{BorderStyle, Break, Position, Style};
+use crate::style::{BorderStyle, Break, Display, Position, Style};
 
 /// Less than what can be seen, for sums that are not quite the same.
 const TINY: f64 = 0.01;
@@ -107,6 +107,10 @@ impl Cuts {
         let margin = style.margin_top.map_or(0.0, |margin| margin.value);
         self.margin = self.margin.max(margin);
         if !can_be_cut(fragment) {
+            if style.display == Display::Row && fragment.rect.height > self.height + TINY {
+                let what = "a row of a table is higher than a page";
+                return Err(PaintError::Size(what.into()));
+            }
             if fragment.rect.height > 0.0 {
                 self.place(top, bottom, false);
             }
@@ -160,7 +164,10 @@ impl Cuts {
 /// Whether a box is not an image, a drawing or something else that only makes sense as one.
 fn can_be_cut(fragment: &Fragment) -> bool {
     let is_part = |piece: &Piece| matches!(piece, Piece::Block(_) | Piece::Line(..));
-    fragment.style.transform.is_empty()
+    // The cells of a row are next to each other, and rows that share a cell are a row with more than one.
+    let is_row = fragment.style.display == Display::Row && fragment.pieces.len() > 1;
+    !is_row
+        && fragment.style.transform.is_empty()
         && fragment.style.opacity >= 1.0
         && fragment.pieces.iter().any(is_part)
 }
@@ -257,9 +264,9 @@ pub fn mirror(fragment: &mut Fragment) {
             }
             Piece::Line(.., middle) => *line.insert(whole - 2.0 * *middle),
             // An image, or the marker of a list.
-            Piece::Atom(Fragment { rect, .. }) | Piece::Turned(rect, _) => {
-                line.unwrap_or(other(*rect))
-            }
+            Piece::Atom(Fragment { rect, .. })
+            | Piece::Turned(rect, _)
+            | Piece::Edge(_, rect, _) => line.unwrap_or(other(*rect)),
             _ => line.unwrap_or(0.0),
         };
         moved(piece, by)
@@ -282,6 +289,17 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
     let start = if above { part.from } else { top };
     let end = if below { part.to } else { bottom };
     let by = top - start;
+    // How far a border between two rows that is at the end of a page goes past that.
+    let reach = |at: f64| {
+        let halves = fragment.pieces.iter().filter_map(|piece| match piece {
+            Piece::Edge(_, rect, sides) if sides[0] > 0.0 => {
+                let half = rect.height / 2.0;
+                ((top + rect.y + half - at).abs() <= TINY).then_some(half)
+            }
+            _ => None,
+        });
+        halves.fold(0.0, f64::max)
+    };
     let mut pieces = Vec::new();
     let mut line = None;
     for piece in &fragment.pieces {
@@ -297,6 +315,29 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
                 line = Some(starts(top + above));
                 if line == Some(true) {
                     pieces.push(moved(piece.clone(), by));
+                }
+            }
+            Piece::Edge(style, rect, sides) => {
+                let (from, to) = (top + rect.y, top + rect.y + rect.height);
+                let is_across = sides[0] > 0.0;
+                let middle = (from + to) / 2.0;
+                let is_after = is_first || middle >= part.from - TINY;
+                if is_across && is_after && middle <= part.to + TINY {
+                    pieces.push(moved(piece.clone(), by));
+                } else if !is_across && from < part.to && to > part.from {
+                    // Up to the outside of the line across that is there.
+                    let from = if above {
+                        from.max(start - reach(start))
+                    } else {
+                        from
+                    };
+                    let to = if below { to.min(end + reach(end)) } else { to };
+                    let rect = Rect {
+                        y: from - start,
+                        height: to - from,
+                        ..*rect
+                    };
+                    pieces.push(Piece::Edge(Rc::clone(style), rect, *sides));
                 }
             }
             // What is before all lines is the marker of a list, on the page where that starts.
@@ -340,7 +381,9 @@ pub fn moved(mut piece: Piece, by: f64) -> Piece {
     };
     match &mut piece {
         Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = down(fragment.rect),
-        Piece::Inline(_, rect, _) | Piece::Dot(_, _, rect) => *rect = down(*rect),
+        Piece::Inline(_, rect, _) | Piece::Edge(_, rect, _) | Piece::Dot(_, _, rect) => {
+            *rect = down(*rect);
+        }
         Piece::Turned(rect, _) => *rect = down(*rect),
         Piece::Svg(_, rect, clip) => (*rect, *clip) = (down(*rect), down(*clip)),
         Piece::Picture(picture) => {

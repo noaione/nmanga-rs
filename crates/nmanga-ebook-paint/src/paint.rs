@@ -485,7 +485,7 @@ impl Collect {
                         self.inside(child, &state, group, positioned);
                     }
                 }
-                Piece::Inline(style, rect, border) => {
+                Piece::Inline(style, rect, border) | Piece::Edge(style, rect, border) => {
                     if style.visibility == Visibility::Visible {
                         look(style, *rect, *border, true, &state, &mut group.front);
                     }

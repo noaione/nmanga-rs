@@ -177,7 +177,7 @@ has it.
 
 ### 2. novels
 
-Done, apart from tables, which none of the novels has. All pages of the eight novels in English are drawn, in about 2
+Done. All pages of the eight novels in English are drawn, in about 2
 seconds and with less than 350 MB of memory for each book. On the seven that were compared, more than 99% of the words
 are less than a pixel from where Chromium 159 has them. The others are mostly on a line that ends one word earlier or
 later, as the widths differ by a few hundredths of a pixel.
@@ -186,6 +186,9 @@ later, as the widths differ by a few hundredths of a pixel.
 - `text-align` with `justify`, `text-indent`, `line-height`, bold and italic
 - Where a line may break, from `icu_segmenter`
 - Borders of all kinds that are not in 3D, and round corners, but not for images
+- Tables as in CSS 2.1 and Chromium, with borders that become one, captions, and cells in more than one row or column.
+  None of the books here has one, so they are only compared on pages made for that. A page ends between two rows. A
+  header is only on the first page, and a row that is higher than a page is an error if it has more than one cell.
 - `::before` and `::after` with texts, `attr()` and quotation marks, which `<q>` also gets
 - Pages: their size and margins, what stays together, `orphans` and `widows`, and breaks before a chapter
 
@@ -326,7 +329,8 @@ Novels cannot be compared, as the browser way makes their text white pages.
 ### later
 
 - MathML
-- `float`, and tables
+- `float`
+- A caption of a table that is in a line or has a `position` of `absolute`.
 - `::first-letter`, `::first-line` and `::marker`, and counters or images in `content`.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of

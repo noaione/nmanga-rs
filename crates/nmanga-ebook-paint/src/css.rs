@@ -12,11 +12,11 @@ use cssparser::{
 
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Break, Case, Color, Display, Emphasis, FontStyle, Gradient,
-    Layers, Length, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap,
-    Place, Position, Property, Quotes, RubyPosition, Say, Set, Shape, TextAlign, TextCombine,
-    TextOrientation, TextTransform, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak, WritingMode, px,
+    Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Collapse, Color, Display, Emphasis,
+    FontStyle, Gradient, Layers, Length, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit,
+    Overflow, OverflowWrap, Place, Position, Property, Quotes, RubyPosition, Say, Set, Shape,
+    TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform, Toward, Transform, Unit,
+    VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -31,7 +31,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("background-clip", &["border-box"]),
     ("background-image", &["none"]),
     ("background-origin", &["padding-box"]),
-    ("border-collapse", &["separate"]),
     ("border-image", &["none"]),
     ("border-image-source", &["none"]),
     ("box-shadow", &["none"]),
@@ -41,6 +40,7 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("column-width", &["auto"]),
     ("columns", &["auto"]),
     ("direction", &["ltr"]),
+    ("empty-cells", &["show"]),
     ("filter", &["none"]),
     ("float", &["none"]),
     ("font-feature-settings", &["normal"]),
@@ -665,7 +665,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
                 "grid",
                 "inline",
             ];
-            word.starts_with("table") || word.starts_with("ruby") || {
+            word.starts_with("ruby") || {
                 let word = word.strip_prefix("inline-").unwrap_or(word);
                 word == "table" || parts.contains(&word)
             }
@@ -979,6 +979,13 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
 fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
     Ok(match name {
         "display" => Set::Display(word(input, Display::parse)?),
+        "border-collapse" => Set::BorderCollapse(word(input, Collapse::parse)?),
+        "border-spacing" => {
+            let across = not_negative(input)?;
+            Set::BorderSpacing([across, input.try_parse(not_negative).unwrap_or(across)])
+        }
+        "caption-side" => Set::CaptionSide(word(input, CaptionSide::parse)?),
+        "table-layout" => Set::TableLayout(word(input, TableLayout::parse)?),
         "content" => Set::Content(content(input)?),
         "quotes" => Set::Quotes(quotes(input)?),
         "position" => Set::Position(word(input, Position::parse)?),

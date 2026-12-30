@@ -148,7 +148,20 @@ words! {
         "list-item" ListItem,
         "ruby" Ruby,
         "ruby-text" RubyText,
+        "table" Table,
+        "inline-table" InlineTable,
+        "table-row-group" Rows,
+        "table-header-group" Header,
+        "table-footer-group" Footer,
+        "table-row" Row,
+        "table-cell" Cell,
+        "table-caption" Caption,
+        "table-column" Column,
+        "table-column-group" Columns,
     }
+    Collapse { "separate" Separate, "collapse" Collapse }
+    CaptionSide { "top" Top, "bottom" Bottom }
+    TableLayout { "auto" Auto, "fixed" Fixed }
     /// Lines from left to right below each other, or from top to bottom with the next one on the left or
     /// on the right.
     WritingMode {
@@ -640,6 +653,10 @@ properties! {
     "line-break" LineBreak line_break: LineBreak = LineBreak::Auto, true;
     "list-style-type" ListStyle list_style: ListStyle = ListStyle::Disc, true;
     "list-style-position" ListPlace list_place: ListPlace = ListPlace::Outside, true;
+    "border-collapse" BorderCollapse border_collapse: Collapse = Collapse::Separate, true;
+    "border-spacing" BorderSpacing border_spacing: [Length; 2] = [ZERO; 2], true;
+    "caption-side" CaptionSide caption_side: CaptionSide = CaptionSide::Top, true;
+    "table-layout" TableLayout table_layout: TableLayout = TableLayout::Auto, false;
     "break-before" BreakBefore break_before: Break = Break::Auto, false;
     "break-after" BreakAfter break_after: Break = Break::Auto, false;
     "break-inside" BreakInside break_inside: Break = Break::Auto, false;
@@ -941,9 +958,9 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
                 });
             }
             // A line is always from its right to its left, so what is only a part of one is too.
-            let is_box = matches!(
+            let is_box = !matches!(
                 style.display,
-                Display::Block | Display::ListItem | Display::InlineBlock
+                Display::Inline | Display::Ruby | Display::RubyText
             );
             *style = Rc::new(match is_box || is_image {
                 true => style.flowing(),
@@ -1010,7 +1027,7 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
 
         let own = element.get("style").map(crate::css::declarations);
         let own = own.unwrap_or_default();
-        let sizes = sizes(element);
+        let sizes = sizes(document, at, element);
         let mut found: Vec<(_, &Declaration)> = Vec::new();
         // Any rule of the book is stronger.
         found.extend(sizes.iter().map(|one| ((false, 1, (0, 0, 0), 0), one)));
@@ -1036,6 +1053,10 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         found.sort_by_key(|(order, _)| *order);
 
         let mut style = around.inside();
+        // It is only in the middle if nothing around it says where text is.
+        if element.name == "th" && style.text_align == TextAlign::Start {
+            style.text_align = TextAlign::Center;
+        }
         // What goes with the direction of the text needs to know that first.
         let mode = |one: &&&Declaration| match &one.action {
             Action::Set(set) => set.property() == Property::WritingMode,
@@ -1104,12 +1125,18 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         };
         style.compute(&units);
         // What is out of the flow is a block, and so is the root.
-        if style.position == Position::Absolute || node.parent.is_none() {
-            style.display = match style.display {
-                Display::Inline | Display::InlineBlock => Display::Block,
-                other => other,
-            };
-        }
+        let is_free = style.position == Position::Absolute || node.parent.is_none();
+        let is_image = matches!(element.name.as_str(), "img" | "svg");
+        style.display = match style.display {
+            Display::Table | Display::InlineTable if is_free && !is_image => Display::Table,
+            Display::ListItem if is_free => Display::ListItem,
+            Display::Ruby | Display::RubyText if is_free => style.display,
+            _ if is_free => Display::Block,
+            // An image is not a part of a table.
+            Display::Table if is_image => Display::Block,
+            other if is_image && is_of_table(other) => Display::Inline,
+            other => other,
+        };
         all.push(Some(Rc::new(style)));
     }
     Ok(all)
@@ -1200,21 +1227,84 @@ fn inside_svg(document: &Document, at: usize) -> bool {
         .any(|one| one.name == "svg")
 }
 
+fn is_of_table(display: Display) -> bool {
+    matches!(
+        display,
+        Display::InlineTable
+            | Display::Rows
+            | Display::Header
+            | Display::Footer
+            | Display::Row
+            | Display::Cell
+            | Display::Caption
+            | Display::Column
+            | Display::Columns
+    )
+}
+
 fn is_monospace(style: &Style) -> bool {
     matches!(&*style.font_family, [only] if only.eq_ignore_ascii_case("monospace"))
 }
 
-/// The `width` and `height` of an image, which are rules in another way.
-fn sizes(element: &Element) -> Vec<Declaration> {
-    if !matches!(element.name.as_str(), "img" | "svg") {
+/// The attributes that are rules in another way: how large an image is, and what older books say about their
+/// tables.
+fn sizes(document: &Document, at: usize, element: &Element) -> Vec<Declaration> {
+    let name = element.name.as_str();
+    let is_image = matches!(name, "img" | "svg");
+    let is_cell = matches!(name, "td" | "th");
+    let is_row = matches!(name, "tr" | "thead" | "tbody" | "tfoot");
+    let is_table = name == "table";
+    let is_column = matches!(name, "col" | "colgroup");
+    if !(is_image || is_cell || is_row || is_table || is_column) {
         return Vec::new();
     }
-    let one = |name: &str| {
-        let text = element.get(name)?.trim();
+    let mut css = String::new();
+    // A number is one of pixels.
+    let size = |text: &str| {
+        let text = text.trim();
         let is_number = text.parse::<f64>().is_ok();
-        let unit = if is_number { "px" } else { "" };
-        Some(format!("{name}:{text}{unit};"))
+        format!("{text}{}", if is_number { "px" } else { "" })
     };
-    let all = ["width", "height"].into_iter().filter_map(one);
-    crate::css::declarations(&all.collect::<String>())
+    let mut add = |rule: &str, value: &str| css.push_str(&format!("{rule}:{value};"));
+    for name in ["width", "height"] {
+        if let Some(text) = element.get(name) {
+            add(name, &size(text));
+        }
+    }
+    if !is_image {
+        if let Some(color) = element.get("bgcolor") {
+            add("background-color", color);
+        }
+        if let Some(align) = element.get("valign") {
+            add("vertical-align", align);
+        }
+        match element.get("align") {
+            Some(align) if !is_table => add("text-align", align),
+            Some("center") => add("margin-inline", "auto"),
+            _ => {}
+        }
+    }
+    if is_table {
+        if let Some(space) = element.get("cellspacing") {
+            add("border-spacing", &size(space));
+        }
+        if let Some(width) = element.get("border").filter(|width| width.trim() != "0") {
+            let width = if width.trim().is_empty() { "1" } else { width };
+            add("border", &format!("{} outset", size(width)));
+        }
+    }
+    if is_cell {
+        let mut around =
+            std::iter::successors(document.nodes[at].parent, |&at| document.nodes[at].parent);
+        let table = around.find_map(|at| document.element(at).filter(|one| one.name == "table"));
+        if let Some(table) = table {
+            if let Some(space) = table.get("cellpadding") {
+                add("padding", &size(space));
+            }
+            if table.get("border").is_some_and(|width| width.trim() != "0") {
+                add("border", "1px inset");
+            }
+        }
+    }
+    crate::css::declarations(&css)
 }

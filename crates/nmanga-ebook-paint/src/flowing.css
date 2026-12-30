@@ -2,4 +2,4 @@
    belongs together stays on one page. */
 html { overflow-wrap: break-word }
 h1, h2, h3, h4, h5, h6 { break-after: avoid; break-inside: avoid }
-figure, tr { break-inside: avoid }
+figure { break-inside: avoid }

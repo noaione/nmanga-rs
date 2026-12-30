@@ -8,8 +8,18 @@ figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, ht
 nav, ol, p, pre, section, summary, ul { display: block }
 li { display: list-item }
 
-table { display: table }
-caption, col, colgroup, tbody, td, tfoot, th, thead, tr { display: table-cell }
+table { display: table; box-sizing: border-box; border-spacing: 2px; border-color: #808080; text-indent: 0 }
+caption { display: table-caption; text-align: center; break-after: avoid }
+colgroup { display: table-column-group }
+col { display: table-column }
+thead { display: table-header-group; break-after: avoid }
+tbody { display: table-row-group }
+tfoot { display: table-footer-group }
+tr { display: table-row; vertical-align: inherit }
+thead, tbody, tfoot, table > tr { vertical-align: middle }
+thead, tbody, tfoot, tr { border-color: inherit }
+td, th { display: table-cell; padding: 1px; vertical-align: inherit }
+th { font-weight: bold }
 ruby { display: ruby }
 rt { display: ruby-text; font-size: 50%; line-height: normal; text-emphasis: none }
 

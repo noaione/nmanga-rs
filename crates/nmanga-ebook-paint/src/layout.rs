@@ -2,6 +2,8 @@
 //!
 //! All sizes are in CSS pixels, and each place is from the corner of the box around it.
 
+pub mod table;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,6 +25,7 @@ use crate::style::{
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
+use table::{Tables, is_table};
 
 /// Elements that show something which is not drawn yet, or never.
 const UNDRAWN: &[&str] = &[
@@ -58,6 +61,8 @@ pub enum Piece {
     Atom(Fragment),
     /// The background and borders of an element in a line of text.
     Inline(Rc<Style>, Rect, [f64; 4]),
+    /// A border that is for the cells on both sides of it. It is on both pages if one ends there.
+    Edge(Rc<Style>, Rect, [f64; 4]),
     Text(Text),
     Picture(Picture),
     /// An SVG that has more in it than images, in a place and cut off at another one.
@@ -339,6 +344,7 @@ enum Source {
 pub struct Layout<'a> {
     pub document: &'a Document,
     pub styles: &'a Styles,
+    tables: &'a Tables,
     pub book: Around<'a>,
     /// On its side if the text is vertical, as all places are.
     pub view: (f64, f64),
@@ -363,12 +369,14 @@ impl<'a> Layout<'a> {
     pub fn new(
         document: &'a Document,
         styles: &'a Styles,
+        tables: &'a Tables,
         book: Around<'a>,
         view: (f64, f64),
     ) -> Self {
         Self {
             document,
             styles,
+            tables,
             book,
             view,
             vertical: styles[0].as_ref().is_some_and(|root| root.is_vertical()),
@@ -441,11 +449,15 @@ impl<'a> Layout<'a> {
     fn is_block(&self, node: usize) -> bool {
         let style = self.style(node);
         style.position != Position::Absolute
-            && matches!(style.display, Display::Block | Display::ListItem)
+            && matches!(
+                style.display,
+                Display::Block | Display::ListItem | Display::Table
+            )
     }
 
     fn is_atom(&self, node: usize) -> bool {
-        self.is_replaced(node) || self.style(node).display == Display::InlineBlock
+        let display = self.style(node).display;
+        self.is_replaced(node) || matches!(display, Display::InlineBlock | Display::InlineTable)
     }
 
     /// Whether an element that is in a line has a block in it.
@@ -556,7 +568,11 @@ impl<'a> Layout<'a> {
             .map(|(width, _)| width)
             .or(style.width.map(|own| edges.inside(&style, own.of(width))));
         let fill = width - of(left) - of(right) - edges.wide();
-        let inside = self.limit_width(&style, &edges, own.unwrap_or(fill), width);
+        let is_table = is_table(style.display);
+        let mut inside = self.limit_width(&style, &edges, own.unwrap_or(fill), width);
+        if is_table {
+            self.fit_table(node, own.is_none(), &mut inside)?;
+        }
         // What is left goes into the margins that are `auto`.
         let rest = width - inside - edges.wide() - of(left) - of(right);
         let x = match (left, right) {
@@ -570,6 +586,7 @@ impl<'a> Layout<'a> {
         let apart = style.clips()
             || node == 0
             || self.is_replaced(node)
+            || is_table
             || style.display == Display::InlineBlock;
         let own = self.own_height(&style, &edges, height);
         let own = replaced.map(|(_, height)| height).or(own);
@@ -585,7 +602,7 @@ impl<'a> Layout<'a> {
         if style.display == Display::ListItem {
             self.mark(node, &edges, &mut content)?;
         }
-        let tall = own.unwrap_or(content.height);
+        let tall = own.filter(|_| !is_table).unwrap_or(content.height);
         let tall = self.limit_height(&style, &edges, tall, height);
         let empty = content.empty && !apart && tall == 0.0 && edges.high() == 0.0;
 
@@ -614,7 +631,8 @@ impl<'a> Layout<'a> {
             bottom: Margin::of(margin_bottom).and(content.bottom),
             empty,
             first: content.first,
-            baseline: content.baseline,
+            // A line that a box with a table is in is under all of it.
+            baseline: content.baseline.filter(|_| !is_table),
             notes: content.notes,
             free,
         })
@@ -807,7 +825,11 @@ impl<'a> Layout<'a> {
                 most.min((area.width - start - margins).max(least))
             }
         };
-        let inside = self.limit_width(&style, &edges, inside, area.width);
+        let mut inside = self.limit_width(&style, &edges, inside, area.width);
+        let is_table = is_table(style.display);
+        if is_table {
+            self.fit_table(node, false, &mut inside)?;
+        }
 
         let own = self.own_height(&style, &edges, height);
         let own = replaced.map(|(_, height)| height).or(own);
@@ -821,7 +843,7 @@ impl<'a> Layout<'a> {
             Some(size) => self.picture(node, size, &edges)?,
             None => self.content(node, inside, own, &edges, (false, false))?,
         };
-        let tall = own.unwrap_or(content.height);
+        let tall = own.filter(|_| !is_table).unwrap_or(content.height);
         let tall = self.limit_height(&style, &edges, tall, height);
 
         let (width, height) = (inside + edges.wide(), tall + edges.high());
@@ -876,14 +898,19 @@ impl<'a> Layout<'a> {
             .margin()
             .map(|one| one.map_or(0.0, |one| one.of(width)));
         let own = style.width.map(|own| edges.inside(&style, own.of(width)));
+        let mut narrow = 0.0;
         let inside = match replaced.map(|(width, _)| width).or(own) {
-            Some(own) => own,
-            None => {
+            Some(own) if !is_table(style.display) => own,
+            own => {
                 let (least, most) = self.inside_widths(node)?;
-                most.min((width - left - right - edges.wide()).max(least))
+                if is_table(style.display) {
+                    narrow = least;
+                }
+                own.unwrap_or(most.min((width - left - right - edges.wide()).max(least)))
             }
         };
         let inside = self.limit_width(&style, &edges, inside, width);
+        let inside = inside.max(narrow);
         let own = self.own_height(&style, &edges, height);
         let own = replaced.map(|(_, height)| height).or(own);
         let content = match replaced {
@@ -910,6 +937,7 @@ impl<'a> Layout<'a> {
         if style.is_mirrored() {
             (top, bottom) = (bottom, top);
         }
+        let own = own.filter(|_| !is_table(style.display));
         let tall = own.unwrap_or(content.height);
         let tall = self.limit_height(&style, edges, tall, height);
         let inner = std::mem::take(&mut content.free);
@@ -1052,6 +1080,9 @@ impl<'a> Layout<'a> {
         if style.clips() && style.is_round() {
             return Err(self.unsupported(node, "`border-radius` with `overflow`"));
         }
+        if is_table(style.display) {
+            return self.table(node, width, height, edges);
+        }
         let (left, top) = (edges.left(), edges.top());
         let mut out = Content {
             empty: true,
@@ -1064,7 +1095,10 @@ impl<'a> Layout<'a> {
         for child in self.children(node)? {
             match child {
                 Child::Block(child) => {
-                    let mut placed = self.block(child, width, height)?;
+                    let mut placed = match is_table(self.style(child).display) {
+                        true => self.table_block(child, width, height),
+                        false => self.block(child, width, height),
+                    }?;
                     let start = margin.and(placed.top);
                     if placed.empty {
                         margin = start.and(placed.bottom);
@@ -2648,6 +2682,11 @@ impl<'a> Layout<'a> {
     /// The narrowest and widest that the inside of a box gets.
     fn inside_widths(&mut self, node: usize) -> Result<(f64, f64), PaintError> {
         if let Some(&widths) = self.widths.get(&node) {
+            return Ok(widths);
+        }
+        if is_table(self.style(node).display) {
+            let widths = self.table_widths(node)?;
+            self.widths.insert(node, widths);
             return Ok(widths);
         }
         let mut widths: (f64, f64) = (0.0, 0.0);

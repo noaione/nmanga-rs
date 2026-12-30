@@ -320,6 +320,7 @@ impl Painter {
             style::fix_black(&mut styles);
         }
         let vertical = style::turn(document, &mut styles)?;
+        let tables = layout::table::tables(document, &mut styles)?;
         let book = Around {
             faces: &sheets.faces,
             css: &sheets.css,
@@ -335,7 +336,7 @@ impl Painter {
         } else {
             (width, height)
         };
-        let mut layout = Layout::new(document, &styles, book, view);
+        let mut layout = Layout::new(document, &styles, &tables, book, view);
         let mut page = layout.page()?;
         // `pages` does it for each page.
         if inside.is_none() {

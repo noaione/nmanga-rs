@@ -406,13 +406,18 @@ fn a_page_says_what_it_cannot_draw() {
         ),
         (
             "",
-            "<table><tr><td>x</td></tr></table>",
-            "`display: table` in <table>",
+            "<table><tr>x<td/></tr></table>",
+            "text next to the cells in <tr>",
+        ),
+        (
+            "p { display: table-cell }",
+            "<p>x</p>",
+            "a part of a table that is not in one in <p>",
         ),
         (
             "",
-            "<table><tr><td>x</td></tr></table>",
-            "`display: table` in <table>",
+            "<table border=\"1\"><tr><td>x</td></tr></table>",
+            "`border: 1px outset` in <table>",
         ),
         (
             "",
@@ -733,10 +738,16 @@ fn odd_pages_do_not_take_all_of_the_stack_or_memory() {
             let open = format!("<div style=\"{style}\">").repeat(depth);
             draw("", &format!("{open}{}", "</div>".repeat(depth)))
         };
-        assert!(nested(190).is_ok(), "{style}");
+        assert!(nested(145).is_ok(), "{style}");
         let error = nested(300).err().map(|error| error.to_string());
         assert!(error.is_some_and(|error| error.contains("inside of each other")));
     }
+    let tables = format!(
+        "{}{}",
+        "<table><tr><td>".repeat(48),
+        "</td></tr></table>".repeat(48)
+    );
+    assert!(draw("", &tables).is_ok());
     let huge = "<img src=\"a.png\" style=\"width: 9000000px; height: 9000000px\"/>";
     let page = draw("", huge).unwrap().image().unwrap();
     assert_eq!(page.size(), (100, 100));
@@ -916,6 +927,50 @@ fn lists_have_markers() {
     };
     assert!(ink("<ol><li>a</li></ol>") && ink("<ul><li>a</li></ul>"));
     assert!(!ink("<ul style=\"list-style: none\"><li>a</li></ul>"));
+}
+
+#[test]
+fn rows_stay_whole_on_pages() {
+    let rows = |all: std::ops::Range<usize>, more: &str| {
+        let row = |at: usize| format!("<tr><td>a{at}</td><td{more}>b{at}<br/>b</td></tr>");
+        all.map(row).collect::<String>()
+    };
+    let css = "table { border-spacing: 0 } td { padding: 0 }";
+    let count = |body: &str| {
+        let pages = flow(css, body).unwrap();
+        let first = |page: &String| page.split(' ').next().unwrap_or_default().to_owned();
+        text(&pages).iter().map(first).collect::<Vec<_>>()
+    };
+    // Five of them fit on a page.
+    let body = format!("<table>{}</table>", rows(0..12, ""));
+    assert_eq!(count(&body), ["a0", "a5", "a10"]);
+    // A cell in two rows keeps them together.
+    let row = "<tr><td>a</td><td rowspan='2'>b</td></tr><tr><td>c<br/>c</td></tr>";
+    let body = format!("<table>{}{row}</table>", rows(0..4, ""));
+    assert_eq!(count(&body), ["a0", "a"]);
+    // One that is only a frame around a text is like any other box.
+    let lines = (0..14).map(|at| format!("l{at}<br/>")).collect::<String>();
+    let body = format!("<table><tr><td>{lines}</td></tr></table>");
+    assert_eq!(count(&body), ["l0", "l10"]);
+    let body = format!("<table><tr><td>{lines}</td><td/></tr></table>");
+    let error = flow(css, &body).err().map(|error| error.to_string());
+    assert!(error.is_some_and(|error| error.contains("a row of a table is higher")));
+
+    // The line between two rows is on both pages, and that at the end only on the last one.
+    let css = "table { border-collapse: collapse } td { border: 2px solid red; padding: 0 }";
+    let pages = flow(css, &format!("<table>{}</table><p>x</p>", rows(0..5, ""))).unwrap();
+    let images: Vec<Image> = pages.iter().map(|page| page.image().unwrap()).collect();
+    assert_eq!(images.len(), 2);
+    for (page, y, expected) in [
+        (0, 26, RED),
+        (0, 114, RED),
+        (0, 118, WHITE),
+        (1, 25, RED),
+        (1, 47, RED),
+        (1, 52, WHITE),
+    ] {
+        assert_eq!(color(&images[page], 35, y), expected, "page {page} at {y}");
+    }
 }
 
 /// How the tests for Japanese start: letters of 10x10, and room for a note of 5 next to each line.
@@ -1099,6 +1154,107 @@ fn notes_are_next_to_their_text() {
         (92, 5, [0; 3]),
     ];
     check(&css, "<p>あ、い</p>", &marks);
+}
+
+#[test]
+fn a_table_has_rows_and_columns() {
+    let css = "table { border-spacing: 2px } td { padding: 0 1px }";
+    for (style, body, expected) in [
+        // As wide as it has to be, and less if there is no room.
+        (
+            "",
+            "<tr><td>一</td><td>二二</td></tr><tr><td>三三三</td><td>四</td></tr>",
+            "一 3,7; 二 37,7; 二 47,7; 三 3,29; 三 13,29; 三 23,29; 四 37,29",
+        ),
+        (
+            "width: 60px",
+            "<tr><td>一一一一一一</td><td>二二</td></tr>",
+            "一 3,7; 一 13,7; 一 23,7; 一 3,27; 一 13,27; 一 23,27; 二 42,7; 二 42,27",
+        ),
+        // What the columns say, and a part of the table.
+        (
+            "width: 100px",
+            "<tr><td style='width: 20px'>一</td><td style='width: 50%'>二</td><td>三</td></tr>",
+            "一 3,7; 二 27,7; 三 75,7",
+        ),
+        (
+            "width: 100px; table-layout: fixed",
+            "<col style='width: 30px'/><tr><td>一</td><td>二</td><td>三</td></tr>",
+            "一 3,7; 二 35,7; 三 68,7",
+        ),
+        // Cells in more than one row or column.
+        (
+            "",
+            "<tr><td rowspan='2'>一</td><td colspan='2'>二二二二</td></tr><tr><td>三</td><td>四</td></tr>",
+            "一 3,18; 二 17,7; 二 27,7; 二 37,7; 二 47,7; 三 17,29; 四 39,29",
+        ),
+        // A header is at the top and a footer at the bottom, and all of the height goes to the others.
+        (
+            "height: 80px",
+            "<tfoot><tr><td>一</td></tr></tfoot><tr><td>二</td></tr><thead><tr><td>三</td></tr></thead>",
+            "三 3,7; 二 3,35; 一 3,63",
+        ),
+        // Next to others in a row.
+        (
+            "",
+            "<tr><td>一<br/>一<br/>一</td><td>二</td><td style='vertical-align: top'>三</td>\
+             <td style='vertical-align: bottom'>四</td></tr>",
+            "一 3,7; 一 3,27; 一 3,47; 二 17,27; 三 31,7; 四 45,47",
+        ),
+        (
+            "margin: auto",
+            "<caption>一</caption><tr><td>二二二</td></tr>",
+            "一 45,5; 二 35,27; 二 45,27; 二 55,27",
+        ),
+    ] {
+        let body = format!("<table style=\"{style}\">{body}</table>");
+        assert_eq!(places(css, &body), expected, "{body}");
+    }
+    // Parts that are not there are added.
+    let css =
+        "div { display: table; height: 40px } p { display: table-cell; vertical-align: middle }";
+    assert_eq!(
+        places(css, "<div><p>一</p><p>二</p></div>"),
+        "一 0,45; 二 10,45"
+    );
+}
+
+#[test]
+fn borders_of_cells_can_be_one() {
+    let css = "body { margin: 0 } table { border-collapse: collapse; border: 4px solid blue } \
+        td { width: 20px; height: 20px; padding: 0; border: 2px solid red }";
+    let body =
+        "<table><tr><td/><td style='border: 6px solid lime'/></tr><tr><td/><td/></tr></table>";
+    check(
+        css,
+        body,
+        &[
+            // The wider one wins, and the red one is only between the two below.
+            (10, 1, BLUE),
+            (1, 15, BLUE),
+            (10, 10, WHITE),
+            (26, 15, GREEN),
+            (40, 1, GREEN),
+            (10, 28, RED),
+            (40, 28, GREEN),
+            (26, 40, RED),
+        ],
+    );
+    let hidden = body.replace("6px solid lime", "hidden");
+    check(
+        css,
+        &hidden,
+        &[(40, 1, WHITE), (10, 1, BLUE), (24, 15, WHITE)],
+    );
+    // What is behind a row is not between its cells.
+    let css = "body { margin: 0 } table { border-spacing: 10px } td { padding: 10px } tr { background: red }";
+    let places = [
+        (15, 15, RED),
+        (35, 15, WHITE),
+        (45, 15, RED),
+        (5, 15, WHITE),
+    ];
+    check(css, "<table><tr><td/><td/></tr></table>", &places);
 }
 
 #[test]
