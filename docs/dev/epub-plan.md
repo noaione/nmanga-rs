@@ -372,17 +372,17 @@ Each item is either drawn, partial, or refused:
 
 #### 3. sometimes
 
-1. `outline`, `aspect-ratio` and `object-position`.
-2. Features of fonts: ligatures, kinds of numbers, kerning, variable fonts, and small capitals such as `petite-caps`.
-3. `initial-letter`, `ruby-align`, `ruby-merge`, `ruby-overhang` and `ruby-position: inter-character`.
-4. Columns
-5. `scale`, `rotate` and `translate` as properties. The same in `transform` works.
-6. Gradients other than `linear-gradient`, those behind vertical text, and `border-image`.
-7. `clip-path`, `mask`, `filter` and blend modes such as `mix-blend-mode`.
-8. Filters, HTML and small capitals in an SVG. Its text is drawn by `usvg` with our choice of fonts. If a text has
-   letters of two scripts, all of them take the font of the second one if that has them all, where a browser has two
-   fonts.
-9. A caption of a table that is in a line, in `flex` or `grid`, or has a `position` of `absolute`.
+| # | item | status | notes |
+| --- | --- | --- | --- |
+| 1 | `outline`, `aspect-ratio` and `object-position` | done | `outline` shorthand and longhands draw outside the border box (solid, dashed, dotted, double, respecting `border-radius` and `outline-offset`). `aspect-ratio` applies to blocks, out-of-flow boxes, inline-blocks, and replaced elements. `object-position` positions `<img>`, `<svg>`, and `content: url(...)`. |
+| 2 | font features | done | `font-feature-settings`, `font-kerning`, `font-variant-ligatures`, `font-variant-numeric`, `font-variant-east-asian`, `font-variant-position`, `font-variation-settings`, `font-stretch`, `font-size-adjust`, and `petite-caps`, `all-petite-caps`, `unicase`, and `titling-caps` via `harfrust`. |
+| 3 | `initial-letter` and ruby properties | done | `initial-letter` floats and scales `::first-letter` (with raised cap offset when sink is smaller than size). `ruby-align`, `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are supported. |
+| 4 | columns | refused | `column-count`, `column-width` and `columns`. |
+| 5 | `scale`, `rotate` and `translate` properties | refused | The same in `transform` works. |
+| 6 | other gradients, vertical gradients, and `border-image` | refused | Gradients other than `linear-gradient`, gradients behind vertical text, and `border-image`. |
+| 7 | `clip-path`, `mask`, `filter` and blend modes | refused | Includes `mix-blend-mode` and `background-blend-mode`. |
+| 8 | SVG gaps | partial | Filters, HTML (`<foreignObject>`) and small capitals in an SVG are refused. Its text is drawn by `usvg` with our choice of fonts; if a text has letters of two scripts, all of them take the font of the second one if that has them all, where a browser uses two fonts. |
+| 9 | unusual table captions | refused | A caption of a table that is in a line, in `flex` or `grid`, or has `position: absolute`. |
 
 #### 4. rare
 
