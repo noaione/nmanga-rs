@@ -65,7 +65,8 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
 5. `--max-dpi` makes a page smaller after it was drawn. Black-and-white scans are averaged over the exact area
    of each pixel. Compared to the softer kernel for other pages, six pages with 1050 DPI were 15 to 19% smaller at
    600 DPI, with sharper edges and more even screentones. A page counts as one if less than 2% of its pixels
-   have another shade, as some of these scans are stored in gray.
+   have another shade than its two most common ones, as some of these scans are stored in gray, and ink is not
+   always black.
 6. Such a scan gets 5 shades if its pixels did not become one in blocks of 2x2 or more, which only have so
    many anyway. They are evenly spaced in light, as those of blocks are. Spaced by how they look, 3% of the pixels
    lost a faint gray to white. Each shade gets the light that its pixels had together, and the ones between make
@@ -197,7 +198,3 @@ Findings from reviewing the `hayro` rendering and B&W scan changes:
   `optimize_gray` then forbids a palette and the shades are not multiples of 17, so the page stays 8-bit gray
   while 1050 to 600 DPI gets a 4-bit palette. Packing block-downscaled scans with 16 or fewer shades (2x2 or
   3x3) would save space without changing a pixel.
-- **Tilted 8-bit B&W scans still get mixed.** `plan.is_bilevel` only checks `bits == Some(1)`, so a slightly
-  turned B&W scan stored in 8-bit gray goes through bilinear mixing in `below.rs` instead of nearest-neighbor.
-- **`are_few_shades` only checks `0` and `255`.** A two-tone scan with `--no-fix-black` or gray stencil ink
-  is not treated as line art when ink covers 2% or more of the page.

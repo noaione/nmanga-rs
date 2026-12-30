@@ -37,7 +37,7 @@ use nmanga_image::posterize::{
 };
 use nmanga_image::resize::{ResizeTarget, resize};
 
-use super::below::only_scan;
+use super::below::{is_two_tone, only_scan};
 use super::black::is_stencil;
 use super::fonts::Fonts;
 pub use super::fonts::{ReplacedFont, Replacement};
@@ -795,7 +795,7 @@ impl Renderer {
         }
         let is_faint = !is_gray && are_faint(&bytes);
         // Some scans in black and white are stored in gray.
-        let is_line_art = is_gray && are_few_shades(&bytes);
+        let is_line_art = is_gray && is_two_tone(&bytes);
         let mut can_lose_shades = false;
         let mut has_few = false;
         let mut image = from_pixels(bytes, size)?;
@@ -947,17 +947,6 @@ fn are_gray<const CHANNELS: usize>(colors: &[[u8; CHANNELS]]) -> bool {
         let apart = |color: &[u8; CHANNELS]| (color[0] ^ color[1]) | (color[1] ^ color[2]);
         colors.iter().fold(0, |any, color| any | apart(color)) == 0
     })
-}
-
-fn is_shade(pixel: u8) -> bool {
-    pixel != 0 && pixel != u8::MAX
-}
-
-/// Whether nearly all gray pixels are black or white. On pages of three books, up to 0.7% of those of a scan
-/// in black and white were not, and 61% or more of a gray one.
-fn are_few_shades(bytes: &[u8]) -> bool {
-    let shades = bytes.iter().filter(|&&pixel| is_shade(pixel)).count();
-    shades * 50 < bytes.len()
 }
 
 /// Whether pixels of red, green and blue have so little color that it is only noise.

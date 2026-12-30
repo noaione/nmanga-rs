@@ -51,7 +51,8 @@ release now is a zip that has `nmanga-gui`.
   multiple of `--max-dpi`, such as 1050 DPI with a limit of 600. The files are about a third as large, and the
   pages as light as before. Pages where that could be seen keep 16 or all shades, and `--bits 8` keeps all.
 - `pdf render --bits 2` and `--bits 3` no longer make such scans lighter.
-- `pdf render` and `load_pdf` also find black-and-white scans that are stored in gray, and keep them as sharp.
+- `pdf render` and `load_pdf` also find black-and-white scans that are stored in gray or have gray ink, and keep
+  them as sharp.
 - `pdf render --no-optimize` and `load_pdf` take less time, for PNG files that are larger than before. They are
   meant for pages that are changed again.
 - Making a gray image smaller takes about half of the time with any kernel, and less with `area`. A few pixels

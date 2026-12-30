@@ -1480,6 +1480,8 @@ fn scans_below_text_look_as_if_all_was_drawn() {
         (0, format!("{turned} 1 0 0 rg 10 10 5 5 re f")),
         (0, format!("q 5 5 20 20 re W n {straight} Q {top}")),
         (0, format!("{straight} /M gs 0.5 g 5 5 20 30 re f")),
+        (0, format!("/H gs {straight} {top}")),
+        (0, format!("q /H gs {turned} Q {top}")),
         (0, format!("{straight} {turned} {top}")),
         (1, format!("{straight} {top}")),
         (1, format!("{turned} {top}")),
@@ -1491,7 +1493,7 @@ fn scans_below_text_look_as_if_all_was_drawn() {
         for below in ["", "0 0 0 0 re f "] {
             pages.push(format!(
                 "/Contents {} 0 R /Resources <</XObject <</I {} 0 R>> \
-                 /ExtGState <</M <</BM /Multiply>>>>>>",
+                 /ExtGState <</M <</BM /Multiply>> /H <</ca 0.5>>>>>>",
                 first + others.len(),
                 first + 2 * cases.len() + image
             ));
@@ -1656,17 +1658,42 @@ fn turned_parts_of_a_scan_stay_black_and_white() {
         .collect();
     let parts = "q 0 0 40 25 re W n 41 0.3 -0.45 62 -0.4 -1.1 cm /I Do Q \
                  q 0 25 40 35 re W n 41 0.3 -0.45 62 -0.4 -1.1 cm /I Do Q";
+    let whole = "41 0.3 -0.45 62 -0.4 -1.1 cm /I Do";
+    let gray: String = (0..360 * 240)
+        .map(|at| {
+            if (at % 240 / 7 + at / 240 / 5) % 3 == 0 {
+                "00"
+            } else {
+                "ff"
+            }
+        })
+        .collect();
+    let gray_image = "/Type /XObject /Subtype /Image /Width 240 /Height 360 /BitsPerComponent 8 \
+                      /ColorSpace /DeviceGray /Filter /ASCIIHexDecode";
     let contents = [
+        stream("", whole),
         stream("", parts),
         stream("", &format!("0.4 g {parts}")),
         stream("", &format!("{parts} 0.5 g 5 5 10 7 re f")),
         stream(image, &(data + ">")),
+        stream(gray_image, &(gray + ">")),
     ];
-    let page = |at: u8| format!("/Contents {at} 0 R /Resources <</XObject <</I 9 0 R>>>>");
-    let pages = [page(6), page(7), page(8)];
+    let page = |at: u8, image: u8| {
+        format!("/Contents {at} 0 R /Resources <</XObject <</I {image} 0 R>>>>")
+    };
+    let pages = [page(8, 11), page(9, 11), page(10, 11), page(7, 12)];
     let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
     let others: Vec<&str> = contents.iter().map(String::as_str).collect();
     save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+    // Gray ink stays as it is, also when the page gets smaller. This one has 432 DPI.
+    let run = pdf(&dir, "render", "-o small -md 300");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let small = codec::open(&dir.path().join("small/i_0002.png")).unwrap();
+    let small: BTreeSet<_> = pixels(&small).0.iter().map(|color| color[0]).collect();
+    assert!(
+        small.len() <= 5 && small.first() == Some(&102) && small.last() == Some(&255),
+        "{small:?}"
+    );
     let run = pdf(&dir, "render", "-o out");
     assert_eq!(run.code, Some(0), "{}", run.err);
     let shades = |page: u8| {
@@ -1676,6 +1703,8 @@ fn turned_parts_of_a_scan_stay_black_and_white() {
     };
     assert_eq!(shades(1), BTreeSet::from([0, 255]));
     assert_eq!(shades(2), BTreeSet::from([102, 255]));
+    // One that is stored in gray too.
+    assert_eq!(shades(4), BTreeSet::from([0, 255]));
     // Only the shape on top adds others, at its sides.
     let page = codec::open(&dir.path().join("out/i_0003.png")).unwrap();
     let colors = pixels(&page).0;

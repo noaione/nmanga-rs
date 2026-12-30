@@ -15,8 +15,8 @@ use hayro::vello_cpu::kurbo::{Affine, PathEl, Point, Rect, flatten};
 use nmanga_image::light::{decoded, encoded};
 
 /// The scan of a page in gray, with white around it. None if it has colors, needs more than turning it a bit,
-/// or if something on top is not simply painted over it. One with `is_bilevel` has only two shades, and can be
-/// in several parts of the same ink.
+/// or if something on top is not simply painted over it. One with `is_bilevel` is stored with only two shades,
+/// and can be in several parts of the same ink.
 pub(super) fn only_scan<'a>(
     page: &'a Page<'a>,
     settings: &InterpreterSettings,
@@ -41,6 +41,7 @@ pub(super) fn only_scan<'a>(
     let size = size.map(usize::from);
     let mut whole: Option<Vec<u8>> = None;
     for scan in found.scans {
+        let is_bilevel = is_bilevel || is_two_tone(&scan.pixels);
         let mut part = turned(&scan.pixels, scan.size, scan.place, size, is_bilevel)?;
         for clip in &scan.clips {
             cut(&mut part, size[0], clip);
@@ -55,6 +56,24 @@ pub(super) fn only_scan<'a>(
         }
     }
     whole
+}
+
+/// Whether nearly all gray pixels have one of two shades, such as ink and paper. On pages of three books, up to
+/// 0.7% of those of a scan in black and white had another one, and 61% or more of a gray one.
+pub(super) fn is_two_tone(pixels: &[u8]) -> bool {
+    const MOST_OTHERS: usize = 50;
+    let is_other = |pixel: &&u8| **pixel != 0 && **pixel != u8::MAX;
+    // This is much faster than counting each shade, and enough for most scans.
+    if pixels.iter().filter(is_other).count() * MOST_OTHERS < pixels.len() {
+        return true;
+    }
+    let mut counts = [0usize; 256];
+    // A prime number does not line up with screentones.
+    let some = pixels.iter().step_by(31);
+    let total = some.len();
+    some.for_each(|&pixel| counts[usize::from(pixel)] += 1);
+    counts.sort_unstable();
+    (total - counts[255] - counts[254]) * MOST_OTHERS < total
 }
 
 struct Scan {
