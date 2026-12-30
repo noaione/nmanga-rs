@@ -3030,6 +3030,33 @@ fn supports_and_layer_work() {
 }
 
 #[test]
+fn font_features_and_variants_are_accepted_and_shape() {
+    let css = "p { margin: 0; font-size: 20px; font-kerning: none; \
+               font-variant-ligatures: no-common-ligatures; \
+               font-variant-numeric: oldstyle-nums tabular-nums; \
+               font-variant-east-asian: proportional-width; \
+               font-variant-position: super; \
+               font-variant-caps: petite-caps; \
+               font-feature-settings: 'liga' 0, 'kern' off; \
+               font-variation-settings: 'wght' 600; \
+               font-stretch: condensed }";
+    let page = draw(css, "<p>Hello 123</p>").unwrap();
+    assert!(!page.words.is_empty());
+
+    // font-size-adjust rescales glyphs relative to x-height, widening the rendered word.
+    let normal = draw("p { margin: 0; font-size: 16px }", "<p>Hello</p>")
+        .unwrap()
+        .words;
+    let adjusted = draw(
+        "p { margin: 0; font-size: 16px; font-size-adjust: 1.0 }",
+        "<p>Hello</p>",
+    )
+    .unwrap()
+    .words;
+    assert!(adjusted[0].width > normal[0].width);
+}
+
+#[test]
 fn outline_aspect_ratio_and_object_position_work() {
     // Outline sits outside the border box with outline-offset.
     check(

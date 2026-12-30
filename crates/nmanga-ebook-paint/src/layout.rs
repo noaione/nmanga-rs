@@ -2366,6 +2366,15 @@ impl<'a> Layout<'a> {
                 && a.font_weight == b.font_weight
                 && a.font_style == b.font_style
                 && a.caps == b.caps
+                && a.font_kerning == b.font_kerning
+                && a.font_variant_ligatures == b.font_variant_ligatures
+                && a.font_variant_numeric == b.font_variant_numeric
+                && a.font_variant_east_asian == b.font_variant_east_asian
+                && a.font_variant_position == b.font_variant_position
+                && a.font_feature_settings == b.font_feature_settings
+                && a.font_variation_settings == b.font_variation_settings
+                && a.font_stretch == b.font_stretch
+                && a.font_size_adjust == b.font_size_adjust
                 && a.letter_spacing == b.letter_spacing
                 && a.word_spacing == b.word_spacing
                 && a.white_space == b.white_space
@@ -2459,12 +2468,13 @@ impl<'a> Layout<'a> {
             let is_made = match (style.caps, runs.last()) {
                 (Caps::Normal, _) => false,
                 (_, Some(&(.., last))) if joins(letter) => last,
-                (Caps::Small, _) if !letter.is_lowercase() => false,
-                (Caps::Small, _) => !face.has_small(letter, Caps::Small)?,
+                (Caps::Small | Caps::Petite, _) if !letter.is_lowercase() => false,
+                (caps @ (Caps::Small | Caps::Petite), _) => !face.has_small(letter, caps)?,
                 // Without them in the font, this is for digits and all others too.
-                (Caps::AllSmall, _) => {
-                    !face.has_small('x', Caps::AllSmall)? || !face.has_small('X', Caps::AllSmall)?
+                (caps @ (Caps::AllSmall | Caps::AllPetite), _) => {
+                    !face.has_small('x', caps)? || !face.has_small('X', caps)?
                 }
+                (Caps::Unicase | Caps::Titling, _) => false,
             };
             let is_same = |(_, last, way, made): &(usize, Arc<Face>, bool, bool)| {
                 Arc::ptr_eq(last, &face) && (*way, *made) == (is_upright, is_made)
@@ -2475,21 +2485,32 @@ impl<'a> Layout<'a> {
         }
 
         let spacing = style.letter_spacing.value;
+        let extra = style.font_features();
         for (number, (start, face, is_upright, is_made)) in runs.iter().enumerate() {
+            let face = face.with_variations(style.font_stretch, &style.font_variation_settings);
             let end = runs
                 .get(number + 1)
                 .map_or(text.len(), |(start, ..)| *start);
             let run = &text[*start..end];
+            let base_size = style.font_size_adjust.map_or(style.em(), |want| {
+                (style.em() * want / face.x_height()).max(0.0)
+            });
             let size = if *is_made {
-                style.em() * SMALL
+                base_size * SMALL
             } else {
-                style.em()
+                base_size
             };
             let mut glyphs = match (is_upright, is_made) {
-                (false, true) => face.shape(&run.to_uppercase(), size, spacing == 0.0)?,
-                (true, true) => face.shape_down(&run.to_uppercase(), size)?,
-                (true, false) => face.shape_down(run, size)?,
-                (false, false) => face.shape_small(run, size, spacing == 0.0, style.caps)?,
+                (false, true) => face.shape_with(
+                    &run.to_uppercase(),
+                    size,
+                    spacing == 0.0,
+                    Caps::Normal,
+                    &extra,
+                )?,
+                (true, true) => face.shape_down_with(&run.to_uppercase(), size, &extra)?,
+                (true, false) => face.shape_down_with(run, size, &extra)?,
+                (false, false) => face.shape_with(run, size, spacing == 0.0, style.caps, &extra)?,
             };
             if *is_made {
                 // A letter can become two, which are both at its place.
@@ -2558,7 +2579,7 @@ impl<'a> Layout<'a> {
                 let one = Letters {
                     node: node_at(*start + first.at),
                     size,
-                    face: Arc::clone(face),
+                    face: Arc::clone(&face),
                     glyphs: placed,
                     width: if hyphen.is_some() {
                         0.0

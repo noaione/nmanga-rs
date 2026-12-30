@@ -269,7 +269,16 @@ words! {
         "ridge" Ridge,
     }
     FontStyle { "normal" Normal, "italic" Italic, "oblique" Oblique }
-    Caps { "normal" Normal, "small-caps" Small, "all-small-caps" AllSmall }
+    FontKerning { "auto" Auto, "normal" Normal, "none" None }
+    Caps {
+        "normal" Normal,
+        "small-caps" Small,
+        "all-small-caps" AllSmall,
+        "petite-caps" Petite,
+        "all-petite-caps" AllPetite,
+        "unicase" Unicase,
+        "titling-caps" Titling,
+    }
     TextAlign {
         "start" Start,
         "left" Left,
@@ -564,7 +573,12 @@ impl WhiteSpace {
     }
 }
 
+pub type FontFeatures = Rc<[([u8; 4], u32)]>;
+pub type FontVariations = Rc<[([u8; 4], f64)]>;
+
 impl Compute for Rc<str> {}
+impl Compute for FontFeatures {}
+impl Compute for FontVariations {}
 
 impl Compute for Length {
     fn compute(&mut self, units: &Units) {
@@ -998,6 +1012,15 @@ properties! {
     "font-weight" FontWeight font_weight: u16 = 400, true;
     "font-style" FontStyle font_style: FontStyle = FontStyle::Normal, true;
     "font-variant-caps" Caps caps: Caps = Caps::Normal, true;
+    "font-variant-ligatures" FontVariantLigatures font_variant_ligatures: FontFeatures = Rc::new([]), true;
+    "font-variant-numeric" FontVariantNumeric font_variant_numeric: FontFeatures = Rc::new([]), true;
+    "font-variant-east-asian" FontVariantEastAsian font_variant_east_asian: FontFeatures = Rc::new([]), true;
+    "font-variant-position" FontVariantPosition font_variant_position: FontFeatures = Rc::new([]), true;
+    "font-feature-settings" FontFeatureSettings font_feature_settings: FontFeatures = Rc::new([]), true;
+    "font-variation-settings" FontVariationSettings font_variation_settings: FontVariations = Rc::new([]), true;
+    "font-kerning" FontKerning font_kerning: FontKerning = FontKerning::Auto, true;
+    "font-stretch" FontStretch font_stretch: f64 = 100.0, true;
+    "font-size-adjust" FontSizeAdjust font_size_adjust: Option<f64> = None, true;
     "line-height" LineHeight line_height: LineHeight = LineHeight::Normal, true;
     "letter-spacing" LetterSpacing letter_spacing: Length = ZERO, true;
     "word-spacing" WordSpacing word_spacing: Length = ZERO, true;
@@ -1071,6 +1094,22 @@ properties! {
 }
 
 impl Style {
+    /// OpenType feature overrides in CSS precedence order.
+    pub fn font_features(&self) -> Vec<([u8; 4], u32)> {
+        let mut out = Vec::new();
+        match self.font_kerning {
+            FontKerning::Auto => {}
+            FontKerning::Normal => out.push((*b"kern", 1)),
+            FontKerning::None => out.push((*b"kern", 0)),
+        }
+        out.extend_from_slice(&self.font_variant_ligatures);
+        out.extend_from_slice(&self.font_variant_numeric);
+        out.extend_from_slice(&self.font_variant_east_asian);
+        out.extend_from_slice(&self.font_variant_position);
+        out.extend_from_slice(&self.font_feature_settings);
+        out
+    }
+
     /// The size of the text in pixels.
     pub fn em(&self) -> f64 {
         self.font_size.value

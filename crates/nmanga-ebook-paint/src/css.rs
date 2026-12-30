@@ -18,12 +18,13 @@ use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BgBox, BgImage, BgSize, BorderStyle, BoxDecorationBreak, BoxSizing, Break, Caps,
     CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis, Float,
-    FontStyle, FontUnit, Gradient, HangingPunctuation, Hyphens, Layers, Length, LineBreak,
-    LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place,
-    Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape, ShapeOutside,
-    SkipInk, TabSize, TableLayout, TextAlign, TextAutospace, TextCombine, TextOrientation,
-    TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
-    Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient, HangingPunctuation,
+    Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
+    Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyPosition, Say, Set,
+    Shadow, Shape, ShapeOutside, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace,
+    TextCombine, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle,
+    Thickness, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -44,15 +45,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("direction", &["ltr"]),
     ("empty-cells", &["show"]),
     ("filter", &["none"]),
-    ("font-feature-settings", &["normal"]),
-    ("font-kerning", &["auto", "normal"]),
-    ("font-size-adjust", &["none"]),
-    ("font-stretch", &["normal"]),
-    ("font-variant-east-asian", &["normal"]),
-    ("font-variant-ligatures", &["normal"]),
-    ("font-variant-numeric", &["normal"]),
-    ("font-variant-position", &["normal"]),
-    ("font-variation-settings", &["normal"]),
     ("initial-letter", &["normal"]),
     ("mask", &["none"]),
     ("mask-image", &["none"]),
@@ -1874,6 +1866,17 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "font-weight" => Set::FontWeight(weight(input)?),
         "font-style" => Set::FontStyle(word(input, FontStyle::parse)?),
         "font-variant-caps" => Set::Caps(word(input, Caps::parse)?),
+        "font-variant-ligatures" => Set::FontVariantLigatures(font_variant_ligatures(input)?),
+        "font-variant-numeric" => Set::FontVariantNumeric(font_variant_tags(input, NUMERIC_TAGS)?),
+        "font-variant-east-asian" => {
+            Set::FontVariantEastAsian(font_variant_tags(input, EAST_ASIAN_TAGS)?)
+        }
+        "font-variant-position" => Set::FontVariantPosition(font_variant_position(input)?),
+        "font-feature-settings" => Set::FontFeatureSettings(font_feature_settings(input)?),
+        "font-variation-settings" => Set::FontVariationSettings(font_variation_settings(input)?),
+        "font-kerning" => Set::FontKerning(word(input, FontKerning::parse)?),
+        "font-stretch" => Set::FontStretch(font_stretch(input)?),
+        "font-size-adjust" => Set::FontSizeAdjust(font_size_adjust(input)?),
         "line-height" => Set::LineHeight(line_height(input)?),
         "letter-spacing" => Set::LetterSpacing(spacing(input)?),
         "word-spacing" => Set::WordSpacing(spacing(input)?),
@@ -2140,6 +2143,193 @@ fn auto(input: &mut Parser) -> Parsed<Auto> {
         Ok(length) => Ok(Some(length)),
         Err(_) => Ok(input.expect_ident_matching("auto").map(|()| None)?),
     }
+}
+
+const NUMERIC_TAGS: &[(&str, [u8; 4])] = &[
+    ("lining-nums", *b"lnum"),
+    ("oldstyle-nums", *b"onum"),
+    ("proportional-nums", *b"pnum"),
+    ("tabular-nums", *b"tnum"),
+    ("diagonal-fractions", *b"frac"),
+    ("stacked-fractions", *b"afrc"),
+    ("ordinal", *b"ordn"),
+    ("slashed-zero", *b"zero"),
+];
+
+const EAST_ASIAN_TAGS: &[(&str, [u8; 4])] = &[
+    ("jis78", *b"jp78"),
+    ("jis83", *b"jp83"),
+    ("jis90", *b"jp90"),
+    ("jis04", *b"jp04"),
+    ("simplified", *b"smpl"),
+    ("traditional", *b"trad"),
+    ("full-width", *b"fwid"),
+    ("proportional-width", *b"pwid"),
+    ("ruby", *b"ruby"),
+];
+
+fn font_variant_ligatures(input: &mut Parser) -> Parsed<FontFeatures> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(Rc::new([]));
+    }
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Rc::new([
+            (*b"liga", 0),
+            (*b"clig", 0),
+            (*b"dlig", 0),
+            (*b"hlig", 0),
+            (*b"calt", 0),
+        ]));
+    }
+    let mut out = Vec::new();
+    while !input.is_exhausted() {
+        let word = input.expect_ident()?.to_ascii_lowercase();
+        match word.as_str() {
+            "common-ligatures" => out.extend([(*b"liga", 1), (*b"clig", 1)]),
+            "no-common-ligatures" => out.extend([(*b"liga", 0), (*b"clig", 0)]),
+            "discretionary-ligatures" => out.push((*b"dlig", 1)),
+            "no-discretionary-ligatures" => out.push((*b"dlig", 0)),
+            "historical-ligatures" => out.push((*b"hlig", 1)),
+            "no-historical-ligatures" => out.push((*b"hlig", 0)),
+            "contextual" => out.push((*b"calt", 1)),
+            "no-contextual" => out.push((*b"calt", 0)),
+            _ => return Err(input.new_error_for_next_token()),
+        }
+    }
+    if out.is_empty() {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok(Rc::from(out))
+}
+
+fn font_variant_tags(input: &mut Parser, table: &[(&str, [u8; 4])]) -> Parsed<FontFeatures> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(Rc::new([]));
+    }
+    let mut out = Vec::new();
+    while !input.is_exhausted() {
+        let word = input.expect_ident()?.to_ascii_lowercase();
+        let Some(&(_, tag)) = table.iter().find(|&&(name, _)| name == word) else {
+            return Err(input.new_error_for_next_token());
+        };
+        out.push((tag, 1));
+    }
+    if out.is_empty() {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok(Rc::from(out))
+}
+
+fn font_variant_position(input: &mut Parser) -> Parsed<FontFeatures> {
+    let word = input.expect_ident()?.to_ascii_lowercase();
+    Ok(match word.as_str() {
+        "normal" => Rc::new([]),
+        "sub" => Rc::new([(*b"subs", 1)]),
+        "super" => Rc::new([(*b"sups", 1)]),
+        _ => return Err(input.new_error_for_next_token()),
+    })
+}
+
+fn opentype_tag(input: &mut Parser) -> Parsed<[u8; 4]> {
+    let text = input.expect_string()?;
+    let bytes = text.as_bytes();
+    if bytes.len() != 4 || !bytes.iter().all(|b| (0x20..=0x7e).contains(b)) {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+fn font_feature_settings(input: &mut Parser) -> Parsed<FontFeatures> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(Rc::new([]));
+    }
+    let list = input.parse_comma_separated(|input| {
+        let tag = opentype_tag(input)?;
+        let value = if input.is_exhausted()
+            || input
+                .try_parse(|input| input.expect_ident_matching("on"))
+                .is_ok()
+        {
+            1
+        } else if input
+            .try_parse(|input| input.expect_ident_matching("off"))
+            .is_ok()
+        {
+            0
+        } else {
+            let n = input.expect_integer()?;
+            if n < 0 {
+                return Err(input.new_error_for_next_token());
+            }
+            n as u32
+        };
+        Ok((tag, value))
+    })?;
+    Ok(Rc::from(list))
+}
+
+fn font_variation_settings(input: &mut Parser) -> Parsed<FontVariations> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(Rc::new([]));
+    }
+    let list = input.parse_comma_separated(|input| {
+        let tag = opentype_tag(input)?;
+        let value = f64::from(input.expect_number()?);
+        Ok((tag, value))
+    })?;
+    Ok(Rc::from(list))
+}
+
+fn font_stretch(input: &mut Parser) -> Parsed<f64> {
+    if let Ok(pct) = input.try_parse(|input| input.expect_percentage()) {
+        if pct <= 0.0 {
+            return Err(input.new_error_for_next_token());
+        }
+        return Ok(f64::from(pct) * 100.0);
+    }
+    word(input, |word| {
+        Some(match word {
+            "ultra-condensed" => 50.0,
+            "extra-condensed" => 62.5,
+            "condensed" => 75.0,
+            "semi-condensed" => 87.5,
+            "normal" => 100.0,
+            "semi-expanded" => 112.5,
+            "expanded" => 125.0,
+            "extra-expanded" => 150.0,
+            "ultra-expanded" => 200.0,
+            _ => return None,
+        })
+    })
+}
+
+fn font_size_adjust(input: &mut Parser) -> Parsed<Option<f64>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let n = f64::from(input.expect_number()?);
+    if n < 0.0 || !n.is_finite() {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok(Some(n))
 }
 
 fn aspect_ratio(input: &mut Parser) -> Parsed<Option<f64>> {

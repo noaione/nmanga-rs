@@ -271,27 +271,61 @@ impl Face {
         self.font.charmap().map_unicode(letter).is_some()
     }
 
-    /// The glyphs for `text` from left to right. Without `ligatures`, each letter has its own.
-    pub fn shape(&self, text: &str, size: f64, ligatures: bool) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, ligatures, false, Caps::Normal)
+    pub fn x_height(&self) -> f64 {
+        self.x_height
     }
 
-    /// The same with the small capitals of the font.
-    pub fn shape_small(
+    /// Applies `font-stretch` (`wdth`) and `font-variation-settings` when supported by this font.
+    pub fn with_variations(self: &Arc<Self>, stretch: f64, custom: &[([u8; 4], f64)]) -> Arc<Self> {
+        if (stretch - 100.0).abs() < f64::EPSILON && custom.is_empty() {
+            return Arc::clone(self);
+        }
+        let axes = self.font.axes();
+        let mut all = Vec::new();
+        if (stretch - 100.0).abs() >= f64::EPSILON && axes.get_by_tag(Tag::new(b"wdth")).is_some() {
+            all.push(Variation::new(Tag::new(b"wdth"), stretch as f32));
+        }
+        for &(tag, value) in custom {
+            if axes.get_by_tag(Tag::new(&tag)).is_some() {
+                all.push(Variation::new(Tag::new(&tag), value as f32));
+            }
+        }
+        if all.is_empty() {
+            return Arc::clone(self);
+        }
+        match Self::new(self.font.instance_builder().variations(all).build()) {
+            Some(found) => Arc::new(Self {
+                fake: self.fake,
+                name: self.name.clone(),
+                index: self.index,
+                ..found
+            }),
+            None => Arc::clone(self),
+        }
+    }
+
+    /// The glyphs for `text` from left to right. Without `ligatures`, each letter has its own.
+    pub fn shape(&self, text: &str, size: f64, ligatures: bool) -> Result<Vec<Glyph>, PaintError> {
+        self.place(text, size, ligatures, false, Caps::Normal, &[])
+    }
+
+    /// The same with the small capitals and OpenType feature overrides of the style.
+    pub fn shape_with(
         &self,
         text: &str,
         size: f64,
         ligatures: bool,
         caps: Caps,
+        extra: &[([u8; 4], u32)],
     ) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, ligatures, false, caps)
+        self.place(text, size, ligatures, false, caps, extra)
     }
 
     /// Whether the font has its own small capital for a letter.
     pub fn has_small(&self, letter: char, caps: Caps) -> Result<bool, PaintError> {
         let text = letter.to_string();
         let ids = |caps| {
-            let all = self.place(&text, 1.0, true, false, caps);
+            let all = self.place(&text, 1.0, true, false, caps, &[]);
             all.map(|all| all.iter().map(|one| one.id).collect::<Vec<_>>())
         };
         Ok(ids(caps)? != ids(Caps::Normal)?)
@@ -299,7 +333,17 @@ impl Face {
 
     /// The glyphs for `text` from top to bottom, from the middle of the line. Each advance goes down.
     pub fn shape_down(&self, text: &str, size: f64) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, true, true, Caps::Normal)
+        self.place(text, size, true, true, Caps::Normal, &[])
+    }
+
+    /// The same with OpenType feature overrides.
+    pub fn shape_down_with(
+        &self,
+        text: &str,
+        size: f64,
+        extra: &[([u8; 4], u32)],
+    ) -> Result<Vec<Glyph>, PaintError> {
+        self.place(text, size, true, true, Caps::Normal, extra)
     }
 
     fn place(
@@ -309,6 +353,7 @@ impl Face {
         ligatures: bool,
         down: bool,
         caps: Caps,
+        extra: &[([u8; 4], u32)],
     ) -> Result<Vec<Glyph>, PaintError> {
         let mut buffer = Buffer::new();
         buffer.push_str(text);
@@ -328,11 +373,23 @@ impl Face {
             true => Vec::new(),
             false => vec![off(b"liga"), off(b"clig")],
         };
-        if caps != Caps::Normal {
-            features.push(on(b"smcp"));
+        match caps {
+            Caps::Normal => {}
+            Caps::Small => features.push(on(b"smcp")),
+            Caps::AllSmall => {
+                features.push(on(b"smcp"));
+                features.push(on(b"c2sc"));
+            }
+            Caps::Petite => features.push(on(b"pcap")),
+            Caps::AllPetite => {
+                features.push(on(b"pcap"));
+                features.push(on(b"c2pc"));
+            }
+            Caps::Unicase => features.push(on(b"unic")),
+            Caps::Titling => features.push(on(b"titl")),
         }
-        if caps == Caps::AllSmall {
-            features.push(on(b"c2sc"));
+        for &(tag, value) in extra {
+            features.push(Feature::new(Tag::new(&tag), value, ..));
         }
         let options = ShapeOptions::new().features(&features);
         shape(&ShaperFont::new(&self.font), &mut buffer, options)
