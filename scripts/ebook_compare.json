@@ -215,5 +215,17 @@
   {"name": "marker-inside", "css": "li::marker{color:red;content:counter(list-item) ') '} ol{list-style-position:inside;margin:0}", "body": "<ol><li>a</li><li>b</li></ol>"},
   {"name": "vtrim", "css": "p{writing-mode:vertical-rl;height:96px;margin:0;font-family:'Hiragino Mincho ProN';text-spacing-trim:trim-start}", "body": "<p>「あ」いうえ「かき」、く。「け」こ</p>", "lang": "ja"},
   {"name": "fl-vars", "css": "p{--c:red;width:150px;margin:0} p::first-line{color:var(--c);background:#ff0}", "body": "<p>The first line of this text is here</p>"},
-  {"name": "tabs-past", "css": "pre{font:14px Menlo;margin:2px;width:60px}", "body": "<pre>abc\tdef\tghi\tx</pre>"}
+  {"name": "tabs-past", "css": "pre{font:14px Menlo;margin:2px;width:60px}", "body": "<pre>abc\tdef\tghi\tx</pre>"},
+  {"name": "v-outline", "css": "div{writing-mode:vertical-rl;width:70px;height:80px;margin:16px;background:#cde;outline:4px solid red;outline-offset:4px;font-family:'Hiragino Mincho ProN'}", "body": "<div>縦書き</div>", "lang": "ja"},
+  {"name": "v-ar", "css": "div{writing-mode:vertical-rl;width:60px;aspect-ratio:1/2;background:#cde;font-family:'Hiragino Mincho ProN'}", "body": "<div>縦</div>", "lang": "ja"},
+  {"name": "v-op", "css": "div{writing-mode:vertical-rl} img{width:80px;height:80px;object-fit:none;object-position:right bottom;background:#eee}", "body": "<div><img src='QQ'/></div>"},
+  {"name": "v-shadow-lr", "css": "div{writing-mode:vertical-lr;width:100px;height:80px;margin:20px;background:#fff;border-radius:12px;box-shadow:8px 4px 0 #888;font-family:'Hiragino Mincho ProN'} p{margin:0;text-shadow:3px 1px red}", "body": "<div><p>縦書きの文</p></div>", "lang": "ja"},
+  {"name": "cq-layer", "css": "@layer a,b; @supports (display:grid){@layer b{.box{container:card/inline-size;width:180px}} @container card (min-width:150px){@layer b{p{color:red;margin:0}}} @container card (min-width:150px){@layer a{p{color:blue}}}}", "body": "<div class='box'><p>layered</p></div>"},
+  {"name": "cq-named-nest", "css": ".o{container:o/size;width:240px;height:100px} .i{container:i/inline-size;width:100px} @container o (min-width:200px){.t{height:40cqb;background:#cde}} @container i (max-width:120px){.t{width:60cqi;margin:0}}", "body": "<div class='o'><div class='i'><p class='t'>cq</p></div></div>"},
+  {"name": "clone-shadow", "css": "p{width:150px;line-height:30px} span{background:#fe8;border:2px solid #444;padding:2px 8px;border-radius:6px;box-shadow:3px 3px 0 #888;box-decoration-break:clone;-webkit-box-decoration-break:clone}", "body": "<p>a <span>boxed text across lines</span> b</p>"},
+  {"name": "ol-nested", "css": "div{padding:10px;border-radius:12px;background:#eee} span{outline:2px solid red;outline-offset:2px}", "body": "<div><span>outlined</span></div>"},
+  {"name": "ff-combo", "css": "p{margin:3px;font:22px 'Hoefler Text'} .x{font-variant:small-caps tabular-nums;font-feature-settings:'liga' 0}", "body": "<p>AVA fi 1234</p><p class='x'>AVA fi 1234</p>"},
+  {"name": "stroke-shadow", "css": "p{font-size:38px;margin:4px;font-weight:bold;color:#fff;-webkit-text-stroke:3px #06c;paint-order:stroke fill;text-shadow:4px 4px 2px #0008}", "body": "<p>Pop</p>"},
+  {"name": "ar-grid", "css": "section{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:200px} div{aspect-ratio:2/1;background:#cde}", "body": "<section><div>a</div><div>b</div></section>"},
+  {"name": "bi-rel-clone", "css": "span{background:#cde;border:2px solid #456;padding:2px 6px;box-decoration-break:clone} div{background:#fc8;margin:4px 0}", "body": "<span>before<div>mid</div>after</span>"}
 ]

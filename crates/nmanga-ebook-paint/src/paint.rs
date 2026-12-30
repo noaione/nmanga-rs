@@ -881,7 +881,6 @@ fn look_inner<'a>(
         let box_offset = |x: f64, y: f64| -> (f64, f64) {
             if is_vertical {
                 match style.writing_mode {
-                    WritingMode::VerticalLeft => (y, x),
                     WritingMode::SidewaysLeft => (-y, x),
                     _ => (y, -x),
                 }
@@ -1745,7 +1744,6 @@ fn render_text(context: &mut RenderContext, text: &Text) {
         }
         let (ox, oy) = if is_vertical {
             match text.style.writing_mode {
-                WritingMode::VerticalLeft => (shadow.y.value, shadow.x.value),
                 WritingMode::SidewaysLeft => (-shadow.y.value, shadow.x.value),
                 _ => (shadow.y.value, -shadow.x.value),
             }

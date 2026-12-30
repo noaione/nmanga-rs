@@ -1741,19 +1741,26 @@ pub fn styles(
 
         let vertical = style.is_vertical();
         let container_size = {
-            let mut found = view;
+            let (mut w, mut h) = (None, None);
             let mut cur = node.parent;
             while let Some(id) = cur {
                 if let Some(cs) = all.get(id).and_then(Option::as_deref)
                     && cs.container_type != ContainerType::Normal
                     && let Some(&sz) = containers.get(&id)
                 {
-                    found = sz;
-                    break;
+                    if w.is_none() {
+                        w = Some(sz.0);
+                    }
+                    if h.is_none() && cs.container_type == ContainerType::Size {
+                        h = Some(sz.1);
+                    }
+                    if w.is_some() && h.is_some() {
+                        break;
+                    }
                 }
                 cur = document.nodes[id].parent;
             }
-            found
+            (w.unwrap_or(view.0), h.unwrap_or(view.1))
         };
         let root = all
             .first()
