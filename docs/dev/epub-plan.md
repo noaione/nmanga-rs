@@ -110,7 +110,9 @@ It works in five steps, and each can be tested without the next one:
 | layout | our own | |
 | painting | `vello_cpu` and `kurbo` | yes, from `hayro` |
 | images | `nmanga-image` | yes |
-| WOFF and WOFF2 | such as `wuff`, MIT | no |
+| WOFF and WOFF2 | `wuff`, MIT | no |
+| shapes of SVG | `usvg`, painted by our own | no |
+| `data:` links | `data-url` | no |
 
 Use the versions that `hayro` has. With the window there are two of `skrifa` and `vello_cpu` already, and there should
 not be a third. `blitz` does all of this, but is a beta and has `stylo`, the whole CSS engine of Firefox.
@@ -136,9 +138,9 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 ### 1. fixed pages
 
-Done: the first list, for a page that says how large it is. All 211 pages of the book from Kobo are drawn, and 12182 of
-its 12183 words that could be compared are less than a pixel from where Chromium 159 has them. `epub render` does not
-use it yet.
+Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
+its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
+`epub render` uses it with `--engine nmanga`, and draws 52 of the 87 books of the W3C that show something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
 macOS, and with the others the text of that book is a fifth of its size too high in the bubbles.
@@ -156,9 +158,9 @@ And what the specification has around it:
 
 - Rolls. The specification only asks for one strip without gaps, and says nothing about files, as it is about
   screens. So all documents are drawn as wide as the widest one, and are saved as one image each. Put below each
-  other they are the strip, with no row missing or twice. One that is higher than 16384 is cut there, which is the
-  largest page that `epub render` takes now.
-- The layout of the book and of each document, which `read_package` does not read yet, and images in the spine.
+  other they are the strip, with no row missing or twice. One that is higher than 16384 has to be cut there, which is
+  the largest page that `epub render` takes. For now it fails, and says so.
+- The layout of the book and of each document, and images in the spine.
 - WOFF, WOFF2 and scrambled fonts. Unscrambling needs SHA-1 of the identifier of the book.
 
 The page is drawn on the pixels of its largest image, as now, so the image keeps every pixel that has no text on it.
@@ -256,8 +258,8 @@ Remove [all of it](#what-is-thrown-away), and update the guides and `CHANGELOG.m
 - MathML
 - `float`, and larger tables
 - Hyphens where a word is broken
-- Shapes and text in an SVG, and SVG files as images. `resvg` may do that, from the people who make `vello_cpu`. Look at
-  what it brings with it first.
+- Text and filters in an SVG. `usvg` can do the text, but brings a second version of `harfrust`.
+- Gradients as a background.
 
 Until then they are not supported, and a page with them says so.
 
