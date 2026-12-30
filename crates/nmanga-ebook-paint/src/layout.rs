@@ -294,6 +294,8 @@ struct Split {
     node: usize,
     first: bool,
     last: bool,
+    start: usize,
+    end: Option<usize>,
 }
 
 enum Child {
@@ -696,8 +698,9 @@ impl<'a> Layout<'a> {
         let mut all = Vec::new();
         let mut line = Vec::new();
         let mut splits = Vec::new();
-        self.gather(node, &mut all, &mut line, &mut splits)?;
-        self.end_line(&mut all, &mut line, &mut splits);
+        let mut line_splits = Vec::new();
+        self.gather(node, &mut all, &mut line, &mut splits, &mut line_splits)?;
+        self.end_line(&mut all, &mut line, &mut splits, &mut line_splits);
         Ok(all)
     }
 
@@ -707,6 +710,7 @@ impl<'a> Layout<'a> {
         all: &mut Vec<Child>,
         line: &mut Vec<usize>,
         splits: &mut Vec<Split>,
+        line_splits: &mut Vec<Split>,
     ) -> Result<(), PaintError> {
         for child in self.children_of(node) {
             if self.document.element(child).is_none() {
@@ -721,7 +725,7 @@ impl<'a> Layout<'a> {
             if self.is_float(child) {
                 line.push(child);
             } else if self.is_block(child) {
-                self.end_line(all, line, splits);
+                self.end_line(all, line, splits, line_splits);
                 all.push(Child::Block(child));
             } else if !style.is_out() && !self.is_atom(child) && self.has_block(child) {
                 // Split the inline element around block children per CSS 2.1 §9.2.1.1.
@@ -733,25 +737,38 @@ impl<'a> Layout<'a> {
                     || style.opacity < 1.0
                     || style.is_positioned();
                 if looks {
-                    self.end_line(all, line, splits);
+                    let start = line.len();
+                    let active_len = splits.len();
                     splits.push(Split {
                         node: child,
                         first: true,
                         last: false,
+                        start,
+                        end: None,
                     });
-                    self.gather(child, all, line, splits)?;
-                    self.end_line(all, line, splits);
-                    splits.pop();
-                    if let Some(last) = all.iter_mut().rev().find_map(|one| match one {
-                        Child::Lines(_, line_splits) => {
-                            line_splits.iter_mut().find(|s| s.node == child)
+                    self.gather(child, all, line, splits, line_splits)?;
+                    let mut closed = splits.pop().unwrap();
+                    if closed.first {
+                        // Never crossed a block boundary on this line: keep start/end together.
+                        if !line.is_empty() && line.len() > closed.start {
+                            closed.last = true;
+                            closed.end = Some(line.len());
+                            line_splits.push(closed);
                         }
+                    } else if !line.is_empty() {
+                        // Trailing text after the last block inside `child`: close it right here.
+                        closed.last = true;
+                        closed.end = Some(line.len());
+                        line_splits.push(closed);
+                    } else if let Some(last) = all.iter_mut().rev().find_map(|one| match one {
+                        Child::Lines(_, ls) => ls.iter_mut().find(|s| s.node == child),
                         _ => None,
                     }) {
                         last.last = true;
                     }
+                    let _ = active_len;
                 } else {
-                    self.gather(child, all, line, splits)?;
+                    self.gather(child, all, line, splits, line_splits)?;
                 }
             } else {
                 line.push(child);
@@ -760,16 +777,24 @@ impl<'a> Layout<'a> {
         Ok(())
     }
 
-    fn end_line(&self, all: &mut Vec<Child>, line: &mut Vec<usize>, splits: &mut [Split]) {
+    fn end_line(
+        &self,
+        all: &mut Vec<Child>,
+        line: &mut Vec<usize>,
+        splits: &mut [Split],
+        line_splits: &mut Vec<Split>,
+    ) {
         let line = std::mem::take(line);
+        let mut current: Vec<Split> = splits.to_vec();
+        current.append(line_splits);
         if line.iter().all(|&one| self.is_blank(one)) {
             let free = line.into_iter();
             let free = free.filter(|&one| self.document.element(one).is_some());
             all.extend(free.map(Child::Free));
         } else {
-            let current = splits.to_vec();
             for split in splits {
                 split.first = false;
+                split.start = 0;
             }
             all.push(Child::Lines(line, current));
         }
@@ -1330,7 +1355,18 @@ impl<'a> Layout<'a> {
         let [_, right, _, left] = style
             .margin()
             .map(|one| one.map_or(0.0, |one| one.of(width)));
-        let own = style.width.map(|own| edges.inside(&style, own.of(width)));
+        let own_raw = self.own_height(&style, &edges, height);
+        let own = style
+            .width
+            .map(|own| edges.inside(&style, own.of(width)))
+            .or_else(|| {
+                let h = own_raw?;
+                let ratio = style.aspect_ratio?;
+                Some(match style.box_sizing {
+                    BoxSizing::Content => h * ratio,
+                    BoxSizing::Border => ((h + edges.high()) * ratio - edges.wide()).max(0.0),
+                })
+            });
         let mut narrow = 0.0;
         let inside = match replaced.map(|(width, _)| width).or(own) {
             Some(own) if !is_table(style.display) => own,
@@ -1344,7 +1380,6 @@ impl<'a> Layout<'a> {
         };
         let inside = self.limit_width(&style, &edges, inside, width);
         let inside = inside.max(narrow);
-        let own_raw = self.own_height(&style, &edges, height);
         let _from_ratio = own_raw.is_none() && replaced.is_none() && style.aspect_ratio.is_some();
         let own = replaced
             .map(|(_, height)| height)
@@ -2137,24 +2172,39 @@ impl<'a> Layout<'a> {
                 .iter()
                 .any(|&one| one < first && !self.is_blank(one));
         if style.display == Display::ListItem && style.list_place == ListPlace::Inside && is_first {
-            // shortcut: a dot of the font, while Chromium draws one that is a little larger.
-            let text = match style.list_style {
+            let marker_node = self.document.nodes[container]
+                .children
+                .iter()
+                .copied()
+                .find(|&child| {
+                    self.document
+                        .element(child)
+                        .is_some_and(|one| one.name == "::marker")
+                });
+            let text_node = marker_node.unwrap_or(container);
+            let custom_text = marker_node
+                .filter(|&m| self.style(m).content.is_some())
+                .map(|m| self.document.text(m));
+            let text = custom_text.unwrap_or_else(|| match style.list_style {
                 ListStyle::Disc => "\u{2022} ".to_owned(),
                 ListStyle::Circle => "\u{25E6} ".to_owned(),
                 ListStyle::Square => "\u{25AA} ".to_owned(),
                 kind => self.number(container, kind),
-            };
-            units.push(Unit::Text(container, text));
-        }
-        for split in splits {
-            units.push(Unit::Open(split.node));
+            });
+            units.push(Unit::Text(text_node, text));
         }
         // Not only left out later: a font can have another shape for a letter after a space.
         let mut space = true;
-        for &node in nodes {
+        for (idx, &node) in nodes.iter().enumerate() {
+            for split in splits.iter().filter(|s| s.start == idx) {
+                units.push(Unit::Open(split.node));
+            }
             self.take_apart(container, node, &mut units, &mut space)?;
+            for split in splits.iter().rev().filter(|s| s.end == Some(idx + 1)) {
+                units.push(Unit::Close(split.node));
+            }
         }
-        for split in splits.iter().rev() {
+        for split in splits.iter().rev().filter(|s| s.end.is_none()) {
             units.push(Unit::Close(split.node));
         }
         let mut units = self.shaped(units)?;

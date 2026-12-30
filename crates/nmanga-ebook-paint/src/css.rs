@@ -812,19 +812,21 @@ fn container_feature(
             });
         }
         let value = container_length(input)?;
+        // `cssparser` returns percentages as `f32`, so `80%` of `250px` is `200.000003`.
+        let eps = 1e-4;
         let matched = match name.as_str() {
-            "width" => width == value,
-            "min-width" => width >= value,
-            "max-width" => width <= value,
-            "inline-size" => inline == value,
-            "min-inline-size" => inline >= value,
-            "max-inline-size" => inline <= value,
-            "height" => size_contained && height == value,
-            "min-height" => size_contained && height >= value,
-            "max-height" => size_contained && height <= value,
-            "block-size" => size_contained && block == value,
-            "min-block-size" => size_contained && block >= value,
-            "max-block-size" => size_contained && block <= value,
+            "width" => (width - value).abs() <= eps,
+            "min-width" => width >= value - eps,
+            "max-width" => width <= value + eps,
+            "inline-size" => (inline - value).abs() <= eps,
+            "min-inline-size" => inline >= value - eps,
+            "max-inline-size" => inline <= value + eps,
+            "height" => size_contained && (height - value).abs() <= eps,
+            "min-height" => size_contained && height >= value - eps,
+            "max-height" => size_contained && height <= value + eps,
+            "block-size" => size_contained && (block - value).abs() <= eps,
+            "min-block-size" => size_contained && block >= value - eps,
+            "max-block-size" => size_contained && block <= value + eps,
             _ => return Err(input.new_error_for_next_token()),
         };
         return Ok(matched);
