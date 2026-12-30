@@ -2738,3 +2738,33 @@ fn structural_and_logical_selectors_match() {
         ["1"]
     );
 }
+
+#[test]
+fn nested_rules_apply() {
+    let css = "div {
+        width: 10px; height: 10px; background: blue;
+        p { margin: 0; width: 10px; height: 10px; background: red; }
+        &amp;.alt { background: #0f0; }
+        &gt; span { display: block; width: 10px; height: 10px; background: red; }
+        @media screen and (min-width: 50px) {
+            i { display: block; width: 10px; height: 10px; background: #0f0; }
+        }
+    }";
+    check(
+        css,
+        "<div><p/></div><div class='alt'><span></span><i></i></div><div class='alt'/>",
+        &[(5, 5, RED), (5, 15, RED), (5, 25, GREEN), (5, 25, GREEN)],
+    );
+    // Verify `&.alt` applies green on its own box (y=20..30 for the third div, shifted by span+i overflow).
+    check(
+        "div { width: 10px; height: 10px; background: blue; &amp;.alt { background: #0f0; } }",
+        "<div/><div class='alt'/>",
+        &[(5, 5, BLUE), (5, 15, GREEN)],
+    );
+    // Relative child rule does not match grandchildren.
+    let css = "div { width: 10px; height: 10px; span { display: block; width: 10px; height: 10px; background: blue; } &gt; span { display: block; width: 10px; height: 10px; background: red; } }";
+    let body = "<div><section><span/></section></div>";
+    check(css, body, &[(5, 5, BLUE)]);
+    let body = "<div><span/></div>";
+    check(css, body, &[(5, 5, RED)]);
+}

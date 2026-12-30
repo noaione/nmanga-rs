@@ -376,12 +376,145 @@ impl<'i> QualifiedRuleParser<'i> for Reader<'_> {
         _: &ParserState,
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
-        self.items.push(Item::Rule(Rule {
-            selectors,
-            declarations: body(input),
-            origin: 1,
-        }));
+        rule_body(&selectors, input, self.view, self.items_ref(), 0);
         Ok(())
+    }
+}
+
+impl Reader<'_> {
+    fn items_ref(&mut self) -> &mut Vec<Item> {
+        &mut self.items
+    }
+}
+
+const MAX_NEST_DEPTH: usize = 16;
+
+fn rule_body(
+    parent: &[Selector],
+    input: &mut Parser,
+    view: (f64, f64),
+    items: &mut Vec<Item>,
+    depth: usize,
+) {
+    let mut nest = Nest {
+        parent,
+        view,
+        items,
+        depth,
+        pending: Vec::new(),
+    };
+    for _ in RuleBodyParser::new(input, &mut nest) {}
+    nest.flush();
+}
+
+struct Nest<'a> {
+    parent: &'a [Selector],
+    view: (f64, f64),
+    items: &'a mut Vec<Item>,
+    depth: usize,
+    pending: Vec<Declaration>,
+}
+
+impl Nest<'_> {
+    fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            self.items.push(Item::Rule(Rule {
+                selectors: self.parent.to_vec(),
+                declarations: std::mem::take(&mut self.pending),
+                origin: 1,
+            }));
+        }
+    }
+}
+
+impl<'i> DeclarationParser<'i> for Nest<'_> {
+    type Declaration = ();
+    type Error = ();
+
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        state: &ParserState,
+    ) -> Parsed<()> {
+        let mut body = Body;
+        self.pending.extend(body.parse_value(name, input, state)?);
+        Ok(())
+    }
+}
+
+impl<'i> QualifiedRuleParser<'i> for Nest<'_> {
+    type Prelude = Vec<Selector>;
+    type QualifiedRule = ();
+    type Error = ();
+
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Parsed<Vec<Selector>> {
+        if self.depth >= MAX_NEST_DEPTH {
+            return Err(input.new_error_for_next_token());
+        }
+        let parent = self.parent;
+        input.parse_comma_separated(|input| nested_selector(input, parent))
+    }
+
+    fn parse_block(
+        &mut self,
+        selectors: Vec<Selector>,
+        _: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Parsed<()> {
+        self.flush();
+        rule_body(&selectors, input, self.view, self.items, self.depth + 1);
+        Ok(())
+    }
+}
+
+impl<'i> AtRuleParser<'i> for Nest<'_> {
+    type Prelude = At;
+    type AtRule = ();
+    type Error = ();
+
+    fn parse_prelude(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i>) -> Parsed<At> {
+        let name = name.to_ascii_lowercase();
+        Ok(match name.as_str() {
+            "media" => At::Media(media(input, self.view)),
+            "container" | "layer" | "scope" | "supports" => {
+                rest(input);
+                At::Unsupported(name)
+            }
+            _ => return Err(input.new_error_for_next_token()),
+        })
+    }
+
+    fn rule_without_block(&mut self, prelude: At, _: &ParserState) -> Result<(), ()> {
+        if let At::Unsupported(name) = prelude {
+            self.items.push(Item::Unsupported(name));
+        }
+        Ok(())
+    }
+
+    fn parse_block(&mut self, prelude: At, _: &ParserState, input: &mut Parser<'i>) -> Parsed<()> {
+        match prelude {
+            At::Media(true) => {
+                self.flush();
+                rule_body(self.parent, input, self.view, self.items, self.depth + 1);
+            }
+            At::Unsupported(name) => {
+                rest(input);
+                self.items.push(Item::Unsupported(name));
+            }
+            _ => rest(input),
+        }
+        Ok(())
+    }
+}
+
+impl RuleBodyItemParser<'_, (), ()> for Nest<'_> {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+
+    fn parse_qualified(&self) -> bool {
+        true
     }
 }
 
@@ -2317,6 +2450,7 @@ enum Simple {
     Empty,
     Root,
     Scope,
+    Nest,
     Link,
     Lang(Vec<String>),
     /// `::before`, `::after` or `::first-letter`, as a child of the element that it is for.
@@ -2539,6 +2673,7 @@ impl Simple {
             }
             Self::Root => document.nodes[at].parent.is_none(),
             Self::Scope => scope.map_or(document.nodes[at].parent.is_none(), |scope| at == scope),
+            Self::Nest => false,
             Self::Link => element.name == "a" && get("href").is_some(),
             Self::Lang(ranges) => document
                 .language(at)
@@ -2602,7 +2737,7 @@ impl Simple {
     fn weight(&self) -> (u32, u32, u32) {
         let best = |all: &[Selector]| all.iter().map(|one| one.weight).max().unwrap_or((0, 0, 0));
         match self {
-            Self::Any | Self::Where(_) | Self::Scope => (0, 0, 0),
+            Self::Any | Self::Where(_) | Self::Scope | Self::Nest => (0, 0, 0),
             Self::Tag(_) | Self::Generated(_) => (0, 0, 1),
             Self::Id(_) => (1, 0, 0),
             Self::Not(all) | Self::Is(all) | Self::Has(all) => best(all),
@@ -2632,6 +2767,80 @@ const MAX_SELECTOR_DEPTH: usize = 16;
 
 fn selector(input: &mut Parser) -> Parsed<Selector> {
     selector_at(input, 0, false)
+}
+
+fn nested_selector(input: &mut Parser, parent: &[Selector]) -> Parsed<Selector> {
+    input.skip_whitespace();
+    let leading = input.try_parse(|input| {
+        let state = input.state();
+        match input.next()? {
+            Token::Delim('>' | '+' | '~') => {
+                input.reset(&state);
+                Ok(())
+            }
+            _ => Err(input.new_error_for_next_token::<()>()),
+        }
+    });
+    let mut sel = selector_at(input, 0, leading.is_ok())?;
+    let mut had_nest = replace_nest(&mut sel, parent);
+    if leading.is_ok() {
+        // Replace the leading `:scope` inserted by `selector_at(..., true)` with `:is(parent)`.
+        if let Some((_, last)) = sel.parts.last_mut() {
+            for one in last {
+                if matches!(one, Simple::Scope) {
+                    *one = Simple::Is(parent.to_vec());
+                    had_nest = true;
+                }
+            }
+        }
+    }
+    if !had_nest {
+        sel.parts
+            .push((Relation::Inside, vec![Simple::Is(parent.to_vec())]));
+    }
+    sel.weight = sel
+        .parts
+        .iter()
+        .flat_map(|(_, all)| all)
+        .map(Simple::weight)
+        .fold((0, 0, 0), add);
+    Ok(sel)
+}
+
+fn replace_nest(selector: &mut Selector, parent: &[Selector]) -> bool {
+    let mut found = false;
+    for (_, simple) in &mut selector.parts {
+        for one in simple {
+            match one {
+                Simple::Nest => {
+                    *one = Simple::Is(parent.to_vec());
+                    found = true;
+                }
+                Simple::Not(list) | Simple::Is(list) | Simple::Where(list) | Simple::Has(list) => {
+                    for inner in list {
+                        found |= replace_nest(inner, parent);
+                    }
+                }
+                Simple::Nth {
+                    filter: Some(list), ..
+                } => {
+                    for inner in list {
+                        found |= replace_nest(inner, parent);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if found {
+        selector.weight = selector
+            .parts
+            .iter()
+            .flat_map(|(_, all)| all)
+            .map(Simple::weight)
+            .fold((0, 0, 0), add);
+    }
+    found
 }
 
 fn selector_at(input: &mut Parser, depth: usize, relative: bool) -> Parsed<Selector> {
@@ -2710,6 +2919,7 @@ fn compound(
         let one = match token {
             Token::Ident(name) if all.is_empty() => Simple::Tag(name.as_ref().to_owned()),
             Token::Delim('*') if all.is_empty() => Simple::Any,
+            Token::Delim('&') => Simple::Nest,
             // A tag with the prefix of `@namespace`, which only counts without it.
             Token::Delim('|') if all.len() == 1 => {
                 all.clear();
