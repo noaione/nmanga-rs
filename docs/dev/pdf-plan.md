@@ -129,6 +129,7 @@ only image of a page is a gray or black-and-white scan below all else, its pixel
 `hayro` then only paints the rest on them, from a copy of the file in memory without those scans.
 
 - A straight scan is copied, and gave the same pixels as before on all 129 of those pages in one book.
-- One that is turned by up to about 5 degrees is mixed from the four closest pixels, as `hayro` does. That was
-  up to 4 of 256 shades off on 40 of 42 pages, and at the sides of the scan a few pixels can be missing.
+- One that is turned by up to about 5 degrees is mixed from the four closest pixels, as `hayro` does. But it is
+  their light that is mixed, as mixing their shades made pages of a turned black-and-white scan 1.5% darker
+  once they were smaller. At the sides of the scan a few pixels can be missing.
 - Colors, clips, blend modes, masks, several images, or anything below the scan are left to `hayro`.

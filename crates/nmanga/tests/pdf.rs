@@ -1447,7 +1447,8 @@ fn render_gives_other_files() {
 }
 
 /// Text on top of a scan is painted on its pixels, which is not how other pages are drawn. A shape without
-/// a size below the scan makes a page one of those.
+/// a size below the scan makes a page one of those. They mix the shades of a turned scan, which makes it
+/// darker than mixing its light.
 #[test]
 fn scans_below_text_look_as_if_all_was_drawn() {
     let dir = TempDir::new().unwrap();
@@ -1514,7 +1515,13 @@ fn scans_below_text_look_as_if_all_was_drawn() {
         let shades: BTreeSet<_> = usual.0.iter().collect();
         assert!(shades.len() > 2, "{content} is empty");
         let both = fast.0.iter().zip(&usual.0);
-        let is_other = |(a, b): &(&[u8; 3], &[u8; 3])| (0..3).any(|at| a[at].abs_diff(b[at]) > 3);
+        let is_lighter = content.contains(turned);
+        let is_other = |(a, b): &(&[u8; 3], &[u8; 3])| {
+            (0..3).any(|at| {
+                let (a, b) = (a[at], b[at]);
+                a.abs_diff(b) > 3 && !(is_lighter && a > b && b > 0)
+            })
+        };
         let others = both.filter(is_other).count();
         // Where the side of a turned image just touches a pixel, it can be there or not.
         let most = if content.contains(turned) { 5 } else { 0 };

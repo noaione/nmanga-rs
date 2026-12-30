@@ -40,7 +40,7 @@ release now is a zip that has `nmanga-gui`.
 - `pdf render` takes about a quarter of the time to save optimized pages, and the files are about a tenth
   larger. `nmanga optimize` still makes them as small as before.
 - `pdf render` and `load_pdf` draw gray and black-and-white scans with text on top in about two thirds of the
-  time. In scans that are turned a bit, some pixels are up to 4 of 256 shades lighter or darker than before.
+  time.
 - `pdf render --no-optimize` and `load_pdf` take less time, for PNG files that are larger than before. They are
   meant for pages that are changed again.
 - Making a gray image smaller takes about half of the time with any kernel, and less with `area`. A few pixels
@@ -63,6 +63,8 @@ release now is a zip that has `nmanga-gui`.
   became 600 DPI, and one with 150 DPI got twice its size.
 - `pdf render` and `load_pdf` keep the shades of gray images with a color profile, and only make their black real
   black. Before, the profile was left out, so other grays could be too dark or too light.
+- `pdf render` and `load_pdf` keep the brightness of scans that are turned a bit in the PDF, as publishers do to
+  straighten them. Such gray and black-and-white pages were about 1.5% too dark.
 - `pdf render` draws letters whose name has a suffix, such as `h.smcp`, in fonts that are not in the PDF, and
   reads more PDF files with an unusual table of objects.
 - `pdf render` no longer makes a page larger for a sharper image that is hidden or mostly cut off, or for text in

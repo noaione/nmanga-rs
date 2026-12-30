@@ -1,11 +1,12 @@
-//! Making a gray page smaller, with its light averaged.
+//! Mixing gray pixels by their light, as mixing their shades makes a page darker.
 //!
-//! The library does that for any size. For whole blocks, counting the white pixels takes half as long.
+//! The library makes a page smaller to any size that way. For whole blocks, counting the white pixels takes
+//! half as long.
 
 use std::sync::OnceLock;
 
 /// The most light that a pixel has. More steps would not change any of the 256 shades.
-const FULL: u32 = 65535;
+pub const FULL: u32 = 65535;
 
 /// The most pixels of a block whose light fits in 32 bits, which are added up faster than 64.
 pub(crate) const MOST: usize = 1 << 16;
@@ -14,7 +15,7 @@ pub(crate) const MOST: usize = 1 << 16;
 /// The size of the page has to be a multiple of that.
 pub(crate) fn blocks(pixels: &[u8], width: usize, (across, down): (usize, usize)) -> Vec<u8> {
     let count = across * down;
-    let light = decoded().map(|light| (light * f64::from(FULL)).round() as u32);
+    let light = decoded();
     // Of a block with so many white pixels, and else black ones.
     let whites: Vec<u8> = (0..=count)
         .map(|white| encode(white as f64 / count as f64))
@@ -67,15 +68,16 @@ pub(crate) fn blocks(pixels: &[u8], width: usize, (across, down): (usize, usize)
     small
 }
 
-/// How much light each shade of sRGB is, from 0 to 1.
-fn decoded() -> [f64; 256] {
+/// How much light each shade of sRGB is, up to [`FULL`].
+pub fn decoded() -> [u32; 256] {
     std::array::from_fn(|shade| {
         let shade = shade as f64 / 255.0;
-        if shade <= 0.040_45 {
+        let light = if shade <= 0.040_45 {
             shade / 12.92
         } else {
             ((shade + 0.055) / 1.055).powf(2.4)
-        }
+        };
+        (light * f64::from(FULL)).round() as u32
     })
 }
 
@@ -89,7 +91,7 @@ fn encode(light: f64) -> u8 {
 }
 
 /// The shade for each amount of light, up to [`FULL`].
-fn encoded() -> &'static [u8] {
+pub fn encoded() -> &'static [u8] {
     static SHADES: OnceLock<Vec<u8>> = OnceLock::new();
     SHADES.get_or_init(|| {
         let light = (0..=FULL).map(|light| f64::from(light) / f64::from(FULL));

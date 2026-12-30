@@ -11,6 +11,7 @@ use hayro::hayro_interpret::{
 };
 use hayro::hayro_syntax::page::Page;
 use hayro::vello_cpu::kurbo::{Affine, Rect};
+use nmanga_image::light::{decoded, encoded};
 
 /// The only image of a page in gray, with white around it. None if it has colors, needs more than turning
 /// it a bit, or if something on top is not simply painted over it.
@@ -116,7 +117,7 @@ impl Device<'_> for Below {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// The pixels of an image on a white page. Between them they are mixed. None if they would get smaller,
+/// The pixels of an image on a white page. Between them their light is mixed. None if they would get smaller,
 /// or are turned so far that this is slow.
 ///
 /// A page that was scanned a bit crooked is turned by less than a degree. Then more than 50 pixels next to
@@ -136,6 +137,7 @@ fn turned(
     if !(is_as_large(right_x) && is_as_large(down_y) && right_y.abs().max(down_x.abs()) < 0.1) {
         return None;
     }
+    let light = (&decoded(), encoded());
     let mut page = vec![u8::MAX; across * down];
     for (y, row) in page.chunks_exact_mut(across).enumerate() {
         // Of the middle of a pixel, from the middle of the first one in the image.
@@ -177,6 +179,7 @@ fn turned(
                 let side = |column: f64| column.clamp(0.0, width as f64 - 1.0) as usize;
                 let (l, r) = (side(column), side(column + 1.0));
                 out[at] = mixed(
+                    light,
                     [above[l], above[r], below[l], below[r]],
                     mix(part_x, right_x - 1.0, at),
                     mix(part_y, right_y, at),
@@ -205,6 +208,7 @@ fn turned(
             for at in 0..count {
                 let step = at as i32;
                 out[at] = mixed(
+                    light,
                     [above[at], above[at + 1], below[at], below[at + 1]],
                     ((first_x + step * step_x) >> 16).clamp(0, 256) as u32,
                     ((first_y + step * step_y) >> 16).clamp(0, 256) as u32,
@@ -226,9 +230,21 @@ fn steps(part: f64, step: f64) -> usize {
 
 /// Four pixels as one, with as many of 256 parts from the right and from below.
 #[inline(always)]
-fn mixed([tl, tr, bl, br]: [u8; 4], right: u32, below: u32) -> u8 {
-    let row = |l: u8, r: u8| u32::from(l) * (256 - right) + u32::from(r) * right;
-    ((row(tl, tr) * (256 - below) + row(bl, br) * below + (1 << 15)) >> 16) as u8
+fn mixed(
+    (light, shades): (&[u32; 256], &[u8]),
+    [tl, tr, bl, br]: [u8; 4],
+    right: u32,
+    below: u32,
+) -> u8 {
+    // Most of a scan is plain black or white.
+    if [tr, bl, br] == [tl; 3] {
+        return tl;
+    }
+    let light = |shade: u8| light[usize::from(shade)];
+    let row = |l: u8, r: u8| light(l) * (256 - right) + light(r) * right;
+    // The most is just below 1 << 32.
+    let sum = row(tl, tr) * (256 - below) + row(bl, br) * below + (1 << 15);
+    shades[(sum >> 16) as usize]
 }
 
 #[cfg(test)]
@@ -246,8 +262,11 @@ mod tests {
             assert_eq!(page[4..], [0, 100, 200, 255, 50, 150, 250, 255]);
         }
         let page = on(Affine::translate((0.5, 0.5))).unwrap();
-        assert_eq!(page[..4], [0, 50, 150, 200]);
-        assert_eq!(page[4..8], [25, 75, 175, 225]);
+        assert_eq!(page[..4], [0, 71, 160, 200]);
+        assert_eq!(page[4..8], [34, 96, 186, 227]);
+        // Half of the light, and not half of the shades.
+        let half = turned(&[0, 255], [2, 1], Affine::translate((0.5, 0.0)), [2, 1]);
+        assert_eq!(half.unwrap(), [0, 188]);
         assert!(on(Affine::rotate(0.5)).is_none());
         assert!(on(Affine::scale(0.5)).is_none());
         assert!(on(Affine::FLIP_X).is_none());
