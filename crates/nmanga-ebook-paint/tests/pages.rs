@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use nmanga_ebook_paint::{File, Options, Page, PaintError, Painter};
+use nmanga_ebook_paint::{File, Options, Page, PaintError, Painter, Scale};
 use nmanga_image::codec::{self, Image};
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -49,7 +49,7 @@ fn draw_as(view: &str, css: &str, body: &str) -> Result<Page, PaintError> {
         Some(File { path, data })
     };
     let options = Options {
-        scale: 1.0,
+        scale: Scale::Times(1.0),
         ..Options::default()
     };
     Painter::default().paint("page.xhtml", &text, &files, options)
@@ -436,6 +436,12 @@ fn a_document_that_is_an_svg_is_drawn() {
     let page = page.unwrap();
     assert_eq!(page.view, (20.0, 30.0));
     assert_eq!(page.image().unwrap().size(), (40, 60));
+    let options = Options {
+        scale: Scale::Width(30),
+        ..Options::default()
+    };
+    let small = Painter::default().paint("page.svg", text, &files, options);
+    assert_eq!(small.unwrap().image().unwrap().size(), (30, 45));
     assert!(page.over.is_none() && asked.load(Ordering::Relaxed) > 0);
 }
 

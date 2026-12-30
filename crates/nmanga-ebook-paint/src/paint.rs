@@ -99,17 +99,39 @@ fn find_words(ops: &[Op], all: &mut Vec<Word>) {
     }
 }
 
-/// Draws a page, with `scale` pixels for each CSS pixel if no image says how many.
-pub fn draw(
+/// How a page becomes pixels.
+struct Plan {
+    /// The image that is all of the page, and keeps its pixels.
+    under: Option<usize>,
+    size: (u32, u32),
+    view: Affine,
+}
+
+/// How large a page is in pixels, see [`draw`].
+pub fn size(
     page: &Fragment,
     images: &[(String, Image)],
-    files: &Files,
-    scale: f64,
-) -> Result<Drawn, PaintError> {
-    let mut ops = ops(page);
-    let whole = area(page.rect);
+    scale: Scale,
+) -> Result<(u32, u32), PaintError> {
+    Ok(plan(&mut ops(page), area(page.rect), images, scale)?.size)
+}
 
-    // Nothing behind an image that covers the page can be seen.
+/// How many pixels a page gets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scale {
+    /// For each CSS pixel, if no image says how many.
+    Times(f64),
+    /// This many from the left to the right, whatever the images have.
+    Width(u32),
+}
+
+/// Leaves out what is behind an image that covers the page, as nobody can see that.
+fn plan(
+    ops: &mut Vec<Op>,
+    whole: Area,
+    images: &[(String, Image)],
+    scale: Scale,
+) -> Result<Plan, PaintError> {
     let covers = |op: &Op| match &op.what {
         What::Picture(picture) => {
             let rect = op.place.transform_rect_bbox(area(picture.rect));
@@ -127,19 +149,18 @@ pub fn draw(
         }
         _ => false,
     };
-    let under = match ops.iter().rposition(covers) {
-        Some(at) => {
-            let op = ops.drain(..=at).next_back();
-            op.and_then(|op| match op.what {
-                What::Picture(picture) => Some((
-                    picture.image,
-                    op.place.transform_rect_bbox(area(picture.rect)),
-                )),
-                _ => None,
-            })
+    let mut under = None;
+    if let Some(at) = ops.iter().rposition(covers) {
+        ops.drain(..at);
+        if let What::Picture(picture) = &ops[0].what {
+            let width = images[picture.image].1.width();
+            if matches!(scale, Scale::Times(_)) || scale == Scale::Width(width) {
+                let rect = ops[0].place.transform_rect_bbox(area(picture.rect));
+                under = Some((picture.image, rect));
+                ops.remove(0);
+            }
         }
-        None => None,
-    };
+    }
 
     let (size, view) = if let Some((image, rect)) = under {
         let (width, height) = images[image].1.size();
@@ -151,13 +172,17 @@ pub fn draw(
             Affine::scale_non_uniform(times.0, times.1) * Affine::translate((-rect.x0, -rect.y0));
         ((width, height), view)
     } else {
-        // As sharp as the sharpest image, but a blurry one does not make the text blurry too.
-        let mut most = 0.0_f64;
-        sharpest(&ops, images, &mut most);
-        let scale = if most > 0.0 { most.max(1.0) } else { scale };
-        let longest = whole.width().max(whole.height());
-        let scale = scale.min(f64::from(MAX_SIDE) / longest);
-        let side = |side: f64| ((side * scale).round() as u32).clamp(1, MAX_SIDE);
+        let scale = match scale {
+            Scale::Width(width) => f64::from(width) / whole.width(),
+            Scale::Times(times) => {
+                // As sharp as the sharpest image, but a blurry one does not make the text blurry too.
+                let mut most = 0.0_f64;
+                sharpest(ops, images, &mut most);
+                let times = if most > 0.0 { most.max(1.0) } else { times };
+                times.min(f64::from(MAX_SIDE) / whole.width().max(whole.height()))
+            }
+        };
+        let side = |side: f64| (side * scale).round().max(1.0) as u32;
         (
             (side(whole.width()), side(whole.height())),
             Affine::scale(scale),
@@ -169,8 +194,19 @@ pub fn draw(
             size.0, size.1
         )));
     }
+    let under = under.map(|(image, _)| image);
+    Ok(Plan { under, size, view })
+}
 
-    let under = under.map(|(image, _)| images[image].1.clone());
+pub fn draw(
+    page: &Fragment,
+    images: &[(String, Image)],
+    files: &Files,
+    scale: Scale,
+) -> Result<Drawn, PaintError> {
+    let mut ops = ops(page);
+    let Plan { under, size, view } = plan(&mut ops, area(page.rect), images, scale)?;
+    let under = under.map(|image| images[image].1.clone());
     let over = if ops.is_empty() && under.is_some() {
         None
     } else {

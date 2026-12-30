@@ -12,10 +12,12 @@ mod svg;
 
 use nmanga_image::codec::{self, Image, ImageError};
 
+pub use crate::paint::{MAX_SIDE, Scale};
+
 use crate::css::{FontFace, Item, Rule};
 use crate::doc::Document;
 use crate::font::Fonts;
-use crate::layout::{Around, Layout};
+use crate::layout::{Around, Fragment, Layout};
 
 /// How deep style sheets can import others.
 const MAX_IMPORTS: usize = 8;
@@ -76,8 +78,7 @@ fn open(files: &Files, base: &str, link: &str) -> Option<File> {
 pub struct Options {
     /// The width and height of the page in CSS pixels, if the document does not say it.
     pub view: Option<(f64, f64)>,
-    /// How many pixels a CSS pixel has, for a page without images.
-    pub scale: f64,
+    pub scale: Scale,
 }
 
 impl Default for Options {
@@ -85,7 +86,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             view: None,
-            scale: 300.0 / 96.0,
+            scale: Scale::Times(300.0 / 96.0),
         }
     }
 }
@@ -162,6 +163,38 @@ impl Painter {
         files: &Files,
         options: Options,
     ) -> Result<Page, PaintError> {
+        self.lay_out(path, text, files, options, |page, images| {
+            let drawn = paint::draw(page, images, files, options.scale)?;
+            Ok(Page {
+                under: drawn.under,
+                over: drawn.over,
+                view: (page.rect.width, page.rect.height),
+                words: paint::words(page),
+            })
+        })
+    }
+
+    /// How large the image of a document is, without drawing it.
+    pub fn size(
+        &self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        options: Options,
+    ) -> Result<(u32, u32), PaintError> {
+        self.lay_out(path, text, files, options, |page, images| {
+            paint::size(page, images, options.scale)
+        })
+    }
+
+    fn lay_out<T>(
+        &self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        options: Options,
+        work: impl FnOnce(&Fragment, &[(String, Image)]) -> Result<T, PaintError>,
+    ) -> Result<T, PaintError> {
         let document = Document::read(text)?;
         let view = viewport(&document).or(options.view);
         let view = view.ok_or(PaintError::NoSize)?;
@@ -184,13 +217,7 @@ impl Painter {
         };
         let mut layout = Layout::new(&document, &styles, book, view);
         let page = layout.page()?;
-        let drawn = paint::draw(&page, &layout.images, files, options.scale)?;
-        Ok(Page {
-            under: drawn.under,
-            over: drawn.over,
-            view,
-            words: paint::words(&page),
-        })
+        work(&page, &layout.images)
     }
 }
 
