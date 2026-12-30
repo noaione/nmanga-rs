@@ -309,6 +309,7 @@ impl Painter {
             view,
             rules: Vec::new(),
             faces: Vec::new(),
+            layers: Vec::new(),
             css: String::new(),
         };
         sheets.defaults(DEFAULTS);
@@ -422,6 +423,7 @@ struct Sheets<'a> {
     view: (f64, f64),
     rules: Vec<Rule>,
     faces: Vec<FontFace>,
+    layers: Vec<String>,
     css: String,
 }
 
@@ -468,7 +470,7 @@ impl Sheets<'_> {
     fn add(&mut self, text: &str, base: &str, depth: usize) -> Result<(), PaintError> {
         self.css.push_str(text);
         self.css.push('\n');
-        for item in css::sheet(text, base, self.view) {
+        for item in css::sheet_in(text, base, self.view, &mut self.layers) {
             match item {
                 Item::Rule(rule) => self.rules.push(rule),
                 Item::Font(face) => self.faces.push(face),

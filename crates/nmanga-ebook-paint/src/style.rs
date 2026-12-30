@@ -1300,7 +1300,11 @@ pub fn styles(
         let sizes = sizes(document, at, element);
         let mut found: Vec<(_, &Declaration)> = Vec::new();
         // Any rule of the book is stronger.
-        found.extend(sizes.iter().map(|one| ((false, 1, (0, 0, 0), 0), one)));
+        found.extend(
+            sizes
+                .iter()
+                .map(|one| ((false, 1, 0_u32, (0, 0, 0), 0), one)),
+        );
         for (order, rule) in rules.iter().enumerate() {
             let matching = rule
                 .selectors
@@ -1316,10 +1320,18 @@ pub fn styles(
                 });
             }
             let all = rule.declarations.iter();
-            found.extend(all.map(|one| ((one.important, rule.origin, best.weight, order), one)));
+            found.extend(all.map(|one| {
+                // Important declarations reverse layer order per CSS Cascade Layers.
+                let layer = if one.important {
+                    u32::MAX - rule.layer
+                } else {
+                    rule.layer
+                };
+                ((one.important, rule.origin, layer, best.weight, order), one)
+            }));
         }
         let all_own = own.iter();
-        found.extend(all_own.map(|one| ((one.important, 2, (0, 0, 0), usize::MAX), one)));
+        found.extend(all_own.map(|one| ((one.important, 2, u32::MAX, (0, 0, 0), usize::MAX), one)));
         found.sort_by_key(|(order, _)| *order);
         let named = found.iter().filter_map(|(_, one)| match &one.action {
             Action::Named(value) => Some((one.name.as_str(), value.as_str())),

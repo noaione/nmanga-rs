@@ -218,6 +218,8 @@ pub struct Rule {
     pub declarations: Vec<Declaration>,
     /// 0 for what each document has, and 1 for the book.
     pub origin: u8,
+    /// Order of the `@layer` that holds it, or `u32::MAX` when unlayered.
+    pub layer: u32,
 }
 
 /// A font that a book has.
@@ -249,10 +251,19 @@ pub enum Item {
 
 /// Reads a style sheet for a page that is `view` large.
 pub fn sheet(text: &str, base: &str, view: (f64, f64)) -> Vec<Item> {
+    let mut layers = Vec::new();
+    sheet_in(text, base, view, &mut layers)
+}
+
+/// Reads a style sheet while keeping `@layer` order across sheets.
+pub fn sheet_in(text: &str, base: &str, view: (f64, f64), layers: &mut Vec<String>) -> Vec<Item> {
     let mut reader = Reader {
         base,
         view,
         items: Vec::new(),
+        layers,
+        layer_prefix: Vec::new(),
+        current_layer: u32::MAX,
     };
     let mut input = Parser::new(text);
     for _ in StyleSheetParser::new(&mut input, &mut reader) {}
@@ -279,12 +290,34 @@ struct Reader<'a> {
     base: &'a str,
     view: (f64, f64),
     items: Vec<Item>,
+    layers: &'a mut Vec<String>,
+    layer_prefix: Vec<String>,
+    current_layer: u32,
+}
+
+impl Reader<'_> {
+    fn register_layer(&mut self, name: &str) -> u32 {
+        let full = if self.layer_prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{}.{}", self.layer_prefix.join("."), name)
+        };
+        if let Some(pos) = self.layers.iter().position(|one| one == &full) {
+            return pos as u32;
+        }
+        let id = self.layers.len() as u32;
+        self.layers.push(full);
+        id
+    }
 }
 
 enum At {
     Import(String),
     /// With whether it is for this page.
     Media(bool),
+    Supports(bool),
+    LayerDecl(Vec<String>),
+    LayerBlock(Option<String>),
     Font,
     Ignored,
     Unsupported(String),
@@ -306,6 +339,15 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
                 }
             }
             "media" => At::Media(media(input, self.view)),
+            "supports" => At::Supports(supports(input)),
+            "layer" => {
+                input.skip_whitespace();
+                if input.is_exhausted() {
+                    At::LayerBlock(None)
+                } else {
+                    At::LayerDecl(input.parse_comma_separated(layer_name)?)
+                }
+            }
             "font-face" => At::Font,
             // None of them is for a page that does not move and is not printed.
             "charset"
@@ -318,7 +360,7 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
                 rest(input);
                 At::Ignored
             }
-            "container" | "layer" | "scope" | "supports" => {
+            "container" | "scope" => {
                 rest(input);
                 At::Unsupported(name)
             }
@@ -329,6 +371,11 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
     fn rule_without_block(&mut self, prelude: At, _: &ParserState) -> Result<(), ()> {
         match prelude {
             At::Import(url) => self.items.push(Item::Import(url)),
+            At::LayerDecl(names) => {
+                for name in names {
+                    self.register_layer(&name);
+                }
+            }
             At::Unsupported(name) => self.items.push(Item::Unsupported(name)),
             _ => {}
         }
@@ -337,7 +384,33 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
 
     fn parse_block(&mut self, prelude: At, _: &ParserState, input: &mut Parser<'i>) -> Parsed<()> {
         match prelude {
-            At::Media(true) => for _ in StyleSheetParser::new(input, self) {},
+            At::Media(true) | At::Supports(true) => for _ in StyleSheetParser::new(input, self) {},
+            At::LayerBlock(name) => {
+                let anon = name.unwrap_or_else(|| format!("<anon:{}>", self.layers.len()));
+                let id = self.register_layer(&anon);
+                let prev_layer = self.current_layer;
+                let prev_len = self.layer_prefix.len();
+                self.current_layer = id;
+                self.layer_prefix.push(anon);
+                for _ in StyleSheetParser::new(input, self) {}
+                self.layer_prefix.truncate(prev_len);
+                self.current_layer = prev_layer;
+            }
+            At::LayerDecl(names) => {
+                if names.len() != 1 {
+                    rest(input);
+                    return Ok(());
+                }
+                let name = names[0].clone();
+                let id = self.register_layer(&name);
+                let prev_layer = self.current_layer;
+                let prev_len = self.layer_prefix.len();
+                self.current_layer = id;
+                self.layer_prefix.push(name);
+                for _ in StyleSheetParser::new(input, self) {}
+                self.layer_prefix.truncate(prev_len);
+                self.current_layer = prev_layer;
+            }
             At::Font => {
                 let mut face = Face::default();
                 for _ in RuleBodyParser::new(input, &mut face) {}
@@ -355,7 +428,7 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
                 rest(input);
                 self.items.push(Item::Unsupported(name));
             }
-            At::Import(_) | At::Media(false) | At::Ignored => rest(input),
+            At::Import(_) | At::Media(false) | At::Supports(false) | At::Ignored => rest(input),
         }
         Ok(())
     }
@@ -376,14 +449,9 @@ impl<'i> QualifiedRuleParser<'i> for Reader<'_> {
         _: &ParserState,
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
-        rule_body(&selectors, input, self.view, self.items_ref(), 0);
+        let layer = self.current_layer;
+        rule_body(&selectors, input, self.view, layer, &mut self.items, 0);
         Ok(())
-    }
-}
-
-impl Reader<'_> {
-    fn items_ref(&mut self) -> &mut Vec<Item> {
-        &mut self.items
     }
 }
 
@@ -393,12 +461,14 @@ fn rule_body(
     parent: &[Selector],
     input: &mut Parser,
     view: (f64, f64),
+    layer: u32,
     items: &mut Vec<Item>,
     depth: usize,
 ) {
     let mut nest = Nest {
         parent,
         view,
+        layer,
         items,
         depth,
         pending: Vec::new(),
@@ -410,6 +480,7 @@ fn rule_body(
 struct Nest<'a> {
     parent: &'a [Selector],
     view: (f64, f64),
+    layer: u32,
     items: &'a mut Vec<Item>,
     depth: usize,
     pending: Vec<Declaration>,
@@ -422,6 +493,7 @@ impl Nest<'_> {
                 selectors: self.parent.to_vec(),
                 declarations: std::mem::take(&mut self.pending),
                 origin: 1,
+                layer: self.layer,
             }));
         }
     }
@@ -463,7 +535,14 @@ impl<'i> QualifiedRuleParser<'i> for Nest<'_> {
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
         self.flush();
-        rule_body(&selectors, input, self.view, self.items, self.depth + 1);
+        rule_body(
+            &selectors,
+            input,
+            self.view,
+            self.layer,
+            self.items,
+            self.depth + 1,
+        );
         Ok(())
     }
 }
@@ -477,7 +556,8 @@ impl<'i> AtRuleParser<'i> for Nest<'_> {
         let name = name.to_ascii_lowercase();
         Ok(match name.as_str() {
             "media" => At::Media(media(input, self.view)),
-            "container" | "layer" | "scope" | "supports" => {
+            "supports" => At::Supports(supports(input)),
+            "container" | "layer" | "scope" => {
                 rest(input);
                 At::Unsupported(name)
             }
@@ -494,9 +574,16 @@ impl<'i> AtRuleParser<'i> for Nest<'_> {
 
     fn parse_block(&mut self, prelude: At, _: &ParserState, input: &mut Parser<'i>) -> Parsed<()> {
         match prelude {
-            At::Media(true) => {
+            At::Media(true) | At::Supports(true) => {
                 self.flush();
-                rule_body(self.parent, input, self.view, self.items, self.depth + 1);
+                rule_body(
+                    self.parent,
+                    input,
+                    self.view,
+                    self.layer,
+                    self.items,
+                    self.depth + 1,
+                );
             }
             At::Unsupported(name) => {
                 rest(input);
@@ -520,6 +607,98 @@ impl RuleBodyItemParser<'_, (), ()> for Nest<'_> {
 
 fn rest(input: &mut Parser) {
     while input.next().is_ok() {}
+}
+
+fn layer_name(input: &mut Parser) -> Parsed<String> {
+    let mut name = input.expect_ident()?.as_ref().to_owned();
+    while input.try_parse(|input| input.expect_delim('.')).is_ok() {
+        name.push('.');
+        name.push_str(input.expect_ident()?.as_ref());
+    }
+    Ok(name)
+}
+
+fn supports(input: &mut Parser) -> bool {
+    let ok = supports_condition(input);
+    rest(input);
+    ok.unwrap_or(false)
+}
+
+fn supports_condition(input: &mut Parser) -> Parsed<bool> {
+    input.skip_whitespace();
+    if input
+        .try_parse(|input| input.expect_ident_matching("not"))
+        .is_ok()
+    {
+        return Ok(!supports_in_parens(input)?);
+    }
+    let mut result = supports_in_parens(input)?;
+    input.skip_whitespace();
+    if input
+        .try_parse(|input| input.expect_ident_matching("and"))
+        .is_ok()
+    {
+        loop {
+            result &= supports_in_parens(input)?;
+            input.skip_whitespace();
+            if input
+                .try_parse(|input| input.expect_ident_matching("and"))
+                .is_err()
+            {
+                break;
+            }
+        }
+    } else if input
+        .try_parse(|input| input.expect_ident_matching("or"))
+        .is_ok()
+    {
+        loop {
+            result |= supports_in_parens(input)?;
+            input.skip_whitespace();
+            if input
+                .try_parse(|input| input.expect_ident_matching("or"))
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn supports_in_parens(input: &mut Parser) -> Parsed<bool> {
+    input.skip_whitespace();
+    if let Ok(name) = input.try_parse(|input| input.expect_function().cloned()) {
+        if name.eq_ignore_ascii_case("selector") {
+            return input.parse_nested_block(|input| {
+                Ok(selector(input).is_ok_and(|sel| sel.unsupported.is_none()))
+            });
+        }
+        let _ = input.parse_nested_block(|input| {
+            rest(input);
+            Ok::<_, ParseError<()>>(())
+        });
+        return Ok(false);
+    }
+    input.expect_parenthesis_block()?;
+    input.parse_nested_block(|input| {
+        input.skip_whitespace();
+        let state = input.state();
+        if let Ok(nested) = input.try_parse(supports_condition)
+            && input.is_exhausted()
+        {
+            return Ok(nested);
+        }
+        input.reset(&state);
+        let start = input.position();
+        rest(input);
+        let text = input.slice_from(start);
+        let decls = declarations(text);
+        Ok(!decls.is_empty()
+            && decls
+                .iter()
+                .all(|one| !matches!(one.action, Action::Unsupported(_))))
+    })
 }
 
 /// Whether a media query fits a page that is shown on a screen, in light colors.

@@ -424,9 +424,9 @@ fn a_page_says_what_it_cannot_draw() {
             "`counter-reset: reversed(a) 4` in <p>",
         ),
         (
-            "@supports (x: y) { p { color: red } }",
+            "@container (min-width: 10px) { p { color: red } }",
             "<p/>",
-            "`@supports`",
+            "`@container`",
         ),
         (
             "",
@@ -2767,4 +2767,37 @@ fn nested_rules_apply() {
     check(css, body, &[(5, 5, BLUE)]);
     let body = "<div><span/></div>";
     check(css, body, &[(5, 5, RED)]);
+}
+
+#[test]
+fn supports_and_layer_work_and_container_is_refused() {
+    let base = "div { width: 10px; height: 10px; background: blue }";
+    check(
+        &format!(
+            "{base} @supports (display: grid) {{ div {{ background: red }} }} \
+             @supports (no-such: 1) {{ div {{ background: #0f0 }} }} \
+             @supports not (no-such: 1) and selector(:has(p)) {{ div {{ width: 20px }} }}"
+        ),
+        "<div/>",
+        &[(5, 5, RED), (15, 5, RED)],
+    );
+    // Layer order beats specificity, and unlayered beats layered.
+    check(
+        "@layer a, b; @layer b { div { background: red } } @layer a { #x { width: 10px; height: 10px; background: blue } }",
+        "<div id='x'/>",
+        &[(5, 5, RED)],
+    );
+    check(
+        "@layer a { #x { background: blue } } div { width: 10px; height: 10px; background: red }",
+        "<div id='x'/>",
+        &[(5, 5, RED)],
+    );
+    // `@container` is still refused.
+    let err = draw(
+        "@container (min-width: 10px) { div { background: red } }",
+        "<div/>",
+    )
+    .err()
+    .map(|error| error.to_string());
+    assert!(err.is_some_and(|error| error.contains("@container")));
 }
