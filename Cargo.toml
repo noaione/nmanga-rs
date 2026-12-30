@@ -12,7 +12,7 @@ members = [
 exclude = ["compat/windows-sys-0.61"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["noaione <noaione@n4o.xyz>", "serik.at collective <intra@serik.at>"]
 license = "MPL-2.0"
