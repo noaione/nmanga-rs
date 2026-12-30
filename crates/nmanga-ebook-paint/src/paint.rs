@@ -622,8 +622,12 @@ fn look<'a>(
         (area, corners)
     };
     let (colors, styles) = (style.border_colors(), style.border_styles());
-    let all_same = colors.iter().all(|one| *one == colors[0]);
-    let one_look = all_same && border == [border[0]; 4] && styles == [styles[0]; 4];
+    let there: Vec<usize> = (0..4).filter(|&side| border[side] > 0.0).collect();
+    let (color, look) = (colors[there[0]], styles[there[0]]);
+    let all_same = there.iter().all(|&side| colors[side] == color);
+    let is_even = border == [border[0]; 4];
+    let same_look = there.iter().all(|&side| styles[side] == look);
+    let one_look = all_same && same_look && (is_even || look == BorderStyle::Solid);
     let is_line = |style| matches!(style, BorderStyle::Dashed | BorderStyle::Dotted);
     if is_round && one_look {
         let ring = |from: f64, to: f64| {
@@ -632,7 +636,7 @@ fn look<'a>(
             path.extend(rounded(inside.0, inside.1).reverse_subpaths());
             path
         };
-        let path = match styles[0] {
+        let path = match look {
             style if is_line(style) => {
                 let (area, corners) = inset(0.5);
                 dashed(&rounded(area, corners), border[0], style)
@@ -645,7 +649,7 @@ fn look<'a>(
             }
             _ => ring(0.0, 1.0),
         };
-        add(What::Shape(path, colors[0]));
+        add(What::Shape(path, color));
         return;
     }
 
@@ -703,8 +707,8 @@ fn look<'a>(
             add(What::Shape(path, colors[side]));
         }
     }
-    if all_same && colors[0][3] > 0 {
-        add(What::Shape(path, colors[0]));
+    if all_same && color[3] > 0 {
+        add(What::Shape(path, color));
     }
 }
 

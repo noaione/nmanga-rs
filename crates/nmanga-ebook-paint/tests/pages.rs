@@ -597,6 +597,19 @@ fn the_black_of_a_press_becomes_black() {
 }
 
 #[test]
+fn a_border_on_one_side_follows_round_corners() {
+    let css = "body { margin: 0 } div { width: 40px; height: 50px; border-left: 10px solid red; \
+               border-radius: 20px; background: blue }";
+    let places = [
+        (1, 1, WHITE),
+        (2, 25, RED),
+        (12, 25, [0, 0, 255]),
+        (48, 1, WHITE),
+    ];
+    check(css, "<div/>", &places);
+}
+
+#[test]
 fn an_image_with_its_own_size_keeps_its_pixels() {
     // Every second pixel is black, which would become gray between two pixels of the page.
     let pixels: Vec<u8> = (0..20 * 20)
