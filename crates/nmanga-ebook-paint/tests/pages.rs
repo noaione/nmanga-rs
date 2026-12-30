@@ -377,7 +377,7 @@ fn a_page_says_what_it_cannot_draw() {
             "`z-index: calc(1 + 2)`",
         ),
         (
-            "p { -webkit-writing-mode: vertical-rl }",
+            "p { -webkit-writing-mode: vertical-rl; position: absolute }",
             "<p/>",
             "text that goes another way and is not in a line in <p>",
         ),
@@ -2514,6 +2514,19 @@ fn sticky_boxes_keep_away_from_the_edges_of_a_page() {
     let t = va.words.iter().find(|w| w.text == "t").unwrap();
     let b = va.words.iter().find(|w| w.text == "b").unwrap();
     assert!(t.y < b.y, "top={t:?} bottom={b:?}");
+}
+
+#[test]
+fn block_with_different_writing_mode_draws() {
+    let page = draw(
+        "body { margin: 0 } p { margin: 0 } div { writing-mode: vertical-rl; height: 60px }",
+        "<p>top</p><div>あいう</div><p>end</p>",
+    )
+    .unwrap();
+    let top = page.words.iter().find(|w| w.text == "top").unwrap();
+    let end = page.words.iter().find(|w| w.text == "end").unwrap();
+    let vert = page.words.iter().find(|w| w.text.contains('あ')).unwrap();
+    assert!(top.y < vert.y && vert.y < end.y, "{:?}", page.words);
 }
 
 #[test]

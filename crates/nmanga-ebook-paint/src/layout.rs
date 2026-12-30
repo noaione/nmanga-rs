@@ -712,6 +712,9 @@ impl<'a> Layout<'a> {
         width: f64,
         height: Option<f64>,
     ) -> Result<Placed, PaintError> {
+        if self.style(node).is_vertical() != self.vertical {
+            return self.turned_block(node, width, height);
+        }
         let (below, margin) = std::mem::take(&mut self.near);
         let style = self.sized(node, (width, height), (0.0, 0.0))?;
         let [_, right, _, left] = style.margin();
@@ -1184,6 +1187,74 @@ impl<'a> Layout<'a> {
             }),
             notes: Notes::default(),
             free,
+        })
+    }
+
+    /// A block whose own lines go another way than the one around it.
+    fn turned_block(
+        &mut self,
+        node: usize,
+        width: f64,
+        height: Option<f64>,
+    ) -> Result<Placed, PaintError> {
+        let _ = std::mem::take(&mut self.near);
+        let around = self.vertical;
+        let view = self.view;
+        let mode = self.mode;
+        self.vertical = !around;
+        self.mode = self.style(node).writing_mode;
+        self.view = (view.1, view.0);
+        let room = height.unwrap_or(view.1);
+        let found = self.atom(node, room, Some(width));
+        self.vertical = around;
+        self.mode = mode;
+        self.view = view;
+        let found = found?;
+        if let Some(free) = found.free.first() {
+            return Err(self.unsupported(free.node, "a position in text that goes another way"));
+        }
+        let inside = found.fragment;
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: found.bottom.sum().max(width.min(found.bottom.sum())),
+            height: inside.rect.x + inside.rect.width + found.top.sum(),
+        };
+        let style = Style {
+            writing_mode: match mode {
+                WritingMode::VerticalLeft => WritingMode::Vertical,
+                mode => mode,
+            },
+            ..Style::default()
+        };
+        let (top, bottom) = (Margin::of(inside.rect.x), Margin::of(found.top.sum()));
+        let inside_box = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: rect.width,
+            height: inside.rect.width,
+        };
+        let inside = Fragment {
+            rect: Rect {
+                x: 0.0,
+                ..inside.rect
+            },
+            ..inside
+        };
+        Ok(Placed {
+            fragment: Fragment {
+                node: None,
+                style: Rc::new(style),
+                rect: inside_box,
+                pieces: vec![Piece::Turned(inside_box, inside)],
+            },
+            top,
+            bottom,
+            empty: false,
+            first: None,
+            baseline: None,
+            notes: Notes::default(),
+            free: Vec::new(),
         })
     }
 

@@ -1259,7 +1259,17 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
             if style.display == Display::Inline {
                 style.display = Display::InlineBlock;
             }
-            if style.display != Display::InlineBlock || style.is_out() {
+            let allowed = matches!(
+                style.display,
+                Display::InlineBlock
+                    | Display::Block
+                    | Display::FlowRoot
+                    | Display::ListItem
+                    | Display::Table
+                    | Display::Flex
+                    | Display::Grid
+            );
+            if !allowed || style.is_out() {
                 return Err(PaintError::Unsupported {
                     what: "text that goes another way and is not in a line".into(),
                     element: document.tag(at),
