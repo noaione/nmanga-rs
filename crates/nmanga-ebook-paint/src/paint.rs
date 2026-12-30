@@ -30,7 +30,13 @@ const MAX_TILES: f64 = 65_536.0;
 /// Letters sit this close to the edge of an image that is all of the page, in CSS pixels.
 const NEARLY: f64 = 1.0;
 
-type Clips = Rc<Vec<(Affine, Area)>>;
+#[derive(Clone)]
+enum Clip {
+    Rect(Area),
+    Path(BezPath),
+}
+
+type Clips = Rc<Vec<(Affine, Clip)>>;
 
 struct Op<'a> {
     place: Affine,
@@ -159,6 +165,9 @@ fn plan(
                 && near(rect.x1, whole.x1)
                 && near(rect.y1, whole.y1)
                 && op.clips.iter().all(|(place, clip)| {
+                    let Clip::Rect(clip) = clip else {
+                        return false;
+                    };
                     let clip = place.transform_rect_bbox(*clip).inflate(NEARLY, NEARLY);
                     is_moved(*place) && clip.contains_rect(whole)
                 })
@@ -469,7 +478,12 @@ impl Collect {
         positioned: &mut Vec<Positioned<'a>>,
     ) {
         let mut state = state.clone();
-        if fragment.style.clips() {
+        let has_image = fragment
+            .pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Picture(_) | Piece::Svg(..)));
+        let round_clip = fragment.style.is_round() && (fragment.style.clips() || has_image);
+        if fragment.style.clips() || round_clip {
             let [top, right, bottom, left] = fragment.style.border();
             let (width, height) = (fragment.rect.width, fragment.rect.height);
             let inside = Area::new(
@@ -478,8 +492,21 @@ impl Collect {
                 (width - right).max(left),
                 (height - bottom).max(top),
             );
+            let clip = if round_clip {
+                let round = fragment.style.corners((width, height));
+                let less = [(left, top), (right, top), (right, bottom), (left, bottom)];
+                let corners = std::array::from_fn(|at| {
+                    (
+                        (round[at].0 - less[at].0).max(0.0),
+                        (round[at].1 - less[at].1).max(0.0),
+                    )
+                });
+                Clip::Path(rounded(inside, corners))
+            } else {
+                Clip::Rect(inside)
+            };
             let mut clips = (*state.clips).clone();
-            clips.push((state.place, inside));
+            clips.push((state.place, clip));
             state.clips = Rc::new(clips);
         }
         let is_shown = fragment.style.visibility == Visibility::Visible;
@@ -951,7 +978,10 @@ fn render_ops(
     for op in ops {
         for (place, clip) in op.clips.iter() {
             context.set_transform(view * *place);
-            context.push_clip_path(&clip.to_path(0.1));
+            match clip {
+                Clip::Rect(rect) => context.push_clip_path(&rect.to_path(0.1)),
+                Clip::Path(path) => context.push_clip_path(path),
+            }
         }
         context.set_transform(view * op.place);
         match &op.what {

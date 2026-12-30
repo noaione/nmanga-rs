@@ -2801,3 +2801,32 @@ fn supports_and_layer_work_and_container_is_refused() {
     .map(|error| error.to_string());
     assert!(err.is_some_and(|error| error.contains("@container")));
 }
+
+#[test]
+fn border_radius_clips_overflow_and_images() {
+    // Rounded box with overflow: hidden clips its red child at the rounded corner.
+    check(
+        "div { width: 40px; height: 40px; overflow: hidden; border-radius: 20px } \
+         p { margin: 0; width: 40px; height: 40px; background: red }",
+        "<div><p/></div>",
+        &[(1, 1, WHITE), (20, 20, RED)],
+    );
+    // Rounded image clips its corners to white.
+    check(
+        "img { display: block; width: 40px; height: 40px; border-radius: 20px }",
+        "<img src='a.png'/>",
+        &[(1, 1, WHITE), (38, 1, WHITE)],
+    );
+    let mid = color(
+        &draw(
+            "img { display: block; width: 40px; height: 40px; border-radius: 20px }",
+            "<img src='a.png'/>",
+        )
+        .unwrap()
+        .image()
+        .unwrap(),
+        20,
+        20,
+    );
+    assert_ne!(mid, WHITE);
+}

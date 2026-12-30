@@ -1405,9 +1405,6 @@ impl<'a> Layout<'a> {
         near: (f64, Margin),
     ) -> Result<Content, PaintError> {
         let style = self.style(node);
-        if style.clips() && style.is_round() {
-            return Err(self.unsupported(node, "`border-radius` with `overflow`"));
-        }
         if is_table(style.display) {
             return self.table(node, width, height, edges);
         }
@@ -3750,9 +3747,6 @@ impl<'a> Layout<'a> {
         (width, height): (f64, f64),
         edges: &Edges,
     ) -> Result<Content, PaintError> {
-        if self.style(node).is_round() {
-            return Err(self.unsupported(node, "`border-radius` of an image"));
-        }
         let place = Rect {
             x: edges.left(),
             y: edges.top(),
