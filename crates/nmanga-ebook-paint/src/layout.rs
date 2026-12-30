@@ -1028,10 +1028,22 @@ impl<'a> Layout<'a> {
         }
         let metrics = self.metrics(marker_node.unwrap_or(node))?;
         let (above, below) = leaded(&style, metrics);
-        let line = *content.first.get_or_insert(Baseline {
+        let mut line = *content.first.get_or_insert(Baseline {
             y: edges.top() + above,
             middle: edges.top() + (above + below) / 2.0,
         });
+        // If an outside `::marker` is taller above the baseline than the first line (e.g.,
+        // `::marker { font-size: 24px }`), push the item's lines down to match Chrome.
+        let extra = above - (line.y - edges.top());
+        if extra > TINY {
+            for piece in &mut content.pieces {
+                *piece = shift_piece(piece.clone(), 0.0, extra);
+            }
+            content.height += extra;
+            line = line.down(extra);
+            content.first = Some(line);
+            content.baseline = content.baseline.map(|b| b.down(extra));
+        }
         let baseline = line.y;
         // It stays next to its line if that is next to a float, but not to one in here.
         let from = self.flow.0 + edges.left();
@@ -1067,7 +1079,7 @@ impl<'a> Layout<'a> {
                 }
                 Source::Svg(found) => {
                     let (sw, sh) = svg::size_of(&found);
-                    let side = style.em().max(8.0);
+                    let side = (style.em() * 0.625).max(6.0);
                     let scale = side / sw.max(sh).max(1.0);
                     let (w, h) = ((sw * scale).max(1.0), (sh * scale).max(1.0));
                     let drawing = Svg::of_file(&found, &link, (w, h), self.svg_book(node))?;

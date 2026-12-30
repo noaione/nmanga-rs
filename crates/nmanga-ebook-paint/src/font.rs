@@ -715,11 +715,35 @@ impl Fonts {
         // Of two that look the same the first one is taken. Ornaments can have the name of the letters that
         // they are for, with one more word in this one.
         all.sort_by_key(|face| face.post_script_name.len());
-        // The narrow ones often have the same name.
-        let is_normal = |face: &&FaceInfo| face.stretch == fontdb::Stretch::Normal;
-        let normal = all.iter().any(is_normal);
-        let all = all.into_iter().filter(|face| !normal || is_normal(face));
-        match best(all, Look::of(style), Look::of_system) {
+        // The narrow ones often have the same name; only filter them out for normal stretch.
+        let want_stretch = style.font_stretch;
+        if (want_stretch - 100.0).abs() < 1.0 {
+            let is_normal = |face: &&FaceInfo| face.stretch == fontdb::Stretch::Normal;
+            let normal = all.iter().any(is_normal);
+            all.retain(|face| !normal || is_normal(face));
+        }
+        let stretch_pct = |s: fontdb::Stretch| match s {
+            fontdb::Stretch::UltraCondensed => 50.0,
+            fontdb::Stretch::ExtraCondensed => 62.5,
+            fontdb::Stretch::Condensed => 75.0,
+            fontdb::Stretch::SemiCondensed => 87.5,
+            fontdb::Stretch::Normal => 100.0,
+            fontdb::Stretch::SemiExpanded => 112.5,
+            fontdb::Stretch::Expanded => 125.0,
+            fontdb::Stretch::ExtraExpanded => 150.0,
+            fontdb::Stretch::UltraExpanded => 200.0,
+        };
+        let want = Look::of(style);
+        let found = all.into_iter().min_by_key(|face| {
+            let look = Look::of_system(face);
+            let sd = ((stretch_pct(face.stretch) - want_stretch).abs() * 10.0) as u32;
+            (
+                sd,
+                look.slanted != want.slanted,
+                look.weight.abs_diff(want.weight),
+            )
+        });
+        match found {
             Some(found) => self.of_system(found, style),
             None => Ok(None),
         }

@@ -396,6 +396,47 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
             style.border_top_style = BorderStyle::None;
             style.top_left = [crate::style::px(0.0); 2];
             style.top_right = [crate::style::px(0.0); 2];
+            // Do not repeat `no-repeat` backgrounds on continuation pages.
+            if !style.background_image.is_empty() {
+                let keep: Vec<_> = style
+                    .background_image
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| {
+                        style
+                            .background_repeat
+                            .iter()
+                            .cycle()
+                            .nth(*at)
+                            .is_none_or(|r| r[1] != crate::style::Repeat::Once)
+                    })
+                    .collect();
+                if keep.len() != style.background_image.len() {
+                    let imgs: Vec<_> = keep.iter().map(|(_, img)| (*img).clone()).collect();
+                    let sizes: Vec<_> = keep
+                        .iter()
+                        .filter_map(|(at, _)| {
+                            style.background_size.iter().cycle().nth(*at).copied()
+                        })
+                        .collect();
+                    let pos: Vec<_> = keep
+                        .iter()
+                        .filter_map(|(at, _)| {
+                            style.background_position.iter().cycle().nth(*at).copied()
+                        })
+                        .collect();
+                    let reps: Vec<_> = keep
+                        .iter()
+                        .filter_map(|(at, _)| {
+                            style.background_repeat.iter().cycle().nth(*at).copied()
+                        })
+                        .collect();
+                    style.background_image = imgs.into();
+                    style.background_size = sizes.into();
+                    style.background_position = pos.into();
+                    style.background_repeat = reps.into();
+                }
+            }
         }
         if below {
             style.border_bottom_style = BorderStyle::None;
