@@ -100,8 +100,11 @@ For a 1200 DPI scan in black and white, use 600, 400 or 300 as the limit. Then a
 about 60% larger in our tests.
 
 If the DPI of such a scan is not a multiple of the limit, such as 1050 with a limit of 600, the page is saved
-with 16 shades of gray. That takes about half of the space. Pages with smooth shades keep all of them.
-Use `--bits 8` to keep them on every page.
+with 5 shades of gray that together are as light as before. That takes about a third of the space. Pages
+with smooth shades keep 16 or all of them. Use `--bits 4` for 16 shades, or `--bits 8` to keep all.
+
+These pages have a palette, which some programs take for a page in color. With `--bits 8` they are stored in
+gray, but `nmanga optimize` can still change that.
 
 ## release management
 

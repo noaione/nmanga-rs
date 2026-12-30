@@ -15,6 +15,7 @@ use mangafilters::posterize::{
 };
 
 use crate::codec::{Image, ImageError, eight_bits, is_stored_gray};
+use crate::light::{FULL, decoded, encoded};
 
 /// Which shades are left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +132,27 @@ pub fn by_bits_checked(
     }
 }
 
+/// Convert to gray with `count` shades, 3 or more, and as much light as before. None if that exceeds `limits`.
+pub fn by_light(
+    image: &Image,
+    count: u8,
+    limits: Option<BandingLimits>,
+) -> Result<Option<Image>, ImageError> {
+    let image = eight_bits(image, true)?;
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let data = image.tobytes()?;
+    let histogram = Histogram::from_plane(&data, width, width, height).ok_or(ImageError::Count)?;
+    let table = light_lut(histogram.counts(), count);
+    if let Some(limits) = limits {
+        let report = measure_lut_banding(&data, width, width, height, &table)
+            .map_err(|error| ImageError::Edit(error.message().to_owned()))?;
+        if !report.passes(limits.max_fc_pct, limits.max_smooth_mae) {
+            return Ok(None);
+        }
+    }
+    apply_lut(&image, &table).map(Some)
+}
+
 /// Pick the lowest bit depth in `range` that posterizes `image` without exceeding `limits`.
 ///
 /// Pages that already have at most 16 distinct shades return [`AutoPosterize::Lossless`] with no
@@ -182,6 +204,38 @@ pub fn auto_bits(
 
 fn even_lut(bits: u8) -> Result<[u8; 256], ImageError> {
     posterize_lut(bits).ok_or_else(|| ImageError::Edit(format!("cannot posterize to {bits} bits")))
+}
+
+/// Each shade gets the light that its pixels have together. Those that become black or white cannot, so the
+/// ones between make up for them.
+fn light_lut(counts: &[u64], count: u8) -> [u8; 256] {
+    let last = usize::from(count) - 1;
+    let light = decoded().map(|light| f64::from(light) / f64::from(FULL));
+    let group = |shade: usize| (shade * last + 127) / 255;
+    let mut pixels = vec![0.0; last + 1];
+    let mut sums = vec![0.0; last + 1];
+    for (shade, &count) in counts.iter().enumerate() {
+        pixels[group(shade)] += count as f64;
+        sums[group(shade)] += count as f64 * light[shade];
+    }
+    let mut levels: Vec<f64> = pixels
+        .iter()
+        .zip(&sums)
+        .map(|(&pixels, sum)| if pixels > 0.0 { sum / pixels } else { 0.0 })
+        .collect();
+    (levels[0], levels[last]) = (0.0, 1.0);
+    let missing = sums[0] + sums[last] - pixels[last];
+    let room = |level: f64| level.min(1.0 - level);
+    let between: f64 = (1..last).map(|at| pixels[at] * room(levels[at])).sum();
+    if between > 0.0 {
+        // More than half of the room would no longer look like the same shade.
+        let part = (missing / between).clamp(-0.5, 0.5);
+        for level in &mut levels[1..last] {
+            *level += part * room(*level);
+        }
+    }
+    let shades = encoded();
+    std::array::from_fn(|shade| shades[(levels[group(shade)] * f64::from(FULL)).round() as usize])
 }
 
 fn lloyd_lut(counts: &[u64], bits: u8) -> Result<[u8; 256], ImageError> {
@@ -269,6 +323,35 @@ mod tests {
         let lloyd = by_bits(&image, 2, Method::Lloyd).unwrap();
         assert_eq!(pixels(&lloyd), pixels(&image));
         assert!(by_bits(&image, 9, Method::Even).is_err());
+    }
+
+    #[test]
+    fn few_shades_have_the_same_light() {
+        let light = decoded();
+        let sum = |image: &Image| -> f64 {
+            let pixels = pixels(image);
+            let light = pixels
+                .iter()
+                .map(|&pixel| f64::from(light[usize::from(pixel)]));
+            light.sum::<f64>() / pixels.len() as f64 / f64::from(FULL)
+        };
+        let dots = strip(&[
+            0, 0, 0, 20, 50, 90, 120, 160, 200, 230, 240, 250, 255, 255, 255, 255,
+        ]);
+        let few = by_light(&dots, 5, None).unwrap().unwrap();
+        assert_eq!(distinct(&few).len(), 5);
+        assert!(distinct(&few).is_superset(&BTreeSet::from([0, 255])));
+        assert!((sum(&dots) - sum(&few)).abs() < 0.002);
+        // The closest shades are not that good.
+        let closest = by_bits(&dots, 2, Method::Lloyd).unwrap();
+        assert!((sum(&dots) - sum(&closest)).abs() > 0.004);
+        // Nothing is left that could make up for the light.
+        let ends = by_light(&strip(&[10, 250]), 5, None).unwrap();
+        assert_eq!(distinct(&ends.unwrap()), BTreeSet::from([0, 255]));
+        // Smooth shades would become stripes.
+        let gradient = open_bytes(page(PngFormat::Gray, (256, 256), |x, _, _| x as u8)).unwrap();
+        let few = by_light(&gradient, 5, Some(BandingLimits::default())).unwrap();
+        assert!(few.is_none());
     }
 
     #[test]

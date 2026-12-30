@@ -66,11 +66,19 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
    of each pixel. Compared to the softer kernel for other pages, six pages with 1050 DPI were 15 to 19% smaller at
    600 DPI, with sharper edges and more even screentones. A page counts as one if less than 2% of its pixels
    have another shade, as some of these scans are stored in gray.
-6. Such a scan gets 16 evenly spaced shades if its pixels did not become one in blocks of 2x2 or more, and if
-   `--check-banding` of `posterize` would not skip it. In two books with 1050 DPI that nearly halved the files.
-   A pixel changed by less than 1 of 256 shades on average, and the light by 0.1% at most. Shades that fit
-   the page better need a palette to be as small, and others take that for a page in color. Blocks only give a
-   few shades, and moving those to the closest of 16 made pages 0.2% darker for files that are 8% smaller.
+6. Such a scan gets 5 shades if its pixels did not become one in blocks of 2x2 or more, which only have so
+   many anyway. Each shade gets the light that its pixels had together, and the ones between make up for those
+   that became black or white. The closest shades made pages up to 0.4% lighter. If `--check-banding` of
+   `posterize` would skip the page, it gets 16 evenly spaced shades, or keeps all if that is not enough either.
+   Blocks keep their shades, as moving those to the closest of 16 made pages 0.2% darker.
+
+A book with 1050 DPI and 196 pages, at 600 DPI and after `nmanga optimize`, in MB. How uneven the tones are
+is from four pages, as the usual difference of 10x10 pixels to those of the scan:
+
+| | size | light | uneven tones |
+| --- | --- | --- | --- |
+| 5 shades | 237 | the same | 0.7% |
+| poppler, which has 5 shades too | 266 | 2.4% darker | 4.8% |
 
 Annotations are left out on purpose.
 

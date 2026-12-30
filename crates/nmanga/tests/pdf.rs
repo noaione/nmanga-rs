@@ -1634,12 +1634,11 @@ fn render_needs_few_shades_for_black_and_white() {
         assert_eq!(first, second);
         first
     };
-    let (shades, header) = render("");
-    assert!(
-        shades.len() > 5 && shades.iter().all(|shade| shade % 17 == 0),
-        "{shades:?}"
-    );
-    assert_eq!(header, [4, 0]);
+    for (options, most) in [("", 5), ("-b 2", 4)] {
+        let (shades, _) = render(options);
+        assert_eq!(shades.len(), most, "{shades:?}");
+        assert!(shades.is_superset(&BTreeSet::from([0, 255])));
+    }
     for all in ["-b 8", "--no-optimize"] {
         let (shades, header) = render(all);
         assert!(shades.len() > 16, "{shades:?}");

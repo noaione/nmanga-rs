@@ -33,7 +33,7 @@ use nmanga_image::codec::{
 use nmanga_image::color::{Model, detect};
 use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
 use nmanga_image::posterize::{
-    AutoPosterize, BandingLimits, Method, auto_bits, by_bits, by_bits_checked,
+    AutoPosterize, BandingLimits, Method, auto_bits, by_bits, by_bits_checked, by_light,
 };
 use nmanga_image::resize::{ResizeTarget, resize};
 
@@ -61,6 +61,8 @@ const USUAL_PAGE: f64 = 595.0;
 const PNG_LEVEL: u8 = 0;
 /// 16 shades are what a PNG can hold in half of the space. More still make it smaller, up to 64.
 const FEW_BITS: RangeInclusive<u8> = 4..=6;
+/// What a scan in black and white gets if blocks of 2x2 pixels become one.
+const FEW_SHADES: u8 = 5;
 /// Each part of a scan takes as long as the whole page.
 const MOST_PARTS: usize = 8;
 /// The model answers the same for a small page, and much faster.
@@ -113,7 +115,7 @@ pub struct Options {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shades {
     All,
-    /// 16 for scans in black and white that got smaller, if they still look the same, and all for others.
+    /// 5 or 16 for scans in black and white that got smaller, if they still look the same, and all for others.
     Usual,
     /// As many as fit in these bits, from 1 to 8.
     Bits(u8),
@@ -795,6 +797,7 @@ impl Renderer {
         // Some scans in black and white are stored in gray.
         let is_line_art = is_gray && are_few_shades(&bytes);
         let mut can_lose_shades = false;
+        let mut has_few = false;
         let mut image = from_pixels(bytes, size)?;
         if is_faint || (!is_gray && self.is_gray_to_model(&image, dpi)?) {
             image = to_gray(&image)?;
@@ -809,17 +812,16 @@ impl Renderer {
             (image, dpi) = small;
         }
         if is_gray {
-            image = self.options.shades.of(image, can_lose_shades)?;
+            (image, has_few) = self.options.shades.of(image, can_lose_shades)?;
         }
         // It is compressed again, here or later, so a small file would only take longer.
-        let has_all = matches!(self.options.shades, Shades::All | Shades::Usual);
-        let mut data = if is_gray && !has_all {
+        let mut data = if has_few {
             encode_png_fast_packed(&image)?
         } else {
             encode_png_fast(&image)?
         };
         if self.options.optimize {
-            data = if is_gray && has_all {
+            data = if is_gray && !has_few {
                 optimize_gray(data, PNG_LEVEL)?
             } else {
                 // Shades that are not evenly spaced only fit in a few bits with a palette.
@@ -1083,23 +1085,28 @@ fn blocks(dpi: f64, most: f64) -> Option<u32> {
 }
 
 impl Shades {
-    fn of(self, image: Image, can_lose_shades: bool) -> Result<Image, ImageError> {
-        match self {
-            // Evenly spaced, 16 fit in half of the space without a palette.
-            Self::Usual if can_lose_shades => {
-                let (few, _) = by_bits_checked(&image, 4, Method::Even, BandingLimits::default())?;
-                Ok(few.unwrap_or(image))
-            }
-            Self::All | Self::Usual => Ok(image),
-            Self::Bits(bits) => by_bits(&image, bits, Method::Lloyd),
-            Self::Auto => {
-                match auto_bits(&image, FEW_BITS, Method::Lloyd, BandingLimits::default())? {
-                    AutoPosterize::Lossless { image, .. }
-                    | AutoPosterize::Posterized { image, .. } => Ok(image),
-                    AutoPosterize::Skipped(_) => Ok(image),
+    /// The image, and whether it lost shades. Only a scan in black and white that got smaller loses them
+    /// without being asked.
+    fn of(self, image: Image, can_lose_shades: bool) -> Result<(Image, bool), ImageError> {
+        let limits = BandingLimits::default();
+        let few = match self {
+            Self::Usual if can_lose_shades => match by_light(&image, FEW_SHADES, Some(limits))? {
+                Some(few) => Some(few),
+                None => by_bits_checked(&image, 4, Method::Even, limits)?.0,
+            },
+            Self::All | Self::Usual => None,
+            // With so few, the closest ones would make it lighter.
+            Self::Bits(bits @ 2..=3) if can_lose_shades => by_light(&image, 1 << bits, None)?,
+            Self::Bits(bits) => Some(by_bits(&image, bits, Method::Lloyd)?),
+            Self::Auto => match auto_bits(&image, FEW_BITS, Method::Lloyd, limits)? {
+                AutoPosterize::Lossless { image, .. } | AutoPosterize::Posterized { image, .. } => {
+                    Some(image)
                 }
-            }
-        }
+                AutoPosterize::Skipped(_) => None,
+            },
+        };
+        let is_changed = few.is_some();
+        Ok((few.unwrap_or(image), is_changed))
     }
 }
 

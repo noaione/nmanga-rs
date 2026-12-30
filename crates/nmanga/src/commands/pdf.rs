@@ -115,8 +115,8 @@ pub struct Render {
     )]
     min_coverage: f64,
     /// How many bits the shades of gray pages have to fit in, such as 4 for 16 shades. `auto` finds
-    /// the fewest from 4 to 6 with which a page still looks the same, and 8 keeps all (default: 4 for
-    /// scans in black and white that get smaller, or else all)
+    /// the fewest from 4 to 6 with which a page still looks the same, and 8 keeps all (default: 5 shades
+    /// for scans in black and white that get smaller, or else all)
     #[arg(
         short,
         long,
