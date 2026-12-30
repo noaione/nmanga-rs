@@ -337,11 +337,14 @@ Novels cannot be compared, as the browser way makes their text white pages.
 
 - MathML
 - A caption of a table that is in a line or has a `position` of `absolute`.
-- `::first-line` and `::marker`, images in `content`, and the counter `list-item`.
-- `calc()`, `min()`, `max()`, `clamp()`, `var()`, `env()` and `color-mix()`.
-- Sizes from the font, such as `ch`, `ex` and `lh`, and from the text, such as `fit-content`.
-- Underlines that are dotted, dashed, double or wavy.
-- `flex`, `grid` and `contents` for `display`, and `fixed` and `sticky` for `position`.
+- `::first-line` and `::marker`, images in `content`, and `reversed()` for a counter.
+- `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
+- Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
+- `flex` and `grid` for `display`, and `sticky` for `position`.
+- `rotate3d()` and `matrix3d()`, `ruby-position: inter-character`, `word-break: auto-phrase`, and the fonts of the
+  system by name, such as `font: caption`.
+- Small capitals in an SVG, and other kinds of them such as `petite-caps`.
+- Gaps in an underline around letters that go through it.
 - Texts as markers of lists, and numbers of languages other than English, Greek and Japanese.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
@@ -364,7 +367,6 @@ W3C tests have `flex`. The plan, of which nothing is tried yet:
 - It has no vertical text as far as we know, so width and height are swapped before and after.
 - It counts in `f32` and we do in `f64`. A box that gets a little narrower that way must not break a line.
 - A box with `flex` or `grid` stays whole on a page. One that is higher than a page is an error, like a row of a table.
-- `calc()` comes first, as sizes in a flex box often have it.
 
 ## tests
 
