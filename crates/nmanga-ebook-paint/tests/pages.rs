@@ -2243,6 +2243,41 @@ fn flex_takes_all_that_can_be_in_a_box() {
 }
 
 #[test]
+fn images_in_flex_and_grid_keep_their_shape() {
+    let both = "max-width: 100%; max-height: 100%";
+    // All of them are 20x30 at the start, and twice as large in the pixels here.
+    for (container, style) in [
+        ("display: flex; height: 30px", both),
+        ("display: flex; height: 30px; align-items: center", both),
+        (
+            "display: flex; height: 30px; align-items: center",
+            "max-height: 100%",
+        ),
+        (
+            "display: flex; flex-direction: column; height: 30px; align-items: start",
+            both,
+        ),
+        (
+            "display: flex; flex-direction: column; height: 30px; align-items: start",
+            "min-height: 0",
+        ),
+        ("display: grid; grid-template: 30px / 60px", both),
+        ("display: grid; grid-template: 50px / 20px", both),
+        (
+            "display: grid; grid-template-columns: 20px",
+            "max-width: 100%",
+        ),
+    ] {
+        let body = format!("<div style='{container}'><img src='a.png' style='{style}'/></div>");
+        let page = draw("", &body).unwrap().image().unwrap();
+        for (x, y, is_there) in [(36, 56, true), (44, 56, false), (36, 64, false)] {
+            let is_white = color(&page, x, y) == WHITE;
+            assert_eq!(is_white, !is_there, "{container} {style} {x},{y}");
+        }
+    }
+}
+
+#[test]
 fn grid_puts_boxes_in_rows_and_columns() {
     let four = "<p>あ</p><p>い</p><p>う</p><p>え</p>";
     for (style, expected) in [

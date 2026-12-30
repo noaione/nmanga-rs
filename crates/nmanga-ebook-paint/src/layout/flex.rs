@@ -28,9 +28,15 @@ struct Item {
     what: What,
     style: taffy::Style,
     found: taffy::Layout,
+    fits: Option<Fits>,
+    /// What a part of its size is of.
+    area: Size<Option<f32>>,
     /// Whether a part of its height is known, and not only comes from what is in it.
     is_known: bool,
 }
+
+/// The largest width and height of an image that has no other size, and its shape.
+type Fits = (Length, Length, f64);
 
 #[derive(Clone)]
 enum What {
@@ -218,6 +224,7 @@ impl LayoutPartialTree for Tree<'_, '_> {
         let is_last = inputs.run_mode == RunMode::PerformLayout;
         if is_last {
             item.is_known = inputs.known_dimensions_are_definite.height;
+            item.area = inputs.parent_size;
         }
         let mut output = match (is_last, known.width, known.height) {
             (true, Some(width), Some(height)) => {
@@ -236,7 +243,9 @@ impl LayoutPartialTree for Tree<'_, '_> {
                     |handle, whole| calc(calcs, handle, whole),
                     |_, room| {
                         let around = inputs.parent_size.width;
-                        let room = (room.width, is_exact);
+                        let high = room.height.into_option();
+                        let high = high.filter(|_| known.height.is_some());
+                        let room = (room.width, is_exact, high);
                         let found = layout.measure(self.node, &item.what, room, has_height, around);
                         found.unwrap_or_else(|found| {
                             error.get_or_insert(found);
@@ -334,6 +343,37 @@ impl Tree<'_, '_> {
         };
         self.error.take().map_or(Ok(output), Err)
     }
+
+    /// Makes both limits of an image as small as the other one needs it, as `taffy` would only keep its shape
+    /// with one of them. They are only known after a first run. Says if there are such images.
+    fn fit_images(&mut self) -> bool {
+        let mut is_any = false;
+        for item in &mut self.items {
+            let (What::Box(node), Some((width, height, ratio))) = (&item.what, item.fits) else {
+                continue;
+            };
+            let part = |side: Length, whole: Option<f32>| resolve(Some(side), whole.map(f64::from));
+            let (Some(width), Some(height)) =
+                (part(width, item.area.width), part(height, item.area.height))
+            else {
+                continue;
+            };
+            let style = self.layout.style(*node);
+            let edges = Edges::of(&style, item.area.width.map_or(0.0, f64::from));
+            let (wide, high) = match style.box_sizing {
+                BoxSizing::Content => (0.0, 0.0),
+                BoxSizing::Border => (edges.wide(), edges.high()),
+            };
+            let (width, height) = ((width - wide).max(0.0), (height - high).max(0.0));
+            let side = |side: f64| LengthPercentageAuto::length(side as f32);
+            item.style.max_size = Size {
+                width: side(width.min(height * ratio) + wide),
+                height: side(height.min(width / ratio) + high),
+            };
+            is_any = true;
+        }
+        is_any
+    }
 }
 
 impl<'a> Layout<'a> {
@@ -368,6 +408,9 @@ impl<'a> Layout<'a> {
             height: height.map(|height| height as f32),
         };
         let mut output = tree.run(RunMode::PerformLayout, known, AvailableSpace::MaxContent)?;
+        if tree.fit_images() {
+            output = tree.run(RunMode::PerformLayout, known, AvailableSpace::MaxContent)?;
+        }
         let items = tree.items;
 
         let (left, top) = (edges.left(), edges.top());
@@ -452,14 +495,16 @@ impl<'a> Layout<'a> {
         });
         let mut items = Vec::with_capacity(all.len());
         for what in all {
-            let style = match what {
+            let (style, fits) = match what {
                 What::Box(one) => self.item_style(node, one, around, &mut calcs)?,
-                What::Lines(_) => taffy::Style::default(),
+                What::Lines(_) => Default::default(),
             };
             items.push(Item {
                 what,
                 style,
                 found: taffy::Layout::default(),
+                fits,
+                area: Size::NONE,
                 is_known: true,
             });
         }
@@ -516,7 +561,7 @@ impl<'a> Layout<'a> {
         node: usize,
         around: (f64, Option<f64>),
         calcs: &mut Vec<Length>,
-    ) -> Result<taffy::Style, PaintError> {
+    ) -> Result<(taffy::Style, Option<Fits>), PaintError> {
         let style = self.style(node);
         let parent = self.style(container);
         let is_grid = matches!(parent.display, Display::Grid | Display::InlineGrid);
@@ -536,10 +581,11 @@ impl<'a> Layout<'a> {
             if is_grid && parent.is_positioned() && lines.into_iter().any(|line| *line != auto) {
                 return Err(self.unsupported(node, "an absolute position in an area of a `grid`"));
             }
-            return Ok(taffy::Style {
+            let style = taffy::Style {
                 position: taffy::Position::Absolute,
                 ..placed
-            });
+            };
+            return Ok((style, None));
         }
         let is_replaced = self.is_replaced(node);
         if is_table(style.display) && self.has_caption(node) {
@@ -574,7 +620,12 @@ impl<'a> Layout<'a> {
             false => length(calcs, crate::style::px(side.of(around.0))),
         });
         let line = |side: f64| LengthPercentage::length(side as f32);
-        Ok(taffy::Style {
+        let is_free = style.width.is_none() && style.height.is_none();
+        let fits = match (limits.max_width, max_height, ratio) {
+            (Some(width), Some(height), Some(ratio)) if is_free => Some((width, height, ratio)),
+            _ => None,
+        };
+        let style = taffy::Style {
             item_is_table: is_table(style.display),
             item_is_replaced: is_replaced,
             box_sizing: match style.box_sizing {
@@ -644,7 +695,8 @@ impl<'a> Layout<'a> {
                 end: style.grid_column_end.clone(),
             },
             ..placed
-        })
+        };
+        Ok((style, fits))
     }
 
     /// The most that the height of an image is a rule for, so that it fits on a page.
@@ -656,12 +708,57 @@ impl<'a> Layout<'a> {
         (self.view.1 - less).max(0.0)
     }
 
+    /// The size of an image without its rules, which `taffy` knows, if up to one side is known.
+    fn image_size(
+        &mut self,
+        node: usize,
+        known: (Auto2, Auto2),
+        around: Auto2,
+    ) -> Result<(f64, f64), PaintError> {
+        let (width, height, ratio) = self.natural_along(node)?;
+        // The size of what has none, as browsers have it.
+        let first = match self.vertical {
+            true => (150.0, 300.0),
+            false => (300.0, 150.0),
+        };
+        let (width, height) = match (known, ratio) {
+            ((Some(width), _), Some(ratio)) => return Ok((width, width / ratio)),
+            ((Some(width), _), None) => return Ok((width, height.unwrap_or(first.1))),
+            ((None, Some(height)), Some(ratio)) => return Ok((height * ratio, height)),
+            (_, Some(ratio)) => {
+                let width = width.or(height.map(|height| height * ratio)).or(around);
+                let width = width.unwrap_or(first.0);
+                (width, width / ratio)
+            }
+            (_, None) => (width.unwrap_or(first.0), height.unwrap_or(first.1)),
+        };
+        if width <= 0.0 || height <= 0.0 {
+            return Ok((width, height));
+        }
+        let style = self.style(node);
+        let edges = Edges::of(&style, around.unwrap_or(0.0));
+        let mut times = 1.0_f64;
+        if ratio.is_some() && style.height.is_none() {
+            // The row of a grid is only as high as the image is with this limit.
+            let most = resolve(style.max_width.filter(|_| around.is_some()), around);
+            let most = most.map(|most| edges.inside(&style, most) / width);
+            times = times.min(most.unwrap_or(1.0));
+        }
+        if self.book.flows {
+            // Nobody could see what does not fit on a page.
+            let most = (self.view.0 - edges.wide(), self.view.1 - edges.high());
+            times = times.min(most.0 / width).min(most.1 / height);
+        }
+        let times = times.max(0.0);
+        Ok((width * times, height * times))
+    }
+
     /// How large the inside of an item gets in this room, which is its width if that is exact.
     fn measure(
         &mut self,
         container: usize,
         what: &What,
-        (room, is_exact): (AvailableSpace, bool),
+        (room, is_exact, high): (AvailableSpace, bool, Option<f32>),
         has_height: bool,
         around: Option<f32>,
     ) -> Result<Size<f32>, PaintError> {
@@ -670,14 +767,8 @@ impl<'a> Layout<'a> {
         if let &What::Box(node) = what
             && self.is_replaced(node)
         {
-            let around = around.map_or(f64::INFINITY, f64::from);
-            let (width, height) = self.replaced(node, around, None, around)?;
-            let ratio = self.natural_along(node)?.2;
-            let (width, height) = match (room.filter(|_| is_exact), ratio) {
-                (Some(room), Some(ratio)) => (room, room / ratio),
-                (Some(room), None) => (room, height),
-                (None, _) => (width, height),
-            };
+            let known = (room.filter(|_| is_exact), high.map(f64::from));
+            let (width, height) = self.image_size(node, known, around.map(f64::from))?;
             return Ok(Size {
                 width: width as f32,
                 height: height as f32,
