@@ -2624,7 +2624,6 @@ fn a_part_of_the_view_is_without_the_margins_of_paper() {
 #[test]
 fn missed_spacing_wrapping_and_shape_properties_are_refused() {
     for (prop, ok_value, bad_value) in [
-        ("box-decoration-break", "slice", "clone"),
         ("hanging-punctuation", "none", "first"),
         ("shape-outside", "none", "circle()"),
         ("text-autospace", "no-autospace", "normal"),
@@ -2678,6 +2677,32 @@ fn tab_size_aligns_to_stops() {
     let s4 = words("tab-size: 4", "<pre>\tb</pre>");
     let s8 = words("tab-size: 8", "<pre>\tb</pre>");
     assert!((s8[0].x - s4[0].x * 2.0).abs() < 1.0, "s4={s4:?} s8={s8:?}");
+}
+
+#[test]
+fn box_decoration_break_clone_keeps_borders() {
+    // Cloned inline border stays closed on both lines.
+    let img = draw(
+        "body { margin: 0 } p { margin: 0; width: 45px; font-family: 'f'; font-size: 16px } \
+         span { border: 2px solid red; box-decoration-break: clone } \
+         @font-face { font-family: 'f'; src: url('font.ttf') }",
+        "<p><span>one two</span></p>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let red_rows: Vec<usize> = (0..100).filter(|&y| color(&img, 1, y) == RED).collect();
+    assert!(red_rows.len() > 20, "{red_rows:?}");
+    // Paginated box with clone keeps top border on page 2 and bottom border on page 1.
+    let pages = flow(
+        "body { margin: 0 } p { margin: 0; font-size: 16px; line-height: 20px; border: 4px solid red; box-decoration-break: clone }",
+        "<p>a<br/>b<br/>c<br/>d<br/>e<br/>f<br/>g<br/>h</p>",
+    )
+    .unwrap();
+    assert!(pages.len() >= 2, "pages={}", pages.len());
+    let p2 = pages[1].image().unwrap();
+    let has_top_border = (0..200).any(|y| color(&p2, 50, y) == RED);
+    assert!(has_top_border, "page 2 missing cloned top border");
 }
 
 #[test]

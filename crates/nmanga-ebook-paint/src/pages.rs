@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::PaintError;
 use crate::layout::{Fragment, Piece, Rect};
-use crate::style::{BorderStyle, Break, Display, Position, Style};
+use crate::style::{BorderStyle, BoxDecorationBreak, Break, Display, Position, Style};
 
 /// Less than what can be seen, for sums that are not quite the same.
 const TINY: f64 = 0.01;
@@ -390,7 +390,7 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
         return None;
     }
     let mut style = Rc::clone(&fragment.style);
-    if above || below {
+    if (above || below) && style.box_decoration_break != BoxDecorationBreak::Clone {
         let style: &mut Style = Rc::make_mut(&mut style);
         if above {
             style.border_top_style = BorderStyle::None;

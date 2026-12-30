@@ -641,6 +641,11 @@ impl Compute for BgSize {
 }
 
 words! {
+    /// How box borders/padding behave across line or page breaks.
+    BoxDecorationBreak {
+        "slice" Slice,
+        "clone" Clone,
+    }
     /// Which box a background is drawn inside of or placed against.
     BgBox {
         "border-box" Border,
@@ -849,6 +854,7 @@ properties! {
     "max-width" MaxWidth max_width: Auto = None, false;
     "max-height" MaxHeight max_height: Auto = None, false;
     "box-sizing" BoxSizing box_sizing: BoxSizing = BoxSizing::Content, false;
+    "box-decoration-break" BoxDecorationBreak box_decoration_break: BoxDecorationBreak = BoxDecorationBreak::Slice, false;
     "margin-top" MarginTop margin_top: Auto = Some(ZERO), false;
     "margin-right" MarginRight margin_right: Auto = Some(ZERO), false;
     "margin-bottom" MarginBottom margin_bottom: Auto = Some(ZERO), false;

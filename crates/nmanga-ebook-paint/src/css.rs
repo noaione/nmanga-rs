@@ -16,13 +16,13 @@ use crate::boxes;
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BgBox, BgImage, BgSize, BorderStyle, BoxSizing, Break, Caps, CaptionSide, Case, Clear,
-    Collapse, Color, Counters, Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Hyphens,
-    Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow,
-    OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape,
-    SkipInk, TabSize, TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform,
-    Thickness, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
-    WritingMode, px,
+    Auto, BgBox, BgImage, BgSize, BorderStyle, BoxDecorationBreak, BoxSizing, Break, Caps,
+    CaptionSide, Case, Clear, Collapse, Color, Counters, Display, Emphasis, Float, FontStyle,
+    FontUnit, Gradient, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace,
+    ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat,
+    RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize, TableLayout, TextAlign, TextCombine,
+    TextOrientation, TextTransform, Thickness, Toward, Transform, Unit, VerticalAlign, Visibility,
+    WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -36,7 +36,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("background-blend-mode", &["normal"]),
     ("border-image", &["none"]),
     ("border-image-source", &["none"]),
-    ("box-decoration-break", &["slice"]),
     ("clip", &["auto"]),
     ("clip-path", &["none"]),
     ("column-count", &["auto", "1"]),
@@ -1498,6 +1497,7 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "max-width" => Set::MaxWidth(size(input, "none")?),
         "max-height" => Set::MaxHeight(size(input, "none")?),
         "box-sizing" => Set::BoxSizing(word(input, BoxSizing::parse)?),
+        "box-decoration-break" => Set::BoxDecorationBreak(word(input, BoxDecorationBreak::parse)?),
         "margin-top" => Set::MarginTop(auto(input)?),
         "margin-right" => Set::MarginRight(auto(input)?),
         "margin-bottom" => Set::MarginBottom(auto(input)?),

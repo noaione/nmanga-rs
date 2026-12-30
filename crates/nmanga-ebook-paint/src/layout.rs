@@ -21,10 +21,11 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BgImage, BoxSizing, Caps, Case, Clear, Color, Display, Float, Hyphens, Length, LineBreak,
-    LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition,
-    Say, SkipInk, Style, Styles, TabSize, TextAlign, TextCombine, TextOrientation,
-    Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
+    Auto, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display, Float,
+    Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
+    OverflowWrap, Position, RubyPosition, Say, SkipInk, Style, Styles, TabSize, TextAlign,
+    TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak,
+    WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -3313,11 +3314,17 @@ impl<'a> Layout<'a> {
                     let (dx, dy) = rel_shift(open);
                     open.pop();
                     if let Some((node, start, first)) = started.pop() {
+                        let clone =
+                            self.style(node).box_decoration_break == BoxDecorationBreak::Clone;
                         let split = row.splits.iter().find(|s| s.node == node);
-                        let sides = (
-                            first && split.is_none_or(|s| s.first),
-                            split.is_none_or(|s| s.last),
-                        );
+                        let sides = if clone {
+                            (true, true)
+                        } else {
+                            (
+                                first && split.is_none_or(|s| s.first),
+                                split.is_none_or(|s| s.last),
+                            )
+                        };
                         let span = (start, x - margin);
                         let mut piece = self.behind(row, node, span, baseline, sides)?;
                         if let Some(piece) = &mut piece
@@ -3441,8 +3448,13 @@ impl<'a> Layout<'a> {
             }
         }
         for (node, start, first) in started.into_iter().rev() {
+            let clone = self.style(node).box_decoration_break == BoxDecorationBreak::Clone;
             let split = row.splits.iter().find(|s| s.node == node);
-            let sides = (first && split.is_none_or(|s| s.first), false);
+            let sides = if clone {
+                (true, true)
+            } else {
+                (first && split.is_none_or(|s| s.first), false)
+            };
             back.push(self.behind(row, node, (start, x), baseline, sides)?);
         }
         if !is_real {
