@@ -372,13 +372,13 @@ Each item is either drawn, partial, or refused:
 
 #### 3. sometimes
 
-1. `aspect-ratio`, `object-position` and `outline`.
-2. Columns
-3. `scale`, `rotate` and `translate` as properties. The same in `transform` works.
-4. Gradients other than `linear-gradient`, those behind vertical text, and `border-image`.
-5. `clip-path`, `mask`, `filter` and blend modes such as `mix-blend-mode`.
-6. Features of fonts: ligatures, kinds of numbers, kerning, variable fonts, and small capitals such as `petite-caps`.
-7. `initial-letter`, `ruby-align`, `ruby-merge`, `ruby-overhang` and `ruby-position: inter-character`.
+1. `outline`, `aspect-ratio` and `object-position`.
+2. Features of fonts: ligatures, kinds of numbers, kerning, variable fonts, and small capitals such as `petite-caps`.
+3. `initial-letter`, `ruby-align`, `ruby-merge`, `ruby-overhang` and `ruby-position: inter-character`.
+4. Columns
+5. `scale`, `rotate` and `translate` as properties. The same in `transform` works.
+6. Gradients other than `linear-gradient`, those behind vertical text, and `border-image`.
+7. `clip-path`, `mask`, `filter` and blend modes such as `mix-blend-mode`.
 8. Filters, HTML and small capitals in an SVG. Its text is drawn by `usvg` with our choice of fonts. If a text has
    letters of two scripts, all of them take the font of the second one if that has them all, where a browser has two
    fonts.
@@ -386,13 +386,14 @@ Each item is either drawn, partial, or refused:
 
 #### 4. rare
 
-1. `subgrid`, `masonry`, `last baseline`, and `-webkit-box`, the older `flex`.
+1. Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
 2. `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
-3. Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
-4. `rotate3d()`, `matrix3d()`, `perspective`, `zoom` and `offset-path`.
-5. Texts as markers of lists, numbers of languages other than English, Greek and Japanese, and `reversed()` for a
+3. Texts as markers of lists, numbers of languages other than English, Greek and Japanese, and `reversed()` for a
    counter.
-6. `word-break: auto-phrase`, and the fonts of the system by name, such as `font: caption`.
+4. `word-break: auto-phrase`, and the fonts of the system by name, such as `font: caption`.
+5. `-webkit-box`, the older `flex`.
+6. `subgrid`, `masonry` and `last baseline`.
+7. `rotate3d()`, `matrix3d()`, `perspective`, `zoom` and `offset-path`.
 
 #### 5. large, for other kinds of books
 
