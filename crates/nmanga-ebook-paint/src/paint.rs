@@ -1129,6 +1129,18 @@ fn look_inner<'a>(
                 path.extend(rounded(i2, ci2).reverse_subpaths());
                 path
             }
+            _ if style.outline_auto => {
+                // Chrome draws `outline: auto` as a 2px rounded focus ring.
+                let r = 3.0;
+                let (outer, _) = grow(offset + width);
+                let (inner, _) = grow(offset);
+                let oc = [(r, r); 4];
+                let ir = (r - width).max(0.0);
+                let ic = [(ir, ir); 4];
+                let mut path = rounded(outer, oc);
+                path.extend(rounded(inner, ic).reverse_subpaths());
+                path
+            }
             _ => {
                 let (outer, oc) = grow(offset + width);
                 let (inner, ic) = grow(offset);

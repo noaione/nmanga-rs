@@ -1041,6 +1041,7 @@ properties! {
     "aspect-ratio-auto" AspectRatioAuto aspect_ratio_auto: bool = false, false;
     "outline-width" OutlineWidth outline_width: Length = px(3.0), false;
     "outline-style" OutlineStyle outline_style: BorderStyle = BorderStyle::None, false;
+    "outline-auto" OutlineAuto outline_auto: bool = false, false;
     "outline-color" OutlineColor outline_color: Color = Color::Current, false;
     "outline-offset" OutlineOffset outline_offset: Length = ZERO, false;
     "object-fit" ObjectFit object_fit: ObjectFit = ObjectFit::Fill, false;
@@ -2100,9 +2101,12 @@ pub fn first_lines(
         let Some(child) = first_child else {
             continue;
         };
-        let (Some(child_base), Some(_)) = (&styles[child], document.element(child)) else {
+        let (Some(child_base), Some(elem)) = (&styles[child], document.element(child)) else {
             continue;
         };
+        if elem.is_generated() {
+            continue;
+        }
         let is_block = !child_base.is_out()
             && matches!(
                 child_base.display,

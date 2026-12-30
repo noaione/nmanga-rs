@@ -2912,7 +2912,16 @@ impl<'a> Layout<'a> {
     /// applies `text-autospace`, and sets hanging allowance per `hanging-punctuation`.
     fn trim(&self, letters: &mut [(usize, Letters)], em: f64, node: usize) {
         let style = self.style(node);
-        let trim_mode = style.text_spacing_trim;
+        let has_pwid = style
+            .font_variant_east_asian
+            .iter()
+            .chain(style.font_feature_settings.iter())
+            .any(|&(tag, val)| tag == *b"pwid" && val != 0);
+        let trim_mode = if has_pwid {
+            TextSpacingTrim::SpaceAll
+        } else {
+            style.text_spacing_trim
+        };
         let auto = style.text_autospace;
         let hang = style.hanging_punctuation;
         let language = self.text_kind(node).language.to_ascii_lowercase();

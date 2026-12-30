@@ -1480,21 +1480,22 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
             Ok(all.filter(|(name, _)| names.contains(name)).collect())
         }
         "outline" => {
-            let (mut wide, mut style, mut shade) = (None, None, None);
+            let (mut wide, mut style, mut shade, mut auto) = (None, None, None, false);
             while !input.is_exhausted() {
                 if wide.is_none()
                     && let Ok(found) = input.try_parse(border_width)
                 {
                     wide = Some(found);
                 } else if style.is_none()
-                    && let Ok(found) = input.try_parse(|input| {
+                    && let Ok((found, is_auto)) = input.try_parse(|input| {
                         word(input, |w| match w {
-                            "auto" => Some(BorderStyle::Solid),
-                            _ => BorderStyle::parse(w),
+                            "auto" => Some((BorderStyle::Solid, true)),
+                            _ => BorderStyle::parse(w).map(|s| (s, false)),
                         })
                     })
                 {
                     style = Some(found);
+                    auto = is_auto;
                 } else if shade.is_none()
                     && let Ok(found) = input.try_parse(color)
                 {
@@ -1507,8 +1508,13 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 return Err(input.new_error_for_next_token());
             }
             Ok(vec![
-                one(Set::OutlineWidth(wide.unwrap_or(px(3.0)))),
+                one(Set::OutlineWidth(wide.unwrap_or(px(if auto {
+                    2.0
+                } else {
+                    3.0
+                })))),
                 one(Set::OutlineStyle(style.unwrap_or(BorderStyle::None))),
+                one(Set::OutlineAuto(auto)),
                 one(Set::OutlineColor(shade.unwrap_or(Color::Current))),
             ])
         }
