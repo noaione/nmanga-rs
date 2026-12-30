@@ -493,7 +493,7 @@ impl<'a> Layout<'a> {
                 // A browser cuts such an element in two around the block, which only shows if it has
                 // a look of its own.
                 let plain = Style::default();
-                let looks = style.background_color != plain.background_color
+                let looks = style.has_background()
                     || style.border() != [0.0; 4]
                     || style.padding(0.0) != [0.0; 4]
                     || style.margin() != plain.margin()
@@ -2377,7 +2377,7 @@ impl<'a> Layout<'a> {
     ) -> Result<Option<Piece>, PaintError> {
         let style = self.style(node);
         let edges = Edges::of(&style, row.width);
-        if style.rgba(style.background_color)[3] == 0 && edges.border == [0.0; 4] {
+        if !style.has_background() && edges.border == [0.0; 4] {
             return Ok(None);
         }
         let (height, metrics) = self.heights(row.container, node)?;

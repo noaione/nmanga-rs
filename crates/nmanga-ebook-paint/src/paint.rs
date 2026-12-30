@@ -9,7 +9,7 @@ use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{
     self, Affine, BezPath, Cap, Ellipse, Point, Rect as Area, Shape, Stroke, StrokeOpts,
 };
-use vello_cpu::peniko::{Extend, ImageAlphaType, ImageQuality, ImageSampler};
+use vello_cpu::peniko::{ColorStop, Extend, Gradient, ImageAlphaType, ImageQuality, ImageSampler};
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
@@ -19,6 +19,9 @@ use crate::{Files, PaintError, Word};
 
 /// The longest side of a page, as in `epub render`.
 pub const MAX_SIDE: u32 = 16_384;
+
+/// How often the image behind an element can be there.
+const MAX_TILES: f64 = 65_536.0;
 
 /// Letters sit this close to the edge of an image that is all of the page, in CSS pixels.
 const NEARLY: f64 = 1.0;
@@ -34,6 +37,8 @@ struct Op<'a> {
 enum What<'a> {
     Fill(Area, [u8; 4]),
     Shape(BezPath, [u8; 4]),
+    /// The colors in the box, which is there again and again along its sides, inside of the shape.
+    Tiles(BezPath, Area, [bool; 2], Gradient),
     Picture(&'a Picture),
     Svg(&'a Svg, Area, Area),
     Text(&'a Text),
@@ -288,7 +293,7 @@ fn ops(page: &Fragment) -> Vec<Op<'_>> {
     let canvas = [root, body]
         .into_iter()
         .flatten()
-        .find(|one| background(&one.style)[3] > 0);
+        .find(|one| one.style.has_background());
     let mut all = Vec::new();
     if let Some(canvas) = canvas {
         all.push(Op {
@@ -296,6 +301,13 @@ fn ops(page: &Fragment) -> Vec<Op<'_>> {
             clips: Rc::clone(&state.clips),
             what: What::Fill(area(page.rect), background(&canvas.style)),
         });
+        let shape = area(page.rect).to_path(0.1);
+        let place = area(root.map_or(page.rect, |root| root.rect));
+        all.extend(tiles(&canvas.style, place, &shape).map(|what| Op {
+            place: state.place,
+            clips: Rc::clone(&state.clips),
+            what,
+        }));
     }
     let mut collect = Collect {
         canvas: canvas.map(std::ptr::from_ref),
@@ -309,6 +321,43 @@ fn as_block(piece: &Piece) -> Option<&Fragment> {
         Piece::Block(fragment) => Some(fragment),
         _ => None,
     }
+}
+
+/// The gradients behind an element from the back to the front. The first one of each is in `place`.
+fn tiles<'a, 'b>(
+    style: &'b Style,
+    place: Area,
+    shape: &'b BezPath,
+) -> impl Iterator<Item = What<'a>> + 'b {
+    let images = style.background_image.iter().enumerate().rev();
+    images.filter_map(move |(at, image)| {
+        // They start again if there are more images.
+        let size = style.background_size.iter().cycle().nth(at);
+        let [width, height] = size.copied().unwrap_or_default();
+        let width = width.map_or(place.width(), |width| width.of(place.width()));
+        let height = height.map_or(place.height(), |height| height.of(place.height()));
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let position = style.background_position.iter().cycle().nth(at);
+        let (x, y) = position.map_or((0.0, 0.0), |[x, y]| {
+            (x.of(place.width() - width), y.of(place.height() - height))
+        });
+        let repeat = style.background_repeat.iter().cycle().nth(at);
+        let (x, y) = (place.x0 + x, place.y0 + y);
+        let ([from, to], stops) = image.along((width, height));
+        let stops: Vec<ColorStop> = stops
+            .into_iter()
+            .map(|(at, color)| (at as f32, paint(style.rgba(color))).into())
+            .collect();
+        let gradient = Gradient::new_linear((x + from.0, y + from.1), (x + to.0, y + to.1));
+        Some(What::Tiles(
+            shape.clone(),
+            Area::new(x, y, x + width, y + height),
+            repeat.copied().unwrap_or([true; 2]),
+            gradient.with_stops(&*stops),
+        ))
+    })
 }
 
 fn background(style: &Style) -> [u8; 4] {
@@ -543,6 +592,16 @@ fn look<'a>(
             false => add(What::Fill(whole, color)),
         }
     }
+    if fill && !style.background_image.is_empty() {
+        let [top, right, bottom, left] = border;
+        let inside = Area::new(
+            whole.x0 + left,
+            whole.y0 + top,
+            whole.x1 - right,
+            whole.y1 - bottom,
+        );
+        tiles(style, inside, &rounded(whole, round)).for_each(&mut add);
+    }
     if border == [0.0; 4] {
         return;
     }
@@ -758,6 +817,12 @@ fn render_ops(
                 context.set_paint(paint(*color));
                 context.fill_path(path);
             }
+            What::Tiles(shape, tile, repeat, gradient) => {
+                context.push_clip_path(shape);
+                let inside = shape.bounding_box();
+                render_tiles(context, inside, *tile, *repeat, gradient, view * op.place)?;
+                context.pop_clip();
+            }
             What::Ring(path, color) => {
                 context.set_paint(paint(*color));
                 context.set_stroke(Stroke::new(1.0));
@@ -791,6 +856,64 @@ fn render_ops(
             context.pop_clip();
         }
     }
+    Ok(())
+}
+
+fn render_tiles(
+    context: &mut RenderContext,
+    inside: Area,
+    tile: Area,
+    [along, down]: [bool; 2],
+    gradient: &Gradient,
+    place: Affine,
+) -> Result<(), PaintError> {
+    if place.determinant() == 0.0 {
+        return Ok(());
+    }
+    let range = |repeats: bool, first: f64, side: f64, from: f64, to: f64| match repeats {
+        true => (
+            ((from - first) / side).floor(),
+            ((to - first) / side).ceil(),
+        ),
+        false => (0.0, 1.0),
+    };
+    let (left, right) = range(along, tile.x0, tile.width(), inside.x0, inside.x1);
+    let (top, bottom) = range(down, tile.y0, tile.height(), inside.y0, inside.y1);
+    if (right - left) * (bottom - top) > MAX_TILES {
+        return Err(PaintError::Unsupported {
+            what: "a gradient that is there so often".into(),
+            element: "a background".into(),
+        });
+    }
+    // Each pixel is of one of them, as a part of two would let what is behind them through.
+    let [a, b, c, d, ..] = place.as_coeffs();
+    let is_straight = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
+    let whole = |area: Area| match is_straight && (along || down) {
+        true => {
+            let area = place.transform_rect_bbox(area);
+            let area = Area::new(
+                area.x0.round(),
+                area.y0.round(),
+                area.x1.round(),
+                area.y1.round(),
+            );
+            place.inverse().transform_rect_bbox(area)
+        }
+        false => area,
+    };
+    if along || down {
+        context.set_aliasing_threshold(Some(128));
+    }
+    context.set_paint(gradient.clone());
+    for y in top as i64..bottom as i64 {
+        for x in left as i64..right as i64 {
+            let by = (x as f64 * tile.width(), y as f64 * tile.height());
+            context.set_paint_transform(Affine::translate(by));
+            context.fill_rect(&whole(tile + kurbo::Vec2::from(by)));
+        }
+    }
+    context.reset_paint_transform();
+    context.set_aliasing_threshold(None);
     Ok(())
 }
 

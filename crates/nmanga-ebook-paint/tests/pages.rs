@@ -310,6 +310,27 @@ fn a_page_says_what_it_cannot_draw() {
             "<p/>",
             "`background: url(a.png)`",
         ),
+        (
+            "p { background: linear-gradient(red, blue) no-repeat }",
+            "<p/>",
+            "`background: linear-gradient(red, blue) no-repeat`",
+        ),
+        (
+            "p { background-image: radial-gradient(red, blue) }",
+            "<p/>",
+            "`background-image: radial-gradient(red, blue)`",
+        ),
+        (
+            "div { width: 99px; height: 99px; background-image: linear-gradient(red, blue); \
+             background-size: 0.1px 0.1px }",
+            "<div/>",
+            "a gradient that is there so often",
+        ),
+        (
+            "body { writing-mode: vertical-rl } p { background: linear-gradient(red, blue) }",
+            "<p/>",
+            "`linear-gradient` behind vertical text in <p>",
+        ),
         ("p::before { content: 'x' }", "<p/>", "the selector"),
         (
             "@supports (x: y) { p { color: red } }",
@@ -434,6 +455,55 @@ fn shapes_are_drawn_from_an_svg() {
     let page = draw("", body).unwrap().image().unwrap();
     assert_eq!(color(&page, 5, 5), RED);
     assert!(color(&page, 60, 30)[0].abs_diff(60) < 4);
+}
+
+#[test]
+fn a_gradient_is_behind_a_box() {
+    let one = |rules: &str, expected: &[(usize, usize, [u8; 3])]| {
+        let css = format!("div {{ width: 100px; height: 80px; color: red; {rules} }}");
+        check(&css, "<div/>", expected);
+    };
+    // Lines on two sides of each square, as in the tests of the W3C.
+    let grid = "background-color: lime; background-size: 20px 40px; background-image: \
+                linear-gradient(currentColor 2px, transparent 2px), \
+                linear-gradient(to right, blue 2px, transparent 2px)";
+    let expected = [(10, 0, RED), (21, 41, RED), (21, 20, BLUE), (81, 79, BLUE)];
+    one(grid, &expected);
+    one(grid, &[(10, 20, GREEN), (99, 79, GREEN), (10, 85, WHITE)]);
+    // Without a place, a color is in the middle of the ones around it.
+    let three = "background: linear-gradient(to left, red, lime, blue)";
+    one(three, &[(50, 5, [3, 252, 0])]);
+    let halves = "background-image: linear-gradient(90deg, red 50%, blue 0)";
+    one(halves, &[(49, 40, RED), (50, 40, BLUE)]);
+    // The line to a corner has the other two corners in its middle.
+    let corner = "background-image: linear-gradient(to top right, red 50%, blue 0)";
+    one(
+        corner,
+        &[(3, 5, RED), (6, 2, BLUE), (93, 78, RED), (98, 75, BLUE)],
+    );
+    let once = "background-image: linear-gradient(red, red); background-size: 50% 25%; \
+                background-position: right bottom; background-repeat: no-repeat";
+    one(
+        once,
+        &[
+            (49, 70, WHITE),
+            (50, 60, RED),
+            (75, 59, WHITE),
+            (99, 79, RED),
+        ],
+    );
+    // No pixel is missing where the corners of four of them meet in it.
+    let css = "div { width: 90px; height: 90px; background-image: linear-gradient(red, red); \
+               background-size: 7.4px 7.4px }";
+    let page = draw(css, "<div/>").unwrap().image().unwrap();
+    assert!((0..90 * 90).all(|at| color(&page, at % 90, at / 90) == RED));
+    // The one of `body` is behind all of the page, and starts where `html` does.
+    let css = "html { height: 50px } body { background: linear-gradient(red 50%, blue 50%) }";
+    check(
+        css,
+        "",
+        &[(5, 24, RED), (5, 25, BLUE), (99, 74, RED), (99, 99, BLUE)],
+    );
 }
 
 #[test]

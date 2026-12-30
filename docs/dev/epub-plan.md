@@ -145,7 +145,7 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
 its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
-`epub render` uses it with `--engine nmanga`. With what came later, it draws 70 of the 87 books of the W3C that show
+`epub render` uses it with `--engine nmanga`. With what came later, it draws 76 of the 87 books of the W3C that show
 something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
@@ -308,7 +308,8 @@ Novels cannot be compared, as the browser way makes their text white pages.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
   two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.
-- Gradients as a background.
+- Images as a background, and gradients other than `linear-gradient`. Also those behind vertical text, and with a
+  place, size or `no-repeat` in `background` itself and not in a property of their own.
 
 Until then they are not supported, and a page with them says so.
 

@@ -348,6 +348,99 @@ impl Compute for VerticalAlign {
     }
 }
 
+/// A `linear-gradient`: where it goes to, and its colors with their places.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub to: Toward,
+    pub stops: Vec<(Color, Auto)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Toward {
+    /// Clockwise from the top.
+    Angle(f64),
+    /// A side or a corner, as -1, 0 or 1 to the right and to the bottom.
+    Side(f64, f64),
+}
+
+/// Each color, and where it is from 0 to 1.
+type Stops = Vec<(f64, Color)>;
+
+impl Gradient {
+    /// Where it starts and ends in a box of this size, and the color at each part of the way.
+    pub fn along(&self, (width, height): (f64, f64)) -> ([(f64, f64); 2], Stops) {
+        let (x, y) = match self.to {
+            Toward::Angle(angle) => (angle.sin(), -angle.cos()),
+            // Its middle goes through the other two corners.
+            Toward::Side(x, y) => {
+                let (x, y) = (x * height, y * width);
+                (x / x.hypot(y), y / x.hypot(y))
+            }
+        };
+        let length = (width * x).abs() + (height * y).abs();
+        let mut places: Vec<_> = self
+            .stops
+            .iter()
+            .map(|one| one.1.map(|at| at.of(length)))
+            .collect();
+        if let Some(first) = places.first_mut() {
+            first.get_or_insert(0.0);
+        }
+        if let Some(last) = places.last_mut() {
+            last.get_or_insert(length);
+        }
+        // None is before the one that it comes after.
+        let mut most = f64::MIN;
+        for place in places.iter_mut().flatten() {
+            most = most.max(*place);
+            *place = most;
+        }
+        let mut before = 0.0;
+        let mut all = Vec::with_capacity(places.len());
+        for (at, (place, (color, _))) in places.iter().zip(&self.stops).enumerate() {
+            // Those without a place are as far from each other.
+            let next = places[at..]
+                .iter()
+                .enumerate()
+                .find_map(|(by, one)| Some((by, (*one)?)));
+            let (by, next) = next.unwrap_or((0, before));
+            before = place.unwrap_or(before + (next - before) / (by as f64 + 1.0));
+            all.push((before, *color));
+        }
+        let from = all.first().map_or(0.0, |one| one.0.min(0.0));
+        let to = before.max(length);
+        for (place, _) in &mut all {
+            *place = (*place - from) / (to - from);
+        }
+        let point = |at: f64| {
+            let at = at - length / 2.0;
+            (width / 2.0 + x * at, height / 2.0 + y * at)
+        };
+        ([point(from), point(to)], all)
+    }
+}
+
+impl Compute for Gradient {
+    fn compute(&mut self, units: &Units) {
+        for (_, place) in &mut self.stops {
+            place.compute(units);
+        }
+    }
+}
+
+/// What each image behind an element has.
+pub type Layers<T> = Rc<Vec<T>>;
+
+impl<T: Compute + Clone> Compute for Layers<T> {
+    fn compute(&mut self, units: &Units) {
+        if !self.is_empty() {
+            Rc::make_mut(self)
+                .iter_mut()
+                .for_each(|one| one.compute(units));
+        }
+    }
+}
+
 impl Compute for Rc<[Transform]> {
     fn compute(&mut self, units: &Units) {
         let all = self.iter().map(|&one| match one {
@@ -479,6 +572,10 @@ properties! {
     "border-bottom-right-radius" BottomRight bottom_right: [Length; 2] = [ZERO; 2], false;
     "border-bottom-left-radius" BottomLeft bottom_left: [Length; 2] = [ZERO; 2], false;
     "background-color" BackgroundColor background_color: Color = Color::Rgba([0; 4]), false;
+    "background-image" BackgroundImage background_image: Layers<Gradient> = Rc::default(), false;
+    "background-size" BackgroundSize background_size: Layers<[Auto; 2]> = Rc::default(), false;
+    "background-position" BackgroundPosition background_position: Layers<[Length; 2]> = Rc::default(), false;
+    "background-repeat" BackgroundRepeat background_repeat: Layers<[bool; 2]> = Rc::default(), false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;
@@ -680,6 +777,11 @@ impl Style {
         }
     }
 
+    /// Whether there is something behind what is in it.
+    pub fn has_background(&self) -> bool {
+        self.rgba(self.background_color)[3] > 0 || !self.background_image.is_empty()
+    }
+
     pub fn clips(&self) -> bool {
         self.overflow != Overflow::Visible
     }
@@ -730,6 +832,12 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
             }
         }
         if style.is_vertical() {
+            if !style.background_image.is_empty() {
+                return Err(PaintError::Unsupported {
+                    what: "`linear-gradient` behind vertical text".into(),
+                    element: document.tag(at),
+                });
+            }
             *style = Rc::new(style.turned());
         }
     }

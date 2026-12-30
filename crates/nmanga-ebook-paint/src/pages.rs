@@ -149,7 +149,7 @@ impl Cuts {
         {
             *last = last.max(bottom);
         }
-        if style.border()[2] > 0.0 || style.rgba(style.background_color)[3] > 0 {
+        if style.border()[2] > 0.0 || style.has_background() {
             self.end = self.end.max(bottom);
         }
         self.edge(style.break_after);
