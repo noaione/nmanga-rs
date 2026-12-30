@@ -17,13 +17,13 @@ use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BgBox, BgImage, BgSize, BorderStyle, BoxDecorationBreak, BoxSizing, Break, Caps,
-    CaptionSide, Case, Clear, Collapse, Color, Counters, Display, Emphasis, Float, FontStyle,
-    FontUnit, Gradient, HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight,
-    LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
-    Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape, ShapeOutside, SkipInk, TabSize,
-    TableLayout, TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim,
-    TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform, Unit, VerticalAlign,
-    Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis, Float,
+    FontStyle, FontUnit, Gradient, HangingPunctuation, Hyphens, Layers, Length, LineBreak,
+    LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place,
+    Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape, ShapeOutside,
+    SkipInk, TabSize, TableLayout, TextAlign, TextAutospace, TextCombine, TextOrientation,
+    TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
+    Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -180,6 +180,8 @@ pub struct Rule {
     pub origin: u8,
     /// Order of the `@layer` that holds it, or `u32::MAX` when unlayered.
     pub layer: u32,
+    /// Enclosing `@container` queries, outermost first.
+    pub containers: Vec<(Option<String>, String)>,
 }
 
 /// A font that a book has.
@@ -224,6 +226,7 @@ pub fn sheet_in(text: &str, base: &str, view: (f64, f64), layers: &mut Vec<Strin
         layers,
         layer_prefix: Vec::new(),
         current_layer: u32::MAX,
+        containers: Vec::new(),
     };
     let mut input = Parser::new(text);
     for _ in StyleSheetParser::new(&mut input, &mut reader) {}
@@ -253,6 +256,7 @@ struct Reader<'a> {
     layers: &'a mut Vec<String>,
     layer_prefix: Vec<String>,
     current_layer: u32,
+    containers: Vec<(Option<String>, String)>,
 }
 
 impl Reader<'_> {
@@ -276,6 +280,7 @@ enum At {
     /// With whether it is for this page.
     Media(bool),
     Supports(bool),
+    Container(Option<String>, String),
     LayerDecl(Vec<String>),
     LayerBlock(Option<String>),
     Font,
@@ -300,6 +305,10 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
             }
             "media" => At::Media(media(input, self.view)),
             "supports" => At::Supports(supports(input)),
+            "container" => {
+                let (name, query) = container_prelude(input)?;
+                At::Container(name, query)
+            }
             "layer" => {
                 input.skip_whitespace();
                 if input.is_exhausted() {
@@ -320,7 +329,7 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
                 rest(input);
                 At::Ignored
             }
-            "container" | "scope" => {
+            "scope" => {
                 rest(input);
                 At::Unsupported(name)
             }
@@ -345,6 +354,11 @@ impl<'i> AtRuleParser<'i> for Reader<'_> {
     fn parse_block(&mut self, prelude: At, _: &ParserState, input: &mut Parser<'i>) -> Parsed<()> {
         match prelude {
             At::Media(true) | At::Supports(true) => for _ in StyleSheetParser::new(input, self) {},
+            At::Container(name, query) => {
+                self.containers.push((name, query));
+                for _ in StyleSheetParser::new(input, self) {}
+                self.containers.pop();
+            }
             At::LayerBlock(name) => {
                 let anon = name.unwrap_or_else(|| format!("<anon:{}>", self.layers.len()));
                 let id = self.register_layer(&anon);
@@ -409,55 +423,59 @@ impl<'i> QualifiedRuleParser<'i> for Reader<'_> {
         _: &ParserState,
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
-        let layer = self.current_layer;
-        rule_body(
-            &selectors,
-            input,
-            self.base,
-            self.view,
-            layer,
-            &mut self.items,
-            0,
-        );
+        let mut nest = Nest {
+            parent: &selectors,
+            base: self.base,
+            view: self.view,
+            layer: self.current_layer,
+            containers: &self.containers,
+            items: &mut self.items,
+            depth: 0,
+            pending: Vec::new(),
+        };
+        nest.read(input);
         Ok(())
     }
 }
 
 const MAX_NEST_DEPTH: usize = 16;
 
-fn rule_body(
-    parent: &[Selector],
-    input: &mut Parser,
-    base: &str,
-    view: (f64, f64),
-    layer: u32,
-    items: &mut Vec<Item>,
-    depth: usize,
-) {
-    let mut nest = Nest {
-        parent,
-        base,
-        view,
-        layer,
-        items,
-        depth,
-        pending: Vec::new(),
-    };
-    for _ in RuleBodyParser::new(input, &mut nest) {}
-    nest.flush();
-}
-
 struct Nest<'a> {
     parent: &'a [Selector],
     base: &'a str,
     view: (f64, f64),
     layer: u32,
+    containers: &'a [(Option<String>, String)],
     items: &'a mut Vec<Item>,
     depth: usize,
     pending: Vec<Declaration>,
 }
 
 impl Nest<'_> {
+    fn read(&mut self, input: &mut Parser) {
+        for _ in RuleBodyParser::new(input, self) {}
+        self.flush();
+    }
+
+    fn recurse(
+        &mut self,
+        parent: &[Selector],
+        containers: &[(Option<String>, String)],
+        input: &mut Parser,
+    ) {
+        let mut nested = Nest {
+            parent,
+            base: self.base,
+            view: self.view,
+            layer: self.layer,
+            containers,
+            items: self.items,
+            depth: self.depth + 1,
+            pending: Vec::new(),
+        };
+        nested.read(input);
+    }
+
     fn flush(&mut self) {
         if !self.pending.is_empty() {
             self.items.push(Item::Rule(Rule {
@@ -465,6 +483,7 @@ impl Nest<'_> {
                 declarations: std::mem::take(&mut self.pending),
                 origin: 1,
                 layer: self.layer,
+                containers: self.containers.to_vec(),
             }));
         }
     }
@@ -506,15 +525,7 @@ impl<'i> QualifiedRuleParser<'i> for Nest<'_> {
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
         self.flush();
-        rule_body(
-            &selectors,
-            input,
-            self.base,
-            self.view,
-            self.layer,
-            self.items,
-            self.depth + 1,
-        );
+        self.recurse(&selectors, self.containers, input);
         Ok(())
     }
 }
@@ -529,7 +540,11 @@ impl<'i> AtRuleParser<'i> for Nest<'_> {
         Ok(match name.as_str() {
             "media" => At::Media(media(input, self.view)),
             "supports" => At::Supports(supports(input)),
-            "container" | "layer" | "scope" => {
+            "container" => {
+                let (name, query) = container_prelude(input)?;
+                At::Container(name, query)
+            }
+            "layer" | "scope" => {
                 rest(input);
                 At::Unsupported(name)
             }
@@ -548,15 +563,13 @@ impl<'i> AtRuleParser<'i> for Nest<'_> {
         match prelude {
             At::Media(true) | At::Supports(true) => {
                 self.flush();
-                rule_body(
-                    self.parent,
-                    input,
-                    self.base,
-                    self.view,
-                    self.layer,
-                    self.items,
-                    self.depth + 1,
-                );
+                self.recurse(self.parent, self.containers, input);
+            }
+            At::Container(name, query) => {
+                self.flush();
+                let mut nested = self.containers.to_vec();
+                nested.push((name, query));
+                self.recurse(self.parent, &nested, input);
             }
             At::Unsupported(name) => {
                 rest(input);
@@ -672,6 +685,227 @@ fn supports_in_parens(input: &mut Parser) -> Parsed<bool> {
                 .iter()
                 .all(|one| !matches!(one.action, Action::Unsupported(_))))
     })
+}
+
+fn container_prelude(input: &mut Parser) -> Parsed<(Option<String>, String)> {
+    input.skip_whitespace();
+    let name = input
+        .try_parse(|input| {
+            let ident = input.expect_ident_cloned()?;
+            if ident.eq_ignore_ascii_case("not")
+                || ident.eq_ignore_ascii_case("and")
+                || ident.eq_ignore_ascii_case("or")
+            {
+                return Err(input.new_error_for_next_token());
+            }
+            Ok::<_, ParseError<()>>(ident.as_ref().to_owned())
+        })
+        .ok();
+    input.skip_whitespace();
+    let start = input.position();
+    rest(input);
+    let query = input.slice_from(start).trim().to_owned();
+    if query.is_empty() {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok((name, query))
+}
+
+/// Whether a `@container` condition matches a container's content `(width, height)`.
+pub fn matches_container(
+    query: &str,
+    size: (f64, f64),
+    vertical: bool,
+    size_contained: bool,
+) -> bool {
+    let mut input = Parser::new(query);
+    container_condition(&mut input, size, vertical, size_contained)
+        .is_ok_and(|matched| matched && input.is_exhausted())
+}
+
+fn container_condition(
+    input: &mut Parser,
+    size: (f64, f64),
+    vertical: bool,
+    size_contained: bool,
+) -> Parsed<bool> {
+    input.skip_whitespace();
+    if input
+        .try_parse(|input| input.expect_ident_matching("not"))
+        .is_ok()
+    {
+        return Ok(!container_in_parens(input, size, vertical, size_contained)?);
+    }
+    let mut result = container_in_parens(input, size, vertical, size_contained)?;
+    input.skip_whitespace();
+    if input
+        .try_parse(|input| input.expect_ident_matching("and"))
+        .is_ok()
+    {
+        loop {
+            result &= container_in_parens(input, size, vertical, size_contained)?;
+            input.skip_whitespace();
+            if input
+                .try_parse(|input| input.expect_ident_matching("and"))
+                .is_err()
+            {
+                break;
+            }
+        }
+    } else if input
+        .try_parse(|input| input.expect_ident_matching("or"))
+        .is_ok()
+    {
+        loop {
+            result |= container_in_parens(input, size, vertical, size_contained)?;
+            input.skip_whitespace();
+            if input
+                .try_parse(|input| input.expect_ident_matching("or"))
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn container_in_parens(
+    input: &mut Parser,
+    size: (f64, f64),
+    vertical: bool,
+    size_contained: bool,
+) -> Parsed<bool> {
+    input.skip_whitespace();
+    input.expect_parenthesis_block()?;
+    input.parse_nested_block(|input| {
+        input.skip_whitespace();
+        let state = input.state();
+        if let Ok(nested) =
+            input.try_parse(|input| container_condition(input, size, vertical, size_contained))
+            && input.is_exhausted()
+        {
+            return Ok(nested);
+        }
+        input.reset(&state);
+        container_feature(input, size, vertical, size_contained)
+    })
+}
+
+fn container_feature(
+    input: &mut Parser,
+    (width, height): (f64, f64),
+    vertical: bool,
+    size_contained: bool,
+) -> Parsed<bool> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    let (inline, block) = if vertical {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let axis = |axis: &str| match axis {
+        "width" => Some(width),
+        "inline-size" => Some(inline),
+        "height" if size_contained => Some(height),
+        "block-size" if size_contained => Some(block),
+        _ => None,
+    };
+    if input.is_exhausted() {
+        return Ok(axis(&name).is_some_and(|value| value > 0.0));
+    }
+    if input.try_parse(|input| input.expect_colon()).is_ok() {
+        if name == "orientation" {
+            if !size_contained {
+                return Ok(false);
+            }
+            let word = input.expect_ident()?.to_ascii_lowercase();
+            return Ok(match word.as_str() {
+                "portrait" => height >= width,
+                "landscape" => width > height,
+                _ => false,
+            });
+        }
+        let value = container_length(input)?;
+        let matched = match name.as_str() {
+            "width" => width == value,
+            "min-width" => width >= value,
+            "max-width" => width <= value,
+            "inline-size" => inline == value,
+            "min-inline-size" => inline >= value,
+            "max-inline-size" => inline <= value,
+            "height" => size_contained && height == value,
+            "min-height" => size_contained && height >= value,
+            "max-height" => size_contained && height <= value,
+            "block-size" => size_contained && block == value,
+            "min-block-size" => size_contained && block >= value,
+            "max-block-size" => size_contained && block <= value,
+            _ => return Err(input.new_error_for_next_token()),
+        };
+        return Ok(matched);
+    }
+    let Some(actual) = axis(&name) else {
+        return Err(input.new_error_for_next_token());
+    };
+    let op = match input.next()? {
+        Token::Delim('>') => {
+            if input.try_parse(|input| input.expect_delim('=')).is_ok() {
+                ">="
+            } else {
+                ">"
+            }
+        }
+        Token::Delim('<') => {
+            if input.try_parse(|input| input.expect_delim('=')).is_ok() {
+                "<="
+            } else {
+                "<"
+            }
+        }
+        Token::Delim('=') => "=",
+        _ => return Err(input.new_error_for_next_token()),
+    };
+    let value = container_length(input)?;
+    Ok(match op {
+        ">" => actual > value,
+        ">=" => actual >= value,
+        "<" => actual < value,
+        "<=" => actual <= value,
+        "=" => actual == value,
+        _ => unreachable!(),
+    })
+}
+
+fn container_names(input: &mut Parser) -> Parsed<Option<Rc<str>>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let mut names = Vec::new();
+    while let Ok(ident) = input.try_parse(|input| input.expect_ident_cloned()) {
+        if ["none", "and", "or", "not"]
+            .iter()
+            .any(|word| ident.eq_ignore_ascii_case(word))
+        {
+            return Err(input.new_error_for_next_token());
+        }
+        names.push(ident.as_ref().to_owned());
+    }
+    if names.is_empty() {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok(Some(Rc::from(names.join(" "))))
+}
+
+fn container_length(input: &mut Parser) -> Parsed<f64> {
+    let length = length(input)?;
+    match length.unit {
+        Unit::Px => Ok(length.value),
+        Unit::Em | Unit::Rem => Ok(length.value * crate::style::MEDIUM),
+        _ => Err(input.new_error_for_next_token()),
+    }
 }
 
 /// Whether a media query fits a page that is shown on a screen, in light colors.
@@ -1418,6 +1652,18 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 one(Set::TextWrapStyle(style.unwrap_or(TextWrapStyle::Auto))),
             ])
         }
+        "container" => {
+            let names = container_names(input)?;
+            let kind = if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+                word(input, ContainerType::parse)?
+            } else {
+                ContainerType::Normal
+            };
+            Ok(vec![
+                one(Set::ContainerName(names)),
+                one(Set::ContainerType(kind)),
+            ])
+        }
         "text-stroke" => {
             let (mut width, mut shade) = (None, None);
             while !input.is_exhausted() {
@@ -1517,6 +1763,8 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "max-height" => Set::MaxHeight(size(input, "none")?),
         "box-sizing" => Set::BoxSizing(word(input, BoxSizing::parse)?),
         "box-decoration-break" => Set::BoxDecorationBreak(word(input, BoxDecorationBreak::parse)?),
+        "container-type" => Set::ContainerType(word(input, ContainerType::parse)?),
+        "container-name" => Set::ContainerName(container_names(input)?),
         "margin-top" => Set::MarginTop(auto(input)?),
         "margin-right" => Set::MarginRight(auto(input)?),
         "margin-bottom" => Set::MarginBottom(auto(input)?),

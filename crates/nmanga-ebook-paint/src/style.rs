@@ -564,6 +564,8 @@ impl WhiteSpace {
     }
 }
 
+impl Compute for Rc<str> {}
+
 impl Compute for Length {
     fn compute(&mut self, units: &Units) {
         *self = Length::compute(*self, units);
@@ -721,6 +723,12 @@ words! {
     BoxDecorationBreak {
         "slice" Slice,
         "clone" Clone,
+    }
+    /// Whether an element establishes a size query container for `@container`.
+    ContainerType {
+        "normal" Normal,
+        "size" Size,
+        "inline-size" InlineSize,
     }
     /// Which box a background is drawn inside of or placed against.
     BgBox {
@@ -932,6 +940,8 @@ properties! {
     "max-height" MaxHeight max_height: Auto = None, false;
     "box-sizing" BoxSizing box_sizing: BoxSizing = BoxSizing::Content, false;
     "box-decoration-break" BoxDecorationBreak box_decoration_break: BoxDecorationBreak = BoxDecorationBreak::Slice, false;
+    "container-type" ContainerType container_type: ContainerType = ContainerType::Normal, false;
+    "container-name" ContainerName container_name: Option<Rc<str>> = None, false;
     "margin-top" MarginTop margin_top: Auto = Some(ZERO), false;
     "margin-right" MarginRight margin_right: Auto = Some(ZERO), false;
     "margin-bottom" MarginBottom margin_bottom: Auto = Some(ZERO), false;
@@ -1444,6 +1454,7 @@ pub fn styles(
     document: &Document,
     rules: &[Rule],
     view: (f64, f64),
+    containers: &HashMap<usize, (f64, f64)>,
     measure: &Measure,
 ) -> Result<Styles, PaintError> {
     let mut all: Styles = Vec::with_capacity(document.nodes.len());
@@ -1503,6 +1514,11 @@ pub fn styles(
                 .map(|one| ((false, 1, 0_u32, (0, 0, 0), 0), one)),
         );
         for (order, rule) in rules.iter().enumerate() {
+            if !rule.containers.is_empty()
+                && !containers_match(document, at, &all, containers, &rule.containers)
+            {
+                continue;
+            }
             let matching = rule
                 .selectors
                 .iter()
@@ -1768,12 +1784,48 @@ pub fn generate(document: Document, rules: &[Rule]) -> Document {
     })
 }
 
+fn containers_match(
+    document: &Document,
+    at: usize,
+    all: &Styles,
+    sizes: &HashMap<usize, (f64, f64)>,
+    containers: &[(Option<String>, String)],
+) -> bool {
+    containers.iter().all(|(name, query)| {
+        let mut cur = document.nodes[at].parent;
+        while let Some(id) = cur {
+            if let Some(style) = all.get(id).and_then(Option::as_deref)
+                && style.container_type != ContainerType::Normal
+                && name.as_deref().is_none_or(|wanted| {
+                    style
+                        .container_name
+                        .as_deref()
+                        .is_some_and(|have| have.split_whitespace().any(|one| one == wanted))
+                })
+            {
+                let Some(&size) = sizes.get(&id) else {
+                    return false;
+                };
+                return crate::css::matches_container(
+                    query,
+                    size,
+                    style.is_vertical(),
+                    style.container_type == ContainerType::Size,
+                );
+            }
+            cur = document.nodes[id].parent;
+        }
+        false
+    })
+}
+
 /// The `::first-line` style of each block element that has a matching rule.
 pub fn first_lines(
     document: &Document,
     rules: &[Rule],
     styles: &Styles,
     view: (f64, f64),
+    containers: &HashMap<usize, (f64, f64)>,
     measure: &Measure,
 ) -> HashMap<usize, Rc<Style>> {
     let mut out = HashMap::new();
@@ -1797,6 +1849,11 @@ pub fn first_lines(
         }
         let mut found: Vec<(_, &Declaration)> = Vec::new();
         for &(order, rule) in &fl_rules {
+            if !rule.containers.is_empty()
+                && !containers_match(document, owner, styles, containers, &rule.containers)
+            {
+                continue;
+            }
             let matching = rule
                 .selectors
                 .iter()

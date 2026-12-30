@@ -10,11 +10,13 @@ use crate::PaintError;
 /// stops at some depth.
 const MAX_DEPTH: usize = 120;
 
+#[derive(Clone)]
 pub struct Document {
     /// The root element is the first one, and each comes before what is in it.
     pub nodes: Vec<Node>,
 }
 
+#[derive(Clone)]
 pub struct Node {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
@@ -32,11 +34,13 @@ pub struct Letter {
     pub end: usize,
 }
 
+#[derive(Clone)]
 pub enum Kind {
     Element(Element),
     Text(String),
 }
 
+#[derive(Clone)]
 pub struct Element {
     /// Without a prefix.
     pub name: String,

@@ -407,11 +407,7 @@ fn a_page_says_what_it_cannot_draw() {
             "<p/>",
             "`counter-reset: reversed(a) 4` in <p>",
         ),
-        (
-            "@container (min-width: 10px) { p { color: red } }",
-            "<p/>",
-            "`@container`",
-        ),
+        ("@scope (.card) { p { color: red } }", "<p/>", "`@scope`"),
         (
             "",
             "<table><tr>x<td/></tr></table>",
@@ -3009,7 +3005,7 @@ fn nested_rules_apply() {
 }
 
 #[test]
-fn supports_and_layer_work_and_container_is_refused() {
+fn supports_and_layer_work() {
     let base = "div { width: 10px; height: 10px; background: blue }";
     check(
         &format!(
@@ -3031,14 +3027,47 @@ fn supports_and_layer_work_and_container_is_refused() {
         "<div id='x'/>",
         &[(5, 5, RED)],
     );
-    // `@container` is still refused.
-    let err = draw(
-        "@container (min-width: 10px) { div { background: red } }",
-        "<div/>",
-    )
-    .err()
-    .map(|error| error.to_string());
-    assert!(err.is_some_and(|error| error.contains("@container")));
+}
+
+#[test]
+fn container_queries_match_size_and_name() {
+    let blue = [0, 0, 255];
+    // Anonymous inline-size container matches min-width and range syntax, not max-width.
+    check(
+        ".wrap { container-type: inline-size; width: 40px } \
+         .box { width: 10px; height: 10px; background: blue } \
+         @container (min-width: 30px) { .box { background: red } } \
+         @container (max-width: 20px) { .box { background: #00ff00 } }",
+        "<div class='wrap'><div class='box'/></div>",
+        &[(5, 5, RED)],
+    );
+    // Range syntax and logical inline-size query.
+    check(
+        ".wrap { container: card / inline-size; width: 50px } \
+         .box { width: 10px; height: 10px; background: blue } \
+         @container card (inline-size >= 40px) { .box { background: red } } \
+         @container other (inline-size >= 10px) { .box { background: #00ff00 } }",
+        "<div class='wrap'><div class='box'/></div>",
+        &[(5, 5, RED)],
+    );
+    // Named outer container is queried even when an unnamed inner container sits between.
+    check(
+        ".outer { container: outer / size; width: 60px; height: 30px } \
+         .inner { container-type: inline-size; width: 20px } \
+         .box { width: 10px; height: 10px; background: blue } \
+         @container outer (min-width: 50px) and (min-height: 25px) { .box { background: red } } \
+         @container (min-width: 50px) { .box { background: #00ff00 } }",
+        "<div class='outer'><div class='inner'><div class='box'/></div></div>",
+        &[(5, 5, RED)],
+    );
+    // `inline-size` container does not match height queries.
+    check(
+        ".wrap { container-type: inline-size; width: 40px; height: 40px } \
+         .box { width: 10px; height: 10px; background: blue } \
+         @container (min-height: 10px) { .box { background: red } }",
+        "<div class='wrap'><div class='box'/></div>",
+        &[(5, 5, blue)],
+    );
 }
 
 #[test]

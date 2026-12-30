@@ -14,6 +14,8 @@ mod style;
 mod svg;
 mod vars;
 
+use std::collections::HashMap;
+
 use nmanga_image::codec::{self, Image, ImageError};
 
 pub use crate::paint::{MAX_SIDE, Scale};
@@ -327,7 +329,7 @@ impl Painter {
             sheets.defaults(FLOWING);
         }
         sheets.of_document(&document, path)?;
-        let mut document = style::generate(document, &sheets.rules);
+        let base_document = style::generate(document, &sheets.rules);
         let measure = |document: &Document, node: usize, unit: FontUnit, style: &Style| {
             let kind = TextKind {
                 language: document.language(node).unwrap_or(&self.language),
@@ -339,44 +341,70 @@ impl Painter {
         };
         // `vw` and `vh` are parts of a page without its margins, but `@media` is about all of it.
         let room = inside.unwrap_or(view);
-        let mut styles = style::styles(&document, &sheets.rules, room, &measure)?;
-        style::say(&mut document, &styles, &self.language);
-        let letters = style::first_letters(&document, &sheets.rules, &styles);
-        if !letters.is_empty() {
-            document = document.split(letters);
-            styles = style::styles(&document, &sheets.rules, room, &measure)?;
+        let has_containers = sheets.rules.iter().any(|rule| !rule.containers.is_empty());
+        let mut containers: HashMap<usize, (f64, f64)> = HashMap::new();
+        let mut base_document = Some(base_document);
+        for pass in 0..3 {
+            let mut document = if has_containers && pass < 2 {
+                base_document.as_ref().unwrap().clone()
+            } else {
+                base_document.take().unwrap()
+            };
+            let mut styles = style::styles(&document, &sheets.rules, room, &containers, &measure)?;
+            style::say(&mut document, &styles, &self.language);
+            let letters = style::first_letters(&document, &sheets.rules, &styles);
+            if !letters.is_empty() {
+                document = document.split(letters);
+                styles = style::styles(&document, &sheets.rules, room, &containers, &measure)?;
+            }
+            style::lift(&mut document, &mut styles);
+            let document = &document;
+            if self.fix_black {
+                style::fix_black(&mut styles);
+            }
+            let vertical = style::turn(document, &mut styles)?;
+            let first_lines = style::first_lines(
+                document,
+                &sheets.rules,
+                &styles,
+                room,
+                &containers,
+                &measure,
+            );
+            let tables = layout::table::tables(document, &mut styles)?;
+            let book = Around {
+                faces: &sheets.faces,
+                css: &sheets.css,
+                files,
+                fonts: &self.fonts,
+                path,
+                language: &self.language,
+                flows: inside.is_some(),
+                first_lines: &first_lines,
+            };
+            let (width, height) = room;
+            let view = if vertical {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            let mut layout = Layout::new(document, &styles, &tables, book, view);
+            let mut page = layout.page()?;
+            if has_containers && pass < 2 {
+                let mut next = HashMap::new();
+                container_sizes(&page, &mut next);
+                if next != containers {
+                    containers = next;
+                    continue;
+                }
+            }
+            // `pages` does it for each page.
+            if inside.is_none() {
+                pages::mirror(&mut page);
+            }
+            return work(&page, &layout.images, &layout.bg_images);
         }
-        style::lift(&mut document, &mut styles);
-        let document = &document;
-        if self.fix_black {
-            style::fix_black(&mut styles);
-        }
-        let vertical = style::turn(document, &mut styles)?;
-        let first_lines = style::first_lines(document, &sheets.rules, &styles, room, &measure);
-        let tables = layout::table::tables(document, &mut styles)?;
-        let book = Around {
-            faces: &sheets.faces,
-            css: &sheets.css,
-            files,
-            fonts: &self.fonts,
-            path,
-            language: &self.language,
-            flows: inside.is_some(),
-            first_lines: &first_lines,
-        };
-        let (width, height) = room;
-        let view = if vertical {
-            (height, width)
-        } else {
-            (width, height)
-        };
-        let mut layout = Layout::new(document, &styles, &tables, book, view);
-        let mut page = layout.page()?;
-        // `pages` does it for each page.
-        if inside.is_none() {
-            pages::mirror(&mut page);
-        }
-        work(&page, &layout.images, &layout.bg_images)
+        unreachable!()
     }
 
     /// What the names that are no fonts became, such as `serif`, and what other characters needed.
@@ -421,6 +449,33 @@ fn viewport(document: &Document) -> Option<(f64, f64)> {
         digits.parse::<f64>().ok()
     };
     side("width").zip(side("height")).filter(is_size)
+}
+
+fn container_sizes(fragment: &layout::Fragment, out: &mut HashMap<usize, (f64, f64)>) {
+    if let Some(node) = fragment.node
+        && fragment.style.container_type != style::ContainerType::Normal
+    {
+        let border = fragment.style.border();
+        let padding = fragment.style.padding(fragment.rect.width);
+        let inline =
+            (fragment.rect.width - border[1] - border[3] - padding[1] - padding[3]).max(0.0);
+        let block =
+            (fragment.rect.height - border[0] - border[2] - padding[0] - padding[2]).max(0.0);
+        let size = if fragment.style.is_vertical() {
+            (block, inline)
+        } else {
+            (inline, block)
+        };
+        out.insert(node, size);
+    }
+    for piece in &fragment.pieces {
+        match piece {
+            layout::Piece::Block(child)
+            | layout::Piece::Atom(child)
+            | layout::Piece::Turned(_, child) => container_sizes(child, out),
+            _ => {}
+        }
+    }
 }
 
 fn is_size(&(width, height): &(f64, f64)) -> bool {
