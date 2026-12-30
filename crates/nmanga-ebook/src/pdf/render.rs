@@ -31,7 +31,7 @@ use nmanga_image::codec::{
     rgb8, to_gray,
 };
 use nmanga_image::color::{Model, detect};
-use nmanga_image::optimize::{Kind, jpeg_to_gray, optimize, optimize_gray};
+use nmanga_image::optimize::{jpeg_to_gray, optimize_page};
 use nmanga_image::posterize::{
     AutoPosterize, BandingLimits, Method, auto_bits, by_bits, by_bits_checked, by_light,
 };
@@ -796,6 +796,7 @@ impl Renderer {
         let is_faint = !is_gray && are_faint(&bytes);
         // Some scans in black and white are stored in gray.
         let is_line_art = is_gray && is_two_tone(&bytes);
+        let is_flat = is_flat(&bytes, is_gray);
         let mut lines = None;
         let mut has_few = false;
         let mut image = from_pixels(bytes, size)?;
@@ -823,12 +824,11 @@ impl Renderer {
             encode_png_fast(&image)?
         };
         if self.options.optimize {
-            data = if is_gray && !has_few {
-                optimize_gray(data, PNG_LEVEL)?
-            } else {
-                // Shades that are not evenly spaced only fit in a few bits with a palette.
-                optimize(data, Kind::Png, false, PNG_LEVEL)?
-            };
+            // Shades that are not evenly spaced only fit in a few bits with a palette.
+            // More than 16 of them can still be smooth, and up to a quarter larger with one filter.
+            let is_flat = is_flat
+                || has_few && matches!(self.options.shades, Shades::Usual | Shades::Bits(..=4));
+            data = optimize_page(data, PNG_LEVEL, is_gray && !has_few, is_flat)?;
         }
         Ok(RenderedPage {
             data,
@@ -949,6 +949,28 @@ fn are_gray<const CHANNELS: usize>(colors: &[[u8; CHANNELS]]) -> bool {
         let apart = |color: &[u8; CHANNELS]| (color[0] ^ color[1]) | (color[1] ^ color[2]);
         colors.iter().fold(0, |any, color| any | apart(color)) == 0
     })
+}
+
+/// Whether five colors are nearly all of a page, such as one with text or a scan in black and white.
+fn is_flat(bytes: &[u8], is_gray: bool) -> bool {
+    // Some pixels are enough, and a prime number of them does not line up with screentones.
+    const STEP: usize = 101;
+    let mut counts = if is_gray {
+        let mut counts = vec![0; 256];
+        for &gray in bytes.iter().step_by(STEP) {
+            counts[usize::from(gray)] += 1;
+        }
+        counts
+    } else {
+        let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
+        for &color in bytes.as_chunks().0.iter().step_by(STEP) {
+            *counts.entry(color).or_default() += 1;
+        }
+        counts.into_values().collect()
+    };
+    let total: usize = counts.iter().sum();
+    counts.sort_unstable_by_key(|&count| Reverse(count));
+    counts.iter().take(5).sum::<usize>() * 10 >= total * 9
 }
 
 /// Whether pixels of red, green and blue have so little color that it is only noise.
@@ -1175,5 +1197,36 @@ impl Grid {
         let first = (moved - CLOSE).ceil();
         let last = (length * self.scale[side] + moved + CLOSE).floor();
         (moved - first, (last - first).max(1.0) as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_flat_and_photos_are_not() {
+        let text: Vec<u8> = (0..60_000)
+            .map(|at| if at % 7 == 0 { (at % 256) as u8 } else { 255 })
+            .collect();
+        let photo: Vec<u8> = (0..60_000).map(|at| (at / 300) as u8).collect();
+        assert!(is_flat(&[0; 3], true));
+        for is_gray in [true, false] {
+            assert!(!is_flat(&photo, is_gray));
+        }
+        assert!(!is_flat(&text, true));
+        let text: Vec<u8> = text.iter().map(|&shade| shade.max(250)).collect();
+        assert!(is_flat(&text, true));
+        // Red paper with a bit of blue is flat too.
+        let colors: Vec<u8> = (0..20_000)
+            .flat_map(|at| {
+                if at % 9 == 0 {
+                    [0, 0, 200]
+                } else {
+                    [200, 0, 0]
+                }
+            })
+            .collect();
+        assert!(is_flat(&colors, false));
     }
 }

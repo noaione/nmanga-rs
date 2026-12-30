@@ -69,9 +69,10 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
    always black.
 6. Such a scan gets 5 shades if its pixels did not become one in blocks of 2x2 or more, which only have so
    many anyway. They are evenly spaced in light, as those of blocks are. Spaced by how they look, 3% of the pixels
-   lost a faint gray to white. Each shade gets the light that its pixels had together, and the ones between make
-   up for those that joined the darkest or lightest one. The closest shades made pages up to 0.4% lighter. If `--check-banding` of
-   `posterize` would skip the page, it gets 16 evenly spaced shades, or keeps all if that is not enough either.
+   lost a faint gray to white, for files that were a tenth smaller. Each shade gets the light that its pixels had
+   together, and the ones between make up for those that joined the darkest or lightest one. The closest shades
+   made pages up to 0.4% lighter. If `--check-banding` of `posterize` would skip the page, it gets 16 evenly
+   spaced shades, or keeps all if that is not enough either.
    Blocks only have so many shades but for text on top. That is changed to fit in 16 shades with the others, and
    12 pages with 1200 DPI became 12% smaller. Evenly spaced ones made such pages 0.2% darker.
 
@@ -80,7 +81,7 @@ is from four pages, as the usual difference of 10x10 pixels to those of the scan
 
 | | size | light | uneven tones |
 | --- | --- | --- | --- |
-| 5 shades | 237 | the same | 0.7% |
+| 5 shades | 261 | the same | 0.4% |
 | poppler, which has 5 shades too | 266 | 2.4% darker | 4.8% |
 
 Annotations are left out on purpose.
@@ -160,32 +161,33 @@ only image of a page is a gray or black-and-white scan below all else, its pixel
 
 ## making it faster
 
-Nearly all of the time is for saving the PNG, and not for drawing. This is one page at 600 DPI with one thread
-on an M4, from 5 to 32 pages of each kind:
+Most of the time is for saving the PNG, and not for drawing. This is the CPU time for one page at 600 DPI on an
+M4 with four threads, and from 5 to 32 pages of each kind:
 
-| page | CPU time | for `optimize` |
+| page | two filters | now |
 | --- | --- | --- |
-| scan, 1200 DPI | 0.26 s | 53% |
-| turned scan, 1200 DPI | 0.33 s | 44% |
-| scan, 1050 DPI | 0.71 s | 66% |
-| gray with photos | 0.31 s | 59% |
-| color | 0.62 s | 61% |
-| text, letter size | 0.59 s | 85% |
-| novel | 0.11 s | 84% |
+| scan, 1200 DPI | 0.58 s | 0.39 s |
+| turned scan, 1200 DPI | 0.61 s | 0.41 s |
+| scan, 1050 DPI | 0.78 s | 0.54 s |
+| gray with photos | 0.36 s | 0.36 s |
+| color | 0.69 s | 0.67 s |
+| text, letter size | 0.69 s | 0.38 s |
+| novel | 0.12 s | 0.06 s |
 
 `oxipng` compresses each page with two filters at level 0, `None` and `MinSum`, and again for each way to store
-its colors. It keeps the smallest one. The compression alone is 34 to 57% of the time.
+its colors. It keeps the smallest one. That was more than half of the time for most pages.
 
-In this order:
+- Pages with few shades only get `None`. It was the smaller one for all 29 scans, and one page of a novel got
+  3.5% larger. A page has few shades if the five most common ones are on 90% of it.
+- So do pages that are saved with up to 16 shades, also with photos. Those took a third less time and got 1%
+  larger. With the up to 64 shades of `--bits auto` some got a quarter larger, so those get both.
+- The rows of turned scans in black and white are copied where they can be.
 
-1. **Only try `None` for pages with few shades.** It was the smaller one for all 29 scans, and the time went down
-   by 26 to 32%. For text that was 45%, with files that are up to 0.4% larger. A page has few shades if the
-   five most common ones are on 90% of it. Of 92 mixed pages, none of those got more than 4% larger. Pages with
-   photos still need both filters, as `None` alone made some a third larger.
-2. **Copy the rows of turned scans.** Placing each pixel is a quarter of the time for them.
-3. **Do not encode twice.** The page is saved as a fast PNG that `oxipng` has to read again, which is 5 to 10%.
+Two ideas are left:
+
+1. **Do not encode twice.** The page is saved as a fast PNG that `oxipng` has to read again, which is 5 to 10%.
    `lukisan` has to take pixels for that.
-4. **Find out what needs the memory.** One page in color took 1.7 GB, and one of text 1.4 GB.
+2. **Find out what needs the memory.** Five pages in color took 1.9 GB with four threads.
 
 Choosing the shades is only 6% for 1050 DPI, and not worth a change. The filter for smaller files with
 `nmanga optimize` is not a part of this, as it is meant to take longer.

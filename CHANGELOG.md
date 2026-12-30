@@ -52,6 +52,7 @@ release now is a zip that has `nmanga-gui`.
   pages as light as before. Pages where that could be seen keep 16 or all shades, and `--bits 8` keeps all.
 - `pdf render` also saves black-and-white scans with 16 shades and a palette if their resolution is a multiple of
   `--max-dpi`, such as 1200 DPI with a limit of 600. The files are about an eighth smaller.
+- `pdf render` needs about a third less CPU time to save black-and-white scans, and about half for text.
 - `pdf render --bits 2` and `--bits 3` no longer make such scans lighter.
 - `pdf render` and `load_pdf` also find black-and-white scans that are stored in gray or have gray ink, and keep
   them as sharp.

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use lukisan::{JpegOptimizeOptions, PngOptimizeOptions, PngStripChunks};
+use lukisan::{JpegOptimizeOptions, PngFilterStrategy, PngOptimizeOptions, PngStripChunks};
 
 use crate::codec::{ImageError, encode_jpeg, open_bytes};
 use crate::threads;
@@ -74,11 +74,20 @@ pub fn jpeg_to_gray(data: &[u8], is_small: bool) -> Result<Vec<u8>, ImageError> 
     Ok(lukisan::optimize_jpeg(data, &options)?)
 }
 
-/// Like [`optimize`], for a PNG in gray that has to stay in gray. A palette can be smaller, but then
-/// others take the page for one in color.
-pub fn optimize_gray(data: Vec<u8>, level: u8) -> Result<Vec<u8>, ImageError> {
+/// Like [`optimize`], for a page as a PNG.
+///
+/// One with `is_gray` has to stay in gray. A palette can be smaller, but then others take the page for one in
+/// color. For one that `is_flat`, only a single filter is tried. It nearly always is the best one for text and
+/// scans in black and white, and each other one takes as long again.
+pub fn optimize_page(
+    data: Vec<u8>,
+    level: u8,
+    is_gray: bool,
+    is_flat: bool,
+) -> Result<Vec<u8>, ImageError> {
     let options = PngOptimizeOptions {
-        color_type_reduction: Some(false),
+        color_type_reduction: is_gray.then_some(false),
+        filters: is_flat.then(|| vec![PngFilterStrategy::None]),
         ..png_options(level)
     };
     let best = threads::in_pool(|| lukisan::optimize_png(&data, &options))?;
@@ -143,6 +152,19 @@ mod tests {
             assert!(rgb(small.clone()) == rgb(source.clone()));
             // There is nothing left to do.
             assert!(optimize(small.clone(), Kind::Png, aggressive, 2).unwrap() == small);
+        }
+    }
+
+    #[test]
+    fn a_gray_page_stays_gray() {
+        let source = line_art(PngFormat::Gray);
+        let before = pixels(&open_bytes(source.clone()).unwrap());
+        for is_flat in [false, true] {
+            let small = optimize_page(source.clone(), 0, true, is_flat).unwrap();
+            assert!(small.len() < source.len());
+            let image = open_bytes(small).unwrap();
+            assert_eq!(image.mode(), "L");
+            assert!(pixels(&image) == before);
         }
     }
 
