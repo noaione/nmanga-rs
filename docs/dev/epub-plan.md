@@ -532,66 +532,47 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 
 ### what it found
 
-On 2026-12-30 with commit `498fc35`, after the first two groups of [later](#later) and the first three items of the
-third. Of 217 pages, 97 were the same as in Chrome. No bug here is fixed yet. The names are those of the pages.
+Updated on 2026-12-30 after fixing hangs, crashes, and the largest rendering mismatches, and expanding
+`scripts/ebook_compare.json` with 12 combination pages. Of 229 pages, **150** match Chrome Headless Shell 147 (up from
+97 of 217), **0** hang, **0** crash, and **1** is refused (`wm-table`). All 29 `extreme` pages pass without hanging or
+crashing (28 drawn, `tile-tiny` cleanly refused).
 
-In a third of the documents of the 26 books, no word moved. The pages that look different are mostly lists of links,
-and all that were looked at only have the new gaps in their underlines. One book is protected and was not drawn.
+#### fixed
 
-#### hangs, crashes and lost text
+- **Hangs and crashes:** `tab-in-code`, `tabs-past`, `tab-1000`, `nth-of`, `nesting-lists`, and `shadow-inset`
+  (`vello_common` blur/pad clamp). `vertical-tall` and `vertical-wide` now refuse with an error instead of silently
+  cutting text off.
+- **Shadows and vertical backgrounds:** outer `box-shadow` cutout (`sh-*`, `st-half`, `sh-alpha`), sharp spread corners
+  (`sh-spread`), `push_clip_layer` for inset shadows (`sh-inset`, `st-inset2`), vertical background orientation
+  (`vbg-*`, `bg-vertical`), and vertical `box-shadow` / `text-shadow` rotation in both `vertical-rl` and `vertical-lr`
+  (`vsh`, `v-shadow-lr`).
+- **Layout and pagination:** `overflow` + `border-radius` corners square off across page breaks; `text-wrap: balance`
+  aligns inside the full box width (`bal-*`, `balance` up to 10 lines); `shape-outside: inset(... round ...)` parses
+  (`shape-inset`); `aspect-ratio` works in flex, grid, height-only `atom()` floats, content growth, and `auto <ratio>`
+  (`ar-*`, `ar-grid`); `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units resolve against `size` vs `inline-size` containers
+  with 5-pass stabilization and float tolerance (`cq`, `cq-min`, `cq-nest`, `cq-named-nest`, `cq-layer`).
+- **Text, inlines, and chrome:** `box-decoration-break: clone` reserves leading/trailing edges and wrap width (`clone`,
+  `vclone`); `position: relative` and `vertical-align` shift open multi-line inline backgrounds (`breaks/relative`);
+  block-inside-inline keeps sibling text on the same line (`bi`, `bi-bg`, `bi-before`, `bi-plain`); `border-radius` on
+  images with padding clips at the image (`rad-img`); `outline: auto` and inline `outline` (`ol-inline`, `ol-nested`);
+  `paint-order: stroke fill` (`stroke`); `background-attachment: fixed` (`bgfix`); `font-size-adjust` metrics and
+  `from-font` (`ff-adjust`); `font-variant` multi-keyword shorthand (`ff-short`, `ff-combo`); Skia `wght` axis scale
+  guard (`ff-var`); `::first-line` style caching (`fl-color`, `fl-vars`, `fl-indent`, `fl-just`); `marker-inside` custom
+  `::marker` content; SVG backgrounds and list markers (`bg-svg`).
 
-- A `<pre>` hangs if a tab goes past the end of its line, as any code with long lines has (`tab-in-code`, `tabs-past`).
-  It worked before `tab-size`. `tab-size: 1000` hangs as well.
-- `:nth-child(… of …)` inside of itself hangs with 2000 elements (`nth-of`), and so do ten levels of nested rules with
-  ten selectors each (`nesting-lists`).
-- An inset shadow of 99999 pixels crashes in `vello_common` (`shadow-inset`).
-- A vertical block that is higher than a page is cut off, and an empty page comes after it (`vertical-tall`). One that
-  is wider than the page is cut off too (`vertical-wide`). Nothing is said for both.
-- `overflow: hidden` with `border-radius` cuts the letters in the corners of every page, and not only at the start and
-  end of the box (`overflow`).
-
-#### drawn wrong
+#### still open
 
 | what | pages |
 | --- | --- |
-| In vertical text, images as a background and shadows are turned by 90 degrees. | `vbg-*`, `bg-vertical`, `vsh` |
-| `box-shadow` is drawn behind the box too, so it is seen through one that is not opaque. With `opacity`, it is on top of the text. | `sh-*`, `st-half` |
-| `inset` shadows are too weak, and their blur goes out of the box. | `sh-inset`, `st-inset2` |
-| `::first-line` only takes some of its properties: no size, weight, capitals, spacing, line height or underline, and no `var()`. It does nothing for a block in the block. | `fl-*`, `fl2` |
-| `text-wrap: balance` centers text, or puts it to the right, in the balanced width and not in that of the box. | `bal-*`, `balance` |
-| `box-decoration-break: clone` has no room for the padding, so text is on the border. The same after the end of a page. | `clone`, `vclone` |
-| A block in an element of a line starts a new line for the text before and after the element too. | `bi`, `bi2`, `bi-bg` |
-| `text-spacing-trim: trim-start` and `trim-both` only trim the first line. `space-first` trims none. | `tr-*`, `trim-*`, `vtrim` |
-| `cqw` and the other units of a container are parts of the page. A rule for a container in another one that got its size from a rule is missed. | `cq`, `cq-min`, `container`, `cq-nest` |
-| `initial-letter` is too small, leaves room for one line too many, and ignores `raise`, `drop` and how deep it sinks. | `il-*` |
-| `aspect-ratio` does nothing in `flex` or if only the height is known, and a box does not grow with its text. `auto 1/1` loses the shape of an image. | `ar-*` |
-| `position: relative` in a line moves the background of the last line only, and the text of all. An absolute box in it takes its place from another box. | `rel-*`, `relative` |
-| `shape-outside: inset()` is ignored. | `shape-inset` |
-| Underlines have gaps under Japanese letters. Chrome has none there. | `ink-ja` |
-| `border-radius` of an image with padding is cut at the padding, not at the image. | `rad-img` |
-| Tabs in vertical text begin a new line. | `vtabs` |
-| An image as the background of an element in more than one line is not one picture that goes on from line to line, and a shadow has ends in each line. | `bg-inline`, `sh-inline` |
-| `ruby-align: start` and `space-between` do not move the text below, if the reading is longer. | `ru-start`, `ru-between` |
-| `ruby-position: inter-character` is written from left to right. It has to go down. | `ru-ic` |
-| Skia, a variable font, is much too bold if no weight is given. | `ff-var` |
-| Text with a first letter that floats and `text-indent` is on top of the letter. That was so before. | `drop-ind`, `fl2` |
-| Where a page ends in a box, its corners are round and its shadow has an end, though only `clone` does that. A background with `no-repeat` is on each page again. | `background`, `shadow`, `vertical-novel` |
-
-#### ignored without a word
-
-Each has to be drawn or [refused](#when-something-is-not-supported).
-
-- `outline` of an element in a line, and `outline: auto` (`ol-inline`, `ol-auto`).
-- An image in `content` that is not the only thing there, or not the first (`content`, `content2`).
-- `paint-order` (`stroke`) and `background-attachment: fixed` (`bgfix`).
-- `::marker` of a list with `list-style-position: inside` (`marker-inside`).
-- `font-stretch` with a font that has other widths (`ff-stretch`).
-- `ruby-merge: merge` and `auto` look like nothing is set (`ru-merge`, `ru-mauto`).
-- The triangle of `<details>`, and the word that is there without a `<summary>` (`details`).
-
-Refused with a message, though the [list](#later) says that they are done: an SVG as a background or marker of a list
-(`bg-svg`, `marker`), a cell of a table with vertical text (`wm-table`), and `font-variant` with more than one word
-(`ff-short`).
+| `::first-line` still needs shaping/line-height support for `font-size`, `line-height`, `text-transform`, `font-variant`, `letter-spacing`, `word-spacing`, `font-weight`, and nested blocks (`div::first-line`). | `fl`, `fl-*`, `fl2`, `fl-nested` |
+| `initial-letter` needs proper sink/raise positioning inside the box (without negative `margin-top` past padding) and tighter cap-height fit. | `il-*` |
+| Ruby vertical headroom differs from Chrome by ~6 px (`ruby-position: inter-character` stacks vertically cleanly, but still reserves slightly too little height). | `ru-*` |
+| `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
+| `bg-svgcover` needs default-object-size `contain` scaling for `viewBox`-only SVGs without explicit `width`/`height`. | `bg-svgcover` |
+| `content` mixing text and images (`content: 'a' TT 'b' QQ`). | `content`, `content2` |
+| Multi-line inline continuous backgrounds and shadows (`bg-inline`, `sh-inline`), and `position: relative` inline containing block for `absolute` children (`rel-inline`, `rel-abs`, `rel-abs2`). | `bg-inline`, `sh-inline`, `rel-*`, `bi2` |
+| `border-radius` + `box-shadow` clipping across page breaks (`shadow`, `vertical-novel`), and `no-repeat` backgrounds on continuation pages. | `background`, `shadow`, `vertical-novel` |
+| `<details>` disclosure triangle and default `"Details"` label, `font-stretch` on static condensed families, `marker` (`list-style: inside <image>`), `ruby-merge`, `wm-table` (vertical `display: table-cell` still refused), and `drop-ind` (`text-indent` with floating `::first-letter`). | `details`, `ff-stretch`, `marker`, `wm-table`, `drop-ind` |
 
 ## open questions
 
