@@ -756,7 +756,18 @@ impl<'a> Layout<'a> {
                 }
             }
         }
-        format!("{}. ", counted(number, kind))
+        let after = match kind {
+            ListStyle::Hiragana
+            | ListStyle::HiraganaIroha
+            | ListStyle::Katakana
+            | ListStyle::KatakanaIroha
+            | ListStyle::CjkDecimal
+            | ListStyle::Branch
+            | ListStyle::Stem
+            | ListStyle::Japanese => "、",
+            _ => ". ",
+        };
+        format!("{}{after}", counted(number, kind))
     }
 
     /// Puts the marker of a part of a list next to its first line. There were as many `floats` before it.
@@ -1852,6 +1863,9 @@ impl<'a> Layout<'a> {
             }
             if style.text_transform.wide {
                 out = out.chars().map(widened).collect();
+            }
+            if style.text_transform.kana {
+                out = out.chars().map(full_size).collect();
             }
             if !out.is_empty() {
                 units.push(Unit::Text(node, out));
@@ -3862,6 +3876,23 @@ fn is_upright(letter: char, how: TextOrientation) -> bool {
     }
 }
 
+/// A small kana as the large one that it comes from.
+fn full_size(letter: char) -> char {
+    let small = "ゕゖヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿｧｨｩｪｫｬｭｮｯ";
+    let large = "かけカケクシストヌハヒフヘホムラリルレロｱｲｳｴｵﾔﾕﾖﾂ";
+    match letter {
+        // The large one comes right after it.
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ァ' | 'ィ'
+        | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' => {
+            char::from_u32(u32::from(letter) + 1).unwrap_or(letter)
+        }
+        _ => {
+            let at = small.chars().position(|one| one == letter);
+            at.and_then(|at| large.chars().nth(at)).unwrap_or(letter)
+        }
+    }
+}
+
 /// Whether a character has a mark next to it if its text has them.
 fn is_marked(letter: char) -> bool {
     use GeneralCategory as Kind;
@@ -3917,15 +3948,51 @@ fn line_ends(text: &str, (word, line, is_japanese): (WordBreak, LineBreak, bool)
 }
 
 /// A number as the marker of a list has it.
+const KANA: &str = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをん";
+const IROHA: &str = "いろはにほへとちりぬるをわかよたれそつねならむうゐのおくやまけふこえてあさきゆめみしゑひもせす";
+const DIGITS: &str = "〇一二三四五六七八九";
+
 pub fn counted(number: i64, kind: ListStyle) -> String {
-    let letters = |first: u8| {
+    // After the last one come two of them, as in `aa`.
+    let letters = |all: &str| {
+        let all: Vec<char> = all.chars().collect();
+        let count = all.len() as i64;
         let mut rest = number;
         let mut out = Vec::new();
         while rest > 0 {
-            out.push(char::from(first + ((rest - 1) % 26) as u8));
-            rest = (rest - 1) / 26;
+            out.push(all[((rest - 1) % count) as usize]);
+            rest = (rest - 1) / count;
         }
         out.iter().rev().collect::<String>()
+    };
+    let katakana = |all: &str| {
+        let all = all
+            .chars()
+            .filter_map(|one| char::from_u32(u32::from(one) + 0x60));
+        letters(&all.collect::<String>())
+    };
+    let kanji = || {
+        let digit = |digit: char| DIGITS.chars().nth(digit.to_digit(10)? as usize);
+        number
+            .to_string()
+            .chars()
+            .filter_map(digit)
+            .collect::<String>()
+    };
+    let japanese = || {
+        let digits: Vec<char> = DIGITS.chars().collect();
+        let mut out = String::from(if number < 0 { "マイナス" } else { "" });
+        for (value, name) in [(1000, "千"), (100, "百"), (10, "十"), (1, "")] {
+            let digit = (number.abs() / value % 10) as usize;
+            // One hundred is only `百`.
+            if digit > 1 || digit == 1 && value == 1 {
+                out.push(digits[digit]);
+            }
+            if digit > 0 {
+                out.push_str(name);
+            }
+        }
+        out
     };
     let roman = || {
         let parts = [
@@ -3954,11 +4021,28 @@ pub fn counted(number: i64, kind: ListStyle) -> String {
         out
     };
     match kind {
-        ListStyle::LowerAlpha | ListStyle::LowerLatin if number > 0 => letters(b'a'),
-        ListStyle::UpperAlpha | ListStyle::UpperLatin if number > 0 => letters(b'A'),
+        ListStyle::LowerAlpha | ListStyle::LowerLatin if number > 0 => {
+            letters("abcdefghijklmnopqrstuvwxyz")
+        }
+        ListStyle::UpperAlpha | ListStyle::UpperLatin if number > 0 => {
+            letters("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        }
         ListStyle::LowerRoman if (1..4000).contains(&number) => roman(),
         ListStyle::UpperRoman if (1..4000).contains(&number) => roman().to_uppercase(),
         ListStyle::DecimalZero => format!("{number:02}"),
+        ListStyle::LowerGreek if number > 0 => letters("αβγδεζηθικλμνξοπρστυφχψω"),
+        ListStyle::Hiragana if number > 0 => letters(KANA),
+        ListStyle::HiraganaIroha if number > 0 => letters(IROHA),
+        ListStyle::Katakana if number > 0 => katakana(KANA),
+        ListStyle::KatakanaIroha if number > 0 => katakana(IROHA),
+        ListStyle::Branch if (1..=12).contains(&number) => letters("子丑寅卯辰巳午未申酉戌亥"),
+        ListStyle::Stem if (1..=10).contains(&number) => letters("甲乙丙丁戊己庚辛壬癸"),
+        ListStyle::Japanese if number != 0 && number.abs() < 10_000 => japanese(),
+        ListStyle::CjkDecimal | ListStyle::Branch | ListStyle::Stem | ListStyle::Japanese
+            if number >= 0 =>
+        {
+            kanji()
+        }
         _ => number.to_string(),
     }
 }

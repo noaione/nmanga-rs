@@ -328,6 +328,12 @@ fn a_style_sheet_can_add_text_and_boxes() {
             "<ol><li>x<ol><li>y</li><li>y</li></ol></li><li>x</li></ol><ol><li>z</li></ol>",
             "1x1.1y1.2y2x1z",
         ),
+        (
+            "p::before { content: counter(a, lower-greek) counter(a, hiragana) counter(a, katakana-iroha) \
+             counter(a, cjk-decimal) counter(a, cjk-heavenly-stem) counter(a, japanese-informal) }",
+            "<p style=\"counter-set: a 10\">x</p><p style=\"counter-set: a 120\">x</p>",
+            "κこヌ一〇癸十xδωいねロノ一二〇一二〇百二十x",
+        ),
         // One that nothing started, and one that starts twice.
         (
             "p::before { content: counter(a) counters(a, '.', disc) }",
@@ -1175,6 +1181,31 @@ fn values_can_be_said_in_other_ways() {
 }
 
 #[test]
+fn a_rule_can_go_back_to_what_is_there_without_it() {
+    let css = "p { height: auto; margin: 9px; display: inline }";
+    let revert = |more: &str| places(&format!("{css} {more}"), "<p>一</p><p>二</p>");
+    // The margin of a paragraph is its size.
+    assert_eq!(
+        revert("p { margin: revert; display: revert }"),
+        "一 0,15; 二 0,45"
+    );
+    assert_eq!(
+        revert("p { display: revert; margin-block: revert; margin-left: revert }"),
+        "一 0,15; 二 0,45"
+    );
+    assert_eq!(
+        revert("p { color: red; display: revert !important }"),
+        "一 9,14; 二 9,43"
+    );
+    // Nothing of ours is about that, so it is as around it.
+    let css = "body { color: red } p { color: blue } p { color: revert } p { text-decoration: underline }";
+    let page = draw(css, "<p style=\"font-size: 40px; margin: 0\">x</p>").unwrap();
+    let image = page.image().unwrap();
+    let has = |wanted| (0..100).any(|y| color(&image, 5, y) == wanted);
+    assert!(has(RED) && !has(BLUE));
+}
+
+#[test]
 fn a_float_is_on_one_page() {
     // Ten lines of 10 fit on a page.
     let css = "i { float: left; width: 50px; height: 40px }";
@@ -1331,6 +1362,14 @@ fn letters_can_be_as_wide_as_japanese_ones() {
             "Ａ 85,0; １ 85,10; Ｂ 85,30; カ 65,0"
         );
     }
+    // Small kana are hard to read in furigana.
+    let body = "<p style='text-transform: full-size-kana'>しゃっ<br/>ォヶ</p>";
+    assert_eq!(
+        places(VERTICAL, body),
+        "し 85,0; や 85,10; つ 85,20; オ 65,0; ケ 65,10"
+    );
+    let body = "<p style='text-transform: full-size-kana full-width'>ｯ</p>";
+    assert_eq!(places(VERTICAL, body), "ツ 85,0");
     // Nothing goes with `none`, so this is not there.
     let body = "<p style='text-transform: none full-width'>あ1</p>";
     assert_eq!(places(VERTICAL, body), "あ 85,0; 1 85,10 10x5");

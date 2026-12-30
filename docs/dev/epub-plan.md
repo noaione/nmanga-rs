@@ -338,6 +338,11 @@ Novels cannot be compared, as the browser way makes their text white pages.
 - MathML
 - A caption of a table that is in a line or has a `position` of `absolute`.
 - `::first-line` and `::marker`, images in `content`, and the counter `list-item`.
+- `calc()`, `min()`, `max()`, `clamp()`, `var()`, `env()` and `color-mix()`.
+- Sizes from the font, such as `ch`, `ex` and `lh`, and from the text, such as `fit-content`.
+- Underlines that are dotted, dashed, double or wavy.
+- `flex`, `grid` and `contents` for `display`, and `fixed` and `sticky` for `position`.
+- Texts as markers of lists, and numbers of languages other than English, Greek and Japanese.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
   two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.

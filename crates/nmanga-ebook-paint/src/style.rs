@@ -128,6 +128,8 @@ pub struct TextTransform {
     pub case: Case,
     /// Whether letters are as wide as Japanese ones.
     pub wide: bool,
+    /// Whether small kana are as large as others, to read them in furigana.
+    pub kana: bool,
 }
 
 impl Compute for TextTransform {}
@@ -257,6 +259,15 @@ words! {
         "upper-latin" UpperLatin,
         "lower-roman" LowerRoman,
         "upper-roman" UpperRoman,
+        "lower-greek" LowerGreek,
+        "hiragana" Hiragana,
+        "hiragana-iroha" HiraganaIroha,
+        "katakana" Katakana,
+        "katakana-iroha" KatakanaIroha,
+        "cjk-decimal" CjkDecimal,
+        "cjk-earthly-branch" Branch,
+        "cjk-heavenly-stem" Stem,
+        "japanese-informal" Japanese,
     }
     ListPlace { "outside" Outside, "inside" Inside }
     ObjectFit {
@@ -685,7 +696,7 @@ properties! {
     "text-align-last" TextAlignLast text_align_last: Option<TextAlign> = None, true;
     "text-indent" TextIndent text_indent: Length = ZERO, true;
     "text-transform" TextTransform text_transform: TextTransform =
-        TextTransform { case: Case::None, wide: false }, true;
+        TextTransform { case: Case::None, wide: false, kana: false }, true;
     "text-decoration-line" TextDecoration text_decoration: Lines = [false; 3], false;
     "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::Baseline, false;
     "word-break" WordBreak word_break: WordBreak = WordBreak::Normal, true;
@@ -740,6 +751,21 @@ impl Style {
     }
 
     /// Does what a rule says, unless it is not supported.
+    /// Applies one that can be for the side that a line starts on, and not for the left one.
+    fn with(mut self, action: &Action, flows: bool, around: &Self, first: &Self) -> Self {
+        if !flows || !self.is_vertical() {
+            self.apply(action, around, first);
+            return self;
+        }
+        let around = Self {
+            writing_mode: self.writing_mode,
+            ..around.clone()
+        };
+        let mut style = self.flowing();
+        style.apply(action, &around.flowing(), first);
+        style.seen()
+    }
+
     fn apply(&mut self, action: &Action, around: &Self, first: &Self) {
         match action {
             Action::Set(set) => self.set(set),
@@ -747,7 +773,7 @@ impl Style {
                 let inherit = match wide {
                     Wide::Inherit => true,
                     Wide::Initial => false,
-                    Wide::Unset => property.is_inherited(),
+                    Wide::Unset | Wide::Revert => property.is_inherited(),
                 };
                 self.copy(*property, if inherit { around } else { first });
             }
@@ -1121,6 +1147,14 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         if let Some(mode) = modes.rfind(mode) {
             style.apply(&mode.action, &around, &first);
         }
+        let is_back = |one: &Declaration| matches!(one.action, Action::Wide(_, Wide::Revert));
+        // What it is with only our own rules.
+        let plain = found.iter().any(|(_, one)| is_back(one)).then(|| {
+            let ours = found.iter().filter(|((_, origin, ..), _)| *origin == 0);
+            ours.fold(style.clone(), |style, (_, one)| {
+                style.with(&one.action, one.flows, &around, &first)
+            })
+        });
         let mut unsupported = BTreeMap::new();
         for (_, declaration) in found {
             let name = declaration.name.as_str();
@@ -1130,16 +1164,13 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
             }
             if let Action::Unsupported(value) = &declaration.action {
                 unsupported.insert(name, value.as_str());
-            } else if declaration.flows && style.is_vertical() {
-                let around = Style {
-                    writing_mode: style.writing_mode,
-                    ..(*around).clone()
-                };
-                style = style.flowing();
-                style.apply(&declaration.action, &around.flowing(), &first);
-                style = style.seen();
+            } else if let (Action::Wide(property, Wide::Revert), Some(plain)) =
+                (&declaration.action, &plain)
+            {
+                let action = Action::Wide(*property, Wide::Inherit);
+                style = style.with(&action, declaration.flows, plain, &first);
             } else {
-                style.apply(&declaration.action, &around, &first);
+                style = style.with(&declaration.action, declaration.flows, &around, &first);
             }
         }
         let is_letter = element.name == "::first-letter";

@@ -158,6 +158,8 @@ pub enum Wide {
     Inherit,
     Initial,
     Unset,
+    /// What it is without the rules of the book.
+    Revert,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -683,7 +685,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
-        "text-transform" => has(&["full-size-kana"]),
         "text-combine-upright" => has(&["digits"]),
         "ruby-position" => has(&["inter-character"]),
         "text-decoration" | "text-decoration-line" => {
@@ -797,6 +798,7 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
             "inherit" => Wide::Inherit,
             "initial" => Wide::Initial,
             "unset" => Wide::Unset,
+            "revert" => Wide::Revert,
             // Text only goes from the left to the right, so its start is the same everywhere.
             "match-parent" if name == "text-align" => Wide::Inherit,
             _ => return Err(input.new_error_for_next_token::<()>()),
@@ -1526,32 +1528,36 @@ fn quotes(input: &mut Parser) -> Parsed<Option<Quotes>> {
 }
 
 fn text_transform(input: &mut Parser) -> Parsed<TextTransform> {
-    let (mut case, mut wide) = (None, false);
-    while !input.is_exhausted() {
-        // `None` is for being wide.
-        let found = word(input, |word| match word {
-            "full-width" | "-epub-fullwidth" => Some(None),
-            _ => Case::parse(word).map(Some),
-        })?;
-        let is_new = match found {
-            Some(_) => case.is_none(),
-            None => !wide,
+    let mut found = TextTransform {
+        case: Case::None,
+        wide: false,
+        kana: false,
+    };
+    // It is always alone.
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(found);
+    }
+    loop {
+        let one = word(input, |word| Some(word.to_owned()))?;
+        let is_again = match one.as_str() {
+            "full-width" | "-epub-fullwidth" => std::mem::replace(&mut found.wide, true),
+            "full-size-kana" => std::mem::replace(&mut found.kana, true),
+            word => {
+                let case = Case::parse(word).filter(|&case| case != Case::None);
+                let case = case.ok_or_else(|| input.new_error_for_next_token())?;
+                std::mem::replace(&mut found.case, case) != Case::None
+            }
         };
-        // `none` is always alone.
-        let is_none = |case| case == Some(Case::None);
-        if !is_new || is_none(case) || is_none(found) && wide {
+        if is_again {
             return Err(input.new_error_for_next_token());
         }
-        case = case.or(found);
-        wide |= found.is_none();
+        if input.is_exhausted() {
+            return Ok(found);
+        }
     }
-    if case.is_none() && !wide {
-        return Err(input.new_error_for_next_token());
-    }
-    Ok(TextTransform {
-        case: case.unwrap_or(Case::None),
-        wide,
-    })
 }
 
 fn lines(input: &mut Parser) -> Parsed<[bool; 3]> {
