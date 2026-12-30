@@ -18,9 +18,9 @@ use crate::style::{
     Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Counters,
     Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Layers, Length, LineBreak, LineHeight,
     LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
-    Quotes, RubyPosition, Say, Set, Shape, TableLayout, TextAlign, TextCombine, TextOrientation,
-    TextTransform, Thickness, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak, WritingMode, px,
+    Quotes, Repeat, RubyPosition, Say, Set, Shape, TableLayout, TextAlign, TextCombine,
+    TextOrientation, TextTransform, Thickness, Toward, Transform, Unit, VerticalAlign, Visibility,
+    WhiteSpace, WordBreak, WritingMode, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -722,7 +722,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         }
         "position" => has(&["fixed", "sticky"]),
         "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
-        "background-repeat" => has(&["round", "space"]),
         "white-space" => has(&["break-spaces"]),
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
@@ -1124,23 +1123,16 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "background-position" => Set::BackgroundPosition(layers(input, position)?),
         "background-repeat" => Set::BackgroundRepeat(layers(input, |input| {
             let both = |name: &str| match name {
-                "repeat-x" => Some([true, false]),
-                "repeat-y" => Some([false, true]),
+                "repeat-x" => Some([Repeat::Again, Repeat::Once]),
+                "repeat-y" => Some([Repeat::Once, Repeat::Again]),
                 _ => None,
             };
             if let Ok(both) = input.try_parse(|input| word(input, both)) {
                 return Ok(both);
             }
-            let one = |name: &str| match name {
-                "repeat" => Some(true),
-                "no-repeat" => Some(false),
-                _ => None,
-            };
-            let first = word(input, one)?;
-            Ok([
-                first,
-                input.try_parse(|input| word(input, one)).unwrap_or(first),
-            ])
+            let first = word(input, Repeat::parse)?;
+            let second = input.try_parse(|input| word(input, Repeat::parse));
+            Ok([first, second.unwrap_or(first)])
         })?),
         "overflow" => Set::Overflow(word(input, Overflow::parse)?),
         "opacity" => {

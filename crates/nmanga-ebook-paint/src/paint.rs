@@ -14,7 +14,10 @@ use vello_cpu::peniko::{ColorStop, Extend, Gradient, ImageAlphaType, ImageQualit
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
-use crate::style::{BorderStyle, LineStyle, ListStyle, Style, Transform, Visibility, WritingMode};
+use crate::style::{
+    BorderStyle, Length, LineStyle, ListStyle, Repeat, Style, Transform, Visibility, WritingMode,
+    px,
+};
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
 
@@ -38,8 +41,9 @@ struct Op<'a> {
 enum What<'a> {
     Fill(Area, [u8; 4]),
     Shape(BezPath, [u8; 4]),
-    /// The colors in the box, which is there again and again along its sides, inside of the shape.
-    Tiles(BezPath, Area, [bool; 2], Gradient),
+    /// The colors in the box, inside of the shape. It can be there again and again along its sides, each as
+    /// far from the one before.
+    Tiles(BezPath, Area, [Option<f64>; 2], Gradient),
     Picture(&'a Picture),
     Svg(&'a Svg, Area, Area),
     Text(&'a Text),
@@ -359,10 +363,11 @@ fn tiles<'a, 'b>(
             return None;
         }
         let position = style.background_position.iter().cycle().nth(at);
-        let (x, y) = position.map_or((0.0, 0.0), |[x, y]| {
-            (x.of(place.width() - width), y.of(place.height() - height))
-        });
+        let [x, y] = position.copied().unwrap_or([px(0.0); 2]);
         let repeat = style.background_repeat.iter().cycle().nth(at);
+        let [along, down] = repeat.copied().unwrap_or([Repeat::Again; 2]);
+        let (x, width, step_x) = repeated(along, x, width, place.width());
+        let (y, height, step_y) = repeated(down, y, height, place.height());
         let (x, y) = (place.x0 + x, place.y0 + y);
         let ([from, to], stops) = image.along((width, height));
         let stops: Vec<ColorStop> = stops
@@ -373,10 +378,28 @@ fn tiles<'a, 'b>(
         Some(What::Tiles(
             shape.clone(),
             Area::new(x, y, x + width, y + height),
-            repeat.copied().unwrap_or([true; 2]),
+            [step_x, step_y],
             gradient.with_stops(&*stops),
         ))
     })
+}
+
+/// Where the first image is along a side, how long it is there, and how far the next one is from it.
+fn repeated(repeat: Repeat, place: Length, side: f64, whole: f64) -> (f64, f64, Option<f64>) {
+    let at = |side: f64| place.of(whole - side);
+    match repeat {
+        Repeat::Once => (at(side), side, None),
+        Repeat::Again => (at(side), side, Some(side)),
+        Repeat::Round => {
+            let side = whole / (whole / side).round().max(1.0);
+            (at(side), side, Some(side))
+        }
+        Repeat::Space => match (whole / side + 1e-6).floor() {
+            count if count < 2.0 => (at(side), side, None),
+            // The first and the last one are at the edges.
+            count => (0.0, side, Some((whole - side) / (count - 1.0))),
+        },
+    }
 }
 
 fn background(style: &Style) -> [u8; 4] {
@@ -984,22 +1007,23 @@ fn render_tiles(
     context: &mut RenderContext,
     inside: Area,
     tile: Area,
-    [along, down]: [bool; 2],
+    [along, down]: [Option<f64>; 2],
     gradient: &Gradient,
     place: Affine,
 ) -> Result<(), PaintError> {
     if place.determinant() == 0.0 {
         return Ok(());
     }
-    let range = |repeats: bool, first: f64, side: f64, from: f64, to: f64| match repeats {
-        true => (
-            ((from - first) / side).floor(),
-            ((to - first) / side).ceil(),
+    let range = |step: Option<f64>, first: f64, from: f64, to: f64| match step {
+        Some(step) => (
+            ((from - first) / step).floor(),
+            ((to - first) / step).ceil(),
         ),
-        false => (0.0, 1.0),
+        None => (0.0, 1.0),
     };
-    let (left, right) = range(along, tile.x0, tile.width(), inside.x0, inside.x1);
-    let (top, bottom) = range(down, tile.y0, tile.height(), inside.y0, inside.y1);
+    let (left, right) = range(along, tile.x0, inside.x0, inside.x1);
+    let (top, bottom) = range(down, tile.y0, inside.y0, inside.y1);
+    let repeats = along.is_some() || down.is_some();
     if (right - left) * (bottom - top) > MAX_TILES {
         return Err(PaintError::Unsupported {
             what: "a gradient that is there so often".into(),
@@ -1009,7 +1033,7 @@ fn render_tiles(
     // Each pixel is of one of them, as a part of two would let what is behind them through.
     let [a, b, c, d, ..] = place.as_coeffs();
     let is_straight = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
-    let whole = |area: Area| match is_straight && (along || down) {
+    let whole = |area: Area| match is_straight && repeats {
         true => {
             let area = place.transform_rect_bbox(area);
             let area = Area::new(
@@ -1022,13 +1046,16 @@ fn render_tiles(
         }
         false => area,
     };
-    if along || down {
+    if repeats {
         context.set_aliasing_threshold(Some(128));
     }
     context.set_paint(gradient.clone());
     for y in top as i64..bottom as i64 {
         for x in left as i64..right as i64 {
-            let by = (x as f64 * tile.width(), y as f64 * tile.height());
+            let by = (
+                x as f64 * along.unwrap_or_default(),
+                y as f64 * down.unwrap_or_default(),
+            );
             context.set_paint_transform(Affine::translate(by));
             context.fill_rect(&whole(tile + kurbo::Vec2::from(by)));
         }

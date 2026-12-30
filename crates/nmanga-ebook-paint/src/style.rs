@@ -566,6 +566,17 @@ impl Compute for Gradient {
     }
 }
 
+words! {
+    /// Whether an image behind an element is there again and again, as large as it is, or so that a whole
+    /// number of them fits.
+    Repeat {
+        "repeat" Again,
+        "no-repeat" Once,
+        "round" Round,
+        "space" Space,
+    }
+}
+
 /// What each image behind an element has.
 pub type Layers<T> = Rc<Vec<T>>;
 
@@ -746,7 +757,7 @@ properties! {
     "background-image" BackgroundImage background_image: Layers<Gradient> = Rc::default(), false;
     "background-size" BackgroundSize background_size: Layers<[Auto; 2]> = Rc::default(), false;
     "background-position" BackgroundPosition background_position: Layers<[Length; 2]> = Rc::default(), false;
-    "background-repeat" BackgroundRepeat background_repeat: Layers<[bool; 2]> = Rc::default(), false;
+    "background-repeat" BackgroundRepeat background_repeat: Layers<[Repeat; 2]> = Rc::default(), false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;

@@ -1393,6 +1393,33 @@ fn a_value_can_have_a_name() {
 }
 
 #[test]
+fn an_image_can_be_there_a_whole_number_of_times() {
+    let css = "body { margin: 0; height: 50px; background-image: linear-gradient(red, red); \
+               background-size: 30px 50px; background-repeat:";
+    // The first three have 5 px between them.
+    let places = [
+        (1, 5, RED),
+        (32, 5, WHITE),
+        (36, 5, RED),
+        (67, 5, WHITE),
+        (71, 5, RED),
+        (99, 5, RED),
+    ];
+    check(&format!("{css} space }}"), "", &places);
+    // Two colors show where each starts.
+    let css = css.replace("red, red", "to right, red 50%, blue 50%");
+    let blue = [0, 0, 255];
+    let places = [
+        (15, 5, RED),
+        (18, 5, blue),
+        (32, 5, blue),
+        (35, 5, RED),
+        (98, 5, blue),
+    ];
+    check(&format!("{css} round }}"), "", &places);
+}
+
+#[test]
 fn colors_can_be_mixed() {
     for (color, expected) in [
         ("color-mix(in srgb, red, blue)", [128, 0, 128]),
