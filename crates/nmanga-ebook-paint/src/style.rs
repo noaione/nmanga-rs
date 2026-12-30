@@ -540,7 +540,9 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
             all.push(None);
             continue;
         }
-        if let Some((name, value)) = unsupported.first_key_value() {
+        // `usvg` draws what is in an `svg`, and knows properties that nothing else here does.
+        let in_svg = element.name == "svg" || inside_svg(document, at);
+        if let Some((name, value)) = unsupported.first_key_value().filter(|_| !in_svg) {
             return Err(PaintError::Unsupported {
                 what: format!("`{name}: {value}`"),
                 element: document.tag(at),
@@ -577,6 +579,13 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         all.push(Some(Rc::new(style)));
     }
     Ok(all)
+}
+
+fn inside_svg(document: &Document, at: usize) -> bool {
+    let around = std::iter::successors(document.nodes[at].parent, |&at| document.nodes[at].parent);
+    around
+        .filter_map(|at| document.element(at))
+        .any(|one| one.name == "svg")
 }
 
 fn is_monospace(style: &Style) -> bool {

@@ -109,10 +109,16 @@ similar = "3.3.0"
 ## Drawing the documents of an EPUB
 # MPL-2.0. Splits CSS into tokens and rules, and knows the names of colors
 cssparser = "0.38.0"
+# MIT or Apache-2.0. Reads `data:` links, and `usvg` has it too
+data-url = "0.3.2"
 # MIT. Places the glyphs of a text, and has their outlines. The version that the window has
 harfrust = "0.15.0"
+# MIT or Apache-2.0. Makes an SVG simple enough to paint. Its text needs another version of `harfrust`
+usvg = { version = "0.51.0", default-features = false }
 # MIT or Apache-2.0. The version and features that `hayro` has
 vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
+# MIT. Unpacks WOFF and WOFF2
+wuff = "0.2.10"
 
 ## EPUB rendering; only in builds with the `epub-render` feature
 # The types of the DevTools protocol, MIT or Apache-2.0. Not `chromey` itself, which needs tokio

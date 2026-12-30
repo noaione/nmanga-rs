@@ -8,13 +8,14 @@ mod font;
 mod layout;
 mod paint;
 mod style;
+mod svg;
 
 use nmanga_image::codec::{self, Image, ImageError};
 
 use crate::css::{FontFace, Item, Rule};
 use crate::doc::Document;
 use crate::font::Fonts;
-use crate::layout::Layout;
+use crate::layout::{Around, Layout};
 
 /// How deep style sheets can import others.
 const MAX_IMPORTS: usize = 8;
@@ -40,6 +41,8 @@ pub enum PaintError {
     Size(String),
     #[error("cannot read {path}: {error}")]
     Image { path: String, error: ImageError },
+    #[error("the SVG cannot be drawn: {0}")]
+    Svg(String),
     #[error("cannot put the page together: {0}")]
     Edit(ImageError),
 }
@@ -52,7 +55,22 @@ pub struct File {
 }
 
 /// Finds a file from the path of the document or style sheet that links to it, and the link.
-pub type Files<'a> = dyn Fn(&str, &str) -> Option<File> + 'a;
+pub type Files<'a> = dyn Fn(&str, &str) -> Option<File> + Sync + 'a;
+
+/// The file that `link` is for, which can also have all of its data in it.
+fn open(files: &Files, base: &str, link: &str) -> Option<File> {
+    let link = link.trim();
+    if !link
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+    {
+        return files(base, link);
+    }
+    let found = data_url::DataUrl::process(link).ok()?;
+    let (data, _) = found.decode_to_vec().ok()?;
+    let path = link.to_owned();
+    Some(File { path, data })
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
@@ -82,7 +100,6 @@ pub struct Page {
     pub view: (f64, f64),
     /// In the order they are drawn.
     pub words: Vec<Word>,
-    colored: bool,
 }
 
 /// A word and where it is, in CSS pixels.
@@ -105,13 +122,13 @@ impl Page {
         };
         match (&self.under, &self.over) {
             (Some(under), None) => Ok(under.clone()),
-            (Some(under), Some(over)) if self.colored && codec::is_stored_gray(under) => {
+            (Some(under), Some(over)) if codec::is_stored_gray(under) && has_color(over)? => {
                 paste(&codec::to_rgb(under).map_err(edit)?, over)
             }
             (Some(under), Some(over)) => paste(under, over),
             (None, Some(over)) => {
                 let flat = codec::to_rgb(over).map_err(edit)?;
-                match self.colored {
+                match has_color(over)? {
                     true => Ok(flat),
                     false => codec::to_gray(&flat).map_err(edit),
                 }
@@ -119,6 +136,15 @@ impl Page {
             (None, None) => Err(PaintError::NoSize),
         }
     }
+}
+
+/// Whether something that can be seen in 8 bits of RGB with alpha is not gray.
+fn has_color(image: &Image) -> Result<bool, PaintError> {
+    let pixels = image.tobytes();
+    let pixels = pixels.map_err(|error| PaintError::Edit(ImageError::Edit(error.to_string())))?;
+    let (pixels, _) = pixels.as_chunks::<4>();
+    let colored = |&[r, g, b, a]: &[u8; 4]| a > 0 && (r != g || g != b);
+    Ok(pixels.iter().any(colored))
 }
 
 /// Draws pages. It keeps the fonts, so use one for all pages of a book, and not for two books.
@@ -144,27 +170,26 @@ impl Painter {
             view,
             rules: Vec::new(),
             faces: Vec::new(),
+            css: String::new(),
         };
         sheets.defaults();
         sheets.of_document(&document, path)?;
         let styles = style::styles(&document, &sheets.rules, view)?;
-        let mut layout = Layout::new(
-            &document,
-            &styles,
-            &sheets.faces,
+        let book = Around {
+            faces: &sheets.faces,
+            css: &sheets.css,
             files,
-            &self.fonts,
+            fonts: &self.fonts,
             path,
-            view,
-        );
+        };
+        let mut layout = Layout::new(&document, &styles, book, view);
         let page = layout.page()?;
-        let drawn = paint::draw(&page, &layout.images, options.scale)?;
+        let drawn = paint::draw(&page, &layout.images, files, options.scale)?;
         Ok(Page {
             under: drawn.under,
             over: drawn.over,
             view,
             words: paint::words(&page),
-            colored: drawn.colored,
         })
     }
 }
@@ -214,6 +239,7 @@ struct Sheets<'a> {
     view: (f64, f64),
     rules: Vec<Rule>,
     faces: Vec<FontFace>,
+    css: String,
 }
 
 impl Sheets<'_> {
@@ -251,12 +277,14 @@ impl Sheets<'_> {
     /// A style sheet that is not there changes nothing in a browser, but the page would look wrong.
     fn link(&mut self, base: &str, link: &str, depth: usize) -> Result<(), PaintError> {
         let missing = || PaintError::File(format!("the style sheet {link} cannot be read"));
-        let file = (self.files)(base, link).ok_or_else(missing)?;
+        let file = open(self.files, base, link).ok_or_else(missing)?;
         let text = String::from_utf8_lossy(&file.data);
         self.add(text.trim_start_matches('\u{FEFF}'), &file.path, depth)
     }
 
     fn add(&mut self, text: &str, base: &str, depth: usize) -> Result<(), PaintError> {
+        self.css.push_str(text);
+        self.css.push('\n');
         for item in css::sheet(text, base, self.view) {
             match item {
                 Item::Rule(rule) => self.rules.push(rule),

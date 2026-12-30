@@ -12,9 +12,12 @@ description = "Drawing the documents of an EPUB for nmanga"
 
 [dependencies]
 cssparser.workspace = true
+data-url.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
 nmanga-image.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
+usvg.workspace = true
 vello_cpu.workspace = true
+wuff.workspace = true

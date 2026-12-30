@@ -12,7 +12,7 @@ use vello_cpu::kurbo::BezPath;
 
 use crate::css::{FontFace, Source};
 use crate::style::{FontStyle, Style};
-use crate::{Files, PaintError};
+use crate::{Files, PaintError, open};
 
 /// What stands for a kind of font, as in a browser. Those of Liberation have letters of the same width
 /// as the ones before them, for computers without those.
@@ -23,6 +23,9 @@ const GENERIC: &[(&str, &[&str])] = &[
     ("cursive", &["Times New Roman", "Liberation Serif"]),
     ("fantasy", &["Impact", "Arial", "Liberation Sans"]),
 ];
+
+/// How many bytes a font can have once it is unpacked.
+const MAX_FONT: u32 = 128 << 20;
 
 /// From here on a font is bold.
 const BOLD: u16 = 600;
@@ -385,19 +388,14 @@ impl Fonts {
                     reason = format!("`{name}` is not installed");
                 }
                 Source::Url(url) => {
-                    let Some(file) = files(&face.base, url) else {
+                    let Some(file) = open(files, &face.base, url) else {
                         reason = format!("{url} is not in the book");
                         continue;
                     };
-                    if let Some(b"wOFF" | b"wOF2") = file.data.first_chunk() {
-                        reason =
-                            format!("{} is a WOFF font, which is not supported yet", file.path);
-                        continue;
-                    }
                     let mut book = lock(&self.book);
-                    let found = book
-                        .entry(file.path.clone())
-                        .or_insert_with(|| Face::new(Font::new(file.data, 0)?).map(Arc::new));
+                    let found = book.entry(file.path.clone()).or_insert_with(|| {
+                        Face::new(Font::new(unpack(file.data)?, 0)?).map(Arc::new)
+                    });
                     match found {
                         Some(found) => return Ok(Arc::clone(found)),
                         None => reason = format!("{} is damaged", file.path),
@@ -410,6 +408,25 @@ impl Fonts {
             face.family
         )))
     }
+}
+
+/// The font that is in a WOFF or WOFF2, which are only packed. Others stay as they are.
+fn unpack(data: Vec<u8>) -> Option<Vec<u8>> {
+    let is_second = match data.first_chunk()? {
+        b"wOFF" => false,
+        b"wOF2" => true,
+        _ => return Some(data),
+    };
+    // It says how large the font in it is, which could be anything.
+    let size = u32::from_be_bytes(*data.get(16..)?.first_chunk()?);
+    if size > MAX_FONT {
+        return None;
+    }
+    let font = match is_second {
+        true => wuff::decompress_woff2(&data),
+        false => wuff::decompress_woff1(&data),
+    };
+    font.ok()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

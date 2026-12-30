@@ -12,7 +12,8 @@ use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContex
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
 use crate::style::{Style, Transform, Visibility};
-use crate::{PaintError, Word};
+use crate::svg::Svg;
+use crate::{Files, PaintError, Word};
 
 /// The longest side of a page, as in `epub render`.
 pub const MAX_SIDE: u32 = 16_384;
@@ -32,6 +33,7 @@ enum What<'a> {
     Fill(Area, [u8; 4]),
     Shape(BezPath, [u8; 4]),
     Picture(&'a Picture),
+    Svg(&'a Svg, Area, Area),
     Text(&'a Text),
     /// Drawn as one, and then made lighter.
     Together(f64, Vec<Op<'a>>),
@@ -65,8 +67,6 @@ pub struct Drawn {
     pub under: Option<Image>,
     /// What is on top of it, or all of the page.
     pub over: Option<Image>,
-    /// Whether something that is on top has a color.
-    pub colored: bool,
 }
 
 pub fn words(page: &Fragment) -> Vec<Word> {
@@ -100,7 +100,12 @@ fn find_words(ops: &[Op], all: &mut Vec<Word>) {
 }
 
 /// Draws a page, with `scale` pixels for each CSS pixel if no image says how many.
-pub fn draw(page: &Fragment, images: &[(String, Image)], scale: f64) -> Result<Drawn, PaintError> {
+pub fn draw(
+    page: &Fragment,
+    images: &[(String, Image)],
+    files: &Files,
+    scale: f64,
+) -> Result<Drawn, PaintError> {
     let mut ops = ops(page);
     let whole = area(page.rect);
 
@@ -169,13 +174,9 @@ pub fn draw(page: &Fragment, images: &[(String, Image)], scale: f64) -> Result<D
     let over = if ops.is_empty() && under.is_some() {
         None
     } else {
-        Some(render(&ops, images, size, view, under.is_none())?)
+        Some(render(&ops, (images, files), size, view, under.is_none())?)
     };
-    Ok(Drawn {
-        under,
-        over,
-        colored: has_color(&ops, images),
-    })
+    Ok(Drawn { under, over })
 }
 
 fn area(rect: Rect) -> Area {
@@ -185,19 +186,6 @@ fn area(rect: Rect) -> Area {
 /// Whether a place is not turned, stretched or made larger.
 fn is_moved(place: Affine) -> bool {
     place.as_coeffs()[..4] == [1.0, 0.0, 0.0, 1.0]
-}
-
-fn has_color(ops: &[Op], images: &[(String, Image)]) -> bool {
-    let colored = |[r, g, b, a]: [u8; 4]| a > 0 && (r != g || g != b);
-    ops.iter().any(|op| match &op.what {
-        What::Fill(_, color) | What::Shape(_, color) => colored(*color),
-        What::Picture(picture) => !codec::is_stored_gray(&images[picture.image].1),
-        What::Text(text) => {
-            colored(text.style.rgba(text.style.color))
-                || text.lines.iter().any(|(_, color)| colored(*color))
-        }
-        What::Together(_, ops) => has_color(ops, images),
-    })
 }
 
 fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
@@ -385,7 +373,12 @@ impl Collect {
                 Piece::Picture(picture) if is_shown => {
                     group.front.push(op(What::Picture(picture)));
                 }
-                Piece::Picture(_) => {}
+                Piece::Svg(drawing, rect, clip) if is_shown => {
+                    group
+                        .front
+                        .push(op(What::Svg(drawing, area(*rect), area(*clip))));
+                }
+                Piece::Picture(_) | Piece::Svg(..) => {}
             }
         }
     }
@@ -478,9 +471,12 @@ fn look<'a>(
     }
 }
 
+/// The images of a page by their number, and the files of its book.
+type Book<'a> = (&'a [(String, Image)], &'a Files<'a>);
+
 fn render(
     ops: &[Op],
-    images: &[(String, Image)],
+    book: Book,
     size: (u32, u32),
     view: Affine,
     white: bool,
@@ -493,7 +489,7 @@ fn render(
         let whole = Area::new(0.0, 0.0, f64::from(width), f64::from(height));
         context.fill_rect(&whole);
     }
-    render_ops(&mut context, ops, images, view)?;
+    render_ops(&mut context, ops, book, view)?;
     context.flush();
     let mut pixmap = Pixmap::new(width, height);
     context.render(&mut pixmap, &mut Resources::default());
@@ -508,7 +504,7 @@ fn paint([r, g, b, a]: [u8; 4]) -> AlphaColor<Srgb> {
 fn render_ops(
     context: &mut RenderContext,
     ops: &[Op],
-    images: &[(String, Image)],
+    book: Book,
     view: Affine,
 ) -> Result<(), PaintError> {
     for op in ops {
@@ -527,12 +523,26 @@ fn render_ops(
                 context.fill_path(path);
             }
             What::Picture(picture) => {
-                render_picture(context, picture, images, view, op.place)?;
+                let rect = area(picture.rect);
+                let clip = picture.clip.map_or(rect, area);
+                pixmap(
+                    context,
+                    &book.0[picture.image].1,
+                    rect,
+                    clip,
+                    view * op.place,
+                )?;
+            }
+            What::Svg(drawing, rect, clip) => {
+                context.push_clip_path(&clip.to_path(0.1));
+                let place = Affine::translate(rect.origin().to_vec2());
+                drawing.draw(context, book.1, view * op.place * place)?;
+                context.pop_clip();
             }
             What::Text(text) => render_text(context, text),
             What::Together(opacity, ops) => {
                 context.push_opacity_layer(*opacity as f32);
-                render_ops(context, ops, images, view)?;
+                render_ops(context, ops, book, view)?;
                 context.pop_layer();
             }
         }
@@ -571,27 +581,27 @@ fn render_text(context: &mut RenderContext, text: &Text) {
     }
 }
 
-fn render_picture(
+/// Draws `image` in `rect`, as far as that is in `clip`.
+pub fn pixmap(
     context: &mut RenderContext,
-    picture: &Picture,
-    images: &[(String, Image)],
-    view: Affine,
+    image: &Image,
+    rect: Area,
+    clip: Area,
     place: Affine,
 ) -> Result<(), PaintError> {
-    let rect = area(picture.rect);
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return Ok(());
     }
     // `vello_cpu` makes a rough one of a large one, so it only gets the pixels that it has on the page.
     // One that is made larger stays as it is, as a book could ask for a size that fills the memory.
-    let [a, b, c, d, ..] = (view * place).as_coeffs();
-    let natural = images[picture.image].1.size();
+    let [a, b, c, d, ..] = place.as_coeffs();
+    let natural = image.size();
     let side = |length: f64, most: u32| (length.round() as u32).clamp(1, most.min(MAX_SIDE));
     let target = ResizeTarget::Exact {
         width: side(rect.width() * a.hypot(b), natural.0),
         height: side(rect.height() * c.hypot(d), natural.1),
     };
-    let image = codec::rgba8(&images[picture.image].1).map_err(PaintError::Edit)?;
+    let image = codec::rgba8(image).map_err(PaintError::Edit)?;
     let image = resize(&image, target, "lanczos3").map_err(PaintError::Edit)?;
     let (width, height) = image.size();
     // `vello_cpu` needs a length and capacity that it can take four bytes at a time from.
@@ -619,7 +629,8 @@ fn render_picture(
             rect.height() / f64::from(height),
         );
     context.set_paint_transform(fit);
-    context.fill_rect(&picture.clip.map_or(rect, |clip| rect.intersect(area(clip))));
+    context.set_transform(place);
+    context.fill_rect(&rect.intersect(clip));
     context.reset_paint_transform();
     Ok(())
 }

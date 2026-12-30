@@ -1,8 +1,8 @@
 //! Pages that are drawn, compared with what a browser makes of them.
 
-use std::cell::Cell;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nmanga_ebook_paint::{File, Options, Page, PaintError, Painter};
 use nmanga_image::codec::{self, Image};
@@ -11,6 +11,12 @@ const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 const WHITE: [u8; 3] = [255; 3];
+
+/// Red on the left, blue on the right, and green in the middle of the lower half.
+const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 2\">\
+    <defs><clipPath id=\"half\"><rect y=\"1\" width=\"4\" height=\"1\"/></clipPath></defs>\
+    <rect width=\"2\" height=\"2\" fill=\"red\"/><rect x=\"2\" width=\"2\" height=\"2\" fill=\"blue\"/>\
+    <g clip-path=\"url(#half)\"><path class=\"line\" d=\"M2 0v2\" stroke=\"#0f0\"/></g></svg>";
 
 /// A gray image of 40x60 pixels that gets lighter to the right.
 fn picture() -> Vec<u8> {
@@ -33,6 +39,8 @@ fn draw_as(view: &str, css: &str, body: &str) -> Result<Page, PaintError> {
         let data = match link {
             "a.png" => picture(),
             "font.ttf" => fs::read(font()).ok()?,
+            "small.woff" | "small.woff2" => fs::read(tests().join(link)).ok()?,
+            "a.svg" => format!("<?xml version=\"1.0\"?>\n{SVG}").into_bytes(),
             "red.css" => b"@import 'more.css'; .linked { background: red }".to_vec(),
             "more.css" => b".linked { width: 10px; height: 10px }".to_vec(),
             _ => return None,
@@ -47,8 +55,12 @@ fn draw_as(view: &str, css: &str, body: &str) -> Result<Page, PaintError> {
     Painter::default().paint("page.xhtml", &text, &files, options)
 }
 
-fn font() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../nmanga-gui/fonts/Inter.ttf")
+fn tests() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+}
+
+fn font() -> PathBuf {
+    tests().join("../../nmanga-gui/fonts/Inter.ttf")
 }
 
 fn color(image: &Image, x: usize, y: usize) -> [u8; 3] {
@@ -313,8 +325,8 @@ fn a_page_says_what_it_cannot_draw() {
         ("", "<ul><li>x</li></ul>", "the marker of a list in <li>"),
         (
             "",
-            "<svg viewBox=\"0 0 1 1\"><path d=\"M0 0\"/></svg>",
-            "the shape in <path>",
+            "<svg viewBox=\"0 0 1 1\"><text>x</text></svg>",
+            "text in an SVG in <text>",
         ),
         ("", "<video/>", "the element in <video>"),
         ("", "<img src=\"none.png\"/>", "the image none.png"),
@@ -366,13 +378,54 @@ fn a_font_that_does_not_fit_is_an_error() {
 }
 
 #[test]
+fn fonts_can_be_packed() {
+    for link in ["font.ttf", "small.woff", "small.woff2"] {
+        let css = format!("@font-face {{ font-family: A; src: url({link}) }} p {{ font: 14px A }}");
+        let page = draw(&css, "<p>abc</p>").unwrap_or_else(|error| panic!("{link}: {error}"));
+        let word = &page.words[0];
+        assert!((word.width - 24.5).abs() < 0.5, "{link} {word:?}");
+    }
+}
+
+#[test]
+fn shapes_are_drawn_from_an_svg() {
+    let expected = [
+        (5, 5, RED),
+        (55, 5, BLUE),
+        (45, 30, GREEN),
+        (55, 30, GREEN),
+        (95, 45, BLUE),
+        (5, 55, WHITE),
+    ];
+    let css = "svg, img { display: block }";
+    check(css, SVG, &expected);
+    check(css, "<img src=\"a.svg\"/>", &expected);
+    let escaped = SVG
+        .replace('#', "%23")
+        .replace('<', "&lt;")
+        .replace('"', "'");
+    let link = format!("<img src=\"data:image/svg+xml,{escaped}\"/>");
+    check(css, &link, &expected);
+    // The rules of the page are for it too, but not for one in a file of its own.
+    let css = "svg, img { display: block } .line { stroke: red }";
+    check(css, SVG, &[(55, 30, RED)]);
+    check(css, "<img src=\"a.svg\"/>", &[(55, 30, GREEN)]);
+    // An image in one with shapes.
+    let body = "<svg viewBox=\"0 0 100 100\"><rect width=\"9\" height=\"9\" fill=\"red\"/>\
+                <image x=\"50\" width=\"40\" height=\"60\" href=\"a.png\"/></svg>";
+    let page = draw("", body).unwrap().image().unwrap();
+    assert_eq!(color(&page, 5, 5), RED);
+    assert!(color(&page, 60, 30)[0].abs_diff(60) < 4);
+}
+
+#[test]
 fn a_document_that_is_an_svg_is_drawn() {
     let text = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
                 viewBox=\"0 0 20 30\"><image width=\"20\" height=\"30\" xlink:href=\"a.png\"/></svg>";
-    let asked = Cell::new(0);
+    let asked = AtomicUsize::new(0);
     let files = |base: &str, link: &str| {
         assert_eq!((base, link), ("page.svg", "a.png"));
-        asked.set(asked.get() + 1);
+        asked.fetch_add(1, Ordering::Relaxed);
         let path = link.to_owned();
         Some(File {
             path,
@@ -383,7 +436,7 @@ fn a_document_that_is_an_svg_is_drawn() {
     let page = page.unwrap();
     assert_eq!(page.view, (20.0, 30.0));
     assert_eq!(page.image().unwrap().size(), (40, 60));
-    assert!(page.over.is_none() && asked.get() > 0);
+    assert!(page.over.is_none() && asked.load(Ordering::Relaxed) > 0);
 }
 
 /// A test has a small stack, as a thread that draws pages has.

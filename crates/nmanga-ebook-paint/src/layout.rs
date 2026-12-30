@@ -15,7 +15,8 @@ use crate::style::{
     Auto, BoxSizing, Display, LineHeight, ListStyle, ObjectFit, OverflowWrap, Position, Style,
     Styles, TextAlign, TextTransform, VerticalAlign,
 };
-use crate::{Files, PaintError};
+use crate::svg::{self, Svg};
+use crate::{Files, PaintError, open};
 
 /// Elements that show something which is not drawn yet, or never.
 const UNDRAWN: &[&str] = &[
@@ -55,6 +56,8 @@ pub enum Piece {
     Inline(Rc<Style>, Rect, [f64; 4]),
     Text(Text),
     Picture(Picture),
+    /// An SVG that has more in it than images, in a place and cut off at another one.
+    Svg(Svg, Rect, Rect),
 }
 
 /// Letters of one element with the same font, in one line.
@@ -188,16 +191,33 @@ struct Height {
     descent: f64,
 }
 
-pub struct Layout<'a> {
-    pub document: &'a Document,
-    pub styles: &'a Styles,
+/// What a document has around it.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
     pub faces: &'a [FontFace],
+    /// The style sheets as text, for `usvg`.
+    pub css: &'a str,
     pub files: &'a Files<'a>,
     pub fonts: &'a Fonts,
     /// The path of the document.
     pub path: &'a str,
+}
+
+/// What a file that is an image has in it.
+#[derive(Clone)]
+enum Source {
+    /// By its number in [`Layout::images`].
+    Pixels(usize),
+    Svg(Rc<Document>),
+}
+
+pub struct Layout<'a> {
+    pub document: &'a Document,
+    pub styles: &'a Styles,
+    pub book: Around<'a>,
     pub view: (f64, f64),
     pub images: Vec<(String, Image)>,
+    svgs: HashMap<String, Rc<Document>>,
     units: HashMap<usize, Rc<Vec<Unit>>>,
     stacks: HashMap<usize, Rc<Stack>>,
     /// The narrowest and widest that the inside of an element gets.
@@ -208,21 +228,16 @@ impl<'a> Layout<'a> {
     pub fn new(
         document: &'a Document,
         styles: &'a Styles,
-        faces: &'a [FontFace],
-        files: &'a Files<'a>,
-        fonts: &'a Fonts,
-        path: &'a str,
+        book: Around<'a>,
         view: (f64, f64),
     ) -> Self {
         Self {
             document,
             styles,
-            faces,
-            files,
-            fonts,
-            path,
+            book,
             view,
             images: Vec::new(),
+            svgs: HashMap::new(),
             units: HashMap::new(),
             stacks: HashMap::new(),
             widths: HashMap::new(),
@@ -395,7 +410,7 @@ impl<'a> Layout<'a> {
         let of = |margin: Auto| margin.map_or(0.0, |margin| margin.of(width));
 
         let replaced = match self.is_replaced(node) {
-            true => Some(self.replaced(node, width, height)?),
+            true => Some(self.replaced(node, width, height, width)?),
             false => None,
         };
         let own = replaced
@@ -503,9 +518,12 @@ impl<'a> Layout<'a> {
         let from_top = place(style.top, area.height);
         let from_bottom = place(style.bottom, area.height);
         let height = Some(area.height);
+        let margins = left.unwrap_or(0.0) + right.unwrap_or(0.0);
+        let sides = from_left.unwrap_or(0.0) + from_right.unwrap_or(0.0);
+        let room = (area.width - sides - margins).max(0.0);
 
         let replaced = match self.is_replaced(node) {
-            true => Some(self.replaced(node, area.width, height)?),
+            true => Some(self.replaced(node, area.width, height, room)?),
             false => None,
         };
         let own = style
@@ -584,7 +602,7 @@ impl<'a> Layout<'a> {
         let style = self.style(node);
         let edges = Edges::of(&style, width);
         let replaced = match self.is_replaced(node) {
-            true => Some(self.replaced(node, width, height)?),
+            true => Some(self.replaced(node, width, height, width)?),
             false => None,
         };
         let [top, right, bottom, left] = style
@@ -760,8 +778,9 @@ impl<'a> Layout<'a> {
             return Ok(Rc::clone(stack));
         }
         let stack = self
+            .book
             .fonts
-            .stack(&self.style(node), self.faces, self.files)?;
+            .stack(&self.style(node), self.book.faces, self.book.files)?;
         let stack = Rc::new(stack);
         self.stacks.insert(node, Rc::clone(&stack));
         Ok(stack)
@@ -1485,7 +1504,7 @@ impl<'a> Layout<'a> {
         let (least, most) = match own {
             Some(own) => (own, own),
             None if self.is_replaced(node) => {
-                let (width, _) = self.replaced(node, f64::INFINITY, None)?;
+                let (width, _) = self.replaced(node, f64::INFINITY, None, f64::INFINITY)?;
                 (width, width)
             }
             None => self.inside_widths(node)?,
@@ -1548,25 +1567,35 @@ impl<'a> Layout<'a> {
         Ok((least.max(part), most.max(line)))
     }
 
-    fn image(&mut self, node: usize, link: &str) -> Result<usize, PaintError> {
+    fn image(&mut self, node: usize, link: &str) -> Result<Source, PaintError> {
         let link = link.trim();
         if link.is_empty() {
             return Err(self.unsupported(node, "an image without an address"));
         }
         let missing = || PaintError::File(format!("the image {link} cannot be read"));
-        let file = (self.files)(self.path, link).ok_or_else(missing)?;
+        // A `data:` link has all of its data in the name.
+        let is_known = |path: &str| path == link && link.starts_with("data:");
+        if let Some(at) = self.images.iter().position(|(path, _)| is_known(path)) {
+            return Ok(Source::Pixels(at));
+        }
+        let file = open(self.book.files, self.book.path, link).ok_or_else(missing)?;
         if let Some(at) = self.images.iter().position(|(path, _)| *path == file.path) {
-            return Ok(at);
+            return Ok(Source::Pixels(at));
+        }
+        if let Some(found) = self.svgs.get(&file.path) {
+            return Ok(Source::Svg(Rc::clone(found)));
+        }
+        if svg::is_svg(&file.data) {
+            let found = Rc::new(Document::read(&String::from_utf8_lossy(&file.data))?);
+            self.svgs.insert(file.path, Rc::clone(&found));
+            return Ok(Source::Svg(found));
         }
         let image = codec::open_bytes(file.data).map_err(|error| PaintError::Image {
             path: file.path.clone(),
             error,
         })?;
-        if image.orientation() > 1 {
-            return Err(self.unsupported(node, "an image that says it is turned"));
-        }
         self.images.push((file.path, image));
-        Ok(self.images.len() - 1)
+        Ok(Source::Pixels(self.images.len() - 1))
     }
 
     /// The width and height that an image has without any rules, and their ratio.
@@ -1576,21 +1605,31 @@ impl<'a> Layout<'a> {
         };
         if element.name == "img" {
             let link = element.get("src").unwrap_or_default();
-            let at = self.image(node, link)?;
-            let (width, height) = self.images[at].1.size();
-            let (width, height) = (f64::from(width), f64::from(height));
-            return Ok((Some(width), Some(height), Some(width / height)));
+            return Ok(match self.image(node, link)? {
+                Source::Pixels(at) => {
+                    let (width, height) = self.size(at);
+                    (Some(width), Some(height), Some(width / height))
+                }
+                Source::Svg(found) => svg::natural(&found),
+            });
         }
         let ratio = view_box(element.get("viewBox")).map(|[_, _, width, height]| width / height);
         Ok((None, None, ratio))
     }
 
-    /// The width and height of the inside of an image.
+    fn size(&self, image: usize) -> (f64, f64) {
+        let (width, height) = self.images[image].1.size();
+        (f64::from(width), f64::from(height))
+    }
+
+    /// The width and height of the inside of an image. `room` is how wide it can be on the outside, which
+    /// an SVG without a size is.
     fn replaced(
         &mut self,
         node: usize,
         width: f64,
         height: Option<f64>,
+        room: f64,
     ) -> Result<(f64, f64), PaintError> {
         let style = self.style(node);
         let around = if width.is_finite() { width } else { 0.0 };
@@ -1605,9 +1644,8 @@ impl<'a> Layout<'a> {
                 .zip(ratio)
                 .map(|(high, ratio)| by_ratio(high, ratio)))
             .or(natural_width)
-            // An `svg` without a size fills the box that it is in.
-            .unwrap_or(match (ratio, width.is_finite()) {
-                (Some(_), true) => (width - edges.wide()).max(0.0),
+            .unwrap_or(match (ratio, room.is_finite()) {
+                (Some(_), true) => (room - edges.wide()).max(0.0),
                 _ => 300.0,
             });
         let mut high = own_height
@@ -1648,9 +1686,26 @@ impl<'a> Layout<'a> {
         let mut pieces = Vec::new();
         if let Some(element) = self.document.element(node) {
             if element.name == "img" {
-                let image = self.image(node, element.get("src").unwrap_or_default())?;
+                let link = element.get("src").unwrap_or_default();
                 let fit = self.style(node).object_fit;
-                pieces.push(Piece::Picture(self.fitted(image, area, fit)));
+                match self.image(node, link)? {
+                    Source::Pixels(image) => {
+                        let rect = fitted(self.size(image), area, fit);
+                        let clip = (fit != ObjectFit::Fill).then_some(area);
+                        pieces.push(Piece::Picture(Picture { image, rect, clip }));
+                    }
+                    Source::Svg(found) => {
+                        let rect = fitted(svg::size_of(&found), area, fit);
+                        let size = (rect.width, rect.height);
+                        let drawing = Svg::new(&found, 0, size, "", link)?;
+                        pieces.push(Piece::Svg(drawing, rect, area));
+                    }
+                }
+            } else if !self.is_only_images(node)? {
+                let size = (width, height);
+                let (css, path) = (self.book.css, self.book.path);
+                let drawing = Svg::new(self.document, node, size, css, path)?;
+                pieces.push(Piece::Svg(drawing, area, area));
             } else {
                 let align = element.get("preserveAspectRatio");
                 let view = view_box(element.get("viewBox"));
@@ -1665,31 +1720,39 @@ impl<'a> Layout<'a> {
         })
     }
 
-    fn fitted(&self, image: usize, area: Rect, fit: ObjectFit) -> Picture {
-        let (width, height) = self.images[image].1.size();
-        let (width, height) = (f64::from(width), f64::from(height));
-        let (x, y) = (area.width / width, area.height / height);
-        let times = match fit {
-            ObjectFit::Fill => {
-                return Picture {
-                    image,
-                    rect: area,
-                    clip: None,
-                };
+    /// Whether an `svg` has nothing but images with pixels, which books put around a page. Those keep
+    /// their pixels, see `paint::draw`.
+    fn is_only_images(&mut self, node: usize) -> Result<bool, PaintError> {
+        for child in self.children_of(node) {
+            let Some(element) = self.document.element(child) else {
+                continue;
+            };
+            let look = [
+                "clip-path",
+                "filter",
+                "mask",
+                "opacity",
+                "style",
+                "transform",
+            ];
+            let is_plain = match element.name.as_str() {
+                "title" | "desc" | "metadata" => true,
+                _ if look.iter().any(|name| element.get(name).is_some()) => false,
+                "g" | "a" => self.is_only_images(child)?,
+                "image" => {
+                    let link = element.link().unwrap_or_default();
+                    matches!(self.image(child, link)?, Source::Pixels(_))
+                }
+                _ => false,
+            };
+            if !is_plain {
+                return Ok(false);
             }
-            ObjectFit::Contain => x.min(y),
-            ObjectFit::Cover => x.max(y),
-            ObjectFit::None => 1.0,
-            ObjectFit::ScaleDown => x.min(y).min(1.0),
-        };
-        Picture {
-            image,
-            rect: middle(area, width * times, height * times),
-            clip: Some(area),
         }
+        Ok(true)
     }
 
-    /// The images in an `svg`, which is all of it that is drawn yet.
+    /// The images in an `svg` that has nothing else, see [`Self::is_only_images`].
     fn drawing(
         &mut self,
         node: usize,
@@ -1702,15 +1765,13 @@ impl<'a> Layout<'a> {
                 continue;
             };
             match element.name.as_str() {
-                "title" | "desc" | "metadata" => {}
-                "defs" | "style" if self.document.nodes[child].children.is_empty() => {}
-                "g" | "a" if element.get("transform").is_none() => {
-                    self.drawing(child, map, area, pieces)?;
-                }
-                "image" if element.get("transform").is_none() => {
+                "g" | "a" => self.drawing(child, map, area, pieces)?,
+                "image" => {
                     let link = element.link().unwrap_or_default();
-                    let image = self.image(child, link)?;
-                    let (width, height) = self.images[image].1.size();
+                    let Source::Pixels(image) = self.image(child, link)? else {
+                        continue;
+                    };
+                    let (width, height) = self.size(image);
                     let size = |name: &str, whole: f64, first: f64| {
                         let found = element.get(name).and_then(|text| number(text, whole));
                         found.unwrap_or(first)
@@ -1719,17 +1780,17 @@ impl<'a> Layout<'a> {
                     let own = Rect {
                         x: size("x", whole_x, 0.0),
                         y: size("y", whole_y, 0.0),
-                        width: size("width", whole_x, f64::from(width)),
-                        height: size("height", whole_y, f64::from(height)),
+                        width: size("width", whole_x, width),
+                        height: size("height", whole_y, height),
                     };
                     let own = map.place(own);
-                    let view = Some([0.0, 0.0, f64::from(width), f64::from(height)]);
+                    let view = Some([0.0, 0.0, width, height]);
                     let fit = Map::new(view, element.get("preserveAspectRatio"), own);
                     let rect = fit.place(Rect {
                         x: 0.0,
                         y: 0.0,
-                        width: f64::from(width),
-                        height: f64::from(height),
+                        width,
+                        height,
                     });
                     pieces.push(Piece::Picture(Picture {
                         image,
@@ -1737,7 +1798,7 @@ impl<'a> Layout<'a> {
                         clip: Some(area),
                     }));
                 }
-                _ => return Err(self.unsupported(child, "the shape")),
+                _ => {}
             }
         }
         Ok(())
@@ -1863,6 +1924,18 @@ impl Map {
             height: rect.height * self.times.1,
         }
     }
+}
+
+fn fitted((width, height): (f64, f64), area: Rect, fit: ObjectFit) -> Rect {
+    let (x, y) = (area.width / width, area.height / height);
+    let times = match fit {
+        ObjectFit::Fill => return area,
+        ObjectFit::Contain => x.min(y),
+        ObjectFit::Cover => x.max(y),
+        ObjectFit::None => 1.0,
+        ObjectFit::ScaleDown => x.min(y).min(1.0),
+    };
+    middle(area, width * times, height * times)
 }
 
 fn middle(area: Rect, width: f64, height: f64) -> Rect {
