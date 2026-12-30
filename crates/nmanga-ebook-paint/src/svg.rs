@@ -67,6 +67,41 @@ impl Svg {
     pub fn draw(&self, context: &mut RenderContext, place: Affine) -> Result<(), PaintError> {
         group(context, self.0.root(), place)
     }
+
+    /// Rasterizes this SVG into an unpremultiplied RGBA image.
+    pub fn to_image(
+        &self,
+        path: &str,
+        (width, height): (u32, u32),
+    ) -> Result<codec::Image, PaintError> {
+        let (w, h) = (width.max(1) as u16, height.max(1) as u16);
+        let mut context = RenderContext::new(w, h);
+        self.draw(&mut context, Affine::IDENTITY)?;
+        context.flush();
+        let mut pixmap = Pixmap::new(w, h);
+        context.render(&mut pixmap, &mut Resources::default());
+        let rgba: Vec<u8> = pixmap
+            .data()
+            .iter()
+            .flat_map(|p| {
+                if p.a == 0 {
+                    [0, 0, 0, 0]
+                } else {
+                    let a = f32::from(p.a) / 255.0;
+                    [
+                        (f32::from(p.r) / a).round().clamp(0.0, 255.0) as u8,
+                        (f32::from(p.g) / a).round().clamp(0.0, 255.0) as u8,
+                        (f32::from(p.b) / a).round().clamp(0.0, 255.0) as u8,
+                        p.a,
+                    ]
+                }
+            })
+            .collect();
+        codec::from_pixels(rgba, (width.max(1), height.max(1))).map_err(|error| PaintError::Image {
+            path: path.to_owned(),
+            error,
+        })
+    }
 }
 
 fn of_file(

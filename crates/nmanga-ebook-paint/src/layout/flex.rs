@@ -595,7 +595,7 @@ impl<'a> Layout<'a> {
         let limits = self.sized(node, around, (0.0, 0.0))?;
         let ratio = match is_replaced {
             true => self.natural_along(node)?.2,
-            false => None,
+            false => style.aspect_ratio,
         };
         let mut max_height = limits.max_height;
         let edges = Edges::of(&style, 0.0);

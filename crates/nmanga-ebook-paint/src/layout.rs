@@ -580,8 +580,18 @@ impl<'a> Layout<'a> {
                 Source::Pixels(at) => {
                     self.bg_images.insert(key, at);
                 }
-                Source::Svg(_) => {
-                    return Err(self.unsupported(node, "an SVG as a background image"));
+                Source::Svg(found) => {
+                    let (sw, sh) = svg::size_of(&found);
+                    let scale = (128.0 / sw.max(sh).max(1.0)).clamp(1.0, 4.0);
+                    let (w, h) = (
+                        (sw * scale).round().clamp(1.0, 1024.0),
+                        (sh * scale).round().clamp(1.0, 1024.0),
+                    );
+                    let drawing = Svg::of_file(&found, &link, (w, h), self.svg_book(node))?;
+                    let image = drawing.to_image(&link, (w as u32, h as u32))?;
+                    let at = self.images.len();
+                    self.images.push((link.to_string(), image));
+                    self.bg_images.insert(key, at);
                 }
             }
         }
@@ -806,10 +816,11 @@ impl<'a> Layout<'a> {
 
         // Its margins stay in it if something is between them and those of its children.
         let apart = self.is_apart(node);
-        let own = self.own_height(&style, &edges, height);
+        let own_raw = self.own_height(&style, &edges, height);
+        let from_ratio = own_raw.is_none() && replaced.is_none() && style.aspect_ratio.is_some();
         let own = replaced
             .map(|(_, height)| height)
-            .or_else(|| self.ratio_height(&style, &edges, inside, own));
+            .or_else(|| self.ratio_height(&style, &edges, inside, own_raw));
         let least = style.min_height.is_none_or(|least| least.value == 0.0);
         let collapse = (
             !apart && edges.top() == 0.0,
@@ -836,7 +847,11 @@ impl<'a> Layout<'a> {
         if style.display == Display::ListItem {
             self.mark(node, floats, &edges, &mut content)?;
         }
-        let tall = own.filter(|_| !is_table).unwrap_or(content.height);
+        let tall = if from_ratio {
+            own.unwrap_or(content.height).max(content.height)
+        } else {
+            own.filter(|_| !is_table).unwrap_or(content.height)
+        };
         let tall = self.limit_height(&style, &edges, (tall, content.height), height);
         let empty = content.empty && !apart && tall == 0.0 && edges.high() == 0.0;
         if apart {
@@ -1203,10 +1218,11 @@ impl<'a> Layout<'a> {
             self.fit_table(node, false, &mut inside)?;
         }
 
-        let own = self.own_height(&style, &edges, height);
+        let own_raw = self.own_height(&style, &edges, height);
+        let from_ratio = own_raw.is_none() && replaced.is_none() && style.aspect_ratio.is_some();
         let own = replaced
             .map(|(_, height)| height)
-            .or_else(|| self.ratio_height(&style, &edges, inside, own));
+            .or_else(|| self.ratio_height(&style, &edges, inside, own_raw));
         let margins = top.unwrap_or(0.0) + bottom.unwrap_or(0.0) + edges.high();
         let between = match (from_top, from_bottom) {
             (Some(top), Some(bottom)) => Some((area.height - top - bottom - margins).max(0.0)),
@@ -1217,7 +1233,11 @@ impl<'a> Layout<'a> {
             Some(size) => self.picture(node, size, &edges)?,
             None => self.alone(node, inside, own, &edges)?,
         };
-        let tall = own.filter(|_| !is_table).unwrap_or(content.height);
+        let tall = if from_ratio {
+            own.unwrap_or(content.height).max(content.height)
+        } else {
+            own.filter(|_| !is_table).unwrap_or(content.height)
+        };
         let tall = self.limit_height(&style, &edges, (tall, content.height), height);
 
         let (width, height) = (inside + edges.wide(), tall + edges.high());
@@ -1298,10 +1318,11 @@ impl<'a> Layout<'a> {
         };
         let inside = self.limit_width(&style, &edges, inside, width);
         let inside = inside.max(narrow);
-        let own = self.own_height(&style, &edges, height);
+        let own_raw = self.own_height(&style, &edges, height);
+        let _from_ratio = own_raw.is_none() && replaced.is_none() && style.aspect_ratio.is_some();
         let own = replaced
             .map(|(_, height)| height)
-            .or_else(|| self.ratio_height(&style, &edges, inside, own));
+            .or_else(|| self.ratio_height(&style, &edges, inside, own_raw));
         let content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
             None => self.alone(node, inside, own, &edges)?,
@@ -2667,22 +2688,11 @@ impl<'a> Layout<'a> {
                 match kinds[at] {
                     Punctuation::Open => match trim_mode {
                         TextSpacingTrim::TrimAll => one.widen(-em / 2.0, 0.0),
-                        TextSpacingTrim::TrimStart | TextSpacingTrim::TrimBoth if at == 0 => {
-                            one.widen(-em / 2.0, 0.0);
-                        }
-                        TextSpacingTrim::Normal
-                        | TextSpacingTrim::TrimStart
-                        | TextSpacingTrim::TrimBoth
-                            if before.is_some_and(|before| before != Punctuation::None) =>
-                        {
-                            one.widen(-em / 2.0, 0.0);
-                            one.cut = em / 2.0;
-                        }
                         TextSpacingTrim::TrimStart | TextSpacingTrim::TrimBoth => {
-                            one.cut = em / 2.0;
+                            one.widen(-em / 2.0, 0.0);
                         }
                         TextSpacingTrim::SpaceFirst if at > 0 => {
-                            one.cut = em / 2.0;
+                            one.widen(-em / 2.0, 0.0);
                         }
                         _ if before.is_some_and(|before| before != Punctuation::None) => {
                             one.widen(-em / 2.0, 0.0);
@@ -3613,33 +3623,42 @@ impl<'a> Layout<'a> {
                     if note_style.ruby_position == RubyPosition::InterCharacter {
                         let mut nx = row.place.0 + x - wider + dx;
                         let note_em = note_style.em();
-                        for one in &note.letters {
-                            let one_style = self.style(one.node);
-                            let count = one.text.chars().count().max(1);
-                            let total_h = count as f64 * note_em;
-                            let mut ny = baseline - total_h / 2.0 + note_em * 0.8 + dy;
-                            let mut max_w = 0.0_f64;
-                            for ch in one.text.chars() {
-                                let s = ch.to_string();
-                                let glyph = one.face.shape(&s, note_em, false)?;
-                                let gw: f64 = glyph.iter().map(|g| g.advance).sum();
-                                max_w = max_w.max(gw);
-                                let mut stacked = one.clone();
-                                stacked.text = s;
-                                stacked.width = gw;
-                                stacked.glyphs =
-                                    glyph.into_iter().map(|g| (g.id, g.x, -g.y)).collect();
-                                self.write(
-                                    row.container,
-                                    &stacked,
-                                    &one_style,
-                                    (nx, ny),
-                                    &mut front,
-                                )?;
-                                ny += note_em;
-                            }
-                            nx += max_w;
+                        let chars: Vec<(Arc<Face>, usize, char)> = note
+                            .letters
+                            .iter()
+                            .flat_map(|one| {
+                                one.text
+                                    .chars()
+                                    .map(move |ch| (Arc::clone(&one.face), one.node, ch))
+                            })
+                            .collect();
+                        let total_h = chars.len().max(1) as f64 * note_em;
+                        let mut ny = baseline - total_h / 2.0 + note_em * 0.8 + dy;
+                        for (face, cnode, ch) in chars {
+                            let one_style = self.style(cnode);
+                            let s = ch.to_string();
+                            let glyph = face.shape(&s, note_em, false)?;
+                            let gw: f64 = glyph.iter().map(|g| g.advance).sum();
+                            let stacked = Letters {
+                                node: cnode,
+                                size: note_em,
+                                face,
+                                glyphs: glyph.into_iter().map(|g| (g.id, g.x, -g.y)).collect(),
+                                width: gw,
+                                text: s,
+                                space: false,
+                                hangs: false,
+                                hyphen: None,
+                                tab_stop: None,
+                                stand: Stand::Along,
+                                combined: false,
+                                cut: 0.0,
+                                spare: 0.0,
+                            };
+                            self.write(row.container, &stacked, &one_style, (nx, ny), &mut front)?;
+                            ny += note_em;
                         }
+                        let _ = &mut nx;
                     } else {
                         let far = self.note(row.container, note, &row.units[..at])?;
                         let place = (row.place.0 + noted + dx, baseline + far.baseline + dy);

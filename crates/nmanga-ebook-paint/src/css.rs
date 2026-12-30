@@ -1317,7 +1317,13 @@ fn longhands(name: &str) -> Vec<String> {
     };
     match name {
         "margin" | "padding" => sides(name, ""),
-        "font-variant" => vec!["font-variant-caps".into()],
+        "font-variant" => vec![
+            "font-variant-caps".into(),
+            "font-variant-ligatures".into(),
+            "font-variant-numeric".into(),
+            "font-variant-east-asian".into(),
+            "font-variant-position".into(),
+        ],
         "inset" => SIDES.map(str::to_owned).to_vec(),
         "border-width" => sides("border", "-width"),
         "border-style" => sides("border", "-style"),
@@ -1479,7 +1485,12 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 {
                     wide = Some(found);
                 } else if style.is_none()
-                    && let Ok(found) = input.try_parse(|input| word(input, BorderStyle::parse))
+                    && let Ok(found) = input.try_parse(|input| {
+                        word(input, |w| match w {
+                            "auto" => Some(BorderStyle::Solid),
+                            _ => BorderStyle::parse(w),
+                        })
+                    })
                 {
                     style = Some(found);
                 } else if shade.is_none()
@@ -1596,11 +1607,77 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
             ])
         }
         "font" => font(input).map(|all| all.map(one).to_vec()),
-        "font-variant" => word(input, |word| match word {
-            "none" => Some(Caps::Normal),
-            _ => Caps::parse(word),
-        })
-        .map(|caps| vec![one(Set::Caps(caps))]),
+        "font-variant" => {
+            let mut caps = Caps::Normal;
+            let mut ligs: Vec<([u8; 4], u32)> = Vec::new();
+            let mut nums: Vec<([u8; 4], u32)> = Vec::new();
+            let mut east: Vec<([u8; 4], u32)> = Vec::new();
+            let mut pos: Vec<([u8; 4], u32)> = Vec::new();
+            let mut any = false;
+            while !input.is_exhausted() {
+                any = true;
+                if input
+                    .try_parse(|input| input.expect_ident_matching("normal"))
+                    .is_ok()
+                {
+                    caps = Caps::Normal;
+                    ligs.clear();
+                    nums.clear();
+                    east.clear();
+                    pos.clear();
+                } else if input
+                    .try_parse(|input| input.expect_ident_matching("none"))
+                    .is_ok()
+                {
+                    ligs.extend([
+                        (*b"liga", 0),
+                        (*b"clig", 0),
+                        (*b"dlig", 0),
+                        (*b"hlig", 0),
+                        (*b"calt", 0),
+                    ]);
+                } else if let Ok(found) = input.try_parse(|input| word(input, Caps::parse)) {
+                    caps = found;
+                } else {
+                    let word = input.expect_ident()?.to_ascii_lowercase();
+                    match word.as_str() {
+                        "common-ligatures" => ligs.extend([(*b"liga", 1), (*b"clig", 1)]),
+                        "no-common-ligatures" => ligs.extend([(*b"liga", 0), (*b"clig", 0)]),
+                        "discretionary-ligatures" => ligs.push((*b"dlig", 1)),
+                        "no-discretionary-ligatures" => ligs.push((*b"dlig", 0)),
+                        "historical-ligatures" => ligs.push((*b"hlig", 1)),
+                        "no-historical-ligatures" => ligs.push((*b"hlig", 0)),
+                        "contextual" => ligs.push((*b"calt", 1)),
+                        "no-contextual" => ligs.push((*b"calt", 0)),
+                        "sub" => pos = vec![(*b"subs", 1)],
+                        "super" => pos = vec![(*b"sups", 1)],
+                        other => {
+                            if let Some(&(_, tag)) =
+                                NUMERIC_TAGS.iter().find(|&&(name, _)| name == other)
+                            {
+                                nums.push((tag, 1));
+                            } else if let Some(&(_, tag)) =
+                                EAST_ASIAN_TAGS.iter().find(|&&(name, _)| name == other)
+                            {
+                                east.push((tag, 1));
+                            } else {
+                                return Err(input.new_error_for_next_token());
+                            }
+                        }
+                    }
+                }
+            }
+            if !any {
+                return Err(input.new_error_for_next_token());
+            }
+            Ok(vec![
+                one(Set::Caps(caps)),
+                one(Set::FontVariantLigatures(Rc::from(ligs))),
+                one(Set::FontVariantNumeric(Rc::from(nums))),
+                one(Set::FontVariantEastAsian(Rc::from(east))),
+                one(Set::FontVariantPosition(Rc::from(pos))),
+            ])
+        }
         "text-decoration" => {
             let (mut all, mut style, mut shade, mut thick) = (None, None, None, None);
             while !input.is_exhausted() {
@@ -1847,7 +1924,10 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "transform-origin" => Set::TransformOrigin(origin(input)?),
         "aspect-ratio" => Set::AspectRatio(aspect_ratio(input)?),
         "outline-width" => Set::OutlineWidth(border_width(input)?),
-        "outline-style" => Set::OutlineStyle(word(input, BorderStyle::parse)?),
+        "outline-style" => Set::OutlineStyle(word(input, |w| match w {
+            "auto" => Some(BorderStyle::Solid),
+            _ => BorderStyle::parse(w),
+        })?),
         "outline-color" => Set::OutlineColor(color(input)?),
         "outline-offset" => Set::OutlineOffset(length(input)?),
         "object-fit" => Set::ObjectFit(word(input, ObjectFit::parse)?),
