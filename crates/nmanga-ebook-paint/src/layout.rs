@@ -329,8 +329,23 @@ enum Unit {
     /// With the floats that the next line has to be below of.
     Break(Clear),
     Atom(usize),
+    /// Inline image from mixed `content` or `list-style: inside <image>`.
+    Picture(InlinePic),
     Free(usize),
     Float(usize),
+}
+
+/// An inline image unit that does not have its own document node.
+struct InlinePic {
+    node: usize,
+    width: f64,
+    height: f64,
+    content: InlinePicKind,
+}
+
+enum InlinePicKind {
+    Pixels(usize),
+    Svg(Rc<Svg>),
 }
 
 /// The small text next to another one, which `rt` is.
@@ -453,7 +468,8 @@ pub struct Layout<'a> {
     mode: WritingMode,
     pub images: Vec<(String, Image)>,
     /// Loaded background images keyed by `(base, link)`.
-    pub bg_images: HashMap<(String, String), usize>,
+    /// Each background image by `(base, link)`, pointing into `images` plus ratio-only SVG flag.
+    pub bg_images: HashMap<(String, String), (usize, Option<f64>)>,
     svgs: HashMap<String, Rc<Document>>,
     units: HashMap<usize, Rc<Units>>,
     stacks: HashMap<usize, Rc<Stack>>,
@@ -580,9 +596,15 @@ impl<'a> Layout<'a> {
             let source = self.image_from(node, from, &link)?;
             match source {
                 Source::Pixels(at) => {
-                    self.bg_images.insert(key, at);
+                    self.bg_images.insert(key, (at, None));
                 }
                 Source::Svg(found) => {
+                    let (nw, nh, ratio) = svg::natural(&found);
+                    let ratio_only = if nw.is_none() && nh.is_none() {
+                        ratio
+                    } else {
+                        None
+                    };
                     let (sw, sh) = svg::size_of(&found);
                     let scale = (128.0 / sw.max(sh).max(1.0)).clamp(1.0, 4.0);
                     let (w, h) = (
@@ -593,7 +615,7 @@ impl<'a> Layout<'a> {
                     let image = drawing.to_image(&link, (w as u32, h as u32))?;
                     let at = self.images.len();
                     self.images.push((link.to_string(), image));
-                    self.bg_images.insert(key, at);
+                    self.bg_images.insert(key, (at, ratio_only));
                 }
             }
         }
@@ -2187,16 +2209,25 @@ impl<'a> Layout<'a> {
                         .is_some_and(|one| one.name == "::marker")
                 });
             let text_node = marker_node.unwrap_or(container);
-            let custom_text = marker_node
-                .filter(|&m| self.style(m).content.is_some())
-                .map(|m| self.document.text(m));
-            let text = custom_text.unwrap_or_else(|| match style.list_style {
-                ListStyle::Disc => "\u{2022} ".to_owned(),
-                ListStyle::Circle => "\u{25E6} ".to_owned(),
-                ListStyle::Square => "\u{25AA} ".to_owned(),
-                kind => self.number(container, kind),
-            });
-            units.push(Unit::Text(text_node, text));
+            let custom_content = marker_node.is_some_and(|m| self.style(m).content.is_some());
+            if !custom_content
+                && let Some(BgImage::Url { link, base }) = &style.list_style_image
+                && let Some(pic) = self.inline_pic(text_node, base, link)?
+            {
+                units.push(Unit::Picture(pic));
+                units.push(Unit::Text(text_node, " ".to_owned()));
+            } else {
+                let custom_text = marker_node
+                    .filter(|&m| self.style(m).content.is_some())
+                    .map(|m| self.document.text(m));
+                let text = custom_text.unwrap_or_else(|| match style.list_style {
+                    ListStyle::Disc => "\u{2022} ".to_owned(),
+                    ListStyle::Circle => "\u{25E6} ".to_owned(),
+                    ListStyle::Square => "\u{25AA} ".to_owned(),
+                    kind => self.number(container, kind),
+                });
+                units.push(Unit::Text(text_node, text));
+            }
         }
         // Not only left out later: a font can have another shape for a letter after a space.
         let mut space = true;
@@ -2255,6 +2286,33 @@ impl<'a> Layout<'a> {
             units.push(Unit::Open(node));
             if style.display == Display::Ruby {
                 self.ruby(container, node, units, space)?;
+            } else if self
+                .document
+                .element(node)
+                .is_some_and(|e| e.is_generated())
+                && let Some(content) = style.content.clone()
+                && content.len() > 1
+                && content.iter().any(|s| matches!(s, Say::Image(_)))
+            {
+                let mut imgs = content.iter().filter_map(|s| match s {
+                    Say::Image(BgImage::Url { link, base }) => Some((base, link)),
+                    _ => None,
+                });
+                let raw = self.document.text(node);
+                let mut first = true;
+                for part in raw.split('\u{FFFC}') {
+                    if !first
+                        && let Some((base, link)) = imgs.next()
+                        && let Some(pic) = self.inline_pic(node, base, link)?
+                    {
+                        units.push(Unit::Picture(pic));
+                        *space = false;
+                    }
+                    first = false;
+                    if !part.is_empty() {
+                        self.letters(node, part, units, space)?;
+                    }
+                }
             } else {
                 for child in self.children_of(node) {
                     self.take_apart(container, child, units, space)?;
@@ -2263,6 +2321,36 @@ impl<'a> Layout<'a> {
             units.push(Unit::Close(node));
         }
         Ok(())
+    }
+
+    fn inline_pic(
+        &mut self,
+        node: usize,
+        base: &str,
+        link: &str,
+    ) -> Result<Option<InlinePic>, PaintError> {
+        let from = if base.is_empty() {
+            self.book.path
+        } else {
+            base
+        };
+        let (width, height, content) = match self.image_from(node, from, link)? {
+            Source::Pixels(at) => {
+                let (w, h) = self.size(at);
+                (w, h, InlinePicKind::Pixels(at))
+            }
+            Source::Svg(found) => {
+                let (w, h) = svg::size_of(&found);
+                let drawing = Svg::of_file(&found, link, (w, h), self.svg_book(node))?;
+                (w, h, InlinePicKind::Svg(Rc::new(drawing)))
+            }
+        };
+        Ok(Some(InlinePic {
+            node,
+            width,
+            height,
+            content,
+        }))
     }
 
     /// Texts that each have a note after them.
@@ -2890,6 +2978,7 @@ impl<'a> Layout<'a> {
                 Unit::Letters(letters) => (letters.text.as_str(), letters.node),
                 // What stands for an object in a text.
                 Unit::Atom(node) => ("\u{FFFC}", self.document.nodes[*node].parent.unwrap_or(0)),
+                Unit::Picture(pic) => ("\u{FFFC}", pic.node),
                 Unit::Break(_) => ("\n", 0),
                 Unit::Noted(_)
                 | Unit::Note(_)
@@ -2974,9 +3063,14 @@ impl<'a> Layout<'a> {
                 wraps(before.node)
                     && (before.node == after.node || before.space || wraps(after.node))
             }
-            (Some(Unit::Letters(letters)), Unit::Atom(_))
-            | (Some(Unit::Atom(_)), Unit::Letters(letters)) => wraps(letters.node),
-            (Some(Unit::Atom(first)), Unit::Atom(_)) => {
+            (Some(Unit::Letters(letters)), Unit::Atom(_) | Unit::Picture(_))
+            | (Some(Unit::Atom(_) | Unit::Picture(_)), Unit::Letters(letters)) => {
+                wraps(letters.node)
+            }
+            (
+                Some(Unit::Atom(first) | Unit::Picture(InlinePic { node: first, .. })),
+                Unit::Atom(_) | Unit::Picture(_),
+            ) => {
                 let around = self.document.nodes[*first].parent;
                 around.is_none_or(wraps)
             }
@@ -3058,6 +3152,7 @@ impl<'a> Layout<'a> {
             Unit::Atom(node) => atoms
                 .get(node)
                 .map_or(0.0, |atom| self.atom_width(*node, atom, width)),
+            Unit::Picture(pic) => pic.width,
             Unit::Noted(size) => *size,
             Unit::Note(note) => {
                 let note_style = self.style(note.node);
@@ -3178,7 +3273,7 @@ impl<'a> Layout<'a> {
                 let used = |end: usize| -> f64 {
                     let shown = |at: &usize| match &units.all[*at] {
                         Unit::Letters(letters) => !letters.space,
-                        Unit::Atom(_) => true,
+                        Unit::Atom(_) | Unit::Picture(_) => true,
                         _ => false,
                     };
                     let last = (start..end).rfind(shown);
@@ -3315,7 +3410,10 @@ impl<'a> Layout<'a> {
                     return (at, false);
                 }
             }
-            has_letters |= matches!(units[at], Unit::Letters(_) | Unit::Atom(_));
+            has_letters |= matches!(
+                units[at],
+                Unit::Letters(_) | Unit::Atom(_) | Unit::Picture(_)
+            );
             wide += sizes[at];
         }
         (units.len(), false)
@@ -3402,7 +3500,7 @@ impl<'a> Layout<'a> {
     ) -> Result<f64, PaintError> {
         let is_shown = |unit: &Unit| match unit {
             Unit::Letters(letters) => !letters.space,
-            Unit::Atom(_) => true,
+            Unit::Atom(_) | Unit::Picture(_) => true,
             _ => false,
         };
         let first = row.units.iter().position(is_shown);
@@ -3450,7 +3548,7 @@ impl<'a> Layout<'a> {
         let shown = (0..tail).filter(|&at| is_there(at));
         let mut letters = shown.filter_map(|at| match &row.units[at] {
             Unit::Letters(one) => Some((at, one.text.as_str())),
-            Unit::Atom(_) => Some((at, "")),
+            Unit::Atom(_) | Unit::Picture(_) => Some((at, "")),
             _ => None,
         });
         let mut gaps = HashSet::new();
@@ -3567,6 +3665,14 @@ impl<'a> Layout<'a> {
                         Some(anchor) => add_inline_edge(anchor, h),
                         None => high(h),
                     }
+                }
+                Unit::Picture(pic) => {
+                    let (around, _) = self.heights(row.container, pic.node)?;
+                    high(Height {
+                        shift: around.shift,
+                        ascent: pic.height,
+                        descent: 0.0,
+                    });
                 }
                 Unit::Atom(node) => {
                     let Some(atom) = atoms.get(node) else {
@@ -3880,6 +3986,28 @@ impl<'a> Layout<'a> {
                     }
                     wider = if gaps.contains(&at) { gap } else { 0.0 };
                     x += letters.width + wider;
+                }
+                Unit::Picture(pic) => {
+                    let rect = Rect {
+                        x: row.place.0 + x + rel_shift(open).0,
+                        y: baseline - pic.height + rel_shift(open).1,
+                        width: pic.width,
+                        height: pic.height,
+                    };
+                    match &pic.content {
+                        InlinePicKind::Pixels(image) => front.push(Piece::Picture(Picture {
+                            image: *image,
+                            rect,
+                            clip: None,
+                        })),
+                        InlinePicKind::Svg(drawing) => {
+                            front.push(Piece::Svg(Rc::clone(drawing), rect, rect))
+                        }
+                    }
+                    x += row.sizes[at];
+                    if gaps.contains(&at) {
+                        x += gap;
+                    }
                 }
                 Unit::Atom(node) => {
                     let Some(atom) = atoms.remove(node) else {
@@ -4597,6 +4725,10 @@ impl<'a> Layout<'a> {
                     continue;
                 }
                 Unit::Letters(letters) => letters.width,
+                Unit::Picture(pic) => {
+                    least = least.max(pic.width);
+                    pic.width
+                }
                 Unit::Atom(node) => {
                     let (narrow, wide) = self.outside_widths(*node)?;
                     least = least.max(narrow);
@@ -4624,12 +4756,12 @@ impl<'a> Layout<'a> {
             }
             line += spaces + size;
             spaces = 0.0;
-            if !matches!(units.all[at], Unit::Atom(_)) {
+            if !matches!(units.all[at], Unit::Atom(_) | Unit::Picture(_)) {
                 part += size;
             }
             match &units.all[at] {
                 Unit::Letters(letters) if letters.hangs => over += size,
-                Unit::Letters(_) | Unit::Atom(_) => over = 0.0,
+                Unit::Letters(_) | Unit::Atom(_) | Unit::Picture(_) => over = 0.0,
                 _ => {}
             }
         }

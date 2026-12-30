@@ -2360,7 +2360,12 @@ pub fn say(document: &mut Document, styles: &Styles, language: &str) {
                     }
                     depth = if *open { depth + 1 } else { inside };
                 }
-                Say::Image(_) => {}
+                Say::Image(_) => {
+                    // Use U+FFFC so layout can splice inline images into mixed `content` runs.
+                    if all.len() > 1 {
+                        text.push('\u{FFFC}');
+                    }
+                }
             }
         }
         let child = document.nodes[at].children[0];

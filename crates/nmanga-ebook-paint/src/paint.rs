@@ -47,7 +47,9 @@ struct Op<'a> {
 }
 
 /// Map from `(stylesheet_base, link)` to image index in `images`.
-pub type BgMap = HashMap<(String, String), usize>;
+/// Maps background/mask image keys `(base, link)` to their index in `images` and, for SVGs
+/// without explicit `width`/`height`, their intrinsic aspect ratio from `viewBox`.
+pub type BgMap = HashMap<(String, String), (usize, Option<f64>)>;
 
 enum What<'a> {
     Fill(Area, [u8; 4]),
@@ -406,12 +408,16 @@ fn tiles<'a, 'b>(
         let natural = match image {
             BgImage::Gradient(_) => None,
             BgImage::Url { link, base } => {
-                let idx = *bg_images.get(&(base.to_string(), link.to_string()))?;
+                let &(idx, ratio_only) = bg_images.get(&(base.to_string(), link.to_string()))?;
                 let (w, h) = all_images.get(idx)?.1.size();
-                Some((idx, f64::from(w), f64::from(h)))
+                Some((idx, f64::from(w), f64::from(h), ratio_only))
             }
         };
-        let (width, height) = resolve_bg_size(size, place, natural.map(|(_, w, h)| (w, h)));
+        let (width, height) = resolve_bg_size(
+            size,
+            place,
+            natural.map(|(_, w, h, ratio_only)| (w, h, ratio_only)),
+        );
         if width <= 0.0 || height <= 0.0 {
             return None;
         }
@@ -439,21 +445,61 @@ fn tiles<'a, 'b>(
                 ))
             }
             BgImage::Url { .. } => {
-                let (idx, _, _) = natural?;
+                let (idx, _, _, _) = natural?;
                 Some(What::BgPicture(shape.clone(), tile, [step_x, step_y], idx))
             }
         }
     })
 }
 
-fn resolve_bg_size(size: BgSize, place: Area, natural: Option<(f64, f64)>) -> (f64, f64) {
+fn resolve_bg_size(
+    size: BgSize,
+    place: Area,
+    natural: Option<(f64, f64, Option<f64>)>,
+) -> (f64, f64) {
     let (pw, ph) = (place.width(), place.height());
-    let Some((nw, nh)) = natural else {
+    let Some((nw, nh, ratio_only)) = natural else {
         return match size {
             BgSize::Lengths([w, h]) => (w.map_or(pw, |w| w.of(pw)), h.map_or(ph, |h| h.of(ph))),
             BgSize::Auto | BgSize::Contain | BgSize::Cover => (pw, ph),
         };
     };
+    if let Some(ratio) = ratio_only
+        && ratio > 0.0
+    {
+        // CSS Images 3 §5.3: with only an intrinsic ratio and no intrinsic dimensions, `auto`
+        // resolves via contain-fitting the ratio against the default object size (`place`).
+        let contain = || {
+            if ph > 0.0 && pw / ph > ratio {
+                (ph * ratio, ph)
+            } else {
+                (pw, pw / ratio)
+            }
+        };
+        let cover = || {
+            if ph > 0.0 && pw / ph > ratio {
+                (pw, pw / ratio)
+            } else {
+                (ph * ratio, ph)
+            }
+        };
+        return match size {
+            BgSize::Auto | BgSize::Contain => contain(),
+            BgSize::Cover => cover(),
+            BgSize::Lengths([w, h]) => match (w, h) {
+                (Some(w), Some(h)) => (w.of(pw), h.of(ph)),
+                (Some(w), None) => {
+                    let w = w.of(pw);
+                    (w, w / ratio)
+                }
+                (None, Some(h)) => {
+                    let h = h.of(ph);
+                    (h * ratio, h)
+                }
+                (None, None) => contain(),
+            },
+        };
+    }
     if nw <= 0.0 || nh <= 0.0 {
         return (0.0, 0.0);
     }
