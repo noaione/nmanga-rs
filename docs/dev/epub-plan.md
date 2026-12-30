@@ -290,21 +290,25 @@ else.
 Vertical text is laid out as if its lines went from left to right, with the sides of each box turned, and only the
 drawing turns it back. So there is one layout for both. `vertical-lr` is laid out the same way, and then each page puts
 its boxes and lines in the other order, from the left. A line itself stays as it is, as furigana is on its right in
-both.
+both. `sideways-rl` and `sideways-lr` are horizontal text that is only drawn on its side.
 
 As in Chromium:
 
 - Brackets and stops next to each other lose their empty half, and so does a bracket that would not fit at the end of
   a line.
 - Furigana that is longer than its text goes over the text around by up to half of its size, and moves lines apart that
-  have no room for it. The padding of the box that a line is in is room too, but its border is not.
+  have no room for it. The padding of the box that a line is in is room too, but its border is not. What is free
+  between two boxes is only for the first line of a box, and not if that is in one more box.
+
+Not as in Chromium: the marks of `text-emphasis` in `sideways-lr` are over the text, as furigana is. An absolutely
+placed box without a height has the same room for furigana as any other.
 
 Chromium does not know `-epub-text-underline-position`, but the template of the Japanese novels uses it to have its
 lines on the right side of the text, so it counts here.
 
 Not supported:
 
-- `sideways-*`, which none of the novels has.
+- `sideways-*` in a line of other vertical text, or the other way around.
 - `text-transform: full-size-kana`. `full-width` is there, which Chromium does not know.
 - A paragraph with lines that go another way than those of the page. Something in a line can have them, as the template
   puts images in the middle of the page with that.

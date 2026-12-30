@@ -347,11 +347,7 @@ fn a_page_says_what_it_cannot_draw() {
             "<p/>",
             "`width: calc(1px + 2px)`",
         ),
-        (
-            "p { writing-mode: sideways-lr }",
-            "<p/>",
-            "`writing-mode: sideways-lr`",
-        ),
+        ("p { writing-mode: tb-lr }", "<p/>", "`writing-mode: tb-lr`"),
         (
             "p { -webkit-writing-mode: vertical-rl }",
             "<p/>",
@@ -1145,6 +1141,47 @@ fn letters_can_be_as_wide_as_japanese_ones() {
     // Nothing goes with `none`, so this is not there.
     let body = "<p style='text-transform: none full-width'>あ1</p>";
     assert_eq!(places(VERTICAL, body), "あ 85,0; 1 85,10 10x5");
+}
+
+#[test]
+fn text_can_be_on_its_side() {
+    let body = "<p>あい<br/>う</p>";
+    let css = |mode: &str| format!("html {{ writing-mode: {mode} }}");
+    // The page is 100x100. A line is 20 wide, with its letters in the middle.
+    assert_eq!(
+        places(&css("sideways-rl"), body),
+        "あ 85,0; い 85,10; う 65,0"
+    );
+    assert_eq!(
+        places(&css("sideways-lr"), body),
+        "あ 5,90; い 5,80; う 25,90"
+    );
+    // The sides of a box are those of the page.
+    let body = "<p style='width: auto; margin: 1px 2px 3px 4px'>あ</p>";
+    assert_eq!(places(&css("sideways-rl"), body), "あ 83,1");
+    assert_eq!(places(&css("sideways-lr"), body), "あ 9,87");
+    let colors = "body { margin: 0 } div { width: 60px; height: 60px; border: 20px solid; \
+        border-color: red lime blue black }";
+    for mode in ["sideways-rl", "sideways-lr"] {
+        let css = format!("{colors} {}", css(mode));
+        let sides = [
+            (50, 5, RED),
+            (95, 50, GREEN),
+            (50, 95, BLUE),
+            (5, 50, [0; 3]),
+        ];
+        check(&css, "<div/>", &sides);
+    }
+}
+
+#[test]
+fn other_vertical_text_in_a_line_is_refused() {
+    let body = "<p>一<span style='writing-mode: sideways-rl'>二</span></p>";
+    let error = draw(&format!("{JAPANESE} {VERTICAL}"), body).err().unwrap();
+    assert!(
+        error.to_string().contains("in other vertical text"),
+        "{error}"
+    );
 }
 
 #[test]

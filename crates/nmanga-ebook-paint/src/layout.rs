@@ -351,6 +351,8 @@ pub struct Layout<'a> {
     /// On its side if the text is vertical, as all places are.
     pub view: (f64, f64),
     vertical: bool,
+    /// Which way the lines go that are laid out now.
+    mode: WritingMode,
     pub images: Vec<(String, Image)>,
     svgs: HashMap<String, Rc<Document>>,
     units: HashMap<usize, Rc<Units>>,
@@ -384,6 +386,9 @@ impl<'a> Layout<'a> {
             book,
             view,
             vertical: styles[0].as_ref().is_some_and(|root| root.is_vertical()),
+            mode: styles[0]
+                .as_ref()
+                .map_or(WritingMode::Horizontal, |root| root.writing_mode),
             images: Vec::new(),
             svgs: HashMap::new(),
             units: HashMap::new(),
@@ -914,6 +919,11 @@ impl<'a> Layout<'a> {
         if style.is_vertical() != self.vertical {
             return self.turned(node, width, height);
         }
+        // shortcut: it would need a turn too. No book does this, so do it if one is found.
+        let is_other = style.writing_mode != self.mode;
+        if is_other && (self.vertical && !self.stands() || style.is_sideways()) {
+            return Err(self.unsupported(node, "`sideways` text in other vertical text"));
+        }
         let edges = Edges::of(&style, width);
         let replaced = match self.is_replaced(node) {
             true => Some(self.replaced(node, width, height, width)?),
@@ -996,7 +1006,7 @@ impl<'a> Layout<'a> {
             false => line.y,
         });
         // Without a text, it is in the middle of a vertical line, and else on the baseline.
-        let middle = self.vertical.then(|| whole - top - (whole / 2.0).floor());
+        let middle = self.stands().then(|| whole - top - (whole / 2.0).floor());
         let baseline = baseline.or(middle);
         let free = self.settle(&mut fragment, edges, inner)?;
         if style.is_mirrored() {
@@ -1029,11 +1039,14 @@ impl<'a> Layout<'a> {
     ) -> Result<Placed, PaintError> {
         let around = self.vertical;
         let view = self.view;
+        let mode = self.mode;
         self.vertical = !around;
+        self.mode = self.style(node).writing_mode;
         self.view = (view.1, view.0);
         let room = height.unwrap_or(view.1);
         let found = self.atom(node, room, width.is_finite().then_some(width));
         self.vertical = around;
+        self.mode = mode;
         self.view = view;
         let found = found?;
         if let Some(free) = found.free.first() {
@@ -1048,9 +1061,10 @@ impl<'a> Layout<'a> {
             height: inside.rect.x + inside.rect.width + found.top.sum(),
         };
         let style = Style {
-            writing_mode: match around {
-                true => WritingMode::Vertical,
-                false => WritingMode::Horizontal,
+            writing_mode: match mode {
+                // Its lines are only put in the other order at the end.
+                WritingMode::VerticalLeft => WritingMode::Vertical,
+                mode => mode,
             },
             ..Style::default()
         };
@@ -1065,7 +1079,7 @@ impl<'a> Layout<'a> {
             bottom: Margin::of(rect.height),
             empty: false,
             first: None,
-            baseline: around.then(|| Baseline {
+            baseline: self.stands().then(|| Baseline {
                 y: rect.height - (rect.height / 2.0).floor(),
                 middle: rect.height / 2.0,
             }),
@@ -1575,7 +1589,7 @@ impl<'a> Layout<'a> {
         let style = &*style;
         let mut out = Vec::with_capacity(text.len());
         let stack = self.stack(node)?;
-        if self.vertical && style.text_combine == TextCombine::All {
+        if self.stands() && style.text_combine == TextCombine::All {
             let text = text.trim_matches(is_space);
             return match text.is_empty() {
                 true => Ok(out),
@@ -1610,7 +1624,7 @@ impl<'a> Layout<'a> {
             };
             let is_upright = match runs.last() {
                 Some(&(.., last)) if joins(letter) => last,
-                _ => self.vertical && is_upright(letter, style.text_orientation),
+                _ => self.stands() && is_upright(letter, style.text_orientation),
             };
             let is_same = |(_, last, way): &(usize, Arc<Face>, bool)| {
                 Arc::ptr_eq(last, &face) && *way == is_upright
@@ -1632,7 +1646,7 @@ impl<'a> Layout<'a> {
             };
             let own = face.metrics(style.em());
             // Letters on their side are in the middle of the line too.
-            let down = match self.vertical {
+            let down = match self.stands() {
                 true => (own.ascent - own.descent) / 2.0,
                 false => 0.0,
             };
@@ -2056,8 +2070,13 @@ impl<'a> Layout<'a> {
         Ok(self.around(metrics))
     }
 
+    /// Whether some letters are upright in vertical lines, with the other ones in the middle of them.
+    fn stands(&self) -> bool {
+        matches!(self.mode, WritingMode::Vertical | WritingMode::VerticalLeft)
+    }
+
     fn around(&self, metrics: Metrics) -> Metrics {
-        match self.vertical {
+        match self.stands() {
             true => metrics.central(),
             false => metrics,
         }
@@ -2431,7 +2450,7 @@ impl<'a> Layout<'a> {
         let (em, metrics) = (self.style(node).em(), self.metrics(node)?);
         // The squares that the letters of both are in touch each other.
         let square = |em: f64, metrics: Metrics| {
-            let ascent = match self.vertical {
+            let ascent = match self.stands() {
                 true => em / 2.0,
                 false => em * metrics.ascent / (metrics.ascent + metrics.descent).max(1.0),
             };
@@ -2472,7 +2491,7 @@ impl<'a> Layout<'a> {
                     text_decoration: [false; 3],
                     ..(*style).clone()
                 });
-                let text = emphasis.text(self.vertical);
+                let text = emphasis.text(self.stands());
                 let mark = Rc::new(Mark {
                     letters: self.small(node, &small, text)?,
                     style: small,
@@ -2482,7 +2501,7 @@ impl<'a> Layout<'a> {
             }
         };
         let place = style.emphasis_place;
-        let under = match self.vertical {
+        let under = match self.stands() {
             true => place.right == Some(false),
             false => place.under,
         };
@@ -2540,7 +2559,7 @@ impl<'a> Layout<'a> {
                 PaintError::Font(format!("no font has `{letter}`, which is next to a text"))
             })?;
             let text = letter.to_string();
-            let glyphs = match self.vertical {
+            let glyphs = match self.stands() {
                 true => face.shape_down(&text, style.em())?,
                 false => face.shape(&text, style.em(), true)?,
             };
@@ -2548,12 +2567,12 @@ impl<'a> Layout<'a> {
                 node,
                 glyphs: glyphs
                     .iter()
-                    .map(|one| match self.vertical {
+                    .map(|one| match self.stands() {
                         true => (one.id, -one.y, -one.x),
                         false => (one.id, one.x, -one.y),
                     })
                     .collect(),
-                stand: match self.vertical {
+                stand: match self.stands() {
                     true => Stand::Upright(1.0),
                     false => Stand::Along,
                 },
@@ -2620,7 +2639,7 @@ impl<'a> Layout<'a> {
             let style = self.style(one);
             let [under, over, through] = style.text_decoration;
             let color = style.rgba(style.color);
-            if self.vertical {
+            if self.stands() {
                 let line = face.underline(size);
                 let own = self.around(face.metrics(size));
                 let language = self.text_kind(one).language;

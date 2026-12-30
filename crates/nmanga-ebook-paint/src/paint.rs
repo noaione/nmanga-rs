@@ -14,7 +14,7 @@ use vello_cpu::peniko::{ColorStop, Extend, Gradient, ImageAlphaType, ImageQualit
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
-use crate::style::{BorderStyle, ListStyle, Style, Transform, Visibility};
+use crate::style::{BorderStyle, ListStyle, Style, Transform, Visibility, WritingMode};
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
 
@@ -258,6 +258,22 @@ fn upright(rect: Rect) -> Affine {
     Affine::new([0.0, -1.0, 1.0, 0.0, rect.x, rect.y + rect.height])
 }
 
+/// Puts vertical text into `rect` of the page.
+fn onto_page(rect: Rect, style: &Style) -> Affine {
+    match style.goes_up() {
+        true => upright(rect),
+        false => on_side(rect),
+    }
+}
+
+/// Puts what is upright on the page into `rect` of vertical text with this style.
+fn off_page(rect: Rect, style: &Style) -> Affine {
+    match style.goes_up() {
+        true => on_side(rect),
+        false => upright(rect),
+    }
+}
+
 /// Whether a place is not turned, stretched or made larger.
 fn is_moved(place: Affine) -> bool {
     place.as_coeffs()[..4] == [1.0, 0.0, 0.0, 1.0]
@@ -283,7 +299,7 @@ fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
 fn ops(page: &Fragment) -> Vec<Op<'_>> {
     let state = State {
         place: match page.style.is_vertical() {
-            true => on_side(whole(page)),
+            true => onto_page(whole(page), &page.style),
             false => Affine::IDENTITY,
         },
         clips: Rc::default(),
@@ -512,8 +528,8 @@ impl Collect {
                 }
                 Piece::Turned(rect, child) => {
                     let place = match child.style.is_vertical() {
-                        true => on_side(*rect),
-                        false => upright(*rect),
+                        true => onto_page(*rect, &child.style),
+                        false => off_page(*rect, &fragment.style),
                     };
                     let state = State {
                         place: state.place * place,
@@ -539,11 +555,12 @@ fn enter(fragment: &Fragment, state: State) -> State {
     if !fragment.style.transform.is_empty() {
         // The book says it for the page as it is seen.
         let is_vertical = fragment.style.is_vertical();
-        let own = upright(Rect {
+        let whole = Rect {
             x: 0.0,
             y: 0.0,
             ..fragment.rect
-        });
+        };
+        let own = off_page(whole, &fragment.style);
         let (width, height) = match is_vertical {
             true => (height, width),
             false => (width, height),
@@ -712,7 +729,11 @@ fn look<'a>(
             path
         };
         // The light is at the top left of the page as it is seen.
-        let seen = if style.is_vertical() { next } else { side };
+        let seen = match style.writing_mode {
+            WritingMode::Horizontal => side,
+            WritingMode::SidewaysLeft => (side + 3) % 4,
+            _ => next,
+        };
         let is_dark = |inset: bool| (seen == 0 || seen == 3) == inset;
         let shade = |inset: bool| shaded(colors[side], is_dark(inset));
         match styles[side] {

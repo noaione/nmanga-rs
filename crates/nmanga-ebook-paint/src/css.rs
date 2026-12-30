@@ -683,7 +683,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "list-style-type" | "list-style" => words.next().is_some(),
         "text-transform" => has(&["full-size-kana"]),
         "text-align" => has(&["match-parent"]),
-        "writing-mode" => has(&["sideways-rl", "sideways-lr", "tb-lr"]),
+        "writing-mode" => has(&["tb-lr"]),
         "text-combine-upright" => has(&["digits"]),
         "ruby-position" => has(&["inter-character"]),
         "text-decoration" | "text-decoration-line" => {

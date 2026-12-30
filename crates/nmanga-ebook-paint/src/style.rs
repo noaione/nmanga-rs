@@ -163,11 +163,13 @@ words! {
     CaptionSide { "top" Top, "bottom" Bottom }
     TableLayout { "auto" Auto, "fixed" Fixed }
     /// Lines from left to right below each other, or from top to bottom with the next one on the left or
-    /// on the right.
+    /// on the right. The last two are the first one, turned to the right or left.
     WritingMode {
         "horizontal-tb" Horizontal,
         "vertical-rl" Vertical,
         "vertical-lr" VerticalLeft,
+        "sideways-rl" Sideways,
+        "sideways-lr" SidewaysLeft,
     }
     TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
     TextCombine { "none" None, "all" All }
@@ -686,6 +688,19 @@ impl Style {
         self.writing_mode != WritingMode::Horizontal
     }
 
+    /// Whether the letters of vertical text are those of horizontal text.
+    pub fn is_sideways(&self) -> bool {
+        matches!(
+            self.writing_mode,
+            WritingMode::Sideways | WritingMode::SidewaysLeft
+        )
+    }
+
+    /// Whether vertical text goes from the bottom to the top.
+    pub fn goes_up(&self) -> bool {
+        self.writing_mode == WritingMode::SidewaysLeft
+    }
+
     /// Whether the next line of vertical text is on the right.
     pub fn is_mirrored(&self) -> bool {
         self.writing_mode == WritingMode::VerticalLeft
@@ -778,17 +793,19 @@ impl Style {
 
     /// Of vertical text, with its first line at the top.
     fn flowing(&self) -> Self {
-        match self.is_mirrored() {
-            true => self.turned().mirrored(),
-            false => self.turned(),
+        match self.writing_mode {
+            WritingMode::VerticalLeft => self.turned().mirrored(),
+            WritingMode::SidewaysLeft => self.turned().turned().turned(),
+            _ => self.turned(),
         }
     }
 
     /// Undoes [`Self::flowing`].
     fn seen(&self) -> Self {
-        let turned = match self.is_mirrored() {
-            true => self.mirrored(),
-            false => self.clone(),
+        let turned = match self.writing_mode {
+            WritingMode::VerticalLeft => self.mirrored(),
+            WritingMode::SidewaysLeft => return self.turned(),
+            _ => self.clone(),
         };
         turned.turned().turned().turned()
     }
@@ -966,7 +983,7 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
                 style.display,
                 Display::Inline | Display::Ruby | Display::RubyText
             );
-            *style = Rc::new(match is_box || is_image {
+            *style = Rc::new(match is_box || is_image || style.goes_up() {
                 true => style.flowing(),
                 false => style.turned(),
             });
