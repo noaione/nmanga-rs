@@ -44,6 +44,10 @@ jobs:
       - name: install the native dependencies
         uses: ./.github/actions/native
 
+      - name: install fonts for ebook tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+
       - name: cache rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
