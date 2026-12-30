@@ -12,6 +12,7 @@ use std::sync::Arc;
 use flpdf::{ObjectHandle, ObjectRef};
 use fontdb::{Database, FaceInfo, ID, Source, Stretch, Style, Weight};
 use hayro::hayro_interpret::font::{FontData, FontQuery};
+use nmanga_core::fonts::{Families, JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL};
 
 use super::{PdfError, PdfFile, number};
 
@@ -36,83 +37,6 @@ const STANDARD: [&str; 14] = [
     "Times-BoldItalic",
     "ZapfDingbats",
     "Symbol",
-];
-
-/// The fonts that systems come with, the better ones first, with and without serifs.
-type Families = [&'static [&'static str]; 2];
-const JAPANESE: Families = [
-    &[
-        "Hiragino Mincho ProN",
-        "Yu Mincho",
-        "YuMincho",
-        "BIZ UDMincho",
-        "MS Mincho",
-        "Noto Serif CJK JP",
-        "Noto Serif JP",
-        "Source Han Serif JP",
-        "IPAexMincho",
-        "IPAMincho",
-    ],
-    &[
-        "Hiragino Sans",
-        "Hiragino Kaku Gothic ProN",
-        "Yu Gothic",
-        "YuGothic",
-        "BIZ UDGothic",
-        "Meiryo",
-        "MS Gothic",
-        "Noto Sans CJK JP",
-        "Noto Sans JP",
-        "Source Han Sans JP",
-        "IPAexGothic",
-        "IPAGothic",
-        "VL Gothic",
-    ],
-];
-const SIMPLIFIED: Families = [
-    &["Songti SC", "SimSun", "Noto Serif CJK SC", "Noto Serif SC"],
-    &[
-        "PingFang SC",
-        "Hiragino Sans GB",
-        "Microsoft YaHei",
-        "SimHei",
-        "Noto Sans CJK SC",
-        "Noto Sans SC",
-        "WenQuanYi Zen Hei",
-    ],
-];
-const TRADITIONAL: Families = [
-    &[
-        "Songti TC",
-        "PMingLiU",
-        "MingLiU",
-        "Noto Serif CJK TC",
-        "Noto Serif TC",
-    ],
-    &[
-        "PingFang TC",
-        "Heiti TC",
-        "Microsoft JhengHei",
-        "Noto Sans CJK TC",
-        "Noto Sans TC",
-    ],
-];
-const KOREAN: Families = [
-    &[
-        "AppleMyungjo",
-        "Batang",
-        "Noto Serif CJK KR",
-        "Noto Serif KR",
-        "NanumMyeongjo",
-    ],
-    &[
-        "Apple SD Gothic Neo",
-        "Malgun Gothic",
-        "Gulim",
-        "Noto Sans CJK KR",
-        "Noto Sans KR",
-        "NanumGothic",
-    ],
 ];
 
 /// A font that text of a page uses.
