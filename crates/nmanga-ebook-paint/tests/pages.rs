@@ -2627,7 +2627,6 @@ fn missed_spacing_wrapping_and_shape_properties_are_refused() {
         ("box-decoration-break", "slice", "clone"),
         ("hanging-punctuation", "none", "first"),
         ("shape-outside", "none", "circle()"),
-        ("tab-size", "8", "4"),
         ("text-autospace", "no-autospace", "normal"),
         ("text-spacing-trim", "normal", "space-all"),
         ("text-wrap", "wrap", "balance"),
@@ -2663,6 +2662,22 @@ fn missed_spacing_wrapping_and_shape_properties_are_refused() {
         ["exten\u{AD}", "sive"]
     );
     assert!(auto[1].y > auto[0].y, "{auto:?}");
+}
+
+#[test]
+fn tab_size_aligns_to_stops() {
+    let words = |css: &str, body: &str| {
+        draw(&format!("body {{ margin: 0 }} pre {{ margin: 0; font-family: 'f'; font-size: 10px; {css} }} @font-face {{ font-family: 'f'; src: url('font.ttf') }}"), body)
+            .unwrap()
+            .words
+    };
+    let len = words("tab-size: 40px", "<pre>a\tb</pre>");
+    assert!((len[1].x - 40.0).abs() < 1.0, "{len:?}");
+    let len2 = words("tab-size: 40px", "<pre>aa\tb</pre>");
+    assert!((len2[1].x - 40.0).abs() < 1.0, "{len2:?}");
+    let s4 = words("tab-size: 4", "<pre>\tb</pre>");
+    let s8 = words("tab-size: 8", "<pre>\tb</pre>");
+    assert!((s8[0].x - s4[0].x * 2.0).abs() < 1.0, "s4={s4:?} s8={s8:?}");
 }
 
 #[test]

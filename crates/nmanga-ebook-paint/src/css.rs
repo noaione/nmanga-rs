@@ -20,8 +20,9 @@ use crate::style::{
     Collapse, Color, Counters, Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Hyphens,
     Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow,
     OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape,
-    SkipInk, TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform, Thickness,
-    Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    SkipInk, TabSize, TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform,
+    Thickness, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -69,7 +70,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("ruby-overhang", &["auto"]),
     ("scale", &["none"]),
     ("shape-outside", &["none"]),
-    ("tab-size", &["8"]),
     ("text-autospace", &["no-autospace"]),
     ("text-spacing-trim", &["normal"]),
     ("text-wrap", &["wrap", "auto"]),
@@ -1608,6 +1608,16 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         }
         "word-break" => Set::WordBreak(word(input, WordBreak::parse)?),
         "line-break" => Set::LineBreak(word(input, LineBreak::parse)?),
+        "tab-size" => {
+            if let Ok(value) = input.try_parse(number) {
+                if value < 0.0 || !value.is_finite() {
+                    return Err(input.new_error_for_next_token());
+                }
+                Set::TabSize(TabSize::Spaces(value))
+            } else {
+                Set::TabSize(TabSize::Length(not_negative(input)?))
+            }
+        }
         "hyphens" => Set::Hyphens(word(input, Hyphens::parse)?),
         "break-before" => Set::BreakBefore(word(input, Break::parse)?),
         "break-after" => Set::BreakAfter(word(input, Break::parse)?),

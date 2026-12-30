@@ -23,8 +23,8 @@ use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
     Auto, BgImage, BoxSizing, Caps, Case, Clear, Color, Display, Float, Hyphens, Length, LineBreak,
     LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition,
-    Say, SkipInk, Style, Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit,
-    VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
+    Say, SkipInk, Style, Styles, TabSize, TextAlign, TextCombine, TextOrientation,
+    Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -353,6 +353,8 @@ struct Letters {
     hangs: bool,
     /// How wide the hyphen is that a word gets if a line ends here. It is only there then.
     hyphen: Option<f64>,
+    /// The tab stop interval in pixels if this is a preserved tab character.
+    tab_stop: Option<f64>,
     /// All of a text that is upright next to each other in vertical text.
     combined: bool,
     /// The empty half of a bracket that was cut off at its start, which it still has at the start of a line.
@@ -2160,8 +2162,10 @@ impl<'a> Layout<'a> {
                         }
                         *space = true;
                     }
-                    // shortcut: 8 spaces and not up to the next stop, do that when a book has one.
-                    '\t' => out.push_str("        "),
+                    '\t' => {
+                        out.push('\t');
+                        *space = false;
+                    }
                     '\r' => {}
                     _ => {
                         out.push(letter);
@@ -2400,6 +2404,20 @@ impl<'a> Layout<'a> {
                 if letters == " " || letters == "\u{A0}" {
                     width += style.word_spacing.value;
                 }
+                let mut tab_stop = None;
+                if letters == "\t" {
+                    let stop = match style.tab_size {
+                        TabSize::Spaces(count) => {
+                            let sp = face.shape(" ", style.em(), false)?;
+                            let adv: f64 = sp.iter().map(|one| one.advance).sum();
+                            count * (adv + spacing + style.word_spacing.value)
+                        }
+                        TabSize::Length(length) => length.value,
+                    };
+                    placed.clear();
+                    width = 0.0;
+                    tab_stop = Some(stop.max(0.0));
+                }
                 let mut hyphen = None;
                 if letters == "\u{AD}" {
                     if style.hyphens == Hyphens::None {
@@ -2426,6 +2444,7 @@ impl<'a> Layout<'a> {
                     space: letters == " " && !style.white_space.keeps_spaces(),
                     hangs: letters == " " && style.white_space == WhiteSpace::PreWrap,
                     hyphen,
+                    tab_stop,
                     stand: match is_upright {
                         true => Stand::Upright(1.0),
                         false => Stand::Along,
@@ -2509,6 +2528,7 @@ impl<'a> Layout<'a> {
             space: false,
             hangs: false,
             hyphen: None,
+            tab_stop: None,
             combined: true,
             cut: 0.0,
             spare: 0.0,
@@ -2829,6 +2849,20 @@ impl<'a> Layout<'a> {
             }
             let is_space = matches!(&units[at], Unit::Letters(letters) if letters.space);
             if is_space && !has_letters {
+                continue;
+            }
+            if let Unit::Letters(letters) = &units[at]
+                && let Some(stop) = letters.tab_stop
+            {
+                let step = if stop > 0.0 {
+                    let next = ((wide + 0.5) / stop).floor() * stop + stop;
+                    next - wide
+                } else {
+                    0.0
+                };
+                wide += step;
+                last = Some(at);
+                has_letters = true;
                 continue;
             }
             let hangs = matches!(&units[at], Unit::Letters(letters) if letters.hangs);
@@ -3304,6 +3338,25 @@ impl<'a> Layout<'a> {
                     if is_there(at)
                         && (letters.hyphen.is_none() || hyphen.is_some() && last == Some(at)) =>
                 {
+                    if let Some(stop) = letters.tab_stop {
+                        let rel = x - row.indent;
+                        let step = if stop > 0.0 {
+                            let next = ((rel + 0.5) / stop).floor() * stop + stop;
+                            next - rel
+                        } else {
+                            0.0
+                        };
+                        if let Some(Piece::Text(text)) = front.last_mut() {
+                            text.words.push(Word {
+                                text: String::new(),
+                                x: row.place.0 + x,
+                                width: step,
+                            });
+                            text.width = row.place.0 + x + step - text.x;
+                        }
+                        x += step;
+                        continue;
+                    }
                     let (height, _) = self.heights(row.container, letters.node)?;
                     let vshift = inline_shift(letters.node);
                     if first == Some(at) {
@@ -3647,6 +3700,7 @@ impl<'a> Layout<'a> {
                 space: false,
                 hangs: false,
                 hyphen: None,
+                tab_stop: None,
                 combined: false,
                 cut: 0.0,
                 spare: 0.0,

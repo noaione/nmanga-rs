@@ -339,6 +339,21 @@ words! {
     }
 }
 
+/// How far apart tab stops are along a line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TabSize {
+    Spaces(f64),
+    Length(Length),
+}
+
+impl Compute for TabSize {
+    fn compute(&mut self, units: &Units) {
+        if let Self::Length(length) = self {
+            length.compute(units);
+        }
+    }
+}
+
 /// Whether a page ends at the edge of a box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Break {
@@ -901,6 +916,7 @@ properties! {
     "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::Baseline, false;
     "word-break" WordBreak word_break: WordBreak = WordBreak::Normal, true;
     "line-break" LineBreak line_break: LineBreak = LineBreak::Auto, true;
+    "tab-size" TabSize tab_size: TabSize = TabSize::Spaces(8.0), true;
     "hyphens" Hyphens hyphens: Hyphens = Hyphens::Manual, true;
     "list-style-type" ListStyle list_style: ListStyle = ListStyle::Disc, true;
     "list-style-position" ListPlace list_place: ListPlace = ListPlace::Outside, true;
