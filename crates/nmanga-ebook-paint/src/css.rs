@@ -720,7 +720,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
-        "text-combine-upright" => has(&["digits"]),
         "ruby-position" => has(&["inter-character"]),
         _ => false,
     };
@@ -1197,11 +1196,7 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
             "sideways-right" => Some(TextOrientation::Sideways),
             _ => TextOrientation::parse(word),
         })?),
-        "text-combine-upright" => Set::TextCombine(word(input, |word| match word {
-            // What it was before it had its name.
-            "horizontal" => Some(TextCombine::All),
-            _ => TextCombine::parse(word),
-        })?),
+        "text-combine-upright" => Set::TextCombine(combine(input)?),
         "text-emphasis-style" => Set::EmphasisStyle(emphasis(input)?),
         "text-emphasis-color" => Set::EmphasisColor(color(input)?),
         "text-emphasis-position" => Set::EmphasisPlace(place(input)?),
@@ -1949,6 +1944,23 @@ fn place(input: &mut Parser) -> Parsed<Place> {
         if input.is_exhausted() {
             return Ok(place);
         }
+    }
+}
+
+fn combine(input: &mut Parser) -> Parsed<TextCombine> {
+    let found = word(input, |word| match word {
+        "none" => Some(TextCombine::None),
+        // The second is what it was before it had its name.
+        "all" | "horizontal" => Some(TextCombine::All),
+        "digits" => Some(TextCombine::Digits(2)),
+        _ => None,
+    })?;
+    if found != TextCombine::Digits(2) || input.is_exhausted() {
+        return Ok(found);
+    }
+    match u8::try_from(input.expect_integer()?) {
+        Ok(most @ 2..=4) => Ok(TextCombine::Digits(most)),
+        _ => Err(input.new_error_for_next_token()),
     }
 }
 

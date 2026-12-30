@@ -1977,6 +1977,37 @@ impl<'a> Layout<'a> {
         text: &str,
         nodes: &[(usize, usize)],
     ) -> Result<Vec<(usize, Letters)>, PaintError> {
+        let combine = match nodes {
+            // One with this is always alone, see `looks_same`.
+            [(_, node), ..] if self.stands() => self.style(*node).text_combine,
+            _ => TextCombine::None,
+        };
+        let (TextCombine::Digits(most), Some(&(_, node))) = (combine, nodes.first()) else {
+            return self.shape_all(text, nodes);
+        };
+        let mut out = Vec::new();
+        let is_digit = |byte: &u8| byte.is_ascii_digit();
+        let mut at = 0;
+        for part in text.as_bytes().chunk_by(|a, b| is_digit(a) == is_digit(b)) {
+            // A digit is never in the middle of another character.
+            let part = &text[at..at + part.len()];
+            if part.starts_with(|one: char| one.is_ascii_digit()) && part.len() <= usize::from(most)
+            {
+                out.push((at, self.combined(node, part)?));
+            } else {
+                let all = self.shape_all(part, &[(0, node)])?;
+                out.extend(all.into_iter().map(|(place, one)| (at + place, one)));
+            }
+            at += part.len();
+        }
+        Ok(out)
+    }
+
+    fn shape_all(
+        &mut self,
+        text: &str,
+        nodes: &[(usize, usize)],
+    ) -> Result<Vec<(usize, Letters)>, PaintError> {
         let node_at = |at: usize| {
             let before = nodes.iter().rev().find(|(start, _)| *start <= at);
             before.map_or(0, |&(_, node)| node)

@@ -1466,6 +1466,28 @@ fn a_list_has_a_counter() {
 }
 
 #[test]
+fn numbers_can_be_upright_in_vertical_text() {
+    let words = |look: &str, text: &str| {
+        let css = format!("body {{ writing-mode: vertical-rl }} b {{ {look} }}");
+        places(&css, &format!("<b>{text}</b>"))
+    };
+    let all = |text: &str| {
+        text.replace('(', "<i style='text-combine-upright: all'>")
+            .replace(')', "</i>")
+    };
+    let by_hand = |text: &str| words("font-style: normal", &all(text));
+    assert_eq!(
+        words("text-combine-upright: digits", "一12二345三6"),
+        by_hand("一(12)二345三(6)")
+    );
+    assert_eq!(
+        words("text-combine-upright: digits 3", "12345一345"),
+        by_hand("12345一(345)")
+    );
+    assert_ne!(by_hand("一(345)二"), by_hand("一345二"));
+}
+
+#[test]
 fn letters_can_be_small_capitals() {
     let face = "@font-face { font-family: I; src: url(font.ttf) } \
                 @font-face { font-family: S; src: url(square.ttf) }";

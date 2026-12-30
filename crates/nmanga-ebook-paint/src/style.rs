@@ -242,7 +242,6 @@ words! {
         "sideways-lr" SidewaysLeft,
     }
     TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
-    TextCombine { "none" None, "all" All }
     /// `alternate` only does something for a second one.
     RubyPosition { "over" Over, "alternate" Alternate, "under" Under }
     Position { "static" Static, "relative" Relative, "absolute" Absolute }
@@ -706,6 +705,17 @@ macro_rules! properties {
         }
     };
 }
+
+/// What of a vertical text is next to each other in the place of one letter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextCombine {
+    None,
+    All,
+    /// Each number with at most so many digits.
+    Digits(u8),
+}
+
+impl Compute for TextCombine {}
 
 const ZERO: Length = px(0.0);
 const BLACK: Color = Color::Rgba([0, 0, 0, 255]);
