@@ -54,6 +54,7 @@ release now is a zip that has `nmanga-gui`.
   `--max-dpi`, such as 1200 DPI with a limit of 600. The files are about an eighth smaller.
 - `pdf render` needs about half of the CPU time for black-and-white scans and for text.
 - `pdf` commands and `load_pdf` read a PDF with half of the memory, and `pdf render` needs less for color pages.
+- On macOS, `pdf render` takes about 40% less memory for a whole book, as `nmanga` gives back what it no longer needs.
 - `pdf render --bits 2` and `--bits 3` no longer make such scans lighter.
 - `pdf render` and `load_pdf` also find black-and-white scans that are stored in gray or have gray ink, and keep
   them as sharp.

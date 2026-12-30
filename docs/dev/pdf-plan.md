@@ -191,15 +191,18 @@ So that stays.
 
 ### memory
 
-A whole book with a PDF of 392 MB takes up to 2.9 GB with four threads on macOS:
+On macOS, look at the footprint that `/usr/bin/time -l` tells, as Activity Monitor does. The resident size also has
+pages that were given back. Runs differ by up to 0.5 GB, as it depends on which pages are drawn at the same time.
 
-- About half is memory that is free again, but that macOS keeps for the next page. With `MallocLargeCache=0` it is
-  1.5 GB, and takes a tenth longer.
+A whole book with a PDF of 392 MB takes 2.0 to 2.5 GB with four threads. It was 3.7 to 4.0 GB with the allocator of
+macOS, which keeps large memory that is free again. So `nmanga` has `mimalloc` there, and is as fast. Other systems were not
+measured and have their own.
+
 - 540 MB is the PDF with its changes, and a copy of it without the scans. Both stay until the last page.
 - While it starts, there also is the PDF as it was. It is no longer copied once more after reading it.
 - `hayro` makes each image four bytes for each pixel, also in gray. That is 220 MB for one of 6215x8881.
-- A page of text in color took twice as much as it needed, as its pixels had to grow. Eight of them now need 0.3 GB
-  with one thread, and not 0.9 GB.
+- A page of text in color took twice as much as it needed, as its pixels had to grow. Eight of them went
+  from 0.8 to 0.3 GB with one thread.
 
 Choosing the shades is only 6% for 1050 DPI, and not worth a change. The filter for smaller files with
 `nmanga optimize` is not a part of this, as it is meant to take longer.

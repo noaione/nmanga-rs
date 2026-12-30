@@ -112,6 +112,8 @@ chromey_types = "3.0.0"
 tungstenite = "0.30.0"
 base64 = "0.23.1"
 
+# Only for macOS, whose own one keeps much of the memory that is free again. Drawing a book took twice as much.
+mimalloc = "3.7.3"
 ## Updates; only in builds with the `self-update` feature
 # MIT or ISC. Checks what `minisign` signed
 minisign-verify = "0.3.2"
