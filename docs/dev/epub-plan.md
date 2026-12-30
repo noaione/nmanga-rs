@@ -299,6 +299,7 @@ lines on the right side of the text, so it counts here.
 Not supported:
 
 - `vertical-lr` and `sideways-*`, which none of the novels has.
+- `text-transform: full-size-kana`. `full-width` is there, which Chromium does not know.
 - A paragraph with lines that go another way than those of the page. Something in a line can have them, as the template
   puts images in the middle of the page with that.
 

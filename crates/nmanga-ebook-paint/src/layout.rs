@@ -17,9 +17,9 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Color, Display, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit,
+    Auto, BoxSizing, Case, Color, Display, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit,
     OverflowWrap, Position, RubyPosition, Style, Styles, TextAlign, TextCombine, TextOrientation,
-    TextTransform, VerticalAlign, WordBreak, WritingMode, px,
+    VerticalAlign, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -1292,7 +1292,7 @@ impl<'a> Layout<'a> {
     ) -> Result<(), PaintError> {
         let style = self.style(node);
         let kept = style.white_space;
-        let text = transformed(text, style.text_transform);
+        let text = transformed(text, style.text_transform.case);
         for (number, line) in text.split('\n').enumerate() {
             if number > 0 && kept.keeps_lines() {
                 units.push(Unit::Break);
@@ -1319,6 +1319,9 @@ impl<'a> Layout<'a> {
                         *space = false;
                     }
                 }
+            }
+            if style.text_transform.wide {
+                out = out.chars().map(widened).collect();
             }
             if !out.is_empty() {
                 units.push(Unit::Text(node, out));
@@ -3273,12 +3276,37 @@ fn counted(number: i64, kind: ListStyle) -> String {
     }
 }
 
-fn transformed(text: &str, how: TextTransform) -> String {
+/// The character that is the same as another one, but as wide as Japanese ones.
+// shortcut: not for the narrow letters of Korean, which nothing but old terminals has.
+fn widened(letter: char) -> char {
+    const KANA: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノ\
+                        ハヒフヘホマミムメモヤユヨラリルレロワン\u{3099}\u{309a}";
+    match letter {
+        ' ' => '\u{3000}',
+        '!'..='~' => char::from_u32(letter as u32 + 0xfee0).unwrap_or(letter),
+        '｡'..='ﾟ' => {
+            let at = letter as usize - '｡' as usize;
+            KANA.chars().nth(at).unwrap_or(letter)
+        }
+        '¢' => '￠',
+        '£' => '￡',
+        '¬' => '￢',
+        '¯' => '￣',
+        '¦' => '￤',
+        '¥' => '￥',
+        '₩' => '￦',
+        '⦅' => '｟',
+        '⦆' => '｠',
+        _ => letter,
+    }
+}
+
+fn transformed(text: &str, how: Case) -> String {
     match how {
-        TextTransform::None => text.to_owned(),
-        TextTransform::Uppercase => text.to_uppercase(),
-        TextTransform::Lowercase => text.to_lowercase(),
-        TextTransform::Capitalize => {
+        Case::None => text.to_owned(),
+        Case::Uppercase => text.to_uppercase(),
+        Case::Lowercase => text.to_lowercase(),
+        Case::Capitalize => {
             let mut out = String::with_capacity(text.len());
             let mut inside = false;
             for letter in text.chars() {

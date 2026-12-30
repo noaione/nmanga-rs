@@ -12,9 +12,9 @@ use cssparser::{
 
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Break, Color, Display, Emphasis, FontStyle, Gradient, Layers,
-    Length, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place,
-    Position, Property, RubyPosition, Set, Shape, TextAlign, TextCombine, TextOrientation,
+    Auto, BorderStyle, BoxSizing, Break, Case, Color, Display, Emphasis, FontStyle, Gradient,
+    Layers, Length, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap,
+    Place, Position, Property, RubyPosition, Set, Shape, TextAlign, TextCombine, TextOrientation,
     TextTransform, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
     WritingMode, px,
 };
@@ -679,7 +679,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
-        "text-transform" => has(&["full-width", "full-size-kana", "-epub-fullwidth"]),
+        "text-transform" => has(&["full-size-kana"]),
         "text-align" => has(&["match-parent"]),
         "writing-mode" => has(&["vertical-lr", "sideways-rl", "sideways-lr", "tb-lr"]),
         "text-combine-upright" => has(&["digits"]),
@@ -1089,7 +1089,7 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "overflow-wrap" => Set::OverflowWrap(word(input, OverflowWrap::parse)?),
         "text-align" => Set::TextAlign(word(input, TextAlign::parse)?),
         "text-indent" => Set::TextIndent(length(input)?),
-        "text-transform" => Set::TextTransform(word(input, TextTransform::parse)?),
+        "text-transform" => Set::TextTransform(text_transform(input)?),
         "text-decoration-line" => Set::TextDecoration(lines(input)?),
         "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
         "list-style-type" => Set::ListStyle(word(input, ListStyle::parse)?),
@@ -1320,6 +1320,35 @@ fn color(input: &mut Parser) -> Parsed<Color> {
         }
         _ => Err(input.new_error_for_next_token()),
     }
+}
+
+fn text_transform(input: &mut Parser) -> Parsed<TextTransform> {
+    let (mut case, mut wide) = (None, false);
+    while !input.is_exhausted() {
+        // `None` is for being wide.
+        let found = word(input, |word| match word {
+            "full-width" | "-epub-fullwidth" => Some(None),
+            _ => Case::parse(word).map(Some),
+        })?;
+        let is_new = match found {
+            Some(_) => case.is_none(),
+            None => !wide,
+        };
+        // `none` is always alone.
+        let is_none = |case| case == Some(Case::None);
+        if !is_new || is_none(case) || is_none(found) && wide {
+            return Err(input.new_error_for_next_token());
+        }
+        case = case.or(found);
+        wide |= found.is_none();
+    }
+    if case.is_none() && !wide {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok(TextTransform {
+        case: case.unwrap_or(Case::None),
+        wide,
+    })
 }
 
 fn lines(input: &mut Parser) -> Parsed<[bool; 3]> {

@@ -921,6 +921,20 @@ fn vertical_text_goes_down_and_to_the_left() {
 }
 
 #[test]
+fn letters_can_be_as_wide_as_japanese_ones() {
+    for how in ["full-width uppercase", "uppercase -epub-fullwidth"] {
+        let body = format!("<p style='text-transform: {how}'>a1 b<br/>ｶ</p>");
+        assert_eq!(
+            places(VERTICAL, &body),
+            "Ａ 85,0; １ 85,10; Ｂ 85,30; カ 65,0"
+        );
+    }
+    // Nothing goes with `none`, so this is not there.
+    let body = "<p style='text-transform: none full-width'>あ1</p>";
+    assert_eq!(places(VERTICAL, body), "あ 85,0; 1 85,10 10x5");
+}
+
+#[test]
 fn notes_are_next_to_their_text() {
     let note = |text: &str, note: &str| format!("<ruby>{text}<rt>{note}</rt></ruby>");
     // One that is longer than its text only goes over the text around as far as half of its size.

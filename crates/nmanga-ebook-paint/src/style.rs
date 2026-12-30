@@ -105,6 +105,15 @@ pub enum Transform {
     Matrix([f64; 6]),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextTransform {
+    pub case: Case,
+    /// Whether letters are as wide as Japanese ones.
+    pub wide: bool,
+}
+
+impl Compute for TextTransform {}
+
 /// Makes an enum of the words that a property can be.
 macro_rules! words {
     ($($(#[$note:meta])* $name:ident { $($word:literal $variant:ident),+ $(,)? })+) => {$(
@@ -168,7 +177,7 @@ words! {
         "end" End,
         "justify" Justify,
     }
-    TextTransform {
+    Case {
         "none" None,
         "uppercase" Uppercase,
         "lowercase" Lowercase,
@@ -596,7 +605,8 @@ properties! {
     "text-align" TextAlign text_align: TextAlign = TextAlign::Start, true;
     "text-align-last" TextAlignLast text_align_last: Option<TextAlign> = None, true;
     "text-indent" TextIndent text_indent: Length = ZERO, true;
-    "text-transform" TextTransform text_transform: TextTransform = TextTransform::None, true;
+    "text-transform" TextTransform text_transform: TextTransform =
+        TextTransform { case: Case::None, wide: false }, true;
     "text-decoration-line" TextDecoration text_decoration: Lines = [false; 3], false;
     "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::Baseline, false;
     "word-break" WordBreak word_break: WordBreak = WordBreak::Normal, true;
