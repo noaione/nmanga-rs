@@ -2306,18 +2306,32 @@ enum Simple {
     HasAttribute(String),
     First,
     Last,
+    Only(bool),
+    Nth {
+        a: i32,
+        b: i32,
+        from_end: bool,
+        of_type: bool,
+        filter: Option<Vec<Selector>>,
+    },
+    Empty,
     Root,
+    Scope,
     Link,
+    Lang(Vec<String>),
     /// `::before`, `::after` or `::first-letter`, as a child of the element that it is for.
     Generated(&'static str),
     /// Such as `:hover`, which a page that nobody touches does not have.
     Never,
-    Not(Vec<Simple>),
+    Not(Vec<Selector>),
+    Is(Vec<Selector>),
+    Where(Vec<Selector>),
+    Has(Vec<Selector>),
 }
 
 impl Selector {
     pub fn matches(&self, document: &Document, at: usize) -> bool {
-        self.matches_from(document, at, 0)
+        self.matches_from(document, at, 0, None)
     }
 
     /// Whether it is for something with this name that is only in the style sheet.
@@ -2328,14 +2342,20 @@ impl Selector {
 
     /// Whether it is for that in this element.
     pub fn generates(&self, document: &Document, at: usize, name: &str) -> bool {
-        self.is_for(name) && self.matches_from(document, at, 1)
+        self.is_for(name) && self.matches_from(document, at, 1, None)
     }
 
-    fn matches_from(&self, document: &Document, at: usize, part: usize) -> bool {
+    fn matches_from(
+        &self,
+        document: &Document,
+        at: usize,
+        part: usize,
+        scope: Option<usize>,
+    ) -> bool {
         let Some((_, simple)) = self.parts.get(part) else {
             return true;
         };
-        if !simple.iter().all(|one| one.matches(document, at)) {
+        if !simple.iter().all(|one| one.matches(document, at, scope)) {
             return false;
         }
         let Some((relation, _)) = self.parts.get(part + 1) else {
@@ -2350,7 +2370,7 @@ impl Selector {
             let Some(found) = found else {
                 return false;
             };
-            if self.matches_from(document, found, part + 1) {
+            if self.matches_from(document, found, part + 1, scope) {
                 return true;
             }
             if matches!(relation, Relation::Child | Relation::Next) {
@@ -2376,8 +2396,73 @@ fn before(document: &Document, at: usize) -> Option<usize> {
     siblings(document, at).take_while(|&one| one != at).last()
 }
 
+fn after(document: &Document, at: usize) -> Vec<usize> {
+    let mut past = false;
+    siblings(document, at)
+        .filter(|&one| {
+            let keep = past;
+            if one == at {
+                past = true;
+            }
+            keep
+        })
+        .collect()
+}
+
+fn descendants(document: &Document, at: usize, out: &mut Vec<usize>) {
+    for &child in &document.nodes[at].children {
+        if document
+            .element(child)
+            .is_some_and(|element| !element.is_generated())
+        {
+            out.push(child);
+            descendants(document, child, out);
+        }
+    }
+}
+
+fn matches_nth(a: i32, b: i32, pos: usize) -> bool {
+    let (a, b, pos) = (i64::from(a), i64::from(b), pos as i64);
+    if a == 0 {
+        return pos == b;
+    }
+    let diff = pos - b;
+    diff % a == 0 && diff / a >= 0
+}
+
+fn matches_lang(language: &str, range: &str) -> bool {
+    if range == "*" {
+        return true;
+    }
+    let mut actual = language.split('-');
+    let mut expected = range.split('-').peekable();
+    let (Some(first_actual), Some(first_expected)) = (actual.next(), expected.next()) else {
+        return false;
+    };
+    if first_expected != "*" && !first_actual.eq_ignore_ascii_case(first_expected) {
+        return false;
+    }
+    while let Some(part) = expected.next() {
+        if part == "*" {
+            continue;
+        }
+        loop {
+            let Some(next) = actual.next() else {
+                return false;
+            };
+            if next.eq_ignore_ascii_case(part) {
+                break;
+            }
+            if next.len() == 1 && expected.peek().is_some() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Simple {
-    fn matches(&self, document: &Document, at: usize) -> bool {
+    fn matches(&self, document: &Document, at: usize, scope: Option<usize>) -> bool {
         let Some(element) = document.element(at) else {
             return false;
         };
@@ -2405,19 +2490,125 @@ impl Simple {
             }),
             Self::First => siblings(document, at).next() == Some(at),
             Self::Last => siblings(document, at).next_back() == Some(at),
+            Self::Only(of_type) => siblings(document, at).all(|one| {
+                one == at
+                    || (*of_type
+                        && document
+                            .element(one)
+                            .is_some_and(|other| other.name != element.name))
+            }),
+            Self::Nth {
+                a,
+                b,
+                from_end,
+                of_type,
+                filter,
+            } => {
+                if let Some(filter) = filter
+                    && !filter.iter().any(|one| one.matches(document, at))
+                {
+                    return false;
+                }
+                let matched = |one: &usize| {
+                    let same_type = !*of_type
+                        || document
+                            .element(*one)
+                            .is_some_and(|other| other.name == element.name);
+                    let in_filter = filter
+                        .as_ref()
+                        .is_none_or(|list| list.iter().any(|sel| sel.matches(document, *one)));
+                    same_type && in_filter
+                };
+                let pos = match from_end {
+                    false => siblings(document, at).filter(matched).position(|x| x == at),
+                    true => siblings(document, at)
+                        .rev()
+                        .filter(matched)
+                        .position(|x| x == at),
+                };
+                pos.is_some_and(|pos| matches_nth(*a, *b, pos + 1))
+            }
+            Self::Empty => {
+                document.nodes[at]
+                    .children
+                    .iter()
+                    .all(|&child| match &document.nodes[child].kind {
+                        crate::doc::Kind::Element(one) => one.is_generated(),
+                        crate::doc::Kind::Text(text) => text.is_empty(),
+                    })
+            }
             Self::Root => document.nodes[at].parent.is_none(),
+            Self::Scope => scope.map_or(document.nodes[at].parent.is_none(), |scope| at == scope),
             Self::Link => element.name == "a" && get("href").is_some(),
+            Self::Lang(ranges) => document
+                .language(at)
+                .is_some_and(|lang| ranges.iter().any(|range| matches_lang(lang, range))),
             Self::Generated(_) | Self::Never => false,
-            Self::Not(all) => !all.iter().all(|one| one.matches(document, at)),
+            Self::Not(all) => !all
+                .iter()
+                .any(|one| one.matches_from(document, at, 0, scope)),
+            Self::Is(all) | Self::Where(all) => all
+                .iter()
+                .any(|one| one.matches_from(document, at, 0, scope)),
+            Self::Has(all) => all.iter().any(|sel| {
+                let first_rel = sel
+                    .parts
+                    .last()
+                    .map_or(Relation::Inside, |(relation, _)| *relation);
+                let mut candidates = Vec::new();
+                match first_rel {
+                    Relation::Next => {
+                        if let Some(next) = after(document, at).into_iter().next() {
+                            if sel.parts.len() > 2 {
+                                candidates.extend(after(document, at));
+                                let roots = candidates.clone();
+                                for root in roots {
+                                    descendants(document, root, &mut candidates);
+                                }
+                            } else {
+                                candidates.push(next);
+                            }
+                        }
+                    }
+                    Relation::After => {
+                        candidates = after(document, at);
+                        if sel.parts.len() > 2 {
+                            let roots = candidates.clone();
+                            for root in roots {
+                                descendants(document, root, &mut candidates);
+                            }
+                        }
+                    }
+                    Relation::Child if sel.parts.len() == 2 => {
+                        candidates.extend(document.nodes[at].children.iter().copied().filter(
+                            |&child| {
+                                document
+                                    .element(child)
+                                    .is_some_and(|one| !one.is_generated())
+                            },
+                        ));
+                    }
+                    Relation::Inside | Relation::Child | Relation::Same => {
+                        descendants(document, at, &mut candidates);
+                    }
+                }
+                candidates
+                    .into_iter()
+                    .any(|candidate| sel.matches_from(document, candidate, 0, Some(at)))
+            }),
         }
     }
 
     fn weight(&self) -> (u32, u32, u32) {
+        let best = |all: &[Selector]| all.iter().map(|one| one.weight).max().unwrap_or((0, 0, 0));
         match self {
-            Self::Any => (0, 0, 0),
+            Self::Any | Self::Where(_) | Self::Scope => (0, 0, 0),
             Self::Tag(_) | Self::Generated(_) => (0, 0, 1),
             Self::Id(_) => (1, 0, 0),
-            Self::Not(all) => all.iter().map(Self::weight).fold((0, 0, 0), add),
+            Self::Not(all) | Self::Is(all) | Self::Has(all) => best(all),
+            Self::Nth {
+                filter: Some(all), ..
+            } => add((0, 1, 0), best(all)),
             _ => (0, 1, 0),
         }
     }
@@ -2437,13 +2628,33 @@ fn add(a: (u32, u32, u32), b: (u32, u32, u32)) -> (u32, u32, u32) {
     (a.0 + b.0, a.1 + b.1, a.2 + b.2)
 }
 
+const MAX_SELECTOR_DEPTH: usize = 16;
+
 fn selector(input: &mut Parser) -> Parsed<Selector> {
+    selector_at(input, 0, false)
+}
+
+fn selector_at(input: &mut Parser, depth: usize, relative: bool) -> Parsed<Selector> {
+    if depth > MAX_SELECTOR_DEPTH {
+        return Err(input.new_error_for_next_token());
+    }
     let mut parts: Vec<(Relation, Vec<Simple>)> = Vec::new();
     let mut unsupported = None;
     let mut relation = Relation::Same;
     input.skip_whitespace();
+    if relative {
+        let sign = input.try_parse(|input| match input.next()? {
+            Token::Delim('>') => Ok(Relation::Child),
+            Token::Delim('+') => Ok(Relation::Next),
+            Token::Delim('~') => Ok(Relation::After),
+            _ => Err(input.new_error_for_next_token::<()>()),
+        });
+        relation = sign.unwrap_or(Relation::Inside);
+        parts.push((relation, vec![Simple::Scope]));
+        input.skip_whitespace();
+    }
     loop {
-        let (compound, generated) = compound(input, &mut unsupported)?;
+        let (compound, generated) = compound(input, &mut unsupported, depth)?;
         // The relation is kept with the element on its left, which is where the search goes next.
         if let Some(last) = parts.last_mut() {
             last.0 = relation;
@@ -2488,6 +2699,7 @@ fn selector(input: &mut Parser) -> Parsed<Selector> {
 fn compound(
     input: &mut Parser,
     unsupported: &mut Option<String>,
+    depth: usize,
 ) -> Parsed<(Vec<Simple>, Option<Simple>)> {
     let mut all = Vec::new();
     loop {
@@ -2509,7 +2721,7 @@ fn compound(
             Token::Colon => {
                 let start = input.position();
                 let double = input.try_parse(|input| input.expect_colon()).is_ok();
-                let found = pseudo(input, double)?;
+                let found = pseudo(input, double, depth, unsupported)?;
                 found.unwrap_or_else(|| {
                     *unsupported = Some(format!(":{}", input.slice_from(start)));
                     Simple::Any
@@ -2532,7 +2744,12 @@ fn compound(
 }
 
 /// `None` for one that a browser knows and nothing here does.
-fn pseudo(input: &mut Parser, double: bool) -> Parsed<Option<Simple>> {
+fn pseudo(
+    input: &mut Parser,
+    double: bool,
+    depth: usize,
+    unsupported: &mut Option<String>,
+) -> Parsed<Option<Simple>> {
     let (name, function) = match input.next_including_whitespace()? {
         Token::Ident(name) => (name.to_ascii_lowercase(), false),
         Token::Function(name) => (name.to_ascii_lowercase(), true),
@@ -2540,22 +2757,68 @@ fn pseudo(input: &mut Parser, double: bool) -> Parsed<Option<Simple>> {
     };
     if function {
         return input.parse_nested_block(|input| {
-            if name != "not" {
-                rest(input);
-                return Ok(None);
-            }
             input.skip_whitespace();
-            let mut unsupported = None;
-            let (inside, generated) = compound(input, &mut unsupported)?;
-            if generated.is_some() {
-                return Err(input.new_error_for_next_token());
+            let list = |input: &mut Parser, relative: bool| {
+                input.parse_comma_separated(|input| selector_at(input, depth + 1, relative))
+            };
+            let take = |all: Vec<Selector>, unsupported: &mut Option<String>| {
+                if let Some(bad) = all.iter().find_map(|one| one.unsupported.clone()) {
+                    *unsupported = Some(bad);
+                }
+                all
+            };
+            match name.as_str() {
+                "not" => Ok(Some(Simple::Not(take(list(input, false)?, unsupported)))),
+                "is" => Ok(Some(Simple::Is(take(list(input, false)?, unsupported)))),
+                "where" => Ok(Some(Simple::Where(take(list(input, false)?, unsupported)))),
+                "has" => Ok(Some(Simple::Has(take(list(input, true)?, unsupported)))),
+                "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                    let (a, b) = cssparser::parse_nth(input)?;
+                    let from_end = name.contains("last");
+                    let of_type = name.contains("of-type");
+                    let filter = if !of_type
+                        && input
+                            .try_parse(|input| input.expect_ident_matching("of"))
+                            .is_ok()
+                    {
+                        Some(take(list(input, false)?, unsupported))
+                    } else {
+                        None
+                    };
+                    Ok(Some(Simple::Nth {
+                        a,
+                        b,
+                        from_end,
+                        of_type,
+                        filter,
+                    }))
+                }
+                "lang" => {
+                    let ranges = input.parse_comma_separated(|input| {
+                        let start = input.position();
+                        if let Ok(text) = input.try_parse(|input| input.expect_string_cloned()) {
+                            return Ok(text.as_ref().to_owned());
+                        }
+                        while input
+                            .try_parse(|input| match input.next_including_whitespace()? {
+                                Token::Ident(_) | Token::Delim('*' | '-') => Ok(()),
+                                _ => Err(input.new_error_for_next_token::<()>()),
+                            })
+                            .is_ok()
+                        {}
+                        let value = input.slice_from(start).trim().to_owned();
+                        if value.is_empty() {
+                            return Err(input.new_error_for_next_token());
+                        }
+                        Ok(value)
+                    })?;
+                    Ok(Some(Simple::Lang(ranges)))
+                }
+                _ => {
+                    rest(input);
+                    Ok(None)
+                }
             }
-            // More than one selector, or one with a relation.
-            if !input.is_exhausted() || unsupported.is_some() {
-                rest(input);
-                return Ok(None);
-            }
-            Ok(Some(Simple::Not(inside)))
         });
     }
     Ok(match (name.as_str(), double) {
@@ -2565,17 +2828,31 @@ fn pseudo(input: &mut Parser, double: bool) -> Parsed<Option<Simple>> {
         ("first-line" | "marker", _) => None,
         ("first-child", false) => Some(Simple::First),
         ("last-child", false) => Some(Simple::Last),
+        ("first-of-type", false) => Some(Simple::Nth {
+            a: 0,
+            b: 1,
+            from_end: false,
+            of_type: true,
+            filter: None,
+        }),
+        ("last-of-type", false) => Some(Simple::Nth {
+            a: 0,
+            b: 1,
+            from_end: true,
+            of_type: true,
+            filter: None,
+        }),
+        ("only-child", false) => Some(Simple::Only(false)),
+        ("only-of-type", false) => Some(Simple::Only(true)),
+        ("empty", false) => Some(Simple::Empty),
         ("root", false) => Some(Simple::Root),
+        ("scope", false) => Some(Simple::Scope),
         ("link" | "any-link", false) => Some(Simple::Link),
         (
             "active" | "focus" | "focus-visible" | "focus-within" | "hover" | "target" | "visited",
             false,
         ) => Some(Simple::Never),
-        (
-            "empty" | "first-of-type" | "last-of-type" | "only-child" | "only-of-type" | "checked"
-            | "disabled" | "enabled",
-            false,
-        ) => None,
+        ("checked" | "disabled" | "enabled", false) => None,
         // Such as `::selection`.
         (_, true) => Some(Simple::Never),
         _ => return Err(input.new_error_for_next_token()),

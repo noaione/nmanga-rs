@@ -2619,3 +2619,122 @@ fn underline_skips_descenders_unless_turned_off() {
     let none = count_red("p { text-decoration-skip-ink: none }");
     assert!(auto < none, "auto={auto} none={none}");
 }
+
+#[test]
+fn structural_and_logical_selectors_match() {
+    let words = |css: &str, body: &str| {
+        draw(&format!("span, p, div {{ display: inline }} {css}"), body)
+            .unwrap()
+            .words
+            .into_iter()
+            .map(|w| w.text)
+            .collect::<Vec<_>>()
+    };
+    let hide_non = |sel: &str, body: &str| {
+        words(
+            &format!("b {{ display: none }} {sel} {{ display: inline }}"),
+            body,
+        )
+    };
+
+    let list = "<div><b>1</b><i></i><b>2</b><b>3</b><b class='k'>4</b></div>";
+    assert_eq!(hide_non("b:nth-child(even)", list), ["3"]);
+    assert_eq!(hide_non("b:nth-child(2n+1)", list), ["1", "2", "4"]);
+    let nums = "<div><b>1</b><b>2</b><b>3</b><b>4</b></div>";
+    assert_eq!(hide_non("b:nth-child(2n+1)", nums), ["1", "3"]);
+    assert_eq!(hide_non("b:nth-last-child(2)", nums), ["3"]);
+    assert_eq!(
+        hide_non(
+            "b:nth-child(2 of .k)",
+            "<div><b class='k'>1</b><b>2</b><b class='k'>3</b></div>"
+        ),
+        ["3"]
+    );
+    assert_eq!(hide_non("b:first-of-type", list), ["1"]);
+    assert_eq!(hide_non("b:last-of-type", list), ["4"]);
+    assert_eq!(hide_non("b:nth-of-type(2)", list), ["2"]);
+    assert_eq!(hide_non("b:nth-last-of-type(2)", list), ["3"]);
+    assert_eq!(
+        hide_non(
+            "b:only-child",
+            "<div><b>a</b></div><div><b>b</b><i></i></div>"
+        ),
+        ["a"]
+    );
+    assert_eq!(
+        hide_non(
+            "b:only-of-type",
+            "<div><b>b</b><i></i></div><div><b>x</b><b>y</b></div>"
+        ),
+        ["b"]
+    );
+
+    // `:empty`
+    let empty_css =
+        "div { width: 10px; height: 10px; background: blue } div:empty { background: red }";
+    check(
+        empty_css,
+        "<div/><div>x</div>",
+        &[(5, 5, RED), (5, 15, BLUE)],
+    );
+
+    // `:is()` vs `:where()` specificity
+    check(
+        "p { margin: 0; width: 10px; height: 10px } :is(#a, .b) { background: red } .b { background: blue }",
+        "<p id='a'/>",
+        &[(5, 5, RED)],
+    );
+    check(
+        "p { margin: 0; width: 10px; height: 10px } :where(#a) { background: red } p { background: blue }",
+        "<p id='a'/>",
+        &[(5, 5, BLUE)],
+    );
+
+    // `:not()` with selector list
+    assert_eq!(
+        hide_non(
+            "b:not(.x, .y)",
+            "<b class='x'>1</b><b class='y'>2</b><b class='z'>3</b>"
+        ),
+        ["3"]
+    );
+
+    // `:has()`
+    assert_eq!(
+        hide_non(
+            "div:has(> i) b",
+            "<div><i></i><b>1</b></div><div><span><i></i></span><b>2</b></div>"
+        ),
+        ["1"]
+    );
+    assert_eq!(
+        hide_non(
+            "div:has(i) b",
+            "<div><span><i></i></span><b>1</b></div><div><b>2</b></div>"
+        ),
+        ["1"]
+    );
+    assert_eq!(
+        hide_non(
+            "i:has(+ b) + b",
+            "<div><i></i><b>1</b><span></span><b>2</b></div>"
+        ),
+        ["1"]
+    );
+
+    // `:lang()`
+    assert_eq!(
+        hide_non(
+            "b:lang(en)",
+            "<div lang='en-US'><b>1</b></div><div lang='fr'><b>2</b></div><div lang='eng'><b>3</b></div>"
+        ),
+        ["1"]
+    );
+    assert_eq!(
+        hide_non(
+            "b:lang(ja, fr)",
+            "<div lang='fr-FR'><b>1</b></div><div lang='de'><b>2</b></div>"
+        ),
+        ["1"]
+    );
+}
