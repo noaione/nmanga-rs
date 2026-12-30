@@ -112,13 +112,13 @@ similar = "3.3.0"
 cssparser = "0.38.0"
 # MIT or Apache-2.0. Reads `data:` links, and `usvg` has it too
 data-url = "0.3.2"
-# MIT. Places the glyphs of a text, and has their outlines. The version that the window has
-harfrust = "0.15.0"
+# MIT. Places the glyphs of a text, and has their outlines. The version that `usvg` has
+harfrust = "0.16.2"
 # Unicode-3.0. Where a line of text can end, with the rules of CSS. `url` has the rest of ICU4X too
 icu_locale_core = { version = "2.4.0", default-features = false }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-# MIT or Apache-2.0. Makes an SVG simple enough to paint. Its text needs another version of `harfrust`
+# MIT or Apache-2.0. Makes an SVG simple enough to paint. Not its text yet
 usvg = { version = "0.51.0", default-features = false }
 # MIT or Apache-2.0. The version and features that `hayro` has
 vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
