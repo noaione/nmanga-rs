@@ -19,7 +19,7 @@ use crate::style::{
     Auto, BgBox, BgImage, BgSize, BorderStyle, BoxSizing, Break, Caps, CaptionSide, Case, Clear,
     Collapse, Color, Counters, Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Hyphens,
     Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow,
-    OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shape,
+    OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape,
     SkipInk, TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform, Thickness,
     Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
@@ -36,7 +36,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("border-image", &["none"]),
     ("border-image-source", &["none"]),
     ("box-decoration-break", &["slice"]),
-    ("box-shadow", &["none"]),
     ("clip", &["auto"]),
     ("clip-path", &["none"]),
     ("column-count", &["auto", "1"]),
@@ -73,11 +72,7 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("shape-outside", &["none"]),
     ("tab-size", &["8"]),
     ("text-autospace", &["no-autospace"]),
-    ("text-fill-color", &["currentcolor"]),
-    ("text-shadow", &["none"]),
     ("text-spacing-trim", &["normal"]),
-    ("text-stroke", &["0", "0px"]),
-    ("text-stroke-width", &["0", "0px"]),
     ("text-wrap", &["wrap", "auto"]),
     ("text-wrap-mode", &["wrap"]),
     ("text-wrap-style", &["auto"]),
@@ -141,6 +136,7 @@ const PREFIXED: &[&str] = &[
     "text-orientation",
     "text-spacing-trim",
     "text-stroke",
+    "text-stroke-color",
     "text-stroke-width",
     "text-transform",
     "text-underline-position",
@@ -1142,6 +1138,7 @@ fn longhands(name: &str) -> Vec<String> {
             .map(|part| format!("text-decoration-{part}"))
             .to_vec(),
         "text-emphasis" => vec!["text-emphasis-style".into(), "text-emphasis-color".into()],
+        "text-stroke" => vec!["text-stroke-width".into(), "text-stroke-color".into()],
         "font" => [
             "font-style",
             "font-variant-caps",
@@ -1406,6 +1403,29 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 one(Set::EmphasisColor(shade)),
             ])
         }
+        "text-stroke" => {
+            let (mut width, mut shade) = (None, None);
+            while !input.is_exhausted() {
+                if width.is_none()
+                    && let Ok(found) = input.try_parse(border_width)
+                {
+                    width = Some(found);
+                } else if shade.is_none()
+                    && let Ok(found) = input.try_parse(color)
+                {
+                    shade = Some(found);
+                } else {
+                    return Err(input.new_error_for_next_token());
+                }
+            }
+            if (width, shade) == (None, None) {
+                return Err(input.new_error_for_next_token());
+            }
+            Ok(vec![
+                one(Set::TextStrokeWidth(width.unwrap_or(px(0.0)))),
+                one(Set::TextStrokeColor(shade.unwrap_or(Color::Current))),
+            ])
+        }
         "list-style" => {
             let (mut style, mut place) = (None, None);
             while !input.is_exhausted() {
@@ -1513,6 +1533,23 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "background-repeat" => Set::BackgroundRepeat(layers(input, bg_repeat)?),
         "background-clip" => Set::BackgroundClip(word(input, BgBox::parse)?),
         "background-origin" => Set::BackgroundOrigin(word(input, BgBox::parse)?),
+        "box-shadow" => {
+            let none = input.try_parse(|input| input.expect_ident_matching("none"));
+            Set::BoxShadow(match none {
+                Ok(()) => Rc::default(),
+                Err(_) => layers(input, |input| shadow(input, true))?,
+            })
+        }
+        "text-shadow" => {
+            let none = input.try_parse(|input| input.expect_ident_matching("none"));
+            Set::TextShadow(match none {
+                Ok(()) => Rc::default(),
+                Err(_) => layers(input, |input| shadow(input, false))?,
+            })
+        }
+        "text-stroke-width" => Set::TextStrokeWidth(border_width(input)?),
+        "text-stroke-color" => Set::TextStrokeColor(color(input)?),
+        "text-fill-color" => Set::TextFillColor(Some(color(input)?)),
         "overflow" => Set::Overflow(word(input, Overflow::parse)?),
         "opacity" => {
             let value = match input.try_parse(|input| input.expect_percentage()) {
@@ -2464,6 +2501,45 @@ fn layers<T>(
 ) -> Parsed<Layers<T>> {
     let all = input.parse_comma_separated(|input| parse(input))?;
     Ok(Rc::new(all))
+}
+
+fn shadow(input: &mut Parser, allow_box: bool) -> Parsed<Shadow> {
+    let mut inset = false;
+    let mut shade = None;
+    let mut lengths = Vec::new();
+    while !input.is_exhausted() {
+        if allow_box
+            && !inset
+            && input
+                .try_parse(|input| input.expect_ident_matching("inset"))
+                .is_ok()
+        {
+            inset = true;
+        } else if shade.is_none()
+            && let Ok(found) = input.try_parse(color)
+        {
+            shade = Some(found);
+        } else if lengths.len() < if allow_box { 4 } else { 3 } {
+            lengths.push(length(input)?);
+        } else {
+            return Err(input.new_error_for_next_token());
+        }
+    }
+    if lengths.len() < 2 {
+        return Err(input.new_error_for_next_token());
+    }
+    let blur = lengths.get(2).copied().unwrap_or(px(0.0));
+    if blur.value < 0.0 {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok(Shadow {
+        x: lengths[0],
+        y: lengths[1],
+        blur,
+        spread: lengths.get(3).copied().unwrap_or(px(0.0)),
+        color: shade.unwrap_or(Color::Current),
+        inset,
+    })
 }
 
 fn bg_image(input: &mut Parser, base: &str) -> Parsed<BgImage> {

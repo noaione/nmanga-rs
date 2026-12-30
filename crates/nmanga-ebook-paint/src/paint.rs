@@ -7,6 +7,7 @@ use std::sync::Arc;
 use nmanga_image::codec::{self, Image};
 use nmanga_image::resize::{ResizeTarget, resize};
 use vello_cpu::color::{AlphaColor, Srgb};
+use vello_cpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_cpu::kurbo::{
     self, Affine, BezPath, Cap, CubicBez, Ellipse, ParamCurve, PathEl, Point, Rect as Area, Shape,
     Stroke, StrokeOpts, Vec2,
@@ -56,6 +57,16 @@ enum What<'a> {
     Tiles(BezPath, Area, [Option<f64>; 2], Gradient),
     /// A raster image tiled inside of the shape.
     BgPicture(BezPath, Area, [Option<f64>; 2], usize),
+    /// A rounded box shadow (`blur` is the CSS blur radius, `inset` clips inside the box).
+    BoxShadow {
+        outer: Area,
+        outer_round: [(f64, f64); 4],
+        inner: Area,
+        inner_round: [(f64, f64); 4],
+        blur: f64,
+        color: [u8; 4],
+        inset: bool,
+    },
     Picture(&'a Picture),
     Svg(&'a Svg, Area, Area),
     Text(&'a Text),
@@ -791,6 +802,28 @@ fn look<'a>(
     let color = background(style);
     let round = style.corners((rect.width, rect.height));
     let is_round = style.is_round();
+    if fill {
+        for shadow in style.box_shadow.iter().rev().filter(|s| !s.inset) {
+            let spread = shadow.spread.value;
+            let (ox, oy) = (shadow.x.value, shadow.y.value);
+            let shifted = Area::new(
+                whole.x0 + ox - spread,
+                whole.y0 + oy - spread,
+                whole.x1 + ox + spread,
+                whole.y1 + oy + spread,
+            );
+            let s_round = round.map(|(rx, ry)| ((rx + spread).max(0.0), (ry + spread).max(0.0)));
+            add(What::BoxShadow {
+                outer: shifted,
+                outer_round: s_round,
+                inner: whole,
+                inner_round: round,
+                blur: shadow.blur.value,
+                color: style.rgba(shadow.color),
+                inset: false,
+            });
+        }
+    }
     if fill && color[3] > 0 {
         let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
         match is_round {
@@ -803,6 +836,30 @@ fn look<'a>(
         let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
         let shape = rounded(clip_area, clip_round);
         tiles(style, origin_area, &shape, images, bg_images).for_each(&mut add);
+    }
+    if fill {
+        let (padding_area, padding_round) = bg_box(BgBox::Padding, whole, border, round, style);
+        for shadow in style.box_shadow.iter().rev().filter(|s| s.inset) {
+            let spread = shadow.spread.value;
+            let (ox, oy) = (shadow.x.value, shadow.y.value);
+            let inner = Area::new(
+                padding_area.x0 + ox + spread,
+                padding_area.y0 + oy + spread,
+                padding_area.x1 + ox - spread,
+                padding_area.y1 + oy - spread,
+            );
+            let i_round =
+                padding_round.map(|(rx, ry)| ((rx - spread).max(0.0), (ry - spread).max(0.0)));
+            add(What::BoxShadow {
+                outer: padding_area,
+                outer_round: padding_round,
+                inner,
+                inner_round: i_round,
+                blur: shadow.blur.value,
+                color: style.rgba(shadow.color),
+                inset: true,
+            });
+        }
     }
     if border == [0.0; 4] {
         return;
@@ -1140,6 +1197,59 @@ fn render_ops(
                 )?;
                 context.pop_clip();
             }
+            What::BoxShadow {
+                outer,
+                outer_round,
+                inner,
+                inner_round,
+                blur,
+                color,
+                inset,
+            } => {
+                if color[3] == 0 {
+                    continue;
+                }
+                context.set_paint(paint(*color));
+                let std_dev = (*blur * 0.5) as f32;
+                if *inset {
+                    context.push_clip_path(&rounded(*outer, *outer_round));
+                    let pad = (*blur * 3.0).max(2.0);
+                    let mut path = rounded(outer.inflate(pad, pad), *outer_round);
+                    if inner.width() > 0.0 && inner.height() > 0.0 {
+                        path.extend(rounded(*inner, *inner_round).reverse_subpaths());
+                    }
+                    if std_dev > 0.0 {
+                        let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(
+                            std_dev,
+                            EdgeMode::default(),
+                        ));
+                        context.push_filter_layer(filter);
+                        context.fill_path(&path);
+                        context.pop_layer();
+                    } else {
+                        context.fill_path(&path);
+                    }
+                    context.pop_clip();
+                } else {
+                    let uniform = outer_round[0].0;
+                    let is_uniform = outer_round
+                        .iter()
+                        .all(|&(rx, ry)| (rx - uniform).abs() < 0.1 && (ry - uniform).abs() < 0.1);
+                    if std_dev > 0.0 && is_uniform {
+                        context.fill_blurred_rounded_rect(outer, uniform as f32, std_dev);
+                    } else if std_dev > 0.0 {
+                        let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(
+                            std_dev,
+                            EdgeMode::default(),
+                        ));
+                        context.push_filter_layer(filter);
+                        context.fill_path(&rounded(*outer, *outer_round));
+                        context.pop_layer();
+                    } else {
+                        context.fill_path(&rounded(*outer, *outer_round));
+                    }
+                }
+            }
             What::Ring(path, color) => {
                 context.set_paint(paint(*color));
                 context.set_stroke(Stroke::new(1.0));
@@ -1427,11 +1537,38 @@ fn render_text(context: &mut RenderContext, text: &Text) {
             .outline(glyph, text.size, (x, y), text.stand, &mut path);
     }
     render_lines(context, text, &path, false);
-    context.set_paint(paint(text.style.rgba(text.style.color)));
+    for shadow in text.style.text_shadow.iter().rev() {
+        let color = text.style.rgba(shadow.color);
+        if color[3] == 0 {
+            continue;
+        }
+        let shifted = Affine::translate((shadow.x.value, shadow.y.value)) * path.clone();
+        let std_dev = (shadow.blur.value * 0.5) as f32;
+        context.set_paint(paint(color));
+        if std_dev > 0.0 {
+            let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(
+                std_dev,
+                EdgeMode::default(),
+            ));
+            context.push_filter_layer(filter);
+            context.fill_path(&shifted);
+            context.pop_layer();
+        } else {
+            context.fill_path(&shifted);
+        }
+    }
+    let fill_color = text.style.text_fill_color.unwrap_or(text.style.color);
+    context.set_paint(paint(text.style.rgba(fill_color)));
     context.fill_path(&path);
+    if text.style.text_stroke_width.value > 0.0 {
+        context.set_paint(paint(text.style.rgba(text.style.text_stroke_color)));
+        context.set_stroke(Stroke::new(text.style.text_stroke_width.value));
+        context.stroke_path(&path);
+    }
     if let Some(thick) = text.face.bolder(text.size) {
         // shortcut: text that can be seen through is darker where the two meet, use a layer if a book
         // has such text in a font without bold letters.
+        context.set_paint(paint(text.style.rgba(fill_color)));
         context.set_stroke(Stroke::new(thick));
         context.stroke_path(&path);
     }

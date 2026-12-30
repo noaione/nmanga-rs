@@ -382,11 +382,6 @@ fn a_page_says_what_it_cannot_draw() {
             "text that goes another way and is not in a line in <p>",
         ),
         (
-            "p { -webkit-text-stroke: 1px red }",
-            "<p/>",
-            "`text-stroke: 1px red`",
-        ),
-        (
             "p { background-image: radial-gradient(red, blue) }",
             "<p/>",
             "`background-image: radial-gradient(red, blue)`",
@@ -2849,4 +2844,62 @@ fn background_image_clip_origin_and_shorthand_work() {
         .err()
         .map(|error| error.to_string());
     assert!(err.is_some_and(|error| error.contains("background-clip")));
+}
+
+#[test]
+fn box_shadow_text_shadow_and_text_stroke_draw() {
+    // Hard box shadow shifts right and down.
+    check(
+        "div { width: 20px; height: 20px; background: blue; box-shadow: 10px 10px 0 0 red }",
+        "<div/>",
+        &[(5, 5, BLUE), (25, 25, RED), (5, 25, WHITE)],
+    );
+    // Inset box shadow draws inside the box.
+    check(
+        "div { width: 30px; height: 30px; background: blue; box-shadow: inset 10px 0 0 0 red }",
+        "<div/>",
+        &[(5, 15, RED), (20, 15, BLUE)],
+    );
+    // Text shadow draws shifted red copy behind black glyph.
+    let img = draw(
+        "body { margin: 0 } p { margin: 0; font-family: 'f'; font-size: 60px; color: black; text-shadow: 15px 0 0 red } @font-face { font-family: 'f'; src: url('font.ttf') }",
+        "<p>I</p>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (width, height)) = codec::rgb8(&img).unwrap();
+    let has_red = (0..height as usize).any(|y| {
+        (0..width as usize).any(|x| {
+            let at = (y * width as usize + x) * 3;
+            pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50
+        })
+    });
+    assert!(has_red, "text-shadow did not draw red");
+
+    // `-webkit-text-stroke` and `-webkit-text-fill-color` draw red stroke.
+    let img = draw(
+        "body { margin: 0 } p { margin: 0; font-family: 'f'; font-size: 60px; -webkit-text-stroke: 4px red; -webkit-text-fill-color: blue } @font-face { font-family: 'f'; src: url('font.ttf') }",
+        "<p>O</p>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (width, height)) = codec::rgb8(&img).unwrap();
+    let has_red = (0..height as usize).any(|y| {
+        (0..width as usize).any(|x| {
+            let at = (y * width as usize + x) * 3;
+            pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50
+        })
+    });
+    let has_blue = (0..height as usize).any(|y| {
+        (0..width as usize).any(|x| {
+            let at = (y * width as usize + x) * 3;
+            pixels[at + 2] > 200 && pixels[at] < 50 && pixels[at + 1] < 50
+        })
+    });
+    assert!(
+        has_red && has_blue,
+        "stroke/fill missing: red={has_red} blue={has_blue}"
+    );
 }

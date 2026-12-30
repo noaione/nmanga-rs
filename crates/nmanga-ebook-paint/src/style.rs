@@ -632,6 +632,26 @@ words! {
     }
 }
 
+/// A `box-shadow` or `text-shadow` layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub x: Length,
+    pub y: Length,
+    pub blur: Length,
+    pub spread: Length,
+    pub color: Color,
+    pub inset: bool,
+}
+
+impl Compute for Shadow {
+    fn compute(&mut self, units: &Units) {
+        self.x.compute(units);
+        self.y.compute(units);
+        self.blur.compute(units);
+        self.spread.compute(units);
+    }
+}
+
 words! {
     /// Whether an image behind an element is there again and again, as large as it is, or so that a whole
     /// number of them fits.
@@ -842,6 +862,11 @@ properties! {
     "background-repeat" BackgroundRepeat background_repeat: Layers<[Repeat; 2]> = Rc::default(), false;
     "background-clip" BackgroundClip background_clip: BgBox = BgBox::Border, false;
     "background-origin" BackgroundOrigin background_origin: BgBox = BgBox::Padding, false;
+    "box-shadow" BoxShadow box_shadow: Layers<Shadow> = Rc::default(), false;
+    "text-shadow" TextShadow text_shadow: Layers<Shadow> = Rc::default(), true;
+    "text-stroke-width" TextStrokeWidth text_stroke_width: Length = ZERO, true;
+    "text-stroke-color" TextStrokeColor text_stroke_color: Color = Color::Current, true;
+    "text-fill-color" TextFillColor text_fill_color: Option<Color> = None, true;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;
@@ -1166,12 +1191,18 @@ impl Style {
             &mut self.border_left_color,
             &mut self.emphasis_color,
             &mut self.decoration_color,
+            &mut self.text_stroke_color,
         ] {
             if let Color::Rgba([r, g, b, _]) = color
                 && is_press_black([*r, *g, *b])
             {
                 [*r, *g, *b] = [0; 3];
             }
+        }
+        if let Some(Color::Rgba([r, g, b, _])) = &mut self.text_fill_color
+            && is_press_black([*r, *g, *b])
+        {
+            [*r, *g, *b] = [0; 3];
         }
     }
 
