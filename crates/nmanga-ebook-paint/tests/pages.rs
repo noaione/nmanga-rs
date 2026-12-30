@@ -2628,9 +2628,6 @@ fn missed_spacing_wrapping_and_shape_properties_are_refused() {
         ("shape-outside", "none", "circle()"),
         ("text-autospace", "no-autospace", "normal"),
         ("text-spacing-trim", "normal", "space-all"),
-        ("text-wrap", "wrap", "balance"),
-        ("text-wrap-mode", "wrap", "nowrap"),
-        ("text-wrap-style", "auto", "pretty"),
     ] {
         let ok = draw(&format!("p {{ {prop}: {ok_value} }}"), "<p>a</p>");
         assert!(ok.is_ok(), "{prop}: {ok_value} => {:?}", ok.err());
@@ -2703,6 +2700,40 @@ fn box_decoration_break_clone_keeps_borders() {
     let p2 = pages[1].image().unwrap();
     let has_top_border = (0..200).any(|y| color(&p2, 50, y) == RED);
     assert!(has_top_border, "page 2 missing cloned top border");
+}
+
+#[test]
+fn text_wrap_mode_and_balance_work() {
+    // `text-wrap-mode: nowrap` keeps words on a single line.
+    let nw = draw(
+        "body { margin: 0 } p { margin: 0; width: 30px; text-wrap: nowrap; font-family: 'f'; font-size: 16px } @font-face { font-family: 'f'; src: url('font.ttf') }",
+        "<p>one two three</p>",
+    )
+    .unwrap()
+    .words;
+    assert!(nw.iter().all(|w| (w.y - nw[0].y).abs() < 0.1), "{nw:?}");
+
+    // `text-wrap: balance` narrows the first line so both lines have similar width.
+    let words = |css: &str| {
+        draw(
+            &format!("body {{ margin: 0 }} p {{ margin: 0; width: 100px; font-family: 'f'; font-size: 16px; {css} }} @font-face {{ font-family: 'f'; src: url('font.ttf') }}"),
+            "<p>aa bb cc dd ee ff</p>",
+        )
+        .unwrap()
+        .words
+    };
+    let auto = words("");
+    let bal = words("text-wrap: balance");
+    let line1_end = |ws: &[nmanga_ebook_paint::Word]| {
+        ws.iter()
+            .filter(|w| (w.y - ws[0].y).abs() < 0.1)
+            .map(|w| w.x + w.width)
+            .fold(0.0_f64, f64::max)
+    };
+    assert!(
+        line1_end(&bal) < line1_end(&auto),
+        "auto={auto:?} bal={bal:?}"
+    );
 }
 
 #[test]

@@ -21,8 +21,8 @@ use crate::style::{
     FontUnit, Gradient, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace,
     ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat,
     RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize, TableLayout, TextAlign, TextCombine,
-    TextOrientation, TextTransform, Thickness, Toward, Transform, Unit, VerticalAlign, Visibility,
-    WhiteSpace, WordBreak, WritingMode, px,
+    TextOrientation, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
+    Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -71,9 +71,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("shape-outside", &["none"]),
     ("text-autospace", &["no-autospace"]),
     ("text-spacing-trim", &["normal"]),
-    ("text-wrap", &["wrap", "auto"]),
-    ("text-wrap-mode", &["wrap"]),
-    ("text-wrap-style", &["auto"]),
     ("translate", &["none"]),
     ("unicode-bidi", &["normal"]),
     ("zoom", &["1", "normal", "100%"]),
@@ -1135,6 +1132,7 @@ fn longhands(name: &str) -> Vec<String> {
             .map(|part| format!("text-decoration-{part}"))
             .to_vec(),
         "text-emphasis" => vec!["text-emphasis-style".into(), "text-emphasis-color".into()],
+        "text-wrap" => vec!["text-wrap-mode".into(), "text-wrap-style".into()],
         "text-stroke" => vec!["text-stroke-width".into(), "text-stroke-color".into()],
         "font" => [
             "font-style",
@@ -1400,6 +1398,29 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 one(Set::EmphasisColor(shade)),
             ])
         }
+        "text-wrap" => {
+            let (mut mode, mut style) = (None, None);
+            while !input.is_exhausted() {
+                if mode.is_none()
+                    && let Ok(found) = input.try_parse(|input| word(input, TextWrapMode::parse))
+                {
+                    mode = Some(found);
+                } else if style.is_none()
+                    && let Ok(found) = input.try_parse(|input| word(input, TextWrapStyle::parse))
+                {
+                    style = Some(found);
+                } else {
+                    return Err(input.new_error_for_next_token());
+                }
+            }
+            if (mode, style) == (None, None) {
+                return Err(input.new_error_for_next_token());
+            }
+            Ok(vec![
+                one(Set::TextWrapMode(mode.unwrap_or(TextWrapMode::Wrap))),
+                one(Set::TextWrapStyle(style.unwrap_or(TextWrapStyle::Auto))),
+            ])
+        }
         "text-stroke" => {
             let (mut width, mut shade) = (None, None);
             while !input.is_exhausted() {
@@ -1578,6 +1599,8 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "letter-spacing" => Set::LetterSpacing(spacing(input)?),
         "word-spacing" => Set::WordSpacing(spacing(input)?),
         "white-space" => Set::WhiteSpace(word(input, WhiteSpace::parse)?),
+        "text-wrap-mode" => Set::TextWrapMode(word(input, TextWrapMode::parse)?),
+        "text-wrap-style" => Set::TextWrapStyle(word(input, TextWrapStyle::parse)?),
         "overflow-wrap" => Set::OverflowWrap(word(input, OverflowWrap::parse)?),
         "text-align" => Set::TextAlign(word(input, TextAlign::parse)?),
         "text-indent" => Set::TextIndent(length(input)?),

@@ -292,6 +292,16 @@ words! {
         "pre-line" PreLine,
         "break-spaces" BreakSpaces,
     }
+    TextWrapMode {
+        "wrap" Wrap,
+        "nowrap" NoWrap,
+    }
+    TextWrapStyle {
+        "auto" Auto,
+        "balance" Balance,
+        "stable" Stable,
+        "pretty" Pretty,
+    }
     OverflowWrap { "normal" Normal, "break-word" BreakWord, "anywhere" Anywhere }
     WordBreak { "normal" Normal, "break-all" BreakAll, "keep-all" KeepAll, "break-word" BreakWord }
     LineBreak {
@@ -908,6 +918,8 @@ properties! {
     "letter-spacing" LetterSpacing letter_spacing: Length = ZERO, true;
     "word-spacing" WordSpacing word_spacing: Length = ZERO, true;
     "white-space" WhiteSpace white_space: WhiteSpace = WhiteSpace::Normal, true;
+    "text-wrap-mode" TextWrapMode text_wrap_mode: TextWrapMode = TextWrapMode::Wrap, true;
+    "text-wrap-style" TextWrapStyle text_wrap_style: TextWrapStyle = TextWrapStyle::Auto, true;
     "overflow-wrap" OverflowWrap overflow_wrap: OverflowWrap = OverflowWrap::Normal, true;
     "text-align" TextAlign text_align: TextAlign = TextAlign::Start, true;
     "text-align-last" TextAlignLast text_align_last: Option<TextAlign> = None, true;

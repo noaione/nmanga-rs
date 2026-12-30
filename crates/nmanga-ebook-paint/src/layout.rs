@@ -24,8 +24,8 @@ use crate::style::{
     Auto, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display, Float,
     Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
     OverflowWrap, Position, RubyPosition, Say, SkipInk, Style, Styles, TabSize, TextAlign,
-    TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak,
-    WritingMode, px,
+    TextCombine, TextOrientation, TextWrapMode, TextWrapStyle, Unit as LengthUnit, VerticalAlign,
+    WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -2626,7 +2626,10 @@ impl<'a> Layout<'a> {
         let Some((_, after)) = after.filter(|&(more, _)| breaks[at + more]) else {
             return false;
         };
-        let wraps = |node: usize| self.style(node).white_space.wraps();
+        let wraps = |node: usize| {
+            let s = self.style(node);
+            s.white_space.wraps() && s.text_wrap_mode == TextWrapMode::Wrap
+        };
         match (before, after) {
             (Some(Unit::Letters(before)), Unit::Letters(after)) => {
                 wraps(before.node)
@@ -2719,6 +2722,48 @@ impl<'a> Layout<'a> {
             Unit::Break(_) | Unit::Free(_) | Unit::Float(_) | Unit::Text(..) => 0.0,
         };
         let mut sizes: Vec<f64> = units.all.iter().map(wide).collect();
+        let has_floats = units.all.iter().any(|one| matches!(one, Unit::Float(_)));
+        let wrap_width = if !has_floats
+            && self.floats.is_empty()
+            && style.text_wrap_mode == TextWrapMode::Wrap
+            && style.text_wrap_style == TextWrapStyle::Balance
+        {
+            let count_lines = |w: f64| -> usize {
+                let mut at = 0;
+                let mut n = 0;
+                let indent = style.text_indent.of(width);
+                while at < units.all.len() {
+                    let room = if n == 0 { w - indent } else { w };
+                    let (end, _) = self.line_end(units, &sizes, at, room);
+                    if end <= at {
+                        break;
+                    }
+                    at = end;
+                    n += 1;
+                    if n > 6 {
+                        break;
+                    }
+                }
+                n
+            };
+            let target = count_lines(width);
+            if (2..=6).contains(&target) {
+                let (mut lo, mut hi) = (0.0_f64, width);
+                for _ in 0..16 {
+                    let mid = (lo + hi) / 2.0;
+                    if count_lines(mid) <= target {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                hi
+            } else {
+                width
+            }
+        } else {
+            width
+        };
 
         let mut out = Content::default();
         let mut open: Vec<usize> = Vec::new();
@@ -2726,7 +2771,6 @@ impl<'a> Layout<'a> {
         let mut y = 0.0;
         // Where to look for the next float, and how high a line is at least.
         let mut floated = 0;
-        let has_floats = units.all.iter().any(|one| matches!(one, Unit::Float(_)));
         let high = match has_floats || !self.floats.is_empty() {
             true => {
                 let (strut, _) = self.heights(container, container)?;
@@ -2761,7 +2805,7 @@ impl<'a> Layout<'a> {
             // shortcut: a line that is higher than others can touch a float that starts below its top. Look
             // again with its own height if a book has that.
             let (room, end, forced) = loop {
-                let room = self.beside(flow_y + y, high, flow_x, width);
+                let room = self.beside(flow_y + y, high, flow_x, wrap_width);
                 let (end, forced) = self.line_end(units, &sizes, start, room.1 - indent);
                 if !has_floats && self.floats.is_empty() {
                     break (room, end, forced);
@@ -2892,6 +2936,7 @@ impl<'a> Layout<'a> {
                     && has_letters
                     && breaks_words(&self.style(letters.node))
                     && self.style(letters.node).white_space.wraps()
+                    && self.style(letters.node).text_wrap_mode == TextWrapMode::Wrap
                 {
                     return (at, false);
                 }
