@@ -274,7 +274,8 @@ fn turned(
                 .min(across - x);
             let out = &mut row[x..x + run];
             x += run;
-            if is_outside(at_y, height) && is_outside(at_y + right_y * run as f64, height) {
+            let last_y = at_y + right_y * (run - 1) as f64;
+            if is_outside(at_y, height) && is_outside(last_y, height) {
                 continue;
             }
             let line = |line: f64| {
@@ -398,6 +399,28 @@ mod tests {
         assert!(on(Affine::rotate(0.5)).is_none());
         assert!(on(Affine::scale(0.5)).is_none());
         assert!(on(Affine::FLIP_X).is_none());
+    }
+
+    #[test]
+    fn runs_take_the_same_pixels_as_one_by_one() {
+        let (size, page_size) = ([40, 30], [60, 50]);
+        // No white, so that a pixel too many at the sides is found.
+        let image: Vec<u8> = (0..40 * 30).map(|at| (at * 7 % 251) as u8).collect();
+        for turn in -40..=40 {
+            let place = Affine::translate((9.3, 9.6)) * Affine::rotate(f64::from(turn) * 0.002);
+            let page = turned(&image, size, place, page_size, true).unwrap();
+            for (at, &pixel) in page.iter().enumerate() {
+                let (x, y) = (at % 60, at / 60);
+                let from = place.inverse() * Point::new(x as f64 + 0.5, y as f64 + 0.5);
+                let is_inside = (0.0..40.0).contains(&from.x) && (0.0..30.0).contains(&from.y);
+                let closest = if is_inside {
+                    image[from.y as usize * 40 + from.x as usize]
+                } else {
+                    u8::MAX
+                };
+                assert_eq!(pixel, closest, "{x} {y} turned by {turn}");
+            }
+        }
     }
 
     #[test]
