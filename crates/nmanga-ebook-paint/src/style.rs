@@ -39,6 +39,13 @@ pub enum Unit {
     /// Of its shorter side, and of the longer one.
     Vmin,
     Vmax,
+    /// Hundredths of the nearest query container's width, height, inline, block, min, or max size.
+    Cqw,
+    Cqh,
+    Cqi,
+    Cqb,
+    Cqmin,
+    Cqmax,
     /// From the font of the element, or of the root element.
     Font(FontUnit),
     RootFont(FontUnit),
@@ -118,6 +125,14 @@ impl Length {
                 Unit::Vb => units.view.1 / 100.0,
                 Unit::Vmin => units.view.0.min(units.view.1) / 100.0,
                 Unit::Vmax => units.view.0.max(units.view.1) / 100.0,
+                Unit::Cqw => units.container.0 / 100.0,
+                Unit::Cqh => units.container.1 / 100.0,
+                Unit::Cqi if units.vertical => units.container.1 / 100.0,
+                Unit::Cqi => units.container.0 / 100.0,
+                Unit::Cqb if units.vertical => units.container.0 / 100.0,
+                Unit::Cqb => units.container.1 / 100.0,
+                Unit::Cqmin => units.container.0.min(units.container.1) / 100.0,
+                Unit::Cqmax => units.container.0.max(units.container.1) / 100.0,
                 Unit::Font(unit) => (units.font)(unit, false),
                 Unit::RootFont(unit) => (units.font)(unit, true),
             })
@@ -128,6 +143,7 @@ pub struct Units<'a> {
     em: f64,
     rem: f64,
     view: (f64, f64),
+    container: (f64, f64),
     vertical: bool,
     /// How long one is that comes from the font, or from the one of the root element.
     font: &'a dyn Fn(FontUnit, bool) -> f64,
@@ -1020,6 +1036,7 @@ properties! {
     "transform-origin" TransformOrigin transform_origin: [Length; 2] =
         [Length { value: 0.5, unit: Unit::Percent }; 2], false;
     "aspect-ratio" AspectRatio aspect_ratio: Option<f64> = None, false;
+    "aspect-ratio-auto" AspectRatioAuto aspect_ratio_auto: bool = false, false;
     "outline-width" OutlineWidth outline_width: Length = px(3.0), false;
     "outline-style" OutlineStyle outline_style: BorderStyle = BorderStyle::None, false;
     "outline-color" OutlineColor outline_color: Color = Color::Current, false;
@@ -1721,6 +1738,21 @@ pub fn styles(
         }
 
         let vertical = style.is_vertical();
+        let container_size = {
+            let mut found = view;
+            let mut cur = node.parent;
+            while let Some(id) = cur {
+                if let Some(cs) = all.get(id).and_then(Option::as_deref)
+                    && cs.container_type != ContainerType::Normal
+                    && let Some(&sz) = containers.get(&id)
+                {
+                    found = sz;
+                    break;
+                }
+                cur = document.nodes[id].parent;
+            }
+            found
+        };
         let root = all
             .first()
             .cloned()
@@ -1735,6 +1767,7 @@ pub fn styles(
             em,
             rem,
             view,
+            container: container_size,
             vertical,
             font: &font,
         };
@@ -1756,6 +1789,7 @@ pub fn styles(
             em: own.em(),
             rem,
             view,
+            container: container_size,
             vertical,
             font,
         };
@@ -1979,6 +2013,7 @@ pub fn first_lines(
             em: base.em(),
             rem,
             view,
+            container: view,
             vertical,
             font: &font,
         };
@@ -1993,6 +2028,7 @@ pub fn first_lines(
             em: own.em(),
             rem,
             view,
+            container: view,
             vertical,
             font: &line,
         });

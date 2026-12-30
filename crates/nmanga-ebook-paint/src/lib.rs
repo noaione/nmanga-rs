@@ -341,16 +341,22 @@ impl Painter {
         };
         // `vw` and `vh` are parts of a page without its margins, but `@media` is about all of it.
         let room = inside.unwrap_or(view);
-        let has_containers = sheets.rules.iter().any(|rule| !rule.containers.is_empty());
+        let mut has_containers = sheets.rules.iter().any(|rule| !rule.containers.is_empty());
         let mut containers: HashMap<usize, (f64, f64)> = HashMap::new();
         let mut base_document = Some(base_document);
-        for pass in 0..3 {
-            let mut document = if has_containers && pass < 2 {
+        for pass in 0..5 {
+            let mut document = if pass < 4 {
                 base_document.as_ref().unwrap().clone()
             } else {
                 base_document.take().unwrap()
             };
             let mut styles = style::styles(&document, &sheets.rules, room, &containers, &measure)?;
+            if !has_containers {
+                has_containers = styles.iter().any(|s| {
+                    s.as_ref()
+                        .is_some_and(|s| s.container_type != style::ContainerType::Normal)
+                });
+            }
             style::say(&mut document, &styles, &self.language);
             let letters = style::first_letters(&document, &sheets.rules, &styles);
             if !letters.is_empty() {
@@ -390,7 +396,7 @@ impl Painter {
             };
             let mut layout = Layout::new(document, &styles, &tables, book, view);
             let mut page = layout.page()?;
-            if has_containers && pass < 2 {
+            if has_containers && pass < 4 {
                 let mut next = HashMap::new();
                 container_sizes(&page, &mut next);
                 if next != containers {

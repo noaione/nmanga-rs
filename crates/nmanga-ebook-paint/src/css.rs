@@ -1510,6 +1510,13 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 one(Set::OutlineColor(shade.unwrap_or(Color::Current))),
             ])
         }
+        "aspect-ratio" => {
+            let (ratio, is_auto) = aspect_ratio(input)?;
+            Ok(vec![
+                one(Set::AspectRatio(ratio)),
+                one(Set::AspectRatioAuto(is_auto)),
+            ])
+        }
         "border-radius" => {
             let across = four(input, not_negative)?;
             let down = match input.try_parse(|input| input.expect_delim('/')) {
@@ -1922,7 +1929,6 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "visibility" => Set::Visibility(word(input, Visibility::parse)?),
         "transform" => Set::Transform(transform(input)?),
         "transform-origin" => Set::TransformOrigin(origin(input)?),
-        "aspect-ratio" => Set::AspectRatio(aspect_ratio(input)?),
         "outline-width" => Set::OutlineWidth(border_width(input)?),
         "outline-style" => Set::OutlineStyle(word(input, |w| match w {
             "auto" => Some(BorderStyle::Solid),
@@ -2152,12 +2158,12 @@ pub fn length(input: &mut Parser) -> Parsed<Length> {
                 "em" => (Unit::Em, 1.0),
                 "rem" => (Unit::Rem, 1.0),
                 // A page has no bars that come and go, so it is as large as it is at least and at most.
-                "cqw" => (Unit::Vw, 1.0),
-                "cqh" => (Unit::Vh, 1.0),
-                "cqi" => (Unit::Vi, 1.0),
-                "cqb" => (Unit::Vb, 1.0),
-                "cqmin" => (Unit::Vmin, 1.0),
-                "cqmax" => (Unit::Vmax, 1.0),
+                "cqw" => (Unit::Cqw, 1.0),
+                "cqh" => (Unit::Cqh, 1.0),
+                "cqi" => (Unit::Cqi, 1.0),
+                "cqb" => (Unit::Cqb, 1.0),
+                "cqmin" => (Unit::Cqmin, 1.0),
+                "cqmax" => (Unit::Cqmax, 1.0),
                 "ch" => (Unit::Font(FontUnit::Zero), 1.0),
                 "ic" => (Unit::Font(FontUnit::Kanji), 1.0),
                 "ex" => (Unit::Font(FontUnit::Small), 1.0),
@@ -2443,20 +2449,22 @@ fn initial_letter(input: &mut Parser) -> Parsed<Option<(f64, i32)>> {
     Ok(Some((size, sink)))
 }
 
-fn aspect_ratio(input: &mut Parser) -> Parsed<Option<f64>> {
+fn aspect_ratio(input: &mut Parser) -> Parsed<(Option<f64>, bool)> {
     if input
         .try_parse(|input| input.expect_ident_matching("auto"))
         .is_ok()
     {
         if input.is_exhausted() {
-            return Ok(None);
+            return Ok((None, true));
         }
         let ratio = ratio_value(input)?;
-        return Ok(Some(ratio));
+        return Ok((Some(ratio), true));
     }
     let ratio = ratio_value(input)?;
-    let _ = input.try_parse(|input| input.expect_ident_matching("auto"));
-    Ok(Some(ratio))
+    let is_auto = input
+        .try_parse(|input| input.expect_ident_matching("auto"))
+        .is_ok();
+    Ok((Some(ratio), is_auto))
 }
 
 fn ratio_value(input: &mut Parser) -> Parsed<f64> {

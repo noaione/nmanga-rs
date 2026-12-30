@@ -796,9 +796,18 @@ impl<'a> Layout<'a> {
             true => Some(self.replaced(node, width, height, width)?),
             false => None,
         };
+        let own_raw = self.own_height(&style, &edges, height);
         let own = replaced
             .map(|(width, _)| width)
-            .or(style.width.map(|own| edges.inside(&style, own.of(width))));
+            .or(style.width.map(|own| edges.inside(&style, own.of(width))))
+            .or_else(|| {
+                let h = own_raw?;
+                let ratio = style.aspect_ratio?;
+                Some(match style.box_sizing {
+                    BoxSizing::Content => h * ratio,
+                    BoxSizing::Border => ((h + edges.high()) * ratio - edges.wide()).max(0.0),
+                })
+            });
         let fill = width - of(left) - of(right) - edges.wide();
         let is_table = is_table(style.display);
         let mut inside = self.limit_width(&style, &edges, own.unwrap_or(fill), width);
@@ -966,20 +975,37 @@ impl<'a> Layout<'a> {
             } else {
                 &*base
             };
-            if let Source::Pixels(image) = self.image_from(node, from, &link)? {
-                let (w, h) = self.size(image);
-                let rect = Rect {
-                    x: left - w - 8.0,
-                    y: baseline - h,
-                    width: w,
-                    height: h,
-                };
-                let pic = Piece::Picture(Picture {
-                    image,
-                    rect,
-                    clip: None,
-                });
-                return self.put_marker(&style, vec![pic], line, content);
+            match self.image_from(node, from, &link)? {
+                Source::Pixels(image) => {
+                    let (w, h) = self.size(image);
+                    let rect = Rect {
+                        x: left - w - 8.0,
+                        y: baseline - h,
+                        width: w,
+                        height: h,
+                    };
+                    let pic = Piece::Picture(Picture {
+                        image,
+                        rect,
+                        clip: None,
+                    });
+                    return self.put_marker(&style, vec![pic], line, content);
+                }
+                Source::Svg(found) => {
+                    let (sw, sh) = svg::size_of(&found);
+                    let side = style.em().max(8.0);
+                    let scale = side / sw.max(sh).max(1.0);
+                    let (w, h) = ((sw * scale).max(1.0), (sh * scale).max(1.0));
+                    let drawing = Svg::of_file(&found, &link, (w, h), self.svg_book(node))?;
+                    let rect = Rect {
+                        x: left - w - 8.0,
+                        y: baseline - h,
+                        width: w,
+                        height: h,
+                    };
+                    let svg_piece = Piece::Svg(Rc::new(drawing), rect, rect);
+                    return self.put_marker(&style, vec![svg_piece], line, content);
+                }
             }
         }
         if custom_text.is_none()
@@ -2977,8 +3003,9 @@ impl<'a> Layout<'a> {
                 .map_or(0.0, |atom| self.atom_width(*node, atom, width)),
             Unit::Noted(size) => *size,
             Unit::Note(note) => {
-                if self.style(note.node).ruby_position == RubyPosition::InterCharacter {
-                    note.letters.iter().map(|one| one.width).sum()
+                let note_style = self.style(note.node);
+                if note_style.ruby_position == RubyPosition::InterCharacter {
+                    note_style.em()
                 } else {
                     -note.less
                 }
@@ -4569,7 +4596,12 @@ impl<'a> Layout<'a> {
             true => (height, width, ratio.map(|ratio| 1.0 / ratio)),
             false => (width, height, ratio),
         };
-        let ratio = self.style(node).aspect_ratio.or(ratio);
+        let style = self.style(node);
+        let ratio = if style.aspect_ratio_auto && ratio.is_some() {
+            ratio
+        } else {
+            style.aspect_ratio.or(ratio)
+        };
         Ok((width, height, ratio))
     }
 

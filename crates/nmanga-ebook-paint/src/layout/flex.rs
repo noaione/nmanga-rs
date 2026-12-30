@@ -788,13 +788,22 @@ impl<'a> Layout<'a> {
                 }
             }
         };
-        let height = match has_height {
+        let mut height = match has_height {
             true => 0.0,
             false => {
                 self.tall(container, what, width, around.map_or(0.0, f64::from))?
                     .0
             }
         };
+        if !has_height
+            && let &What::Box(node) = what
+            && let style = self.style(node)
+            && style.height.is_none()
+            && let Some(ratio) = style.aspect_ratio
+            && ratio > 0.0
+        {
+            height = height.max(width / ratio);
+        }
         Ok(Size {
             width: width as f32,
             height: height as f32,
