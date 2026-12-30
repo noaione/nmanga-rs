@@ -333,7 +333,11 @@ impl Painter {
             (width, height)
         };
         let mut layout = Layout::new(document, &styles, book, view);
-        let page = layout.page()?;
+        let mut page = layout.page()?;
+        // `pages` does it for each page.
+        if inside.is_none() {
+            pages::mirror(&mut page);
+        }
         work(&page, &layout.images)
     }
 

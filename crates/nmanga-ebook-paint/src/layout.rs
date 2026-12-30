@@ -66,8 +66,9 @@ pub enum Piece {
     Turned(Rect, Fragment),
     /// What is in front of a part of a list.
     Dot(Rc<Style>, ListStyle, Rect),
-    /// The next pieces up to another one of these or a block are in a line, from its top to its bottom.
-    Line(f64, f64),
+    /// The next pieces up to another one of these or a block are in a line, from its top to its bottom. Its
+    /// middle is without the notes next to it.
+    Line(f64, f64, f64),
 }
 
 /// Letters of one element with the same font, in one line.
@@ -140,6 +141,22 @@ struct Free {
     y: f64,
 }
 
+/// Where the text of a line is, and the middle of the line.
+#[derive(Debug, Clone, Copy)]
+struct Baseline {
+    y: f64,
+    middle: f64,
+}
+
+impl Baseline {
+    fn down(self, by: f64) -> Self {
+        Self {
+            y: self.y + by,
+            middle: self.middle + by,
+        }
+    }
+}
+
 /// The inside of a box.
 #[derive(Default)]
 struct Content {
@@ -151,8 +168,8 @@ struct Content {
     /// Whether it has nothing with a height, so that both of these touch.
     empty: bool,
     /// Of the first line and the last one.
-    first: Option<f64>,
-    baseline: Option<f64>,
+    first: Option<Baseline>,
+    baseline: Option<Baseline>,
     notes: Notes,
     free: Vec<Free>,
 }
@@ -177,7 +194,7 @@ struct Far {
 
 /// How much more room than `gap` what comes after `below` needs.
 fn pushed(below: f64, gap: f64, above: f64) -> f64 {
-    below.max(0.0) + (above + below.min(0.0) - gap).max(0.0)
+    (below.max(0.0) + above.min(0.0)).max(0.0) + (above + below.min(0.0) - gap).max(0.0)
 }
 
 /// A box with what the ones around it need to know.
@@ -186,8 +203,8 @@ struct Placed {
     top: Margin,
     bottom: Margin,
     empty: bool,
-    first: Option<f64>,
-    baseline: Option<f64>,
+    first: Option<Baseline>,
+    baseline: Option<Baseline>,
     notes: Notes,
     free: Vec<Free>,
 }
@@ -372,10 +389,7 @@ impl<'a> Layout<'a> {
         let mut page = Fragment {
             node: None,
             style: Rc::new(Style {
-                writing_mode: match self.vertical {
-                    true => WritingMode::Vertical,
-                    false => WritingMode::Horizontal,
-                },
+                writing_mode: self.style(0).writing_mode,
                 ..Style::default()
             }),
             rect: Rect {
@@ -651,7 +665,11 @@ impl<'a> Layout<'a> {
         }
         let metrics = self.metrics(node)?;
         let (above, below) = leaded(&style, metrics);
-        let baseline = *content.first.get_or_insert(edges.top() + above);
+        let line = *content.first.get_or_insert(Baseline {
+            y: edges.top() + above,
+            middle: edges.top() + (above + below) / 2.0,
+        });
+        let baseline = line.y;
         if content.empty {
             content.empty = false;
             content.height = above + below;
@@ -670,8 +688,8 @@ impl<'a> Layout<'a> {
                 width: side,
                 height: side,
             };
-            content.pieces.insert(0, Piece::Dot(style, kind, rect));
-            return Ok(());
+            let dot = Piece::Dot(Rc::clone(&style), kind, rect);
+            return self.put_marker(&style, vec![dot], line, content);
         }
         let units = self.shaped(vec![Unit::Text(node, self.number(node, kind))])?;
         let letters = units.iter().filter_map(|unit| match unit {
@@ -690,6 +708,33 @@ impl<'a> Layout<'a> {
             if let Piece::Text(text) = piece {
                 text.words.clear();
             }
+        }
+        self.put_marker(&style, marker, line, content)
+    }
+
+    fn put_marker(
+        &self,
+        style: &Style,
+        mut marker: Vec<Piece>,
+        line: Baseline,
+        content: &mut Content,
+    ) -> Result<(), PaintError> {
+        if style.is_mirrored() {
+            // It stays next to its line, so it is a box around the middle of that.
+            let mut inside = Fragment {
+                node: None,
+                style: Rc::default(),
+                rect: Rect {
+                    x: 0.0,
+                    y: line.middle,
+                    width: 0.0,
+                    height: 0.0,
+                },
+                pieces: Vec::new(),
+            };
+            let up = |piece| crate::pages::moved(piece, -line.middle);
+            inside.pieces = marker.into_iter().map(up).collect();
+            marker = vec![Piece::Atom(inside)];
         }
         content.pieces.splice(0..0, marker);
         Ok(())
@@ -827,7 +872,7 @@ impl<'a> Layout<'a> {
             true => Some(self.replaced(node, width, height, width)?),
             false => None,
         };
-        let [top, right, bottom, left] = style
+        let [_, right, _, left] = style
             .margin()
             .map(|one| one.map_or(0.0, |one| one.of(width)));
         let own = style.width.map(|own| edges.inside(&style, own.of(width)));
@@ -841,12 +886,32 @@ impl<'a> Layout<'a> {
         let inside = self.limit_width(&style, &edges, inside, width);
         let own = self.own_height(&style, &edges, height);
         let own = replaced.map(|(_, height)| height).or(own);
-        let mut content = match replaced {
+        let content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
             None => self.content(node, inside, own, &edges, (false, false))?,
         };
+        self.in_line(node, (width, height), &edges, (inside, own), content)
+    }
+
+    /// The rest of [`Self::atom`], which is apart from it as boxes that are in each other would else need
+    /// a lot more of the stack.
+    fn in_line(
+        &mut self,
+        node: usize,
+        (width, height): (f64, Option<f64>),
+        edges: &Edges,
+        (inside, own): (f64, Option<f64>),
+        mut content: Content,
+    ) -> Result<Placed, PaintError> {
+        let style = self.style(node);
+        let [mut top, right, mut bottom, left] = style
+            .margin()
+            .map(|one| one.map_or(0.0, |one| one.of(width)));
+        if style.is_mirrored() {
+            (top, bottom) = (bottom, top);
+        }
         let tall = own.unwrap_or(content.height);
-        let tall = self.limit_height(&style, &edges, tall, height);
+        let tall = self.limit_height(&style, edges, tall, height);
         let inner = std::mem::take(&mut content.free);
         let mut fragment = Fragment {
             node: Some(node),
@@ -862,21 +927,34 @@ impl<'a> Layout<'a> {
         if style.position == Position::Relative {
             let (x, y) = moved(&style, width, height);
             fragment.rect.x += x;
-            fragment.rect.y += y;
+            fragment.rect.y += if style.is_mirrored() { -y } else { y };
         }
         let whole = top + tall + edges.high() + bottom;
         let baseline = content.baseline.filter(|_| !style.clips());
+        let baseline = baseline.map(|line| match style.is_mirrored() {
+            true => line.y + fragment.rect.height - 2.0 * line.middle,
+            false => line.y,
+        });
         // Without a text, it is in the middle of a vertical line, and else on the baseline.
         let middle = self.vertical.then(|| whole - top - (whole / 2.0).floor());
         let baseline = baseline.or(middle);
-        let free = self.settle(&mut fragment, &edges, inner)?;
+        let free = self.settle(&mut fragment, edges, inner)?;
+        if style.is_mirrored() {
+            if let Some(free) = free.first() {
+                return Err(self.unsupported(free.node, "a position in a box of `vertical-lr`"));
+            }
+            crate::pages::mirror(&mut fragment);
+        }
         Ok(Placed {
             fragment,
             top: Margin::of(right),
             bottom: Margin::of(whole),
             empty: false,
             first: None,
-            baseline: baseline.map(|baseline| top + baseline),
+            baseline: baseline.map(|baseline| Baseline {
+                y: top + baseline,
+                middle: whole / 2.0,
+            }),
             notes: Notes::default(),
             free,
         })
@@ -927,7 +1005,10 @@ impl<'a> Layout<'a> {
             bottom: Margin::of(rect.height),
             empty: false,
             first: None,
-            baseline: around.then(|| rect.height - (rect.height / 2.0).floor()),
+            baseline: around.then(|| Baseline {
+                y: rect.height - (rect.height / 2.0).floor(),
+                middle: rect.height / 2.0,
+            }),
             notes: Notes::default(),
             free: Vec::new(),
         })
@@ -1008,10 +1089,10 @@ impl<'a> Layout<'a> {
                         ..free
                     }));
                     if let Some(first) = placed.first {
-                        out.first.get_or_insert(rect.y + first);
+                        out.first.get_or_insert(first.down(rect.y));
                     }
                     if let Some(baseline) = placed.baseline {
-                        out.baseline = Some(rect.y + baseline);
+                        out.baseline = Some(baseline.down(rect.y));
                     }
                     if !placed.empty {
                         // Not from `rect`, which `position: relative` moves.
@@ -1036,7 +1117,8 @@ impl<'a> Layout<'a> {
                     } else {
                         margin.sum()
                     };
-                    let before = (!out.empty || !collapse.0).then_some((below, start));
+                    let gap = start + if out.empty { edges.padding[0] } else { 0.0 };
+                    let before = (!out.empty || !collapse.0).then_some((below, gap));
                     let place = (left, top + y + start);
                     let lines = self.lines(node, &nodes, (width, height), place, before)?;
                     out.free.extend(lines.free);
@@ -1066,7 +1148,7 @@ impl<'a> Layout<'a> {
             out.notes.below = if is_open { below } else { below.max(0.0) };
         } else {
             let room = margin.sum();
-            y += room + (below - edges.bottom()).max(0.0);
+            y += room + (below - edges.padding[2]).max(0.0);
         }
         out.height = y.max(0.0);
         Ok(out)
@@ -2002,7 +2084,7 @@ impl<'a> Layout<'a> {
                         continue;
                     };
                     let whole = atom.bottom.sum();
-                    let ascent = atom.baseline.unwrap_or(whole);
+                    let ascent = atom.baseline.map_or(whole, |line| line.y);
                     let parent = self.document.nodes[*node].parent.unwrap_or(row.container);
                     let (around, outer) = self.heights(row.container, parent)?;
                     let em = self.style(parent).em();
@@ -2046,7 +2128,8 @@ impl<'a> Layout<'a> {
 
         // The notes next to the text must not touch the lines around.
         let own = self.metrics(row.container)?;
-        let (mut over, mut under) = (top, own.descent);
+        let is_mirrored = style.is_mirrored();
+        let (mut over, mut under) = (own.ascent.min(top), own.descent.min(bottom));
         for (at, unit) in row.units.iter().enumerate() {
             let node = match unit {
                 Unit::Letters(letters) if is_there(at) => letters.node,
@@ -2059,13 +2142,30 @@ impl<'a> Layout<'a> {
                 Unit::Letters(letters) => self.emphasis(letters)?.map(|(_, far)| far),
                 _ => None,
             };
-            over = over.max(height.shift + far.map_or(own.ascent, |far| far.above));
-            under = under.max(far.map_or(own.descent, |far| far.below) - height.shift);
+            // A text that is higher than its line has less room, but only notes move others away.
+            over = over.max(match far {
+                Some(far) => height.shift + far.above,
+                None => (height.shift + own.ascent).min(top),
+            });
+            under = under.max(match far {
+                Some(far) => far.below - height.shift,
+                None => (own.descent - height.shift).min(bottom),
+            });
         }
-        let (over, below) = (over - top, under - bottom);
+        let (over, under) = (over - top, under - bottom);
+        // The line before is on the other side if the next one is on the right.
+        let (above, below) = match is_mirrored {
+            true => (under, over),
+            false => (over, under),
+        };
+        // Only the lines of the same text share the room between them.
+        let above = match out.first {
+            Some(_) => above,
+            None => above.max(0.0),
+        };
         let shift = row
             .before
-            .map_or(0.0, |(below, gap)| pushed(below, gap, over));
+            .map_or(0.0, |(below, gap)| pushed(below, gap, above));
 
         let baseline = row.place.1 + shift + top;
         let mut back = Vec::new();
@@ -2131,7 +2231,7 @@ impl<'a> Layout<'a> {
                         VerticalAlign::Bottom => whole - bottom,
                         _ => {
                             let shift = edge.get(node).copied().unwrap_or(0.0);
-                            shift + atom.baseline.unwrap_or(whole)
+                            shift + atom.baseline.map_or(whole, |line| line.y)
                         }
                     };
                     let mut fragment = atom.fragment;
@@ -2168,17 +2268,25 @@ impl<'a> Layout<'a> {
         if !is_real {
             return Ok(0.0);
         }
-        let above = baseline - top;
-        out.pieces
-            .push(Piece::Line(above - over, above + top + bottom));
+        let start = baseline - top;
+        let end = start + top + bottom;
+        let line = Baseline {
+            y: baseline,
+            middle: (start + end) / 2.0,
+        };
+        out.pieces.push(Piece::Line(
+            start - above.max(0.0),
+            end + below.max(0.0),
+            line.middle,
+        ));
         // The outer elements are behind the inner ones, which end first.
         out.pieces.extend(back.into_iter().rev().flatten());
         out.pieces.extend(front);
         if out.first.is_none() {
-            out.first = Some(baseline);
-            out.notes.above = over;
+            out.first = Some(line);
+            out.notes.above = above;
         }
-        out.baseline = Some(baseline);
+        out.baseline = Some(line);
         out.notes.below = below;
         Ok(shift + top + bottom)
     }

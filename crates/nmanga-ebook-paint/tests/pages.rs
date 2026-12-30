@@ -286,14 +286,14 @@ fn a_page_says_what_it_cannot_draw() {
             "`width: calc(1px + 2px)`",
         ),
         (
-            "p { writing-mode: vertical-lr }",
+            "p { writing-mode: sideways-lr }",
             "<p/>",
-            "`writing-mode: vertical-lr`",
+            "`writing-mode: sideways-lr`",
         ),
         (
             "p { -webkit-writing-mode: vertical-rl }",
             "<p/>",
-            "vertical and horizontal text that is not in a line in <p>",
+            "text that goes another way and is not in a line in <p>",
         ),
         (
             "p { border-top-style: groove }",
@@ -920,6 +920,60 @@ fn vertical_text_goes_down_and_to_the_left() {
     }
 }
 
+/// The numbers are the same in Chromium 159.
+#[test]
+fn the_next_line_is_on_the_right_in_vertical_lr() {
+    let css = "body { writing-mode: vertical-lr }";
+    for (body, expected) in [
+        ("<p>あい<br/>うab</p>", "あ 5,0; い 5,10; う 25,0; ab 25,10"),
+        (
+            "<p style='margin-block-start: 10px; margin-inline: 7px; padding-inline-start: 3px'>一</p>\
+             <p style='margin-left: 5px; margin-right: 9px; margin-top: 2px'>二</p><p>三</p>",
+            "一 15,10; 二 40,2; 三 69,0",
+        ),
+        // A marker is next to its line.
+        (
+            "<ol style='margin-block: 0; padding-inline-start: 30px'><li>一<br/>二</li></ol>",
+            "一 5,30; 二 25,30",
+        ),
+        // Notes are still on the right, where the next line has room for them.
+        (
+            "<p>一<ruby>二<rt>い</rt></ruby><br/>三</p>",
+            "一 5,0; 二 5,10; い 15.5,12.5 5x5; 三 25,0",
+        ),
+        (
+            "<p style='line-height: 12px'><ruby>二<rt>い</rt></ruby><br/>三</p>",
+            "二 1,0; い 11.5,2.5 5x5; 三 16,0",
+        ),
+        // The first line of a box in a line is on the left too.
+        (
+            "<p>一<span style='display: inline-block; height: 10px; margin: 0 2px 0 6px'>二三</span></p>",
+            "一 31,0; 二 11,10; 三 31,10",
+        ),
+        (
+            "<p>一<span style='writing-mode: horizontal-tb'>二三</span>四</p>",
+            "一 5,0; 二 0,15; 三 10,15; 四 5,30",
+        ),
+        (
+            "<p>一</p><p style='position: absolute; left: 50px; top: 3px'>二</p>",
+            "一 5,0; 二 55,3",
+        ),
+    ] {
+        assert_eq!(places(css, body), expected, "{body}");
+    }
+    let css = format!(
+        "{JAPANESE} {css} div {{ height: 50px; border: 0 solid red; border-width: 0 1px 0 9px }}"
+    );
+    let sides = [
+        (8, 5, RED),
+        (9, 5, WHITE),
+        (28, 5, WHITE),
+        (29, 5, RED),
+        (30, 5, WHITE),
+    ];
+    check(&css, "<div>　</div>", &sides);
+}
+
 #[test]
 fn letters_can_be_as_wide_as_japanese_ones() {
     for how in ["full-width uppercase", "uppercase -epub-fullwidth"] {
@@ -958,8 +1012,11 @@ fn notes_are_next_to_their_text() {
     let body = format!("<p style='line-height: 12px'>{body}<br/>四</p>");
     assert_eq!(
         places("", &body),
-        "一 0,1; 二 0,16; い 2.5,11 5x5; 三 0,28; う 2.5,38 5x5; 四 0,44"
+        "一 0,1; 二 0,16; い 2.5,11 5x5; 三 0,28; う 2.5,38 5x5; 四 0,43"
     );
+    // A large letter does not.
+    let body = "<p>一<br/><span style='font-size: 20px; line-height: 10px'>二</span><br/>三</p>";
+    assert_eq!(places("", body), "一 0,5; 二 0,16 20x20; 三 0,45");
     // Nor do marks touch the text.
     let css = format!("{JAPANESE} p {{ text-emphasis: circle red }}");
     check(
@@ -1048,5 +1105,13 @@ fn vertical_text_goes_on_to_the_next_page() {
     for page in &pages {
         let first = &page.words[0];
         assert_eq!((first.text.as_str(), first.x, first.y), ("一", 210.0, 25.0));
+    }
+
+    let pages = flow(&css.replace("vertical-rl", "vertical-lr"), &body).unwrap();
+    assert_eq!(pages.len(), 3);
+    for page in &pages {
+        let (first, eleventh) = (&page.words[0], &page.words[10]);
+        assert_eq!((first.x, first.y), (30.0, 25.0));
+        assert_eq!((eleventh.x, eleventh.y), (50.0, 25.0));
     }
 }

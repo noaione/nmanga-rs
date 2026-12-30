@@ -145,8 +145,8 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
 its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
-`epub render` uses it unless a browser is asked for. With what came later, it draws 76 of the 87 books of the W3C that show
-something.
+`epub render` uses it unless a browser is asked for. With what came later, it draws 79 of the 87 books of the W3C that
+show something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
 macOS, and with the others the text of that book is a fifth of its size too high in the bubbles.
@@ -284,21 +284,23 @@ else.
 - Names of sides that go with the text, such as `margin-block-start`
 
 Vertical text is laid out as if its lines went from left to right, with the sides of each box turned, and only the
-drawing turns it back. So there is one layout for both.
+drawing turns it back. So there is one layout for both. `vertical-lr` is laid out the same way, and then each page puts
+its boxes and lines in the other order, from the left. A line itself stays as it is, as furigana is on its right in
+both.
 
 As in Chromium:
 
 - Brackets and stops next to each other lose their empty half, and so does a bracket that would not fit at the end of
   a line.
 - Furigana that is longer than its text goes over the text around by up to half of its size, and moves lines apart that
-  have no room for it.
+  have no room for it. The padding of the box that a line is in is room too, but its border is not.
 
 Chromium does not know `-epub-text-underline-position`, but the template of the Japanese novels uses it to have its
 lines on the right side of the text, so it counts here.
 
 Not supported:
 
-- `vertical-lr` and `sideways-*`, which none of the novels has.
+- `sideways-*`, which none of the novels has.
 - `text-transform: full-size-kana`. `full-width` is there, which Chromium does not know.
 - A paragraph with lines that go another way than those of the page. Something in a line can have them, as the template
   puts images in the middle of the page with that.
@@ -327,6 +329,7 @@ Novels cannot be compared, as the browser way makes their text white pages.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
   two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.
+- Round corners of a box with borders of more than one color, which are not round yet.
 - Images as a background, and gradients other than `linear-gradient`. Also those behind vertical text, and with a
   place, size or `no-repeat` in `background` itself and not in a property of their own.
 

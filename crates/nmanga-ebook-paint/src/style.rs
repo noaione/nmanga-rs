@@ -149,8 +149,13 @@ words! {
         "ruby" Ruby,
         "ruby-text" RubyText,
     }
-    /// Lines from left to right below each other, or from top to bottom with the next one on the left.
-    WritingMode { "horizontal-tb" Horizontal, "vertical-rl" Vertical }
+    /// Lines from left to right below each other, or from top to bottom with the next one on the left or
+    /// on the right.
+    WritingMode {
+        "horizontal-tb" Horizontal,
+        "vertical-rl" Vertical,
+        "vertical-lr" VerticalLeft,
+    }
     TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
     TextCombine { "none" None, "all" All }
     /// `alternate` only does something for a second one.
@@ -635,7 +640,12 @@ impl Style {
     }
 
     pub fn is_vertical(&self) -> bool {
-        self.writing_mode == WritingMode::Vertical
+        self.writing_mode != WritingMode::Horizontal
+    }
+
+    /// Whether the next line of vertical text is on the right.
+    pub fn is_mirrored(&self) -> bool {
+        self.writing_mode == WritingMode::VerticalLeft
     }
 
     /// Does what a rule says, unless it is not supported.
@@ -697,6 +707,47 @@ impl Style {
             bottom_left: swapped(one.top_left),
             ..one
         }
+    }
+
+    /// The same with the next line above the last one. Twice is the same as not at all.
+    pub fn mirrored(&self) -> Self {
+        let one = self.clone();
+        Self {
+            top: one.bottom,
+            bottom: one.top,
+            margin_top: one.margin_bottom,
+            margin_bottom: one.margin_top,
+            padding_top: one.padding_bottom,
+            padding_bottom: one.padding_top,
+            border_top_width: one.border_bottom_width,
+            border_bottom_width: one.border_top_width,
+            border_top_style: one.border_bottom_style,
+            border_bottom_style: one.border_top_style,
+            border_top_color: one.border_bottom_color,
+            border_bottom_color: one.border_top_color,
+            top_left: one.bottom_left,
+            top_right: one.bottom_right,
+            bottom_right: one.top_right,
+            bottom_left: one.top_left,
+            ..one
+        }
+    }
+
+    /// Of vertical text, with its first line at the top.
+    fn flowing(&self) -> Self {
+        match self.is_mirrored() {
+            true => self.turned().mirrored(),
+            false => self.turned(),
+        }
+    }
+
+    /// Undoes [`Self::flowing`].
+    fn seen(&self) -> Self {
+        let turned = match self.is_mirrored() {
+            true => self.mirrored(),
+            false => self.clone(),
+        };
+        turned.turned().turned().turned()
     }
 
     /// Top, right, bottom and left.
@@ -855,7 +906,7 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
             }
             if style.display != Display::InlineBlock || style.position == Position::Absolute {
                 return Err(PaintError::Unsupported {
-                    what: "vertical and horizontal text that is not in a line".into(),
+                    what: "text that goes another way and is not in a line".into(),
                     element: document.tag(at),
                 });
             }
@@ -867,10 +918,18 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
                     element: document.tag(at),
                 });
             }
-            *style = Rc::new(style.turned());
+            // A line is always from its right to its left, so what is only a part of one is too.
+            let is_box = matches!(
+                style.display,
+                Display::Block | Display::ListItem | Display::InlineBlock
+            );
+            *style = Rc::new(match is_box || is_image {
+                true => style.flowing(),
+                false => style.turned(),
+            });
         }
     }
-    Ok(mode == WritingMode::Vertical)
+    Ok(mode != WritingMode::Horizontal)
 }
 
 /// Whether a color is what black ink is on paper, as a book has it that was exported for a press:
@@ -975,9 +1034,13 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
             if let Action::Unsupported(value) = &declaration.action {
                 unsupported.insert(name, value.as_str());
             } else if declaration.flows && style.is_vertical() {
-                style = style.turned();
-                style.apply(&declaration.action, &around.turned(), &first);
-                style = style.turned().turned().turned();
+                let around = Style {
+                    writing_mode: style.writing_mode,
+                    ..(*around).clone()
+                };
+                style = style.flowing();
+                style.apply(&declaration.action, &around.flowing(), &first);
+                style = style.seen();
             } else {
                 style.apply(&declaration.action, &around, &first);
             }

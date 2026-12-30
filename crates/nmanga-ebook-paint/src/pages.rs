@@ -121,10 +121,10 @@ impl Cuts {
         while let Some(piece) = pieces.next() {
             match piece {
                 Piece::Block(child) => self.look(child, top)?,
-                &Piece::Line(above, below) => {
+                &Piece::Line(above, below, _) => {
                     let mut lines = vec![(above, below)];
                     while let Some(piece) = pieces.next_if(|one| !matches!(one, Piece::Block(_))) {
-                        if let &Piece::Line(above, below) = piece {
+                        if let &Piece::Line(above, below, _) = piece {
                             lines.push((above, below));
                         }
                     }
@@ -223,7 +223,7 @@ pub fn page(column: &Fragment, part: Part, view: (f64, f64), corner: (f64, f64))
             pieces.push(Piece::Block(found));
         }
     }
-    Fragment {
+    let mut page = Fragment {
         node: None,
         style: Rc::clone(&column.style),
         rect: Rect {
@@ -233,7 +233,39 @@ pub fn page(column: &Fragment, part: Part, view: (f64, f64), corner: (f64, f64))
             height: view.1,
         },
         pieces,
+    };
+    mirror(&mut page);
+    page
+}
+
+/// Puts the last line of `vertical-lr` where the first one is, and so on. Until then it is laid out as
+/// `vertical-rl`. Lines are only moved, as what is over a text is on its right in both.
+pub fn mirror(fragment: &mut Fragment) {
+    if !fragment.style.is_mirrored() {
+        return;
     }
+    let whole = fragment.rect.height;
+    let other = |rect: Rect| whole - 2.0 * rect.y - rect.height;
+    let mut line = None;
+    let pieces = std::mem::take(&mut fragment.pieces).into_iter();
+    let turned = pieces.map(|mut piece| {
+        let by = match &mut piece {
+            Piece::Block(child) => {
+                line = None;
+                mirror(child);
+                other(child.rect)
+            }
+            Piece::Line(.., middle) => *line.insert(whole - 2.0 * *middle),
+            // An image, or the marker of a list.
+            Piece::Atom(Fragment { rect, .. }) | Piece::Turned(rect, _) => {
+                line.unwrap_or(other(*rect))
+            }
+            _ => line.unwrap_or(0.0),
+        };
+        moved(piece, by)
+    });
+    fragment.pieces = turned.collect();
+    fragment.style = Rc::new(fragment.style.mirrored());
 }
 
 /// The part of a box that is on a page.
@@ -261,16 +293,16 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
                     pieces.push(Piece::Block(child));
                 }
             }
-            Piece::Line(above, _) => {
+            Piece::Line(above, ..) => {
                 line = Some(starts(top + above));
                 if line == Some(true) {
-                    pieces.push(moved(piece, by));
+                    pieces.push(moved(piece.clone(), by));
                 }
             }
             // What is before all lines is the marker of a list, on the page where that starts.
             _ => {
                 if line.unwrap_or_else(|| starts(top)) {
-                    pieces.push(moved(piece, by));
+                    pieces.push(moved(piece.clone(), by));
                 }
             }
         }
@@ -301,12 +333,11 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
 }
 
 /// A piece that is not a block, further down.
-fn moved(piece: &Piece, by: f64) -> Piece {
+pub fn moved(mut piece: Piece, by: f64) -> Piece {
     let down = |rect: Rect| Rect {
         y: rect.y + by,
         ..rect
     };
-    let mut piece = piece.clone();
     match &mut piece {
         Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = down(fragment.rect),
         Piece::Inline(_, rect, _) | Piece::Dot(_, _, rect) => *rect = down(*rect),
@@ -322,9 +353,10 @@ fn moved(piece: &Piece, by: f64) -> Piece {
                 *y += by;
             }
         }
-        Piece::Line(above, below) => {
+        Piece::Line(above, below, middle) => {
             *above += by;
             *below += by;
+            *middle += by;
         }
     }
     piece
