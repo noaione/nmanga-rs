@@ -76,6 +76,8 @@ struct Below {
     clips: Vec<ClipPath>,
     /// Whether the colors of something depend on what is below it.
     is_mixed: bool,
+    /// Whether each open group can be seen through.
+    groups: Vec<bool>,
 }
 
 impl Below {
@@ -87,6 +89,7 @@ impl Below {
 impl Device<'_> for Below {
     fn draw_image(&mut self, image: Image<'_, '_>, props: ImageDrawProps<'_>) {
         self.blend(props.blend_mode);
+        self.is_mixed |= props.soft_mask.is_some() || self.groups.contains(&true);
         self.images += 1;
         let mut take = |pixels, width, height, (across, down): (f32, f32), ink| {
             let larger = Affine::scale_non_uniform(across.into(), down.into());
@@ -102,8 +105,8 @@ impl Device<'_> for Below {
             Image::Stencil(image) => image.with_stencil(
                 |mut ink, paint| {
                     let Paint::Color(color) = paint else { return };
-                    let [r, g, b, _] = color.to_rgba().to_rgba8();
-                    if [g, b] != [r; 2] {
+                    let [r, g, b, alpha] = color.to_rgba().to_rgba8();
+                    if [g, b] != [r; 2] || alpha != u8::MAX {
                         return;
                     }
                     let strength = u16::from(255 - r);
@@ -135,6 +138,8 @@ impl Device<'_> for Below {
 
     fn push_transparency_group(&mut self, group: TransparencyGroup<'_>) {
         self.blend(group.blend_mode);
+        self.groups
+            .push(group.opacity < 1.0 || group.soft_mask.is_some());
     }
 
     fn push_clip_path(&mut self, clip: &ClipPath) {
@@ -145,7 +150,9 @@ impl Device<'_> for Below {
         self.clips.pop();
     }
 
-    fn pop_transparency_group(&mut self) {}
+    fn pop_transparency_group(&mut self) {
+        self.groups.pop();
+    }
 }
 
 /// Makes all white whose middle is outside of a clip.

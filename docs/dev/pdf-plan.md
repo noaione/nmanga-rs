@@ -197,9 +197,6 @@ Findings from reviewing the `hayro` rendering and B&W scan changes:
   `optimize_gray` then forbids a palette and the shades are not multiples of 17, so the page stays 8-bit gray
   while 1050 to 600 DPI gets a 4-bit palette. Packing block-downscaled scans with 16 or fewer shades (2x2 or
   3x3) would save space without changing a pixel.
-- **`below.rs` ignores stencil alpha and transparency group opacity or soft masks.** `to_rgba8()` drops the
-  alpha byte on stencils, and `push_transparency_group` only checks `blend_mode`, not `alpha < 1.0` or
-  `mask.is_some()`.
 - **Tilted 8-bit B&W scans still get mixed.** `plan.is_bilevel` only checks `bits == Some(1)`, so a slightly
   turned B&W scan stored in 8-bit gray goes through bilinear mixing in `below.rs` instead of nearest-neighbor.
 - **`are_few_shades` only checks `0` and `255`.** A two-tone scan with `--no-fix-black` or gray stencil ink
