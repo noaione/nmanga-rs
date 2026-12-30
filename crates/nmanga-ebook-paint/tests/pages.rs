@@ -1348,6 +1348,66 @@ fn a_line_with_text_has_a_style() {
 }
 
 #[test]
+fn a_value_can_have_a_name() {
+    for (value, expected) in [
+        ("var(--a)", "20"),
+        ("calc(var(--a) * 2)", "40"),
+        ("var(--none, 30px)", "30"),
+        ("var(--none, var(--a))", "20"),
+        // Names are not the same with capital letters.
+        ("var(--A)", "35"),
+        // It has no value, or one that does not fit, so there is no margin.
+        ("var(--none)", "0"),
+        ("var(--color)", "0"),
+        ("var(--color, 5px)", "0"),
+        // Each of the two needs the other one.
+        ("var(--one)", "0"),
+        ("var(--one, 25px)", "25"),
+        ("10var(--unit)", "7"),
+        ("env(safe-area-inset-left, 5px)", "0"),
+        ("env(something, 5px)", "5"),
+        // This is not valid, and that can be seen without the value.
+        ("var(a)", "7"),
+    ] {
+        let css = format!(
+            "html {{ --a: 20px; --A: 35px; --color: red; --unit: px; \
+             --one: var(--two, 1px); --two: var(--one, 2px) }} \
+             p {{ margin-left: 7px; margin-left: {value} }}"
+        );
+        assert_eq!(
+            places(&css, "<p>一</p>"),
+            format!("一 {expected},5"),
+            "{value}"
+        );
+    }
+    assert!(places("b::before { content: 'var(' }", "<p><b/></p>").starts_with("var 0,5"));
+    let css = "div { --a: 5px; --both: 0 var(--a) } p { margin: var(--both); --a: 50px }";
+    assert_eq!(places(css, "<div><p>一</p></div>"), "一 5,5");
+    // It does not become longer without an end.
+    let mut css = "body { --a0: 1px 1px;".to_owned();
+    for at in 1..40 {
+        css += &format!("--a{at}: var(--a{0}) var(--a{0});", at - 1);
+    }
+    css += " } p { margin: var(--a30) }";
+    assert_eq!(places(&css, "<p>一</p>"), "一 0,5");
+}
+
+#[test]
+fn colors_can_be_mixed() {
+    for (color, expected) in [
+        ("color-mix(in srgb, red, blue)", [128, 0, 128]),
+        ("color-mix(in srgb, red 25%, blue)", [64, 0, 191]),
+        ("color-mix(in hsl, #f00, #0f0)", [255, 255, 0]),
+        ("color-mix(in srgb, red 0%, blue 0%)", WHITE),
+        ("light-dark(red, blue)", RED),
+        ("contrast-color(red)", [0, 0, 0]),
+    ] {
+        let css = format!("body {{ margin: 0; height: 50px; background-color: {color} }}");
+        check(&css, "", &[(10, 10, expected)]);
+    }
+}
+
+#[test]
 fn a_rule_can_go_back_to_what_is_there_without_it() {
     let css = "p { height: auto; margin: 9px; display: inline }";
     let revert = |more: &str| places(&format!("{css} {more}"), "<p>一</p><p>二</p>");

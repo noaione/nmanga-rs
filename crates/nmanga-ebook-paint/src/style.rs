@@ -1,5 +1,6 @@
 //! What each element looks like: all properties that are drawn, and which rules set them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -12,6 +13,7 @@ use crate::calc::Calc;
 use crate::css::{Action, Declaration, Rule, Selector, Wide};
 use crate::doc::{Document, Element, Kind, Letter};
 use crate::layout::counted;
+use crate::vars::Variables;
 
 /// The size of text that a document does not give.
 pub const MEDIUM: f64 = 16.0;
@@ -851,7 +853,7 @@ impl Style {
                 };
                 self.copy(*property, if inherit { around } else { first });
             }
-            Action::Nothing | Action::Unsupported(_) => {}
+            Action::Nothing | Action::Unsupported(_) | Action::Named(_) | Action::Later(_) => {}
         }
     }
 
@@ -1168,9 +1170,14 @@ pub fn styles(
     let mut rem = MEDIUM;
     // Whether the size of the text comes from a rule that says how many pixels it is.
     let mut fixed: Vec<bool> = Vec::with_capacity(document.nodes.len());
+    let mut variables: Vec<Variables> = Vec::with_capacity(document.nodes.len());
     for (at, node) in document.nodes.iter().enumerate() {
         let around = node.parent.map(|parent| all[parent].clone());
         fixed.push(node.parent.is_some_and(|parent| fixed[parent]));
+        variables.push(match node.parent {
+            Some(parent) => Rc::clone(&variables[parent]),
+            None => Variables::default(),
+        });
         let around = match &around {
             // What is in something that is not there is not there either.
             Some(None) => {
@@ -1211,6 +1218,16 @@ pub fn styles(
         let all_own = own.iter();
         found.extend(all_own.map(|one| ((one.important, 2, (0, 0, 0), usize::MAX), one)));
         found.sort_by_key(|(order, _)| *order);
+        let named = found.iter().filter_map(|(_, one)| match &one.action {
+            Action::Named(value) => Some((one.name.as_str(), value.as_str())),
+            _ => None,
+        });
+        variables[at] = crate::vars::variables(&variables[at], named);
+        let filled = filled(&found, &variables[at]);
+        let found = filled
+            .iter()
+            .flat_map(|(order, all)| all.iter().map(|one| (*order, one)));
+        let found: Vec<(_, &Declaration)> = found.collect();
 
         let mut style = around.inside();
         // It is only in the middle if nothing around it says where text is.
@@ -1349,6 +1366,30 @@ pub fn styles(
         all.push(Some(Rc::new(style)));
     }
     Ok(all)
+}
+
+/// The declarations with the values that this element has for the names in them.
+fn filled<'a, T: Copy>(
+    found: &[(T, &'a Declaration)],
+    variables: &Variables,
+) -> Vec<(T, Cow<'a, [Declaration]>)> {
+    let one = |one: &'a Declaration| {
+        let Action::Later(text) = &one.action else {
+            return Cow::Borrowed(std::slice::from_ref(one));
+        };
+        let read = |value: &str| crate::css::declarations(&format!("{}: {value}", one.name));
+        let value = crate::vars::filled(text, variables);
+        let mut all = value.map(|value| read(&value)).unwrap_or_default();
+        if all.is_empty() {
+            // The ones before it are gone too, as nobody could know that it is not valid.
+            all = read("unset");
+        }
+        Cow::Owned(all)
+    };
+    found
+        .iter()
+        .map(|&(order, all)| (order, one(all)))
+        .collect()
 }
 
 /// Adds what only `rules` have to a document, with no text yet.

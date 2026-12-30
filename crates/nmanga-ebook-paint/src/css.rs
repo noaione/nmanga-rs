@@ -2,6 +2,7 @@
 //! but not drawn is kept as [`Action::Unsupported`].
 
 use std::rc::Rc;
+use std::str::FromStr;
 
 use cssparser::color::{parse_hash_color, parse_named_color};
 use cssparser::{
@@ -9,7 +10,7 @@ use cssparser::{
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
     parse_important,
 };
-use vello_cpu::color::{Srgb, parse_color};
+use vello_cpu::color::{AlphaColor, ColorSpaceTag, DynamicColor, HueDirection, Srgb, parse_color};
 
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
@@ -171,6 +172,10 @@ pub enum Action {
     Nothing,
     /// With its value.
     Unsupported(String),
+    /// A value that a book gives a name, which is the one of the declaration.
+    Named(String),
+    /// A value that has such names in it, so each element has its own.
+    Later(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -541,6 +546,27 @@ impl<'i> DeclarationParser<'i> for Body {
         input: &mut Parser<'i>,
         _: &ParserState,
     ) -> Parsed<Vec<Declaration>> {
+        let start = input.position();
+        let state = input.state();
+        rest(input);
+        let (text, important) = split_important(input.slice_from(start).trim());
+        let whole = |name: &str, action| {
+            vec![Declaration {
+                name: name.to_owned(),
+                action,
+                important,
+                flows: false,
+            }]
+        };
+        if name.starts_with("--") {
+            return Ok(whole(&name, Action::Named(text.to_owned())));
+        }
+        match crate::vars::has_name(text) {
+            Some(true) => return Ok(whole(&name, Action::Later(text.to_owned()))),
+            Some(false) => input.reset(&state),
+            None => return Err(input.new_error_for_next_token()),
+        }
+
         let name = name.to_ascii_lowercase();
         let name = match name
             .strip_prefix("-webkit-")
@@ -549,7 +575,7 @@ impl<'i> DeclarationParser<'i> for Body {
             // Its old names.
             Some("text-combine" | "text-combine-horizontal") => "text-combine-upright",
             Some(plain) if PREFIXED.contains(&plain) => plain,
-            // Of another browser, or a variable.
+            // Of another browser.
             _ if name.starts_with('-') => {
                 rest(input);
                 return Ok(Vec::new());
@@ -633,9 +659,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         return None;
     }
     let functions = [
-        "color-mix(",
-        "contrast-color(",
-        "env(",
         // Such as `rgb(from red r g b)`.
         "(from ",
         "abs(",
@@ -647,13 +670,14 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "sign(",
         "sqrt(",
         "gradient(",
-        "light-dark(",
         "matrix3d(",
         "rotate3d(",
         "url(",
-        "var(",
     ];
-    if functions.iter().any(|one| lower.contains(one)) || lower.starts_with("revert") {
+    // The other color is only known for an element.
+    let is_mixed = ["color-mix(", "contrast-color(", "light-dark("];
+    let is_mixed = is_mixed.iter().any(|one| lower.contains(one)) && lower.contains("currentcolor");
+    if is_mixed || functions.iter().any(|one| lower.contains(one)) || lower.starts_with("revert") {
         return unsupported();
     }
     // The same as for lengths, but not read there yet.
@@ -1479,6 +1503,25 @@ fn color(input: &mut Parser) -> Parsed<Color> {
                 Ok(Color::Rgba(color))
             })
         }
+        Token::Function(name) if name.eq_ignore_ascii_case("color-mix") => {
+            input.parse_nested_block(mixed)
+        }
+        // A page is light.
+        Token::Function(name) if name.eq_ignore_ascii_case("light-dark") => input
+            .parse_nested_block(|input| {
+                let light = color(input)?;
+                input.expect_comma()?;
+                color(input).map(|_| light)
+            }),
+        Token::Function(name) if name.eq_ignore_ascii_case("contrast-color") => {
+            input.parse_nested_block(|input| {
+                let light = f64::from(fixed(input)?.relative_luminance());
+                // How far white and black are from it, as the guidelines for the web measure that.
+                let (white, black) = (1.05 / (light + 0.05), (light + 0.05) / 0.05);
+                let one = if white >= black { 255 } else { 0 };
+                Ok(Color::Rgba([one, one, one, 255]))
+            })
+        }
         Token::Function(name) => {
             let known = [
                 "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
@@ -1498,6 +1541,73 @@ fn color(input: &mut Parser) -> Parsed<Color> {
         }
         _ => Err(input.new_error_for_next_token()),
     }
+}
+
+/// A color that is the same for each element.
+fn fixed(input: &mut Parser) -> Parsed<DynamicColor> {
+    match color(input)? {
+        Color::Rgba([r, g, b, a]) => Ok(DynamicColor::from_alpha_color(
+            AlphaColor::<Srgb>::from_rgba8(r, g, b, a),
+        )),
+        Color::Current => Err(input.new_error_for_next_token()),
+    }
+}
+
+/// What is in the brackets of a `color-mix()`.
+fn mixed(input: &mut Parser) -> Parsed<Color> {
+    let method = input.try_parse(|input| {
+        input.expect_ident_matching("in")?;
+        let space = word(input, |name| match name {
+            "hsl" => Some(ColorSpaceTag::Hsl),
+            "hwb" => Some(ColorSpaceTag::Hwb),
+            _ => ColorSpaceTag::from_str(name).ok(),
+        })?;
+        let hue = input.try_parse(|input| {
+            let named = |name: &str| {
+                Some(match name {
+                    "shorter" => HueDirection::Shorter,
+                    "longer" => HueDirection::Longer,
+                    "increasing" => HueDirection::Increasing,
+                    "decreasing" => HueDirection::Decreasing,
+                    _ => return None,
+                })
+            };
+            let hue = word(input, named)?;
+            input.expect_ident_matching("hue")?;
+            Ok::<_, ParseError<()>>(hue)
+        });
+        input.expect_comma()?;
+        Ok::<_, ParseError<()>>((space, hue.unwrap_or_default()))
+    });
+    let (space, hue) = method.unwrap_or((ColorSpaceTag::Oklab, HueDirection::Shorter));
+    // Each can say before or after it how much there is of it.
+    let one = |input: &mut Parser| {
+        let part = |input: &mut Parser| match input.expect_percentage()? {
+            part if (0.0..=1.0).contains(&part) => Ok(part),
+            _ => Err(input.new_error_for_next_token::<()>()),
+        };
+        let before = input.try_parse(part).ok();
+        let color = fixed(input)?;
+        Ok::<_, ParseError<()>>((color, before.or_else(|| input.try_parse(part).ok())))
+    };
+    let (first, some) = one(input)?;
+    input.expect_comma()?;
+    let (second, other) = one(input)?;
+    let (some, other) = match (some, other) {
+        (None, None) => (0.5, 0.5),
+        (Some(some), None) => (some, 1.0 - some),
+        (None, Some(other)) => (1.0 - other, other),
+        (Some(some), Some(other)) => (some, other),
+    };
+    let all = some + other;
+    if all <= 0.0 {
+        return Ok(Color::Rgba([0; 4]));
+    }
+    let found = first.interpolate(second, space, hue).eval(other / all);
+    let found = found.to_alpha_color::<Srgb>();
+    // What is not there of either can be seen through.
+    let found = found.multiply_alpha(all.min(1.0));
+    Ok(Color::Rgba(found.to_rgba8().to_u8_array()))
 }
 
 fn content(input: &mut Parser) -> Parsed<Option<Rc<[Say]>>> {

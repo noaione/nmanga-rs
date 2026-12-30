@@ -11,6 +11,7 @@ mod pages;
 mod paint;
 mod style;
 mod svg;
+mod vars;
 
 use nmanga_image::codec::{self, Image, ImageError};
 
