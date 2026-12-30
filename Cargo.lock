@@ -1944,7 +1944,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#d6260bb8a93b64fc1da9e4078d56b1c1b765606d"
+source = "git+https://github.com/noaione/gambaran-python.git#4d3c53c5fe9b6395abce0c68e3158a95fbce6dad"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -1955,7 +1955,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#d6260bb8a93b64fc1da9e4078d56b1c1b765606d"
+source = "git+https://github.com/noaione/gambaran-python.git#4d3c53c5fe9b6395abce0c68e3158a95fbce6dad"
 dependencies = [
  "thiserror 2.0.27",
  "yuv",
@@ -1964,14 +1964,14 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#d6260bb8a93b64fc1da9e4078d56b1c1b765606d"
+source = "git+https://github.com/noaione/gambaran-python.git#4d3c53c5fe9b6395abce0c68e3158a95fbce6dad"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
  "gambaran-dasar",
  "gamut-ifd",
  "half",
- "hayro-jpeg2000 0.6.0 (git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25)",
+ "hayro-jpeg2000",
  "hpvcd",
  "jxl",
  "lerc-core",
@@ -1994,7 +1994,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#d6260bb8a93b64fc1da9e4078d56b1c1b765606d"
+source = "git+https://github.com/noaione/gambaran-python.git#4d3c53c5fe9b6395abce0c68e3158a95fbce6dad"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -2348,14 +2348,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hayro-jpeg2000"
-version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=670292085ab2c33b8e568b285e3cdc9f87a54e25#670292085ab2c33b8e568b285e3cdc9f87a54e25"
-dependencies = [
- "fearless_simd",
-]
-
-[[package]]
 name = "hayro-postscript"
 version = "0.2.0"
 source = "git+https://github.com/LaurenzV/hayro.git?rev=30599df09303341fbcb008687b4539b39fc54c3a#30599df09303341fbcb008687b4539b39fc54c3a"
@@ -2368,7 +2360,7 @@ dependencies = [
  "brotli-decompressor",
  "hayro-ccitt",
  "hayro-jbig2",
- "hayro-jpeg2000 0.6.0 (git+https://github.com/LaurenzV/hayro.git?rev=30599df09303341fbcb008687b4539b39fc54c3a)",
+ "hayro-jpeg2000",
  "memchr",
  "miniz_oxide",
  "rustc-hash 2.1.5",
