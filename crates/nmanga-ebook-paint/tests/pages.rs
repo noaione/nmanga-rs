@@ -1352,6 +1352,15 @@ fn notes_are_next_to_their_text() {
         "一 0,5; あ 0,0 5x5; い 5,0 5x5; う 10,5; 二 17.5,5 15x10; う 17.5,0 5x5; \
          っ 22.5,0 5x5; ょ 27.5,0 5x5; え 30,5"
     );
+    // They are next to the letters under them, also if those have another size or place.
+    for (style, expected) in [
+        ("font-size: 20px", "一 0,10 20x20; い 7.5,5 5x5; 二 20,19"),
+        ("vertical-align: -4px", "一 0,19; い 2.5,14 5x5; 二 10,15"),
+    ] {
+        let text = format!("<span style='{style}'>一</span>");
+        let body = format!("<p style='padding-top: 10px'>{}二</p>", note(&text, "い"));
+        assert_eq!(places("", &body), expected, "{style}");
+    }
     // They move lines apart that have no room for them.
     let body = format!(
         "一<br/>{}<br/>{}",

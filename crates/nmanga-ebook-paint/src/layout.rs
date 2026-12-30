@@ -2668,9 +2668,12 @@ impl<'a> Layout<'a> {
                 Unit::Note(note) => note.node,
                 _ => continue,
             };
-            let (height, own) = self.heights(row.container, node)?;
+            let (mut height, own) = self.heights(row.container, node)?;
             let far = match unit {
-                Unit::Note(note) => Some(self.note(row.container, note)?),
+                Unit::Note(note) => {
+                    height.shift = 0.0;
+                    Some(self.note(row.container, note, &row.units[..at])?)
+                }
                 Unit::Letters(letters) => self.emphasis(letters)?.map(|(_, far)| far),
                 _ => None,
             };
@@ -2714,10 +2717,9 @@ impl<'a> Layout<'a> {
                     noted = x;
                 }
                 Unit::Note(note) => {
-                    let (height, _) = self.heights(row.container, note.node)?;
-                    let place = (row.place.0 + noted, baseline - height.shift);
-                    let width = x - wider - noted;
-                    self.annotate(row.container, note, place, width, &mut front)?;
+                    let far = self.note(row.container, note, &row.units[..at])?;
+                    let place = (row.place.0 + noted, baseline + far.baseline);
+                    self.annotate(row.container, note, place, x - wider - noted, &mut front);
                     x += row.sizes[at];
                 }
                 Unit::Open(node) => {
@@ -2825,14 +2827,13 @@ impl<'a> Layout<'a> {
 
     /// Puts a note next to its text, which starts at `place` and is `width` long.
     fn annotate(
-        &mut self,
+        &self,
         container: usize,
         note: &Note,
         (x, baseline): (f64, f64),
         width: f64,
         out: &mut Vec<Piece>,
-    ) -> Result<(), PaintError> {
-        let far = self.note(container, note)?.baseline;
+    ) {
         let used: f64 = note.letters.iter().map(|one| one.width).sum();
         let rest = (width - used).max(0.0);
         let (before, between) = match note.letters.iter().all(|one| is_wide_text(&one.text)) {
@@ -2845,39 +2846,55 @@ impl<'a> Layout<'a> {
         let mut x = x + before;
         for one in &note.letters {
             let style = self.style(one.node);
-            self.write(container, one, &style, (x, baseline + far), out);
+            self.write(container, one, &style, (x, baseline), out);
             x += one.width + between;
         }
-        Ok(())
     }
 
-    fn note(&mut self, container: usize, note: &Note) -> Result<Far, PaintError> {
+    /// Where a note is from the line. Its text is at the end of `before`.
+    fn note(&mut self, container: usize, note: &Note, before: &[Unit]) -> Result<Far, PaintError> {
+        let mut nodes: Vec<usize> = Vec::new();
+        for unit in before.iter().rev() {
+            match unit {
+                Unit::Noted(_) => break,
+                Unit::Letters(one) if nodes.last() != Some(&one.node) => nodes.push(one.node),
+                _ => {}
+            }
+        }
+        if nodes.is_empty() {
+            nodes.extend(self.document.nodes[note.node].parent);
+        }
+        let mut around = (f64::MIN, f64::MIN);
+        for node in nodes {
+            let (height, metrics) = self.heights(container, node)?;
+            let (up, down) = self.square(self.style(node).em(), metrics);
+            around.0 = around.0.max(up + height.shift);
+            around.1 = around.1.max(down - height.shift);
+        }
         let style = self.style(note.node);
-        let parent = self.document.nodes[note.node].parent.unwrap_or(container);
-        let under = style.ruby_position == RubyPosition::Under;
         let own = self.metrics(note.node)?;
-        self.far(parent, &style, own, under)
+        Ok(self.far(
+            around,
+            &style,
+            own,
+            style.ruby_position == RubyPosition::Under,
+        ))
     }
 
-    /// Where a small text next to the one of `node` is.
-    fn far(
-        &mut self,
-        node: usize,
-        small: &Style,
-        own: Metrics,
-        under: bool,
-    ) -> Result<Far, PaintError> {
-        let (em, metrics) = (self.style(node).em(), self.metrics(node)?);
-        // The squares that the letters of both are in touch each other.
-        let square = |em: f64, metrics: Metrics| {
-            let ascent = match self.stands() {
-                true => em / 2.0,
-                false => em * metrics.ascent / (metrics.ascent + metrics.descent).max(1.0),
-            };
-            (ascent, em - ascent)
+    /// How far the square that a letter is in goes up and down.
+    fn square(&self, em: f64, metrics: Metrics) -> (f64, f64) {
+        let ascent = match self.stands() {
+            true => em / 2.0,
+            false => em * metrics.ascent / (metrics.ascent + metrics.descent).max(1.0),
         };
-        let (around, own) = (square(em, metrics), square(small.em(), own));
-        Ok(match under {
+        (ascent, em - ascent)
+    }
+
+    /// Where a small text is next to one that goes up and down as far as `around`.
+    fn far(&self, around: (f64, f64), small: &Style, own: Metrics, under: bool) -> Far {
+        // The squares that the letters of both are in touch each other.
+        let own = self.square(small.em(), own);
+        match under {
             true => Far {
                 baseline: around.1 + own.0,
                 above: -around.1,
@@ -2888,7 +2905,7 @@ impl<'a> Layout<'a> {
                 above: around.0 + small.em(),
                 below: -around.0,
             },
-        })
+        }
     }
 
     /// The mark next to a character, if it gets one, and where.
@@ -2929,7 +2946,9 @@ impl<'a> Layout<'a> {
             return Ok(None);
         };
         let own = self.around(first.face.metrics(mark.style.em()));
-        let far = self.far(node, &mark.style, own, under)?;
+        let around = self.metrics(node)?;
+        let around = self.square(style.em(), around);
+        let far = self.far(around, &mark.style, own, under);
         Ok(Some((mark, far)))
     }
 
