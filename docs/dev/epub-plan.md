@@ -346,6 +346,21 @@ Novels cannot be compared, as the browser way makes their text white pages.
 
 Until then they are not supported, and a page with them says so.
 
+#### flex and grid
+
+`display: flex` and `grid` can come from [`taffy`](https://github.com/DioxusLabs/taffy) (MIT), which is only layout.
+[Obscura](https://github.com/h4ckf0r0day/obscura) has them from there. No book here needs them yet, only a few of the
+W3C tests have `flex`. The plan, of which nothing is tried yet:
+
+- Only its flex and grid, called for one box at a time. It asks how large each thing in the box is, and our own layout
+  answers. Text, tables, floats and Japanese stay ours. That needs no tree of its own, so `taffy` without its default
+  features, and `smallvec` for grid.
+- It is used as it is. Obscura has a changed copy, mostly for floats and rounding, which we do not need from it.
+- It has no vertical text as far as we know, so width and height are swapped before and after.
+- It counts in `f32` and we do in `f64`. A box that gets a little narrower that way must not break a line.
+- A box with `flex` or `grid` stays whole on a page. One that is higher than a page is an error, like a row of a table.
+- `calc()` comes first, as sizes in a flex box often have it.
+
 ## tests
 
 ### the tests of the W3C
