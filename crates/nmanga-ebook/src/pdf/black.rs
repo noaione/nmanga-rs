@@ -9,7 +9,6 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flpdf::pipeline::buffer::Buffer;
 use flpdf::{
@@ -125,7 +124,6 @@ impl PdfFile {
         is_ink: bool,
         fix: &mut BlackFix,
     ) -> Result<Vec<Curve>, PdfError> {
-        let mut reader = None;
         let mut curves: Vec<Curve> = Vec::new();
         for space in spaces {
             let parts = space.as_array().unwrap_or_default();
@@ -149,9 +147,7 @@ impl PdfFile {
             }
             if !is_cmyk {
                 // The other library can calculate functions, which this one cannot.
-                let reader =
-                    reader.get_or_insert_with(|| Reader::new(Arc::new(self.data.clone())).ok());
-                let Some(curve) = Curve::read(reader.as_ref(), &parts[3]) else {
+                let Some(curve) = Curve::read(self.reader(), &parts[3]) else {
                     continue;
                 };
                 fix.inks

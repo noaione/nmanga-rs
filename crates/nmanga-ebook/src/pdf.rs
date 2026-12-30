@@ -9,10 +9,12 @@ mod fonts;
 mod images;
 mod ink;
 mod jpeg;
+mod marks;
 mod overprint;
 pub mod render;
 
 use std::array;
+use std::cell::OnceCell;
 use std::io::{Cursor, Write};
 use std::panic::resume_unwind;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use flpdf::{
     DecodeLevel, EncryptedError, Error, ObjectHandle, PageDocumentHelper, PageObjectHelper, Pdf,
     PdfOpenOptions, PdfWriter,
 };
+use hayro::hayro_syntax::Pdf as Reader;
 
 pub use black::BlackFix;
 pub use images::{DrawnImage, Repeated};
@@ -142,6 +145,8 @@ pub struct PdfFile {
     pages: Vec<ObjectHandle>,
     repaired: bool,
     changed: bool,
+    /// The file for the renderer, once that was needed. None if it cannot read it.
+    reader: OnceCell<Option<Reader>>,
 }
 
 /// `[x0, y0, x1, y1]`, lower left corner first.
@@ -172,7 +177,14 @@ impl PdfFile {
             pdf,
             pages,
             changed: false,
+            reader: OnceCell::new(),
         })
+    }
+
+    /// The file as it was opened, for what only the renderer can tell.
+    fn reader(&self) -> Option<&Reader> {
+        let read = || Reader::new(Arc::new(self.data.clone())).ok();
+        self.reader.get_or_init(read).as_ref()
     }
 
     pub fn page_count(&self) -> u32 {

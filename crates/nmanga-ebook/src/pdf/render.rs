@@ -42,6 +42,7 @@ pub use super::fonts::{ReplacedFont, Replacement};
 use super::images::{CLOSE, Content, Drawn, Matrix, around};
 use super::ink;
 use super::jpeg::{self, Jpeg, is_srgb};
+use super::marks::has_marks;
 use super::{PdfError, PdfFile, number};
 
 /// For a page without images in a book that has none at all.
@@ -349,10 +350,20 @@ impl PdfFile {
 
     fn look(&mut self, number: u32, options: &Options) -> Result<Look, PdfError> {
         let visible = self.boxes(number)?;
-        let (content, is_damaged) = match self.content(number) {
+        let (mut content, is_damaged) = match self.content(number) {
             Ok(content) => (content, false),
             Err(_) => (Content::default(), true),
         };
+        if content.lines
+            && let Some(cover) = only_cover(&content)
+            && let Some(visible) = visible.visible()
+            && let Some(reader) = self.reader()
+            && let Some(page) = reader.pages().get(number as usize - 1)
+            && !has_marks(page, cover, visible)
+        {
+            content.lines = false;
+            content.fonts.clear();
+        }
         // What is below a cover cannot be seen.
         let images = &content.images[content.cover.unwrap_or(0)..];
         let sharp = sharpest(images, options.coverage);
@@ -452,6 +463,17 @@ fn sharpest(images: &[Drawn], enough: f64) -> Option<&Drawn> {
         covered += drawn.image.share;
         covered >= enough
     })
+}
+
+/// The image that hides everything before it, if it can be told from the others.
+fn only_cover(content: &Content) -> Option<ObjectIdentifier> {
+    let id = |drawn: &Drawn| drawn.object.as_ref().map(|(id, _)| *id);
+    let cover = id(&content.images[content.cover?])?;
+    let copies = content
+        .images
+        .iter()
+        .filter(|&drawn| id(drawn) == Some(cover));
+    (copies.count() == 1).then(|| ObjectIdentifier::new(cover.number, cover.generation.into()))
 }
 
 /// Whether the page is an image with nothing on top.

@@ -55,7 +55,9 @@ off. The pixels of CMYK images are not changed.
 2. Other pages become PNG, in gray if they have no color, see [below](#gray-or-color). They get the DPI of their images. The sharpest
    ones count first, until they cover 15% of the page, so a small logo does not decide. What a clip or a
    later image of the whole page hides does not count.
-3. A page with text or shapes on an image below 300 DPI gets a multiple of the pixels of that image.
+3. A page with text or shapes on an image below 300 DPI gets a multiple of the pixels of that image. Crop
+   marks, clipped shapes and invisible text do not count. `hayro` tells where they are, as only a font says
+   how wide text is.
 4. A page without images gets the DPI that is in the middle of the book, but at least 300, or 600 if the
    book has no images. If the page is larger than A2, its size says nothing, as some files have one point
    for each pixel. Text is drawn as if it was A5 then, here and in 3.

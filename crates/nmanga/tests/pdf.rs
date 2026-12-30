@@ -953,6 +953,79 @@ fn hidden_images_do_not_make_pages_larger() {
     assert_eq!(sizes, [(40, 60), (40, 60), (80, 120), (1700, 2550)]);
 }
 
+/// Files for a printer have marks around the page, drawn after its image.
+#[test]
+fn marks_that_cannot_be_seen_do_not_make_pages_larger() {
+    let dir = TempDir::new().unwrap();
+    let (jpeg, text) = scan();
+    let whole = "q 40 0 0 60 20 20 cm /I Do Q";
+    let hidden = [
+        // All in one path, so that the box around them is around the page.
+        "0 20 m 15 20 l 20 0 m 20 15 l 65 80 m 80 80 l 60 85 m 60 100 l S",
+        "BT /F 8 Tf 20 5 Td (book_p001.indd) Tj ET",
+        "BT 7 Tr /F 8 Tf 30 50 Td (words) Tj ET",
+        "q 0 0 10 10 re W n 30 30 20 20 re f BT /F 8 Tf 30 50 Td (words) Tj ET Q",
+        // Drawn by a form, which is cut at its box.
+        "/M Do",
+    ];
+    let seen = [
+        "BT /F 8 Tf 30 50 Td (words) Tj ET",
+        // It starts outside.
+        "BT /F 8 Tf 2 50 Td (words) Tj ET",
+        // The middle of the line is outside, but not half of it.
+        "10 w 16 0 m 16 100 l S",
+        "q 30 30 10 10 re W n 0 0 80 100 re f Q",
+        "0 20 m 15 20 l S 30 30 m 50 50 l S",
+    ];
+    let count = hidden.len() + seen.len();
+    let first = count + 3;
+    let mut others = vec![
+        stream(COLOR, &text),
+        "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>".to_owned(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+            "0 0 80 100 re f",
+        ),
+    ];
+    let contents = hidden.iter().chain(&seen);
+    others.extend(contents.map(|marks| stream("", &format!("{whole} {marks}"))));
+    let pages: Vec<String> = (0..count)
+        .map(|at| {
+            format!(
+                "/Contents {} 0 R /Resources <</XObject <</I {first} 0 R /M {} 0 R>> \
+                 /Font <</F {} 0 R>>>>",
+                first + 3 + at,
+                first + 2,
+                first + 1,
+            )
+        })
+        .collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    let page = "20 20 60 80";
+    // The box can also be one that only `render` is told of.
+    for (boxes, options) in [
+        (format!("/CropBox [{page}]"), "-o crop"),
+        (format!("/TrimBox [{page}]"), "-o trim -bx trim"),
+    ] {
+        // Only the CropBox is inherited.
+        let pages: Vec<String> = pages.iter().map(|page| format!("{page} {boxes}")).collect();
+        let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+        save(&dir, document("/MediaBox [0 0 80 100]", &pages, &others));
+        let run = pdf(&dir, "render", options);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        let out = dir.path().join(options.split(' ').nth(1).unwrap());
+        for (at, marks) in hidden.iter().enumerate() {
+            let copy = fs::read(out.join(format!("i_{:04}.jpg", at + 1)));
+            assert!(copy.is_ok_and(|copy| copy == jpeg), "{options}: {marks}");
+        }
+        for (at, marks) in (hidden.len()..).zip(&seen) {
+            let page = codec::open(&out.join(format!("i_{:04}.png", at + 1))).unwrap();
+            assert_eq!(page.size(), (200, 300), "{options}: {marks}");
+        }
+    }
+}
+
 /// So many pages are looked at by several threads.
 #[test]
 fn many_pages_stay_in_order() {
