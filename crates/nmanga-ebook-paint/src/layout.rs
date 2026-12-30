@@ -2314,7 +2314,7 @@ impl<'a> Layout<'a> {
                 && let Some(pic) = self.inline_pic(text_node, base, link)?
             {
                 units.push(Unit::Picture(pic));
-                units.push(Unit::Text(text_node, " ".to_owned()));
+                units.push(Unit::Text(text_node, "\u{2002}".to_owned()));
             } else {
                 let custom_text = marker_node
                     .filter(|&m| self.style(m).content.is_some())
@@ -2789,7 +2789,18 @@ impl<'a> Layout<'a> {
                 Some(&(.., last, _)) if joins(letter) => last,
                 _ => self.stands() && is_upright(letter, style.text_orientation),
             };
-            let is_made = match (style.caps, runs.last()) {
+            let eff_caps = match style.caps {
+                // CSS Fonts 4 §6.5.2: fall back from petite-caps to small-caps when `pcap` is absent.
+                Caps::Petite if !face.has_small('x', Caps::Petite)? => Caps::Small,
+                Caps::AllPetite
+                    if !face.has_small('x', Caps::AllPetite)?
+                        || !face.has_small('X', Caps::AllPetite)? =>
+                {
+                    Caps::AllSmall
+                }
+                other => other,
+            };
+            let is_made = match (eff_caps, runs.last()) {
                 (Caps::Normal, _) => false,
                 (_, Some(&(.., last))) if joins(letter) => last,
                 (Caps::Small | Caps::Petite, _) if !letter.is_lowercase() => false,
@@ -2834,7 +2845,19 @@ impl<'a> Layout<'a> {
                 )?,
                 (true, true) => face.shape_down_with(&run.to_uppercase(), size, &extra)?,
                 (true, false) => face.shape_down_with(run, size, &extra)?,
-                (false, false) => face.shape_with(run, size, spacing == 0.0, style.caps, &extra)?,
+                (false, false) => {
+                    let eff_caps = match style.caps {
+                        Caps::Petite if !face.has_small('x', Caps::Petite)? => Caps::Small,
+                        Caps::AllPetite
+                            if !face.has_small('x', Caps::AllPetite)?
+                                || !face.has_small('X', Caps::AllPetite)? =>
+                        {
+                            Caps::AllSmall
+                        }
+                        other => other,
+                    };
+                    face.shape_with(run, size, spacing == 0.0, eff_caps, &extra)?
+                }
             };
             if *is_made {
                 // A letter can become two, which are both at its place.
