@@ -162,6 +162,8 @@ words! {
     Collapse { "separate" Separate, "collapse" Collapse }
     CaptionSide { "top" Top, "bottom" Bottom }
     TableLayout { "auto" Auto, "fixed" Fixed }
+    Float { "none" None, "left" Left, "right" Right }
+    Clear { "none" None, "left" Left, "right" Right, "both" Both }
     /// Lines from left to right below each other, or from top to bottom with the next one on the left or
     /// on the right. The last two are the first one, turned to the right or left.
     WritingMode {
@@ -590,6 +592,8 @@ properties! {
     "content" Content content: Option<Rc<[Say]>> = None, false;
     "quotes" Quotes quotes: Option<Quotes> = None, true;
     "position" Position position: Position = Position::Static, false;
+    "float" Float float: Float = Float::None, false;
+    "clear" Clear clear: Clear = Clear::None, false;
     "top" Top top: Auto = None, false;
     "right" Right right: Auto = None, false;
     "bottom" Bottom bottom: Auto = None, false;
@@ -1147,6 +1151,10 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         style.compute(&units);
         // What is out of the flow is a block, and so is the root.
         let is_free = style.position == Position::Absolute || node.parent.is_none();
+        if is_free {
+            style.float = Float::None;
+        }
+        let is_free = is_free || style.float != Float::None;
         let is_image = matches!(element.name.as_str(), "img" | "svg");
         style.display = match style.display {
             Display::Table | Display::InlineTable if is_free && !is_image => Display::Table,
@@ -1276,6 +1284,12 @@ fn sizes(document: &Document, at: usize, element: &Element) -> Vec<Declaration> 
     let is_row = matches!(name, "tr" | "thead" | "tbody" | "tfoot");
     let is_table = name == "table";
     let is_column = matches!(name, "col" | "colgroup");
+    if name == "br" {
+        let sides = element.get("clear").map(str::to_ascii_lowercase);
+        let sides = sides.map(|sides| if sides == "all" { "both".into() } else { sides });
+        let css = sides.map_or(String::new(), |sides| format!("clear:{sides}"));
+        return crate::css::declarations(&css);
+    }
     if !(is_image || is_cell || is_row || is_table || is_column) {
         return Vec::new();
     }
@@ -1291,6 +1305,9 @@ fn sizes(document: &Document, at: usize, element: &Element) -> Vec<Declaration> 
         if let Some(text) = element.get(name) {
             add(name, &size(text));
         }
+    }
+    if let Some(side @ ("left" | "right")) = element.get("align").filter(|_| is_image || is_table) {
+        add("float", side);
     }
     if !is_image {
         if let Some(color) = element.get("bgcolor") {

@@ -20,6 +20,8 @@ enum How {
     Few,
     /// The book does not want it.
     Avoid,
+    /// It goes through something that has text next to it.
+    Through,
     /// The book wants it, so nothing after it is on this page.
     Forced,
 }
@@ -60,6 +62,8 @@ struct Cuts {
     edge: Option<Break>,
     /// How many things there were before each box around that does not want to be cut.
     whole: Vec<usize>,
+    /// Where each float starts and ends. They are next to other things, so they are not in the order.
+    floats: Vec<(f64, f64)>,
 }
 
 impl Cuts {
@@ -102,6 +106,11 @@ impl Cuts {
         }
         let top = y + fragment.rect.y;
         let bottom = top + fragment.rect.height;
+        if fragment.is_float() {
+            self.floats.push((top, bottom));
+            self.end = self.end.max(bottom);
+            return Ok(());
+        }
         self.edge(style.break_before);
         self.opening = Some(self.opening.map_or(top, |opening| opening.min(top)));
         let margin = style.margin_top.map_or(0.0, |margin| margin.value);
@@ -183,6 +192,25 @@ pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
             cuts.look(root, 0.0)?;
         }
     }
+    for cut in &mut cuts.all {
+        let is_in = |&(top, bottom): &(f64, f64)| top < cut.start - TINY && bottom > cut.end + TINY;
+        if cuts.floats.iter().any(is_in) {
+            cut.how = cut.how.max(How::Through);
+        }
+    }
+    let parts = split(&cuts, height);
+    // A float is only on the page where it starts.
+    let is_cut = |&(top, bottom): &(f64, f64)| {
+        let part = parts.iter().rfind(|part| part.from <= top + TINY);
+        bottom - part.map_or(0.0, |part| part.from) > height + TINY
+    };
+    match cuts.floats.iter().any(is_cut) {
+        true => Err(PaintError::Size("a `float` does not fit on a page".into())),
+        false => Ok(parts),
+    }
+}
+
+fn split(cuts: &Cuts, height: f64) -> Vec<Part> {
     let end = cuts.end;
     let mut parts = Vec::new();
     let mut from = 0.0;
@@ -208,7 +236,7 @@ pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
             None if end <= limit => {
                 let (to, next) = (end.max(from + height), f64::INFINITY);
                 parts.push(Part { from, to, next });
-                return Ok(parts);
+                return parts;
             }
             // A box that is higher than a page and has nothing in it.
             None => (from + height, from + height),
@@ -281,7 +309,8 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
     let bottom = top + fragment.rect.height;
     let is_first = part.from <= 0.0;
     let starts = |top: f64| (is_first || top >= part.from - TINY) && top < part.next - TINY;
-    if fragment.style.position == Position::Absolute || !can_be_cut(fragment) {
+    let is_apart = fragment.style.position == Position::Absolute || fragment.is_float();
+    if is_apart || !can_be_cut(fragment) {
         return starts(top).then(|| fragment.clone());
     }
 

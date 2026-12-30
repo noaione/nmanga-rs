@@ -189,6 +189,8 @@ later, as the widths differ by a few hundredths of a pixel.
 - Tables as in CSS 2.1 and Chromium, with borders that become one, captions, and cells in more than one row or column.
   None of the books here has one, so they are only compared on pages made for that. A page ends between two rows. A
   header is only on the first page, and a row that is higher than a page is an error if it has more than one cell.
+- `float` and `clear`, as in Chromium. A page never ends in the middle of a float, and one that is higher than a page
+  is an error. No book here has one on a page, so they are only compared on pages made for that.
 - `::before` and `::after` with texts, `attr()` and quotation marks, which `<q>` also gets
 - Pages: their size and margins, what stays together, `orphans` and `widows`, and breaks before a chapter
 
@@ -333,7 +335,6 @@ Novels cannot be compared, as the browser way makes their text white pages.
 ### later
 
 - MathML
-- `float`
 - A caption of a table that is in a line or has a `position` of `absolute`.
 - `::first-letter`, `::first-line` and `::marker`, and counters or images in `content`.
 - Hyphens where a word is broken

@@ -60,12 +60,14 @@ struct State {
 #[derive(Default)]
 struct Group<'a> {
     back: Vec<Op<'a>>,
+    floats: Vec<Op<'a>>,
     front: Vec<Op<'a>>,
 }
 
 impl<'a> Group<'a> {
     fn join(self) -> Vec<Op<'a>> {
         let mut all = self.back;
+        all.extend(self.floats);
         all.extend(self.front);
         all
     }
@@ -468,6 +470,7 @@ impl Collect {
                 Piece::Block(child) | Piece::Atom(child) => {
                     let style = &child.style;
                     let is_atom = matches!(piece, Piece::Atom(_));
+                    let is_float = child.is_float();
                     let keeps = !style.transform.is_empty()
                         || style.opacity < 1.0
                         || (style.is_positioned() && style.z_index.is_some());
@@ -477,7 +480,7 @@ impl Collect {
                         let z = style.z_index.filter(|_| style.is_positioned());
                         let z = z.unwrap_or(0);
                         positioned.push(Positioned { z, ops });
-                    } else if style.is_positioned() || is_atom {
+                    } else if style.is_positioned() || is_atom || is_float {
                         // Its place is before those of what is in it.
                         let at = positioned.len();
                         if style.is_positioned() {
@@ -494,6 +497,7 @@ impl Collect {
                         ops.extend(own.join());
                         match style.is_positioned() {
                             true => positioned[at].ops = ops,
+                            false if is_float => group.floats.extend(ops),
                             false => group.front.extend(ops),
                         }
                     } else {

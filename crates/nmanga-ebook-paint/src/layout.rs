@@ -19,9 +19,9 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Case, Color, Display, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit,
-    OverflowWrap, Position, RubyPosition, Style, Styles, TextAlign, TextCombine, TextOrientation,
-    VerticalAlign, WordBreak, WritingMode, px,
+    Auto, BoxSizing, Case, Clear, Color, Display, Float, LineBreak, LineHeight, ListPlace,
+    ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition, Style, Styles, TextAlign,
+    TextCombine, TextOrientation, VerticalAlign, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -52,6 +52,12 @@ pub struct Fragment {
     pub style: Rc<Style>,
     pub rect: Rect,
     pub pieces: Vec<Piece>,
+}
+
+impl Fragment {
+    pub fn is_float(&self) -> bool {
+        self.style.float != Float::None
+    }
 }
 
 #[derive(Clone)]
@@ -177,6 +183,53 @@ struct Content {
     baseline: Option<Baseline>,
     notes: Notes,
     free: Vec<Free>,
+    floats: Vec<Piece>,
+}
+
+/// Where a float is with its margins, from the box that keeps it in.
+#[derive(Debug, Clone, Copy)]
+struct Floated {
+    is_left: bool,
+    rect: Rect,
+}
+
+/// How far a box is laid out.
+#[derive(Default)]
+struct Flow {
+    y: f64,
+    margin: Margin,
+    /// How far the notes of the last line go down.
+    below: f64,
+    is_lines: bool,
+    /// An empty box has no room, and hides that of the line before.
+    has_room: bool,
+    /// Whether the last box is an empty one below a float, whose margin stays in this one.
+    ends_cleared: bool,
+    /// Whether the margin of the block that comes now goes out of this one, and how many floats are before it.
+    is_first: bool,
+    floats: usize,
+}
+
+impl Flow {
+    /// How far below the last box the next one starts that has this margin.
+    fn above(&self, own: Margin) -> f64 {
+        // That of the first box is outside of the one around it.
+        match self.is_first {
+            true => 0.0,
+            false => self.margin.and(own).sum(),
+        }
+    }
+}
+
+/// Where a block goes next to floats.
+struct Place {
+    /// From where it would be without them.
+    x: f64,
+    /// From the box that keeps the floats in.
+    y: f64,
+    room: f64,
+    /// The margin above it that this is for.
+    start: f64,
 }
 
 /// How far the small texts next to lines go out of a box, as they must not touch other lines.
@@ -242,9 +295,11 @@ enum Unit {
     Noted(f64),
     /// It ends here.
     Note(Note),
-    Break,
+    /// With the floats that the next line has to be below of.
+    Break(Clear),
     Atom(usize),
     Free(usize),
+    Float(usize),
 }
 
 /// The small text next to another one, which `rt` is.
@@ -363,6 +418,11 @@ pub struct Layout<'a> {
     marks: HashMap<usize, Rc<Mark>>,
     /// How far the notes before the next block go down, and the margin after them.
     near: (f64, Margin),
+    /// All floats so far in the box that keeps them in, and where the box in it that is laid out now is.
+    floats: Vec<Floated>,
+    flow: (f64, f64),
+    /// How many boxes around are laid out again as they are not where they were expected.
+    again: usize,
 }
 
 /// The mark next to each character of a text.
@@ -396,6 +456,9 @@ impl<'a> Layout<'a> {
             widths: HashMap::new(),
             marks: HashMap::new(),
             near: Default::default(),
+            floats: Vec::new(),
+            flow: (0.0, 0.0),
+            again: 0,
         }
     }
 
@@ -456,6 +519,10 @@ impl<'a> Layout<'a> {
         matches!(self.name(node), "img" | "svg")
     }
 
+    fn is_float(&self, node: usize) -> bool {
+        self.document.element(node).is_some() && self.style(node).float != Float::None
+    }
+
     fn is_block(&self, node: usize) -> bool {
         let style = self.style(node);
         style.position != Position::Absolute
@@ -473,8 +540,9 @@ impl<'a> Layout<'a> {
     /// Whether an element that is in a line has a block in it.
     fn has_block(&self, node: usize) -> bool {
         self.children_of(node).iter().any(|&child| {
-            self.is_block(child)
-                || self.document.element(child).is_some()
+            !self.is_float(child) && self.is_block(child)
+                || !self.is_float(child)
+                    && self.document.element(child).is_some()
                     && self.style(child).position != Position::Absolute
                     && !self.is_atom(child)
                     && self.has_block(child)
@@ -519,7 +587,9 @@ impl<'a> Layout<'a> {
             if UNDRAWN.contains(&name) || sound {
                 return Err(self.unsupported(child, "the element"));
             }
-            if self.is_block(child) {
+            if self.is_float(child) {
+                line.push(child);
+            } else if self.is_block(child) {
                 self.end_line(all, line);
                 all.push(Child::Block(child));
             } else if style.position != Position::Absolute
@@ -594,11 +664,7 @@ impl<'a> Layout<'a> {
         let (margin_top, margin_bottom) = (of(style.margin_top), of(style.margin_bottom));
 
         // Its margins stay in it if something is between them and those of its children.
-        let apart = style.clips()
-            || node == 0
-            || self.is_replaced(node)
-            || is_table
-            || style.display == Display::InlineBlock;
+        let apart = self.is_apart(node);
         let own = self.own_height(&style, &edges, height);
         let own = replaced.map(|(_, height)| height).or(own);
         let least = style.min_height.is_none_or(|least| least.value == 0.0);
@@ -606,6 +672,7 @@ impl<'a> Layout<'a> {
             !apart && edges.top() == 0.0,
             !apart && edges.bottom() == 0.0 && own.is_none() && least,
         );
+        let floats = self.floats.len();
         let mut content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
             None => {
@@ -614,11 +681,17 @@ impl<'a> Layout<'a> {
                     true => (below.min(0.0), margin.and(Margin::of(margin_top))),
                     false => Default::default(),
                 };
-                self.content(node, inside, own, &edges, collapse, near)?
+                match apart || style.display == Display::Caption {
+                    true => self.alone(node, inside, own, &edges)?,
+                    false => {
+                        self.flow.0 += x;
+                        self.content(node, inside, own, &edges, collapse, near)?
+                    }
+                }
             }
         };
         if style.display == Display::ListItem {
-            self.mark(node, &edges, &mut content)?;
+            self.mark(node, floats, &edges, &mut content)?;
         }
         let tall = own.filter(|_| !is_table).unwrap_or(content.height);
         let tall = self.limit_height(&style, &edges, tall, height);
@@ -686,10 +759,11 @@ impl<'a> Layout<'a> {
         format!("{}. ", counted(number, kind))
     }
 
-    /// Puts the marker of a part of a list next to its first line.
+    /// Puts the marker of a part of a list next to its first line. There were as many `floats` before it.
     fn mark(
         &mut self,
         node: usize,
+        floats: usize,
         edges: &Edges,
         content: &mut Content,
     ) -> Result<(), PaintError> {
@@ -711,6 +785,12 @@ impl<'a> Layout<'a> {
             middle: edges.top() + (above + below) / 2.0,
         });
         let baseline = line.y;
+        // It stays next to its line if that is next to a float, but not to one in here.
+        let from = self.flow.0 + edges.left();
+        let top = self.flow.1 + baseline - above;
+        let own = self.floats.split_off(floats);
+        let left = self.beside(top, above + below, from, f64::MAX).0 - self.flow.0;
+        self.floats.extend(own);
         if content.empty {
             content.empty = false;
             content.height = above + below;
@@ -724,7 +804,7 @@ impl<'a> Layout<'a> {
             let part = (ascent * 2.0 / 3.0).floor();
             let side = ((part + 1.0) / 2.0).floor();
             let rect = Rect {
-                x: edges.left() - part - 8.0,
+                x: left - part - 8.0,
                 y: baseline - metrics.ascent + (3.0 * (ascent - part) / 2.0).floor(),
                 width: side,
                 height: side,
@@ -739,7 +819,7 @@ impl<'a> Layout<'a> {
         });
         // It is at the start, so that it is on the page of the first line.
         let mut marker = Vec::new();
-        let mut x = edges.left() - letters.clone().map(|one| one.width).sum::<f64>();
+        let mut x = left - letters.clone().map(|one| one.width).sum::<f64>();
         for one in letters {
             self.write(node, one, &style, (x, baseline), &mut marker);
             x += one.width;
@@ -864,14 +944,7 @@ impl<'a> Layout<'a> {
         let own = own.or(between);
         let mut content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
-            None => self.content(
-                node,
-                inside,
-                own,
-                &edges,
-                (false, false),
-                Default::default(),
-            )?,
+            None => self.alone(node, inside, own, &edges)?,
         };
         let tall = own.filter(|_| !is_table).unwrap_or(content.height);
         let tall = self.limit_height(&style, &edges, tall, height);
@@ -950,14 +1023,7 @@ impl<'a> Layout<'a> {
         let own = replaced.map(|(_, height)| height).or(own);
         let content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
-            None => self.content(
-                node,
-                inside,
-                own,
-                &edges,
-                (false, false),
-                Default::default(),
-            )?,
+            None => self.alone(node, inside, own, &edges)?,
         };
         self.in_line(node, (width, height), &edges, (inside, own), content)
     }
@@ -1112,6 +1178,126 @@ impl<'a> Layout<'a> {
         height.min(most).max(of(style.min_height).unwrap_or(0.0))
     }
 
+    /// Whether floats around a box do not go into it, and those in it not out of it.
+    fn is_apart(&self, node: usize) -> bool {
+        let style = self.style(node);
+        style.clips()
+            || node == 0
+            || self.is_replaced(node)
+            || is_table(style.display)
+            || style.display == Display::InlineBlock
+    }
+
+    /// Everything in a box that keeps its floats and margins in.
+    fn alone(
+        &mut self,
+        node: usize,
+        width: f64,
+        height: Option<f64>,
+        edges: &Edges,
+    ) -> Result<Content, PaintError> {
+        let floats = std::mem::take(&mut self.floats);
+        let flow = std::mem::take(&mut self.flow);
+        let near = Default::default();
+        let mut content = self.content(node, width, height, edges, (false, false), near)?;
+        let end = self.floats_end(Clear::Both);
+        (self.floats, self.flow) = (floats, flow);
+        content.height = content.height.max(end - edges.top());
+        Ok(content)
+    }
+
+    /// Where the floats of a side end, and less than all places if there are none.
+    fn floats_end(&self, side: Clear) -> f64 {
+        let floats = self.floats.iter().filter(|one| match side {
+            Clear::None => false,
+            Clear::Left => one.is_left,
+            Clear::Right => !one.is_left,
+            Clear::Both => true,
+        });
+        let ends = floats.map(|one| one.rect.y + one.rect.height);
+        ends.fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// What floats leave of `width` from `x` on for something from `y` on: where it starts, how wide it is,
+    /// and the next place with more room.
+    fn beside(&self, y: f64, high: f64, x: f64, width: f64) -> (f64, f64, Option<f64>) {
+        let (mut start, mut end) = (x, x + width);
+        let mut next = f64::INFINITY;
+        for Floated { is_left, rect } in &self.floats {
+            let bottom = rect.y + rect.height;
+            if rect.y >= y + high.max(TINY) - TINY / 2.0 || bottom <= y + TINY {
+                continue;
+            }
+            let (from, to) = (start, end);
+            match is_left {
+                true => start = start.max(rect.x + rect.width),
+                false => end = end.min(rect.x),
+            }
+            if (rect.x < x + width && rect.x + rect.width > x) || (from, to) != (start, end) {
+                next = next.min(bottom);
+            }
+        }
+        (
+            start,
+            (end - start).max(0.0),
+            Some(next).filter(|next| next.is_finite()),
+        )
+    }
+
+    /// Puts a float into the first place from `y` on that has room for it.
+    fn float(
+        &mut self,
+        node: usize,
+        placed: Placed,
+        mut y: f64,
+        (x, width): (f64, f64),
+        out: &mut Content,
+    ) {
+        let style = self.style(node);
+        let is_left = style.float == Float::Left;
+        let (wide, high) = (self.atom_width(node, &placed, width), placed.bottom.sum());
+        // It is never above one before it.
+        let before = self.floats.last().map(|one| one.rect.y);
+        y = y.max(before.unwrap_or(y)).max(self.floats_end(style.clear));
+        let (start, room) = loop {
+            match self.beside(y, high, x, width) {
+                (_, room, Some(next)) if room < wide - TINY => y = next,
+                (start, room, _) => break (start, room),
+            }
+        };
+        let rect = Rect {
+            x: if is_left { start } else { start + room - wide },
+            y,
+            width: wide,
+            height: high,
+        };
+        self.floats.push(Floated { is_left, rect });
+        let mut fragment = placed.fragment;
+        // One whose lines go another way has a box around it.
+        Rc::make_mut(&mut fragment.style).float = style.float;
+        fragment.rect.x += rect.x - self.flow.0;
+        fragment.rect.y += y - self.flow.1;
+        let (x, y) = (fragment.rect.x, fragment.rect.y);
+        out.free.extend(placed.free.into_iter().map(|free| Free {
+            x: free.x + x,
+            y: free.y + y,
+            ..free
+        }));
+        out.floats.push(Piece::Block(fragment));
+    }
+
+    /// How much of a line something that is laid out by [`Self::atom`] needs.
+    fn atom_width(&self, node: usize, atom: &Placed, width: f64) -> f64 {
+        let style = self.style(node);
+        // One whose lines go another way has its margins in it.
+        let left = style
+            .margin_left
+            .filter(|_| style.is_vertical() == self.vertical);
+        let left = left.map_or(0.0, |left| left.of(width));
+        // `atom` puts its margin on the right in `top`.
+        left + atom.fragment.rect.width + atom.top.sum()
+    }
+
     /// Everything in a box whose inside is `width` wide. `collapse` is whether the margins of the first
     /// and last box in it go outside of it. `near` is the room of the notes before it, which is less than
     /// 0, and the margin.
@@ -1136,102 +1322,69 @@ impl<'a> Layout<'a> {
             empty: true,
             ..Content::default()
         };
-        let mut y = 0.0;
-        let mut margin = Margin::default();
-        // How far the notes of the last line go down.
-        let mut below: f64 = 0.0;
-        let mut is_lines = true;
-        // An empty box has no room, and hides that of the line before.
-        let mut has_room = true;
+        let mut at = Flow {
+            has_room: true,
+            is_lines: true,
+            ..Flow::default()
+        };
         for child in self.children(node)? {
             match child {
                 Child::Block(child) => {
-                    is_lines = false;
-                    self.near = match (out.empty, collapse.0) {
-                        (true, true) => (0.0, near.1.and(margin)),
+                    let before = match (out.empty, collapse.0) {
+                        (true, true) => (0.0, near.1.and(at.margin)),
                         (true, false) => Default::default(),
-                        (false, _) => (below, margin),
+                        (false, _) => (at.below, at.margin),
                     };
-                    let mut placed = match is_table(self.style(child).display) {
-                        true => self.table_block(child, width, height),
-                        false => self.block(child, width, height),
-                    }?;
-                    let start = margin.and(placed.top);
-                    has_room = !placed.empty;
-                    if placed.empty {
-                        margin = start.and(placed.bottom);
-                    } else {
-                        if out.empty && collapse.0 {
-                            out.top = start;
-                            out.notes.above = placed.notes.above;
-                            out.notes.is_deep = true;
-                        } else {
-                            let room = start.sum();
-                            if placed.notes.is_deep {
-                                below = below.max(0.0);
-                            }
-                            y += room + pushed(below, room, placed.notes.above);
-                        }
-                        out.empty = false;
-                        margin = placed.bottom;
-                        below = placed.notes.below;
-                    }
-                    placed.fragment.rect.x += left;
-                    placed.fragment.rect.y += top + y;
-                    let rect = placed.fragment.rect;
-                    out.free.extend(placed.free.into_iter().map(|free| Free {
-                        x: free.x + rect.x,
-                        y: free.y + rect.y,
-                        ..free
-                    }));
-                    if let Some(first) = placed.first {
-                        out.first.get_or_insert(first.down(rect.y));
-                    }
-                    if let Some(baseline) = placed.baseline {
-                        out.baseline = Some(baseline.down(rect.y));
-                    }
-                    if !placed.empty {
-                        // Not from `rect`, which `position: relative` moves.
-                        y += rect.height;
-                    }
-                    out.pieces.push(Piece::Block(placed.fragment));
+                    at.is_lines = false;
+                    at.is_first = out.empty && collapse.0;
+                    at.floats = self.floats.len();
+                    self.next_to(
+                        child,
+                        (width, height),
+                        (left, top),
+                        before,
+                        &mut at,
+                        &mut out,
+                    )?;
                 }
                 Child::Free(node) => out.free.push(Free {
                     node,
                     x: left,
                     y: top
-                        + y
+                        + at.y
                         + if out.empty && collapse.0 {
                             0.0
                         } else {
-                            margin.sum()
+                            at.margin.sum()
                         },
                 }),
                 Child::Lines(nodes) => {
                     let start = if out.empty && collapse.0 {
                         0.0
                     } else {
-                        margin.sum()
+                        at.margin.sum()
                     };
                     let before = match (out.empty, collapse.0) {
                         (true, true) => None,
                         (true, false) => Some((near.0, near.1.sum() + start + edges.padding[0])),
-                        (false, _) => Some((below, start)),
+                        (false, _) => Some((at.below, start)),
                     };
-                    let place = (left, top + y + start);
+                    let place = (left, top + at.y + start);
                     let lines = self.lines(node, &nodes, (width, height), place, before)?;
                     out.free.extend(lines.free);
+                    out.pieces.extend(lines.floats);
                     if lines.height == 0.0 {
                         continue;
                     }
                     if out.empty && collapse.0 {
-                        out.top = margin;
+                        out.top = at.margin;
                         out.notes.above = lines.notes.above;
                     }
-                    below = lines.notes.below;
-                    has_room = true;
-                    y += start + lines.height;
-                    margin = Margin::default();
+                    at.below = lines.notes.below;
+                    at.has_room = true;
+                    at.ends_cleared = false;
+                    at.y += start + lines.height;
+                    at.margin = Margin::default();
                     out.empty = false;
                     out.pieces.extend(lines.pieces);
                     out.first = out.first.or(lines.first);
@@ -1240,27 +1393,213 @@ impl<'a> Layout<'a> {
             }
         }
         if out.empty && collapse.0 {
-            out.top = margin;
+            out.top = at.margin;
         } else if collapse.1 {
-            out.bottom = margin;
-            out.notes.below = below;
-            if below < 0.0 {
-                out.notes.below = if has_room {
-                    (below + edges.top()).min(0.0)
+            if at.ends_cleared {
+                at.y += std::mem::take(&mut at.margin).sum();
+            }
+            out.bottom = at.margin;
+            out.notes.below = at.below;
+            if at.below < 0.0 {
+                out.notes.below = if at.has_room {
+                    (at.below + edges.top()).min(0.0)
                 } else {
                     0.0
                 };
             }
         } else {
-            let (room, padding) = (margin.sum(), edges.padding[2]);
+            let (room, padding) = (at.margin.sum(), edges.padding[2]);
             // Notes only go into the padding if there are just lines in the box.
-            y += room + (below - if is_lines { padding } else { 0.0 }).max(0.0);
-            if below <= 0.0 && has_room && edges.border[2] == 0.0 {
-                out.notes.below = (below - room - padding + edges.top()).min(0.0);
+            at.y += room + (at.below - if at.is_lines { padding } else { 0.0 }).max(0.0);
+            if at.below <= 0.0 && at.has_room && edges.border[2] == 0.0 {
+                out.notes.below = (at.below - room - padding + edges.top()).min(0.0);
             }
         }
-        out.height = y.max(0.0);
+        out.height = at.y.max(0.0);
         Ok(out)
+    }
+
+    /// Lays out a block below what is in `out`, and next to floats if there are some.
+    fn next_to(
+        &mut self,
+        node: usize,
+        (width, height): (f64, Option<f64>),
+        (left, top): (f64, f64),
+        before: (f64, Margin),
+        at: &mut Flow,
+        out: &mut Content,
+    ) -> Result<(), PaintError> {
+        // Boxes that are in each other all have one of these on the stack, so the rest is not in here.
+        let flow = self.flow;
+        let mut own = self.margin_above(node, width);
+        let mut is_again = false;
+        loop {
+            let place = self.place(node, width, (left, top + at.y), at.above(own))?;
+            self.flow = (flow.0 + left + place.x, place.y);
+            self.near = before;
+            let placed = match is_table(self.display(node)) {
+                true => self.table_block(node, place.room, height)?,
+                false => self.block(node, place.room, height)?,
+            };
+            self.flow = flow;
+            // shortcut: each box in one that is laid out again takes twice as long, so this stops at some
+            // point. One that is inside of eight others can then be next to the wrong part of a float.
+            if !is_again && self.again < 8 && self.is_wrong(at, top, placed.top, place.start) {
+                self.floats.truncate(at.floats);
+                own = placed.top;
+                is_again = true;
+                self.again += 1;
+                continue;
+            }
+            self.again -= usize::from(is_again);
+            let lowest = self.lowest(node, &placed, top, at, place.y);
+            self.add_block(placed, (left + place.x, top), lowest, at, out);
+            return Ok(());
+        }
+    }
+
+    fn display(&self, node: usize) -> Display {
+        self.style(node).display
+    }
+
+    fn margin_above(&self, node: usize, width: f64) -> Margin {
+        let margin = self.style(node).margin_top;
+        Margin::of(margin.map_or(0.0, |margin| margin.of(width)))
+    }
+
+    /// Whether something was laid out next to the wrong part of a float.
+    fn is_wrong(&self, at: &Flow, top: f64, own: Margin, expected: f64) -> bool {
+        let end = self.floats_end(Clear::Both);
+        let is_near = self.floats.len() > at.floats || end > self.flow.1 + top + at.y;
+        is_near && (at.above(own) - expected).abs() > TINY
+    }
+
+    /// Where a box starts that floats move down to `y`.
+    fn lowest(&self, node: usize, placed: &Placed, top: f64, at: &Flow, y: f64) -> Option<f64> {
+        let margin = at.above(placed.top);
+        // Chromium also has the margins around an empty box apart if a float ends further from the top of
+        // the box around it than they are high.
+        let far = self.floats_end(self.style(node).clear) - self.flow.1;
+        let is_apart = placed.empty && !at.is_first && far > margin + TINY;
+        Some(y).filter(|&y| is_apart || y > self.flow.1 + top + at.y + margin + TINY)
+    }
+
+    /// Where a block goes that has this margin above it, with the floats that are there so far.
+    fn place(
+        &mut self,
+        node: usize,
+        width: f64,
+        (left, top): (f64, f64),
+        start: f64,
+    ) -> Result<Place, PaintError> {
+        let mut place = Place {
+            x: 0.0,
+            y: self.flow.1 + top + start,
+            room: width,
+            start,
+        };
+        if self.floats.is_empty() {
+            return Ok(place);
+        }
+        place.y = place.y.max(self.floats_end(self.style(node).clear));
+        if !self.is_apart(node) {
+            return Ok(place);
+        }
+        let (least, is_fixed) = self.least_width(node, width)?;
+        let from = self.flow.0 + left;
+        loop {
+            let (x, free, next) = self.beside(place.y, 0.0, from, width);
+            if let Some(next) = next.filter(|_| free < least - TINY) {
+                place.y = next;
+                continue;
+            }
+            place.x = x - from;
+            // A part of its width is one of the box around, also next to a float.
+            place.room = if is_fixed { width } else { free };
+            return Ok(place);
+        }
+    }
+
+    /// How wide a box has to be with its margins, and whether it says that itself.
+    fn least_width(&mut self, node: usize, width: f64) -> Result<(f64, bool), PaintError> {
+        let style = self.style(node);
+        let Some(own) = style.width else {
+            return Ok((self.outside_widths(node)?.0, false));
+        };
+        let edges = Edges::of(&style, width);
+        let margins = [style.margin_left, style.margin_right]
+            .into_iter()
+            .flatten();
+        let margins: f64 = margins.map(|one| one.of(width)).sum();
+        Ok((
+            edges.inside(&style, own.of(width)) + edges.wide() + margins,
+            true,
+        ))
+    }
+
+    /// Puts a block that is laid out below what is in `out`. Its inside starts at `left` and `top`.
+    fn add_block(
+        &self,
+        mut placed: Placed,
+        (left, top): (f64, f64),
+        lowest: Option<f64>,
+        at: &mut Flow,
+        out: &mut Content,
+    ) {
+        let start = at.margin.and(placed.top);
+        at.has_room = !placed.empty || lowest.is_some();
+        at.ends_cleared = placed.empty && (lowest.is_some() || at.ends_cleared);
+        if let Some(lowest) = lowest {
+            // It is below the place it would have had, so no margin goes through it.
+            at.y = lowest - self.flow.1 - top;
+            if at.is_first {
+                out.top = at.margin;
+            }
+            if placed.empty {
+                // Its own margins still go through it.
+                at.y -= placed.top.sum();
+                placed.bottom = placed.top.and(placed.bottom);
+                placed.empty = false;
+            }
+        } else if placed.empty {
+            if !at.is_first && self.floats.len() > at.floats {
+                placed.fragment.rect.y += start.sum();
+            }
+        } else if at.is_first {
+            out.top = start;
+            out.notes.above = placed.notes.above;
+            out.notes.is_deep = true;
+        } else {
+            let room = start.sum();
+            if placed.notes.is_deep {
+                at.below = at.below.max(0.0);
+            }
+            at.y += room + pushed(at.below, room, placed.notes.above);
+        }
+        placed.fragment.rect.x += left;
+        placed.fragment.rect.y += top + at.y;
+        let rect = placed.fragment.rect;
+        out.free.extend(placed.free.into_iter().map(|free| Free {
+            x: free.x + rect.x,
+            y: free.y + rect.y,
+            ..free
+        }));
+        if let Some(first) = placed.first {
+            out.first.get_or_insert(first.down(rect.y));
+        }
+        if let Some(baseline) = placed.baseline {
+            out.baseline = Some(baseline.down(rect.y));
+        }
+        if placed.empty {
+            at.margin = start.and(placed.bottom);
+        } else {
+            out.empty = false;
+            at.margin = placed.bottom;
+            at.below = placed.notes.below;
+            // Not from `rect`, which `position: relative` moves.
+            at.y += rect.height;
+        }
+        out.pieces.push(Piece::Block(placed.fragment));
     }
 
     fn stack(&mut self, node: usize) -> Result<Rc<Stack>, PaintError> {
@@ -1343,8 +1682,10 @@ impl<'a> Layout<'a> {
         if style.position == Position::Absolute {
             units.push(Unit::Free(node));
         } else if name == "br" {
-            units.push(Unit::Break);
+            units.push(Unit::Break(style.clear));
             *space = true;
+        } else if self.is_float(node) {
+            units.push(Unit::Float(node));
         } else if self.is_atom(node) {
             units.push(Unit::Atom(node));
             *space = false;
@@ -1391,7 +1732,7 @@ impl<'a> Layout<'a> {
             for unit in self.shaped(text)? {
                 match unit {
                     Unit::Letters(one) => letters.push(one),
-                    Unit::Open(_) | Unit::Close(_) | Unit::Break => {}
+                    Unit::Open(_) | Unit::Close(_) | Unit::Break(_) => {}
                     _ => return Err(self.unsupported(child, "more than text")),
                 }
             }
@@ -1484,7 +1825,7 @@ impl<'a> Layout<'a> {
         let text = transformed(text, style.text_transform.case);
         for (number, line) in text.split('\n').enumerate() {
             if number > 0 && kept.keeps_lines() {
-                units.push(Unit::Break);
+                units.push(Unit::Break(Clear::None));
                 *space = true;
             }
             let mut out = String::new();
@@ -1794,12 +2135,13 @@ impl<'a> Layout<'a> {
                 Unit::Letters(letters) => (letters.text.as_str(), letters.node),
                 // What stands for an object in a text.
                 Unit::Atom(node) => ("\u{FFFC}", self.document.nodes[*node].parent.unwrap_or(0)),
-                Unit::Break => ("\n", 0),
+                Unit::Break(_) => ("\n", 0),
                 Unit::Noted(_)
                 | Unit::Note(_)
                 | Unit::Open(_)
                 | Unit::Close(_)
                 | Unit::Free(_)
+                | Unit::Float(_)
                 | Unit::Text(..) => {
                     match unit {
                         Unit::Noted(_) => inside = Some(false),
@@ -1844,14 +2186,23 @@ impl<'a> Layout<'a> {
         // An element starts and ends together with what is in it.
         let mut before = units[..at].iter().rev();
         let before = match units[at] {
-            Unit::Close(_) | Unit::Note(_) | Unit::Free(_) | Unit::Break => return false,
-            _ => {
-                before.find(|unit| !matches!(unit, Unit::Close(_) | Unit::Note(_) | Unit::Free(_)))
+            Unit::Close(_) | Unit::Note(_) | Unit::Free(_) | Unit::Float(_) | Unit::Break(_) => {
+                return false;
             }
+            _ => before.find(|unit| {
+                !matches!(
+                    unit,
+                    Unit::Close(_) | Unit::Note(_) | Unit::Free(_) | Unit::Float(_)
+                )
+            }),
         };
         let mut after = units[at..].iter().enumerate();
-        let after =
-            after.find(|(_, unit)| !matches!(unit, Unit::Open(_) | Unit::Noted(_) | Unit::Free(_)));
+        let after = after.find(|(_, unit)| {
+            !matches!(
+                unit,
+                Unit::Open(_) | Unit::Noted(_) | Unit::Free(_) | Unit::Float(_)
+            )
+        });
         let Some((_, after)) = after.filter(|&(more, _)| breaks[at + more]) else {
             return false;
         };
@@ -1893,30 +2244,36 @@ impl<'a> Layout<'a> {
         before: Option<(f64, f64)>,
     ) -> Result<Content, PaintError> {
         let units = self.units(container, nodes)?;
-        let style = self.style(container);
         let mut atoms = HashMap::new();
         for unit in &units.all {
-            if let Unit::Atom(node) = *unit {
+            if let Unit::Atom(node) | Unit::Float(node) = *unit {
                 atoms.insert(node, self.atom(node, width, height)?);
             }
         }
+        self.rows(container, &units, atoms, width, place, before)
+    }
+
+    /// The rest of [`Self::lines`], which is apart from it for the same reason as [`Self::in_line`].
+    fn rows(
+        &mut self,
+        container: usize,
+        units: &Units,
+        mut atoms: HashMap<usize, Placed>,
+        width: f64,
+        place: (f64, f64),
+        before: Option<(f64, f64)>,
+    ) -> Result<Content, PaintError> {
+        let style = self.style(container);
         let wide = |unit: &Unit| match unit {
             Unit::Open(node) => self.side(*node, width, true),
             Unit::Close(node) => self.side(*node, width, false),
             Unit::Letters(letters) => letters.width,
-            // `atom` puts its margin on the right in `top`.
-            Unit::Atom(node) => atoms.get(node).map_or(0.0, |atom| {
-                let style = self.style(*node);
-                // One whose lines go another way has its margins in it.
-                let left = style
-                    .margin_left
-                    .filter(|_| style.is_vertical() == self.vertical);
-                let left = left.map_or(0.0, |left| left.of(width));
-                left + atom.fragment.rect.width + atom.top.sum()
-            }),
+            Unit::Atom(node) => atoms
+                .get(node)
+                .map_or(0.0, |atom| self.atom_width(*node, atom, width)),
             Unit::Noted(size) => *size,
             Unit::Note(note) => -note.less,
-            Unit::Break | Unit::Free(_) | Unit::Text(..) => 0.0,
+            Unit::Break(_) | Unit::Free(_) | Unit::Float(_) | Unit::Text(..) => 0.0,
         };
         let mut sizes: Vec<f64> = units.all.iter().map(wide).collect();
 
@@ -1924,6 +2281,17 @@ impl<'a> Layout<'a> {
         let mut open: Vec<usize> = Vec::new();
         let mut start = 0;
         let mut y = 0.0;
+        // Where to look for the next float, and how high a line is at least.
+        let mut floated = 0;
+        let has_floats = units.all.iter().any(|one| matches!(one, Unit::Float(_)));
+        let high = match has_floats || !self.floats.is_empty() {
+            true => {
+                let (strut, _) = self.heights(container, container)?;
+                strut.ascent + strut.descent
+            }
+            false => 0.0,
+        };
+        let (flow_x, flow_y) = (self.flow.0 + place.0, self.flow.1 + place.1);
         while start < units.all.len() {
             let indent = if start == 0 {
                 style.text_indent.of(width)
@@ -1945,7 +2313,52 @@ impl<'a> Layout<'a> {
             {
                 sizes[first] = letters.width + letters.cut;
             }
-            let (end, forced) = self.line_end(&units, &sizes, start, width - indent);
+            // The floats in a line are next to it if they fit, and else below it.
+            let mut later = Vec::new();
+            // shortcut: a line that is higher than others can touch a float that starts below its top. Look
+            // again with its own height if a book has that.
+            let (room, end, forced) = loop {
+                let room = self.beside(flow_y + y, high, flow_x, width);
+                let (end, forced) = self.line_end(units, &sizes, start, room.1 - indent);
+                if !has_floats && self.floats.is_empty() {
+                    break (room, end, forced);
+                }
+                let used = |end: usize| -> f64 {
+                    let shown = |at: &usize| match &units.all[*at] {
+                        Unit::Letters(letters) => !letters.space,
+                        Unit::Atom(_) => true,
+                        _ => false,
+                    };
+                    let last = (start..end).rfind(shown);
+                    last.map_or(0.0, |last| sizes[start..=last].iter().sum())
+                };
+                let mut next = units.all[..end].iter().enumerate().skip(floated);
+                let next = next.find_map(|(at, unit)| match unit {
+                    Unit::Float(node) => Some((at, *node)),
+                    _ => None,
+                });
+                if let Some((at, node)) = next {
+                    floated = at + 1;
+                    if self.opacity(container, node) < 1.0 {
+                        return Err(self.unsupported(node, "`opacity` of a line around"));
+                    }
+                    if let Some(atom) = atoms.remove(&node) {
+                        let used = used(at);
+                        let wide = self.atom_width(node, &atom, width);
+                        if used == 0.0 || later.is_empty() && used + wide <= room.1 - indent + TINY
+                        {
+                            self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
+                        } else {
+                            later.push((node, atom));
+                        }
+                    }
+                    continue;
+                }
+                match room.2 {
+                    Some(next) if used(end) > room.1 - indent + TINY => y = next - flow_y,
+                    _ => break (room, end, forced),
+                }
+            };
             let last = units.all[start..end]
                 .iter()
                 .rposition(|unit| !is_edge(unit));
@@ -1959,15 +2372,22 @@ impl<'a> Layout<'a> {
                 units: &units.all[start..end],
                 sizes: &sizes[start..end],
                 width,
+                room: room.1,
                 indent,
                 last: forced || end == units.all.len(),
-                place: (place.0, place.1 + y),
+                place: (room.0 - self.flow.0, place.1 + y),
                 before: match out.first {
                     Some(_) => Some((out.notes.below, 0.0)),
                     None => before,
                 },
             };
             y += self.row(&line, &mut atoms, &mut open, &mut out)?;
+            for (node, atom) in later {
+                self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
+            }
+            if let Some(Unit::Break(sides)) = units.all[..end].last() {
+                y = y.max(self.floats_end(*sides) - flow_y);
+            }
             start = end;
         }
         out.height = y;
@@ -1981,7 +2401,7 @@ impl<'a> Layout<'a> {
         let mut last = None;
         let mut has_letters = false;
         for at in start..units.len() {
-            if matches!(units[at], Unit::Break) {
+            if matches!(units[at], Unit::Break(_)) {
                 return (at + 1, true);
             }
             let is_space = matches!(&units[at], Unit::Letters(letters) if letters.space);
@@ -2097,7 +2517,7 @@ impl<'a> Layout<'a> {
         };
         let first = row.units.iter().position(is_shown);
         let last = row.units.iter().rposition(is_shown);
-        let broken = matches!(row.units.last(), Some(Unit::Break));
+        let broken = matches!(row.units.last(), Some(Unit::Break(_)));
         // Spaces at the start and end of a line are not there.
         let is_there = |at: usize| match (&row.units[at], first, last) {
             (Unit::Letters(_), Some(first), Some(last)) => (first..=last).contains(&at),
@@ -2117,7 +2537,7 @@ impl<'a> Layout<'a> {
             .sum::<f64>()
             + hyphen.unwrap_or(0.0);
         let style = self.style(row.container);
-        let mut rest = row.width - row.indent - used;
+        let mut rest = row.room - row.indent - used;
         if rest < -TINY
             && let Some(Unit::Letters(letters)) = last.map(|last| &row.units[last])
         {
@@ -2371,7 +2791,7 @@ impl<'a> Layout<'a> {
                         y: row.place.1,
                     });
                 }
-                Unit::Letters(_) | Unit::Break | Unit::Text(..) => {}
+                Unit::Letters(_) | Unit::Break(_) | Unit::Float(_) | Unit::Text(..) => {}
             }
         }
         for (node, start, first) in started.into_iter().rev() {
@@ -2676,7 +3096,8 @@ impl<'a> Layout<'a> {
                     all.push((face.strike(size), color));
                 }
             }
-            if style.position == Position::Absolute || style.display == Display::InlineBlock {
+            let is_out = style.position == Position::Absolute || self.is_float(one);
+            if is_out || style.display == Display::InlineBlock {
                 break;
             }
             around = self.document.nodes[one].parent;
@@ -2770,13 +3191,26 @@ impl<'a> Layout<'a> {
             return Ok(widths);
         }
         let mut widths: (f64, f64) = (0.0, 0.0);
+        let mut floats = 0.0;
         for child in self.children(node)? {
             let (least, most) = match child {
                 Child::Free(_) => continue,
-                Child::Block(child) => self.outside_widths(child)?,
-                Child::Lines(nodes) => self.line_widths(node, &nodes)?,
+                Child::Block(child) => {
+                    if self.style(child).clear != Clear::None {
+                        floats = 0.0;
+                    }
+                    self.outside_widths(child)?
+                }
+                Child::Lines(ref nodes) => self.line_widths(node, nodes)?,
             };
-            widths = (widths.0.max(least), widths.1.max(most));
+            widths = (widths.0.max(least), widths.1.max(floats + most));
+            if let Child::Lines(nodes) = child {
+                for one in nodes {
+                    if self.is_float(one) {
+                        floats += self.outside_widths(one)?.1;
+                    }
+                }
+            }
         }
         self.widths.insert(node, widths);
         Ok(widths)
@@ -2819,6 +3253,7 @@ impl<'a> Layout<'a> {
         // The width of the line and of its last part that cannot be broken, with and without the spaces
         // at their end.
         let (mut line, mut part, mut spaces) = (0.0, 0.0, 0.0);
+        let mut floats = 0.0;
         for at in 0..units.all.len() {
             let size = match &units.all[at] {
                 Unit::Noted(size) => *size,
@@ -2837,10 +3272,16 @@ impl<'a> Layout<'a> {
                     least = least.max(narrow);
                     wide
                 }
-                Unit::Break => {
+                Unit::Break(_) => {
                     most = most.max(line);
                     least = least.max(part);
                     (line, part, spaces) = (0.0, 0.0, 0.0);
+                    continue;
+                }
+                Unit::Float(node) => {
+                    let (narrow, wide) = self.outside_widths(*node)?;
+                    least = least.max(narrow);
+                    floats += wide;
                     continue;
                 }
                 Unit::Free(_) | Unit::Text(..) => continue,
@@ -2857,7 +3298,7 @@ impl<'a> Layout<'a> {
                 part += size;
             }
         }
-        Ok((least.max(part), most.max(line)))
+        Ok((least.max(part), most.max(line) + floats))
     }
 
     fn image(&mut self, node: usize, link: &str) -> Result<Source, PaintError> {
@@ -3168,7 +3609,9 @@ struct Row<'a> {
     container: usize,
     units: &'a [Unit],
     sizes: &'a [f64],
+    /// Of the box, and what floats leave of that.
     width: f64,
+    room: f64,
     indent: f64,
     /// Whether it is the end of a paragraph, which is not justified.
     last: bool,

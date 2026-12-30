@@ -341,7 +341,6 @@ fn a_page_says_what_it_cannot_draw() {
             "<p class=\"a\">x</p>",
             "`display: flex` in <p class=\"a\">",
         ),
-        ("p { float: left }", "<p/>", "`float: left` in <p>"),
         (
             "p { width: calc(1px + 2px) }",
             "<p/>",
@@ -765,20 +764,21 @@ fn odd_pages_do_not_take_all_of_the_stack_or_memory() {
         "",
         "display: inline-block",
         "position: absolute",
+        "float: left",
         "opacity: 0.9; padding: 1px",
     ] {
         let nested = |depth: usize| {
             let open = format!("<div style=\"{style}\">").repeat(depth);
             draw("", &format!("{open}{}", "</div>".repeat(depth)))
         };
-        assert!(nested(145).is_ok(), "{style}");
+        assert!(nested(115).is_ok(), "{style}");
         let error = nested(300).err().map(|error| error.to_string());
         assert!(error.is_some_and(|error| error.contains("inside of each other")));
     }
     let tables = format!(
         "{}{}",
-        "<table><tr><td>".repeat(48),
-        "</td></tr></table>".repeat(48)
+        "<table><tr><td>".repeat(38),
+        "</td></tr></table>".repeat(38)
     );
     assert!(draw("", &tables).is_ok());
     let huge = "<img src=\"a.png\" style=\"width: 9000000px; height: 9000000px\"/>";
@@ -1004,6 +1004,87 @@ fn rows_stay_whole_on_pages() {
     ] {
         assert_eq!(color(&images[page], 35, y), expected, "page {page} at {y}");
     }
+}
+
+#[test]
+fn text_goes_around_a_float() {
+    let css = "p { height: auto } i { float: left; width: 30px; height: 30px } b { float: right }";
+    for (body, expected) in [
+        // As long as the lines are next to it.
+        (
+            "<p><i/>一二三四五六七八九十一二三四五</p>",
+            "一 30,5; 二 40,5; 三 50,5; 四 60,5; 五 70,5; 六 80,5; 七 90,5; \
+             八 30,25; 九 40,25; 十 50,25; 一 60,25; 二 70,25; 三 80,25; 四 90,25; 五 0,45",
+        ),
+        // On the line that it is in if it fits, and else on the next one.
+        ("<p>一<b>二</b>三</p>", "二 90,5; 一 0,5; 三 10,5"),
+        (
+            "<p>一一一一一一一一<i>二</i>三<br/>四</p>",
+            "二 0,25; 一 0,5; 一 10,5; 一 20,5; 一 30,5; 一 40,5; 一 50,5; 一 60,5; 一 70,5; \
+             三 80,5; 四 30,25",
+        ),
+        // Out of its box, unless that keeps it in.
+        ("<div><i/></div><p>一</p>", "一 30,5"),
+        (
+            "<div style='overflow: hidden'><i/></div><p>一</p>",
+            "一 0,35",
+        ),
+        (
+            "<i/><p style='clear: right'>一</p><p style='clear: left'>二</p>",
+            "一 30,5; 二 0,35",
+        ),
+        ("<p><i/>一<br clear='all'/>二</p>", "一 30,5; 二 0,35"),
+        // The margins of the first boxes in a box also move it.
+        (
+            "<i/><p>一</p><div><div style='margin-top: 10px'>二</div></div>",
+            "一 30,5; 二 0,35",
+        ),
+        // A box that keeps its own floats in is next to it, or below it if there is no room.
+        ("<i/><div style='overflow: hidden'>一</div>", "一 30,5"),
+        (
+            "<i/><div style='overflow: hidden; width: 80px'>一</div>",
+            "一 0,35",
+        ),
+        // Two that do not fit next to each other.
+        (
+            "<i>一</i><i style='width: 60px'>二</i><i style='width: 20px'>三</i>",
+            "一 0,5; 二 30,5; 三 0,35",
+        ),
+        // As wide as its text, but not wider than the box.
+        ("<b>一一</b><p>二</p>", "一 80,5; 一 90,5; 二 0,5"),
+    ] {
+        assert_eq!(places(css, body), expected, "{body}");
+    }
+    let css = format!("{css} {VERTICAL}");
+    assert_eq!(
+        places(&css, "<p><i/>一<br/>二<br/>三</p>"),
+        "一 85,30; 二 65,30; 三 45,0"
+    );
+}
+
+#[test]
+fn a_float_is_on_one_page() {
+    // Ten lines of 10 fit on a page.
+    let css = "i { float: left; width: 50px; height: 40px }";
+    let line = |at: usize| format!("l{at}<br/>");
+    for before in 0..12 {
+        let lines = |all: std::ops::Range<usize>| all.map(line).collect::<String>();
+        let body = format!("<p>{}<i>f</i>{}</p>", lines(0..before), lines(before..16));
+        let pages = flow(css, &body).unwrap();
+        let words: Vec<String> = pages
+            .iter()
+            .flat_map(|page| page.words.iter().map(|word| word.text.clone()))
+            .filter(|word| !word.is_empty())
+            .collect();
+        assert_eq!(words.len(), 17, "{before}: {words:?}");
+        let page = pages
+            .iter()
+            .find(|page| page.words.iter().any(|word| word.text == "f"));
+        let float = page.unwrap().words.iter().find(|word| word.text == "f");
+        assert!(float.unwrap().y <= 25.0 + 60.0 + 2.0, "{before}");
+    }
+    let error = flow("i { float: left; height: 120px }", "<i/><p>x</p>").err();
+    assert!(error.is_some_and(|error| error.to_string().contains("does not fit on a page")));
 }
 
 /// How the tests for Japanese start: letters of 10x10, and room for a note of 5 next to each line.

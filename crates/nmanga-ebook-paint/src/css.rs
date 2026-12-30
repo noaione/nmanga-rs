@@ -12,11 +12,11 @@ use cssparser::{
 
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Collapse, Color, Display, Emphasis,
-    FontStyle, Gradient, Layers, Length, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit,
-    Overflow, OverflowWrap, Place, Position, Property, Quotes, RubyPosition, Say, Set, Shape,
-    TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform, Toward, Transform, Unit,
-    VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Display,
+    Emphasis, Float, FontStyle, Gradient, Layers, Length, LineBreak, LineHeight, ListPlace,
+    ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, RubyPosition,
+    Say, Set, Shape, TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform, Toward,
+    Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -42,7 +42,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("direction", &["ltr"]),
     ("empty-cells", &["show"]),
     ("filter", &["none"]),
-    ("float", &["none"]),
     ("font-feature-settings", &["normal"]),
     ("font-kerning", &["auto", "normal"]),
     ("font-size-adjust", &["none"]),
@@ -988,6 +987,17 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "content" => Set::Content(content(input)?),
         "quotes" => Set::Quotes(quotes(input)?),
         "position" => Set::Position(word(input, Position::parse)?),
+        // Text only goes from the left to the right.
+        "float" => Set::Float(word(input, |word| match word {
+            "inline-start" => Some(Float::Left),
+            "inline-end" => Some(Float::Right),
+            _ => Float::parse(word),
+        })?),
+        "clear" => Set::Clear(word(input, |word| match word {
+            "inline-start" => Some(Clear::Left),
+            "inline-end" => Some(Clear::Right),
+            _ => Clear::parse(word),
+        })?),
         "top" => Set::Top(auto(input)?),
         "right" => Set::Right(auto(input)?),
         "bottom" => Set::Bottom(auto(input)?),

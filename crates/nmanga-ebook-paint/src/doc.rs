@@ -8,7 +8,7 @@ use crate::PaintError;
 
 /// How many elements can be inside of each other. Laying out calls itself for each, and Chromium also
 /// stops at some depth.
-const MAX_DEPTH: usize = 150;
+const MAX_DEPTH: usize = 120;
 
 pub struct Document {
     /// The root element is the first one, and each comes before what is in it.

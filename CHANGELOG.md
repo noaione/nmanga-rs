@@ -9,8 +9,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `epub render` draws the pages without a browser, with all text, SVG and the fonts of the book, also if they
-  are scrambled. It knows fixed pages, rolls and novels, with tables, and also in Japanese with
-  vertical text in both directions and furigana, and says what it cannot draw. `--engine browser` still uses a browser.
+  are scrambled. It knows fixed pages, rolls and novels, with tables and text around images, and also in
+  Japanese with vertical text in both directions and furigana, and says what it cannot draw. `--engine browser` still uses a browser.
 - `epub render` takes more than one book, and only needs `-o` for another folder than one with the name of the
   book. `--pages` draws only some pages.
 - `epub render --dpi` and `--size` say how sharp the pages of a novel are, and `--scale` and `--margin` how
