@@ -15,7 +15,7 @@ use vello_cpu::color::{AlphaColor, ColorSpaceTag, DynamicColor, HueDirection, Sr
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Counters,
+    Auto, BorderStyle, BoxSizing, Break, Caps, CaptionSide, Case, Clear, Collapse, Color, Counters,
     Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Layers, Length, LineBreak, LineHeight,
     LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
     Quotes, Repeat, RubyPosition, Say, Set, Shape, TableLayout, TextAlign, TextCombine,
@@ -50,8 +50,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("font-kerning", &["auto", "normal"]),
     ("font-size-adjust", &["none"]),
     ("font-stretch", &["normal"]),
-    ("font-variant", &["normal", "none"]),
-    ("font-variant-caps", &["normal"]),
     ("font-variant-east-asian", &["normal"]),
     ("font-variant-ligatures", &["normal"]),
     ("font-variant-numeric", &["normal"]),
@@ -717,7 +715,8 @@ fn later(name: &str, text: &str) -> Option<Action> {
             .any(|one| lower.contains(one)),
         "counter-reset" => lower.contains("reversed("),
         "position" => has(&["fixed", "sticky"]),
-        "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
+        "font" => has(&["caption", "icon", "menu", "status-bar"]),
+        "font-variant" | "font-variant-caps" => words.next().is_some(),
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
@@ -766,6 +765,7 @@ fn longhands(name: &str) -> Vec<String> {
     };
     match name {
         "margin" | "padding" => sides(name, ""),
+        "font-variant" => vec!["font-variant-caps".into()],
         "inset" => SIDES.map(str::to_owned).to_vec(),
         "border-width" => sides("border", "-width"),
         "border-style" => sides("border", "-style"),
@@ -795,6 +795,7 @@ fn longhands(name: &str) -> Vec<String> {
         "text-emphasis" => vec!["text-emphasis-style".into(), "text-emphasis-color".into()],
         "font" => [
             "font-style",
+            "font-variant-caps",
             "font-weight",
             "font-size",
             "line-height",
@@ -963,6 +964,11 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
             ])
         }
         "font" => font(input).map(|all| all.map(one).to_vec()),
+        "font-variant" => word(input, |word| match word {
+            "none" => Some(Caps::Normal),
+            _ => Caps::parse(word),
+        })
+        .map(|caps| vec![one(Set::Caps(caps))]),
         "text-decoration" => {
             let (mut all, mut style, mut shade, mut thick) = (None, None, None, None);
             while !input.is_exhausted() {
@@ -1150,6 +1156,7 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "font-size" => Set::FontSize(font_size(input)?),
         "font-weight" => Set::FontWeight(weight(input)?),
         "font-style" => Set::FontStyle(word(input, FontStyle::parse)?),
+        "font-variant-caps" => Set::Caps(word(input, Caps::parse)?),
         "line-height" => Set::LineHeight(line_height(input)?),
         "letter-spacing" => Set::LetterSpacing(spacing(input)?),
         "word-spacing" => Set::WordSpacing(spacing(input)?),
@@ -1861,13 +1868,16 @@ fn line_height(input: &mut Parser) -> Parsed<LineHeight> {
     not_negative(input).map(LineHeight::Is)
 }
 
-fn font(input: &mut Parser) -> Parsed<[Set; 5]> {
-    let (mut style, mut bold) = (FontStyle::Normal, 400);
+fn font(input: &mut Parser) -> Parsed<[Set; 6]> {
+    let (mut style, mut caps, mut bold) = (FontStyle::Normal, Caps::Normal, 400);
+    let is_small = |word: &str| (word == "small-caps").then_some(Caps::Small);
     loop {
         let normal = |input: &mut Parser| input.expect_ident_matching("normal");
         if input.try_parse(normal).is_ok() {
         } else if let Ok(found) = input.try_parse(|input| word(input, FontStyle::parse)) {
             style = found;
+        } else if let Ok(found) = input.try_parse(|input| word(input, is_small)) {
+            caps = found;
         } else if let Ok(found) = input.try_parse(weight) {
             bold = found;
         } else {
@@ -1881,6 +1891,7 @@ fn font(input: &mut Parser) -> Parsed<[Set; 5]> {
     };
     Ok([
         Set::FontStyle(style),
+        Set::Caps(caps),
         Set::FontWeight(bold),
         Set::FontSize(size),
         Set::LineHeight(height),

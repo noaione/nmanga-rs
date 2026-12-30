@@ -1466,6 +1466,33 @@ fn a_list_has_a_counter() {
 }
 
 #[test]
+fn letters_can_be_small_capitals() {
+    let face = "@font-face { font-family: I; src: url(font.ttf) } \
+                @font-face { font-family: S; src: url(square.ttf) }";
+    let word = |css: &str, text: &str| {
+        let css = format!("{face} p {{ height: auto; {css} }}");
+        let page = draw(&css, &format!("<p>{text}</p>")).unwrap();
+        // A letter of another size is a word of its own.
+        let all = page.words.iter();
+        all.fold((String::new(), 0.0), |(text, width), one| {
+            (text + &one.text, width + one.width)
+        })
+    };
+    let wide = |css: &str, text: &str| word(css, text).1;
+    let near = |one: f64, other: f64| (one - other).abs() < 0.01;
+    // One font has its own, which are 10 px wide here.
+    assert_eq!(wide("font: small-caps 10px S", "abc"), 30.0);
+    assert_eq!(wide("font: 10px S", "abc"), 15.0);
+    // The other has none, so they are made from larger ones. The text is what it was.
+    let (text, width) = word("font: small-caps 10px I", "HbH");
+    assert_eq!(text, "HbH");
+    let made = 2.0 * wide("font: 10px I", "H") + wide("font: 7px I", "B");
+    assert!(near(width, made), "{width} and not {made}");
+    let all = wide("font: 10px I; font-variant: all-small-caps", "Hb1");
+    assert!(near(all, wide("font: 7px I", "HB1")));
+}
+
+#[test]
 fn spaces_can_be_kept_in_lines() {
     let words = |look: &str, text: &str| {
         let css = format!("p {{ width: 30px; height: auto; {look} }}");

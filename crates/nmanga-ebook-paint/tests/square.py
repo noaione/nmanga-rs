@@ -47,6 +47,8 @@ font.setupNameTable({"familyName": "Square", "styleName": "Regular"})
 font.setupOS2(sTypoAscender=TOP, sTypoDescender=BOTTOM, usWinAscent=TOP, usWinDescent=-BOTTOM, sxHeight=500)
 font.setupPost(underlinePosition=-100, underlineThickness=100)
 feature = "feature vert { sub open by open.vert; sub close by close.vert; } vert;"
+# A small capital is as wide as two letters.
+feature += "feature smcp { sub half by square; } smcp;"
 addOpenTypeFeaturesFromString(font.font, feature)
 font.font["head"].created = font.font["head"].modified = 0
 font.font.recalcTimestamp = False

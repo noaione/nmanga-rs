@@ -14,7 +14,7 @@ use usvg::{FontData, FontFamily, FontKey, FontResolver};
 use vello_cpu::kurbo::BezPath;
 
 use crate::css::{FontFace, Source};
-use crate::style::{FontStyle, FontUnit, LineHeight, LineStyle, Style, Thickness};
+use crate::style::{Caps, FontStyle, FontUnit, LineHeight, LineStyle, Style, Thickness};
 use crate::{Files, PaintError, open};
 
 /// What has the characters that text fonts do not, such as arrows and stars.
@@ -271,12 +271,33 @@ impl Face {
 
     /// The glyphs for `text` from left to right. Without `ligatures`, each letter has its own.
     pub fn shape(&self, text: &str, size: f64, ligatures: bool) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, ligatures, false)
+        self.place(text, size, ligatures, false, Caps::Normal)
+    }
+
+    /// The same with the small capitals of the font.
+    pub fn shape_small(
+        &self,
+        text: &str,
+        size: f64,
+        ligatures: bool,
+        caps: Caps,
+    ) -> Result<Vec<Glyph>, PaintError> {
+        self.place(text, size, ligatures, false, caps)
+    }
+
+    /// Whether the font has its own small capital for a letter.
+    pub fn has_small(&self, letter: char, caps: Caps) -> Result<bool, PaintError> {
+        let text = letter.to_string();
+        let ids = |caps| {
+            let all = self.place(&text, 1.0, true, false, caps);
+            all.map(|all| all.iter().map(|one| one.id).collect::<Vec<_>>())
+        };
+        Ok(ids(caps)? != ids(Caps::Normal)?)
     }
 
     /// The glyphs for `text` from top to bottom, from the middle of the line. Each advance goes down.
     pub fn shape_down(&self, text: &str, size: f64) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, true, true)
+        self.place(text, size, true, true, Caps::Normal)
     }
 
     fn place(
@@ -285,6 +306,7 @@ impl Face {
         size: f64,
         ligatures: bool,
         down: bool,
+        caps: Caps,
     ) -> Result<Vec<Glyph>, PaintError> {
         let mut buffer = Buffer::new();
         buffer.push_str(text);
@@ -299,10 +321,17 @@ impl Face {
             buffer.set_direction(Direction::TopToBottom);
         }
         let off = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 0, ..);
-        let features = match ligatures {
+        let on = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 1, ..);
+        let mut features = match ligatures {
             true => Vec::new(),
             false => vec![off(b"liga"), off(b"clig")],
         };
+        if caps != Caps::Normal {
+            features.push(on(b"smcp"));
+        }
+        if caps == Caps::AllSmall {
+            features.push(on(b"c2sc"));
+        }
         let options = ShapeOptions::new().features(&features);
         shape(&ShaperFont::new(&self.font), &mut buffer, options)
             .map_err(|error| PaintError::Text(format!("cannot place `{text}`: {error}")))?;
@@ -613,7 +642,10 @@ impl Fonts {
             names.any(|(one, _)| one.eq_ignore_ascii_case(name))
                 || face.post_script_name.eq_ignore_ascii_case(name)
         };
-        let all: Vec<&FaceInfo> = system.faces().filter(is_same).collect();
+        let mut all: Vec<&FaceInfo> = system.faces().filter(is_same).collect();
+        // Of two that look the same the first one is taken. Ornaments can have the name of the letters that
+        // they are for, with one more word in this one.
+        all.sort_by_key(|face| face.post_script_name.len());
         // The narrow ones often have the same name.
         let is_normal = |face: &&FaceInfo| face.stretch == fontdb::Stretch::Normal;
         let normal = all.iter().any(is_normal);

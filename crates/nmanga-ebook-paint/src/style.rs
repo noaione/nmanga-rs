@@ -263,6 +263,7 @@ words! {
         "ridge" Ridge,
     }
     FontStyle { "normal" Normal, "italic" Italic, "oblique" Oblique }
+    Caps { "normal" Normal, "small-caps" Small, "all-small-caps" AllSmall }
     TextAlign {
         "start" Start,
         "left" Left,
@@ -772,6 +773,7 @@ properties! {
     "font-size" FontSize font_size: Length = px(MEDIUM), true;
     "font-weight" FontWeight font_weight: u16 = 400, true;
     "font-style" FontStyle font_style: FontStyle = FontStyle::Normal, true;
+    "font-variant-caps" Caps caps: Caps = Caps::Normal, true;
     "line-height" LineHeight line_height: LineHeight = LineHeight::Normal, true;
     "letter-spacing" LetterSpacing letter_spacing: Length = ZERO, true;
     "word-spacing" WordSpacing word_spacing: Length = ZERO, true;

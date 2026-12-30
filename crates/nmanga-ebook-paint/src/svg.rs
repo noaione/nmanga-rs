@@ -18,7 +18,7 @@ use crate::css::{self, FontFace, Item};
 use crate::doc::{Document, Kind};
 use crate::font::{Chosen, Fonts, TextKind};
 use crate::paint::pixmap;
-use crate::style::{FontStyle, Style};
+use crate::style::{Caps, FontStyle, Style};
 use crate::{Files, PaintError, open};
 
 /// How deep an SVG can have others as images.
@@ -118,6 +118,9 @@ fn inherited(style: &Style) -> Vec<(&'static str, String)> {
         ),
         ("word-spacing", format!("{}px", style.word_spacing.value)),
     ];
+    if style.caps != Caps::Normal {
+        all.push(("font-variant", "small-caps".to_owned()));
+    }
     if !families.is_empty() {
         all.push(("font-family", families.join(", ")));
     }
