@@ -8,7 +8,7 @@ use crate::PaintError;
 use crate::doc::{Document, Kind};
 use crate::style::{
     BorderStyle, CaptionSide, Collapse, Color, Display, Position, Style, Styles, TableLayout, Unit,
-    VerticalAlign, px,
+    VerticalAlign, WritingMode, px,
 };
 
 /// The most that browsers take for `colspan` and `rowspan`.
@@ -85,10 +85,14 @@ impl Border {
             let kind = match one.style {
                 BorderStyle::Hidden => return (f64::INFINITY, 0),
                 BorderStyle::None => 0,
-                BorderStyle::Dotted => 1,
-                BorderStyle::Dashed => 2,
-                BorderStyle::Solid => 3,
-                BorderStyle::Double => 4,
+                BorderStyle::Inset => 1,
+                BorderStyle::Groove => 2,
+                BorderStyle::Outset => 3,
+                BorderStyle::Ridge => 4,
+                BorderStyle::Dotted => 5,
+                BorderStyle::Dashed => 6,
+                BorderStyle::Solid => 7,
+                BorderStyle::Double => 8,
             };
             (one.width, kind)
         };
@@ -982,7 +986,7 @@ impl Layout<'_> {
         if let Some(borders) = &table.borders {
             let lefts: Vec<f64> = lefts.iter().map(|x| x + left).collect();
             let tops: Vec<f64> = tops.iter().map(|y| y + top).collect();
-            out.pieces.extend(borders.pieces(&lefts, &tops));
+            out.pieces.extend(borders.pieces(&lefts, &tops, mode));
         }
         out.height = tops[table.rows.len()] + line;
         let first = Baseline {
@@ -1207,7 +1211,7 @@ fn outside(free: Vec<Free>, rect: Rect) -> Vec<Free> {
 
 impl Borders {
     /// `lefts` and `tops` are where the lines between the columns and rows are.
-    fn pieces(&self, lefts: &[f64], tops: &[f64]) -> Vec<Piece> {
+    fn pieces(&self, lefts: &[f64], tops: &[f64], mode: WritingMode) -> Vec<Piece> {
         let (rows, columns) = (tops.len() - 1, self.columns);
         let across = |row: usize, column: Option<usize>| match column {
             Some(column) if column < columns => self.across(row, column),
@@ -1251,7 +1255,7 @@ impl Borders {
                     width: to - from,
                     height: own.width,
                 };
-                all.extend(own.piece(rect, true));
+                all.extend(own.piece(rect, true, mode));
             }
         }
         for (column, &x) in lefts.iter().enumerate() {
@@ -1269,7 +1273,7 @@ impl Borders {
                     width: own.width,
                     height: to - from,
                 };
-                all.extend(own.piece(rect, false));
+                all.extend(own.piece(rect, false, mode));
             }
         }
         all
@@ -1277,18 +1281,27 @@ impl Borders {
 }
 
 impl Border {
-    fn piece(self, rect: Rect, is_across: bool) -> Option<Piece> {
+    fn piece(self, rect: Rect, is_across: bool, mode: WritingMode) -> Option<Piece> {
         if self.width <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
             return None;
         }
         let color = Color::Rgba(self.color);
-        let mut style = Style::default();
+        // There is no inside and outside between two cells.
+        let kind = match self.style {
+            BorderStyle::Inset => BorderStyle::Ridge,
+            BorderStyle::Outset => BorderStyle::Groove,
+            kind => kind,
+        };
+        let mut style = Style {
+            writing_mode: mode,
+            ..Style::default()
+        };
         let mut sides = [0.0; 4];
         if is_across {
-            (style.border_top_style, style.border_top_color) = (self.style, color);
+            (style.border_top_style, style.border_top_color) = (kind, color);
             sides[0] = self.width;
         } else {
-            (style.border_left_style, style.border_left_color) = (self.style, color);
+            (style.border_left_style, style.border_left_color) = (kind, color);
             sides[3] = self.width;
         }
         Some(Piece::Edge(Rc::new(style), rect, sides))

@@ -185,7 +185,7 @@ later, as the widths differ by a few hundredths of a pixel.
 - Paragraphs, headings, lists, and images between text
 - `text-align` with `justify`, `text-indent`, `line-height`, bold and italic
 - Where a line may break, from `icu_segmenter`
-- Borders of all kinds that are not in 3D, and round corners, but not for images
+- Borders of all kinds and round corners, but not for images
 - Tables as in CSS 2.1 and Chromium, with borders that become one, captions, and cells in more than one row or column.
   None of the books here has one, so they are only compared on pages made for that. A page ends between two rows. A
   header is only on the first page, and a row that is higher than a page is an error if it has more than one cell.
@@ -335,7 +335,6 @@ Novels cannot be compared, as the browser way makes their text white pages.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
   two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.
-- Round corners of a box with borders of more than one color, which are not round yet.
 - Images as a background, and gradients other than `linear-gradient`. Also those behind vertical text, and with a
   place, size or `no-repeat` in `background` itself and not in a property of their own.
 

@@ -358,11 +358,6 @@ fn a_page_says_what_it_cannot_draw() {
             "text that goes another way and is not in a line in <p>",
         ),
         (
-            "p { border-top-style: groove }",
-            "<p/>",
-            "`border-top-style: groove`",
-        ),
-        (
             "p { -webkit-text-stroke: 1px red }",
             "<p/>",
             "`text-stroke: 1px red`",
@@ -413,11 +408,6 @@ fn a_page_says_what_it_cannot_draw() {
             "p { display: table-cell }",
             "<p>x</p>",
             "a part of a table that is not in one in <p>",
-        ),
-        (
-            "",
-            "<table border=\"1\"><tr><td>x</td></tr></table>",
-            "`border: 1px outset` in <table>",
         ),
         (
             "",
@@ -679,6 +669,53 @@ fn a_border_on_one_side_follows_round_corners() {
         (48, 1, WHITE),
     ];
     check(css, "<div/>", &places);
+}
+
+#[test]
+fn each_side_of_a_border_has_its_color() {
+    let css = "body { margin: 0 } div { width: 60px; height: 60px; border: 20px solid; \
+        border-color: red lime blue black }";
+    let [black, dark, light] = [[0; 3], [84; 3], [168; 3]];
+    let sides = [
+        (50, 5, RED),
+        (95, 50, GREEN),
+        (50, 95, BLUE),
+        (5, 50, black),
+    ];
+    check(css, "<div/>", &sides);
+    let round = "<div style='border-radius: 40px'/>";
+    check(css, round, &sides);
+    // They meet on the line between the corners of the box and of what is in it.
+    check(
+        css,
+        round,
+        &[
+            (2, 2, WHITE),
+            (22, 15, RED),
+            (15, 22, black),
+            (77, 15, RED),
+            (15, 78, black),
+        ],
+    );
+    // Black has no shadow, so both of its sides are lighter.
+    let css = "body { margin: 0 } div { width: 80px; height: 80px; border: 10px inset black }";
+    let places = [
+        (50, 5, dark),
+        (5, 50, dark),
+        (95, 50, light),
+        (50, 95, light),
+    ];
+    check(css, "<div/>", &places);
+    let groove = [
+        (50, 2, dark),
+        (50, 7, light),
+        (97, 50, light),
+        (92, 50, dark),
+    ];
+    check(css, "<div style='border-style: groove'/>", &groove);
+    // The light also comes from the top left if the text is vertical.
+    let css = format!("{css} html {{ writing-mode: vertical-rl }}");
+    check(&css, "<div/>", &places);
 }
 
 #[test]

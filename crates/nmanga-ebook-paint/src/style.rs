@@ -185,6 +185,10 @@ words! {
         "double" Double,
         "dashed" Dashed,
         "dotted" Dotted,
+        "inset" Inset,
+        "outset" Outset,
+        "groove" Groove,
+        "ridge" Ridge,
     }
     FontStyle { "normal" Normal, "italic" Italic, "oblique" Oblique }
     TextAlign {

@@ -689,7 +689,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "text-decoration" | "text-decoration-line" => {
             has(&["dashed", "dotted", "double", "wavy", "from-font"]) || has(&["blink"])
         }
-        _ if name.starts_with("border") => has(&["groove", "inset", "outset", "ridge"]),
         // Words for a size, such as `fit-content`.
         _ if name.ends_with("width") || name.ends_with("height") => {
             has(&["fit-content", "max-content", "min-content", "stretch"])

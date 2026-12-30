@@ -7,7 +7,8 @@ use nmanga_image::codec::{self, Image};
 use nmanga_image::resize::{ResizeTarget, resize};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{
-    self, Affine, BezPath, Cap, Ellipse, Point, Rect as Area, Shape, Stroke, StrokeOpts,
+    self, Affine, BezPath, Cap, CubicBez, Ellipse, ParamCurve, PathEl, Point, Rect as Area, Shape,
+    Stroke, StrokeOpts, Vec2,
 };
 use vello_cpu::peniko::{ColorStop, Extend, Gradient, ImageAlphaType, ImageQuality, ImageSampler};
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
@@ -627,7 +628,14 @@ fn look<'a>(
     let all_same = there.iter().all(|&side| colors[side] == color);
     let is_even = border == [border[0]; 4];
     let same_look = there.iter().all(|&side| styles[side] == look);
-    let one_look = all_same && same_look && (is_even || look == BorderStyle::Solid);
+    let is_flat = |style| {
+        !matches!(
+            style,
+            BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge
+        )
+    };
+    let one_look =
+        all_same && same_look && is_flat(look) && (is_even || look == BorderStyle::Solid);
     let is_line = |style| matches!(style, BorderStyle::Dashed | BorderStyle::Dotted);
     if is_round && one_look {
         let ring = |from: f64, to: f64| {
@@ -653,14 +661,37 @@ fn look<'a>(
         return;
     }
 
-    let corners = |part: f64| {
-        let (area, _) = inset(part);
-        [
-            Point::new(area.x0, area.y0),
-            Point::new(area.x1, area.y0),
-            Point::new(area.x1, area.y1),
-            Point::new(area.x0, area.y1),
-        ]
+    // The corners of a box from the top left one, each cut in two where the borders next to it meet.
+    let halves = |part: f64| -> [[CubicBez; 2]; 4] {
+        let (area, sizes) = inset(part);
+        let (outside, inside) = (inset(0.0).0, inset(1.0).0);
+        std::array::from_fn(|at| {
+            let curve = corner(area, sizes[at], at);
+            let (from, to) = (point(outside, at), point(inside, at));
+            // On which side of the line through both corners of the borders it is.
+            let line = to - from;
+            let side = |t: f64| line.cross(curve.eval(t) - from);
+            let (mut low, mut high) = (0.0, 1.0);
+            let first = side(0.0);
+            for _ in 0..24 {
+                let middle = (low + high) / 2.0;
+                match side(middle) * first > 0.0 {
+                    true => low = middle,
+                    false => high = middle,
+                }
+            }
+            [curve.subsegment(0.0..low), curve.subsegment(low..1.0)]
+        })
+    };
+    // The outline of a side, with its half of both corners.
+    let along = |halves: &[[CubicBez; 2]; 4], side: usize| {
+        let (first, last) = (halves[side][1], halves[(side + 1) % 4][0]);
+        let mut path = BezPath::new();
+        path.move_to(first.p0);
+        path.curve_to(first.p1, first.p2, first.p3);
+        path.line_to(last.p0);
+        path.curve_to(last.p1, last.p2, last.p3);
+        path
     };
     let mut path = BezPath::new();
     for side in 0..4 {
@@ -668,38 +699,61 @@ fn look<'a>(
             continue;
         }
         let next = (side + 1) % 4;
-        let mut band = |from: f64, to: f64| {
-            let (outside, inside) = (corners(from), corners(to));
-            path.move_to(outside[side]);
-            path.line_to(outside[next]);
-            path.line_to(inside[next]);
-            path.line_to(inside[side]);
+        let band = |from: f64, to: f64| {
+            let mut path = along(&halves(from), side);
+            let back = along(&halves(to), side).reverse_subpaths();
+            for (at, one) in back.iter().enumerate() {
+                match one {
+                    PathEl::MoveTo(start) if at == 0 => path.line_to(start),
+                    other => path.push(other),
+                }
+            }
             path.close_path();
+            path
         };
+        // The light is at the top left of the page as it is seen.
+        let seen = if style.is_vertical() { next } else { side };
+        let is_dark = |inset: bool| (seen == 0 || seen == 3) == inset;
+        let shade = |inset: bool| shaded(colors[side], is_dark(inset));
         match styles[side] {
             style if is_line(style) => {
-                let mut middle = corners(0.5);
+                let mut line = along(&halves(0.5), side);
                 // Without a border next to it, it still ends inside of the box.
-                let along = (middle[next] - middle[side]).normalize() * (border[side] / 2.0);
-                if styles[side] == BorderStyle::Dotted && border[side] > 3.0 {
+                if !is_round && styles[side] == BorderStyle::Dotted && border[side] > 3.0 {
+                    let middle = inset(0.5).0;
+                    let (mut start, mut end) = (point(middle, side), point(middle, next));
+                    let by = (end - start).normalize() * (border[side] / 2.0);
                     if border[(side + 3) % 4] == 0.0 {
-                        middle[side] += along;
+                        start += by;
                     }
                     if border[next] == 0.0 {
-                        middle[next] -= along;
+                        end -= by;
                     }
+                    line = BezPath::new();
+                    line.move_to(start);
+                    line.line_to(end);
                 }
-                let mut line = BezPath::new();
-                line.move_to(middle[side]);
-                line.line_to(middle[next]);
                 path.extend(dashed(&line, border[side], style));
             }
             BorderStyle::Double if border[side] >= 3.0 => {
                 let line = ((border[side] + 1.0) / 3.0).floor() / border[side];
-                band(0.0, line);
-                band(1.0 - line, 1.0);
+                path.extend(band(0.0, line));
+                path.extend(band(1.0 - line, 1.0));
             }
-            _ => band(0.0, 1.0),
+            style @ (BorderStyle::Inset | BorderStyle::Outset) => {
+                add(What::Shape(
+                    band(0.0, 1.0),
+                    shade(style == BorderStyle::Inset),
+                ));
+            }
+            // One that is thinner has no room for both halves.
+            style @ (BorderStyle::Groove | BorderStyle::Ridge) if border[side] >= 2.0 => {
+                let is_groove = style == BorderStyle::Groove;
+                let half = (border[side] / 2.0).ceil() / border[side];
+                add(What::Shape(band(0.0, half), shade(is_groove)));
+                add(What::Shape(band(half, 1.0), shade(!is_groove)));
+            }
+            _ => path.extend(band(0.0, 1.0)),
         }
         // As one shape, the sides have no line where they meet.
         if !all_same {
@@ -712,39 +766,77 @@ fn look<'a>(
     }
 }
 
+/// The color of a side of a border that looks as if it had a height. The rules are what Chromium 159 does
+/// with 34 colors.
+fn shaded([r, g, b, a]: [u8; 4], is_dark: bool) -> [u8; 4] {
+    let times = |color: [u8; 3], by: fn(f64) -> f64| {
+        let most = f64::from(color.into_iter().max().unwrap_or_default()) / 255.0;
+        color.map(|one| (f64::from(one) * by(most) / most).round() as u8)
+    };
+    let lighter = |color: [u8; 3]| match color {
+        [0, 0, 0] => [84; 3],
+        _ => times(color, |most| (most + 0.33).min(1.0)),
+    };
+    let part = |one: u8| match f64::from(one) / 255.0 {
+        one if one <= 0.04045 => one / 12.92,
+        one => ((one + 0.055) / 1.055).powf(2.4),
+    };
+    let light = 0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b);
+    let color = [r, g, b];
+    let [r, g, b] = match (is_dark, light) {
+        // Nothing is darker than one of these, so both sides get lighter.
+        (true, ..0.0145) => lighter(color),
+        (false, ..0.0145) => lighter(lighter(color)),
+        (true, _) => times(color, |most| (most - 0.33).max(0.0)),
+        (false, ..0.8) => lighter(color),
+        (false, _) => color,
+    };
+    [r, g, b, a]
+}
+
+/// A corner of a box, from the top left one on.
+fn point(area: Area, at: usize) -> Point {
+    match at {
+        0 => Point::new(area.x0, area.y0),
+        1 => Point::new(area.x1, area.y0),
+        2 => Point::new(area.x1, area.y1),
+        _ => Point::new(area.x0, area.y1),
+    }
+}
+
+/// How far the handles of a curve are away for a quarter of a circle.
+const HANDLE: f64 = 0.552_284_75;
+
+/// The curve around a corner of a box, clockwise. One that is not round is only a point.
+fn corner(area: Area, (wide, high): (f64, f64), at: usize) -> CubicBez {
+    let corner = point(area, at);
+    // From the corner to where the curve starts and ends.
+    let (start, end) = match at {
+        0 => ((0.0, high), (wide, 0.0)),
+        1 => ((-wide, 0.0), (0.0, high)),
+        2 => ((0.0, -high), (-wide, 0.0)),
+        _ => ((wide, 0.0), (0.0, -high)),
+    };
+    let (start, end) = (Vec2::from(start), Vec2::from(end));
+    CubicBez::new(
+        corner + start,
+        corner + start * (1.0 - HANDLE),
+        corner + end * (1.0 - HANDLE),
+        corner + end,
+    )
+}
+
 /// A box with round corners, from the top left one on.
-fn rounded(area: Area, corners: [(f64, f64); 4]) -> BezPath {
-    // How far the handles of a curve are away for a quarter of a circle.
-    const HANDLE: f64 = 0.552_284_75;
-    let [a, b, c, d] = corners;
-    let (left, top, right, bottom) = (area.x0, area.y0, area.x1, area.y1);
-    let less = 1.0 - HANDLE;
+fn rounded(area: Area, sizes: [(f64, f64); 4]) -> BezPath {
     let mut path = BezPath::new();
-    path.move_to((left + a.0, top));
-    path.line_to((right - b.0, top));
-    path.curve_to(
-        (right - b.0 * less, top),
-        (right, top + b.1 * less),
-        (right, top + b.1),
-    );
-    path.line_to((right, bottom - c.1));
-    path.curve_to(
-        (right, bottom - c.1 * less),
-        (right - c.0 * less, bottom),
-        (right - c.0, bottom),
-    );
-    path.line_to((left + d.0, bottom));
-    path.curve_to(
-        (left + d.0 * less, bottom),
-        (left, bottom - d.1 * less),
-        (left, bottom - d.1),
-    );
-    path.line_to((left, top + a.1));
-    path.curve_to(
-        (left, top + a.1 * less),
-        (left + a.0 * less, top),
-        (left + a.0, top),
-    );
+    for (at, size) in sizes.into_iter().enumerate() {
+        let curve = corner(area, size, at);
+        match at {
+            0 => path.move_to(curve.p0),
+            _ => path.line_to(curve.p0),
+        }
+        path.curve_to(curve.p1, curve.p2, curve.p3);
+    }
     path.close_path();
     path
 }
