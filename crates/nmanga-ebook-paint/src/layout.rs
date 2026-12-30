@@ -2175,6 +2175,11 @@ impl<'a> Layout<'a> {
             if style.text_transform.kana {
                 out = out.chars().map(full_size).collect();
             }
+            if style.hyphens == Hyphens::Auto
+                && let Some(lang) = hyphenation_lang(self.text_kind(node).language)
+            {
+                out = insert_soft_hyphens(&out, lang);
+            }
             if !out.is_empty() {
                 units.push(Unit::Text(node, out));
             }
@@ -4596,6 +4601,50 @@ fn resolve(size: Auto, whole: Option<f64>) -> Option<f64> {
 }
 
 /// How far `position: relative` moves a box.
+/// Returns the `hypher` language matching a BCP-47 tag, if enabled.
+fn hyphenation_lang(language: &str) -> Option<hypher::Lang> {
+    let bytes = language.trim().as_bytes();
+    if bytes.len() < 2 {
+        return None;
+    }
+    hypher::Lang::from_iso([bytes[0].to_ascii_lowercase(), bytes[1].to_ascii_lowercase()])
+}
+
+/// Inserts soft hyphens into words without explicit ones for `hyphens: auto`.
+fn insert_soft_hyphens(text: &str, lang: hypher::Lang) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        if word.is_empty() {
+            return;
+        }
+        // Explicit soft hyphens take priority over automatic ones for that word.
+        if word.contains('\u{AD}') || word.chars().any(is_wide) {
+            out.push_str(word);
+        } else {
+            let mut first = true;
+            for part in hypher::hyphenate(word, lang) {
+                if !first {
+                    out.push('\u{AD}');
+                }
+                out.push_str(part);
+                first = false;
+            }
+        }
+        word.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_alphabetic() || ch == '\u{AD}' {
+            word.push(ch);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(ch);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// Moves a non-block piece by `(dx, dy)`.
 fn shift_piece(mut piece: Piece, dx: f64, dy: f64) -> Piece {
     let shift = |rect: Rect| Rect {

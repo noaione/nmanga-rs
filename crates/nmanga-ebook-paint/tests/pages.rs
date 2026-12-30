@@ -2651,6 +2651,18 @@ fn missed_spacing_wrapping_and_shape_properties_are_refused() {
     let manual = draw("p { hyphens: manual }", soft).unwrap().words;
     assert_eq!(none.len(), 1, "{none:?}");
     assert_eq!(manual.len(), 2, "{manual:?}");
+    // `hyphens: auto` breaks long words automatically using the document language.
+    let auto = draw(
+        "p { width: 55px; hyphens: auto }",
+        "<p lang='en'>extensive</p>",
+    )
+    .unwrap()
+    .words;
+    assert_eq!(
+        auto.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+        ["exten\u{AD}", "sive"]
+    );
+    assert!(auto[1].y > auto[0].y, "{auto:?}");
 }
 
 #[test]

@@ -346,7 +346,7 @@ Each item is either drawn, partial, or refused:
 
 | # | item | status | notes |
 | --- | --- | --- | --- |
-| 1 | `hyphens` | partial | `none` and `manual` work for soft hyphens. `auto` is accepted and drawn without automatic hyphenation (no dictionary yet; CSS Text allows this), because 6 sandbox books set `-webkit-hyphens: auto; -epub-hyphens: auto;` in `style-reset.css`. |
+| 1 | `hyphens` | partial | `none` and `manual` work for soft hyphens. `auto` uses `hypher` for 11 common languages (`en`, `fr`, `de`, `it`, `es`, `pt`, `nl`, `pl`, `ru`, `uk`, `sv`). CJK (`ja`, `zh`, `ko`) breaks per character via `icu_segmenter` rather than hyphenation. Other languages stay unhyphenated. |
 | 2 | CSS nesting | done | `div { p { … } }`, `&.alt`, `> span`, and nested `@media` / `@supports`. |
 | 3 | closed `<details>` | done | Hides its content (including direct text nodes) and keeps only its first `<summary>`. |
 | 4 | Japanese spacing | refused | `text-autospace`, `text-spacing-trim` and `hanging-punctuation` are refused unless set to their no-op value (`no-autospace`, `normal`, `none`). |
