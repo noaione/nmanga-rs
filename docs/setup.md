@@ -91,29 +91,47 @@ export VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd
 
 ## rendering EPUB pages
 
-Some EPUB files place text on top of their images. `nmanga epub render` draws the pages with
-that text. It takes an `.epub`, or the folder of an unpacked one. It is included in release
-binaries; from source it requires the `epub-render` feature.
-
-`epub render` uses a Chromium, Google Chrome, Microsoft Edge, Vivaldi or Helium that you already
-have. If it does not find yours, or to pick another, set `CHROME` to the path of its program.
-
-Without any of them, it asks in a terminal whether to download Chrome Headless Shell from Google
-(about 100 MB). The [settings](gui.md#settings) of the window can download it too. The browser goes to `~/.cache/nmanga/chromium` on Linux and macOS, or
-`AppData/Local/nmanga/chromium` on Windows, and stays there until you delete that folder. Page
-scripts do not run and nothing outside the book is loaded.
-
-With `--engine nmanga`, `epub render` draws the pages itself and needs no browser. This is new and cannot
-draw every book yet, such as those with tables. A page with something that it does not know fails and says
-what it is, and the others are still saved.
+Many EPUB files are not only images: manga with text on top of the art, and novels. `nmanga epub render`
+draws the pages of those too. It takes `.epub` files, or the folders of unpacked ones. It is included in
+release binaries; from source it requires the `epub-render` feature.
 
 ```sh
-nmanga epub render novel.epub -o pages --engine nmanga --dpi 300
+nmanga epub render novel.epub                    # saves to a folder named novel
+nmanga epub render a.epub b.epub -o out          # saves to out/a and out/b
+nmanga epub render novel.epub -o test -p 20-25   # only a few pages
 ```
 
-A novel has no size for its pages. They get the one that most pages with only an image have, and without such
-images you have to give it with `--default-w` and `--default-h`. `--dpi` makes the text larger or smaller on
-them. At the end it says which fonts of your system it used, as most novels have none.
+Pages with only an image are copied as they are, and text on an image gets the pixels of that image. Other
+pages get the size that most of the images have, or 1200x1800 if there are none. You can change those:
+
+| option | what it changes |
+| --- | --- |
+| `--dpi 600` | How sharp the page is. The text and where a page ends stay the same, as in `pdf render`. A page is 6 inches high |
+| `--size 1400x2000` | The same, but in pixels |
+| `--scale 120%` | How large the text of a novel is |
+| `--margin 5%` | How much room is around the text of a novel, as a part of the width of the page. It is 8% without this |
+
+With `--dpi` or `--size`, the images of a novel keep their pixels and only its text gets more, as making them
+larger would not make them sharper.
+
+Some publishers leave text at the dark gray that black ink has on paper, such as (35, 31, 32). It becomes
+black, unless you use `--no-fix-black`. Images are not changed.
+
+A page with something that nmanga cannot draw yet, such as a table, fails and says what it is. The others are
+still saved. At the end it says which fonts of your system it used, as most novels have none.
+
+### with a browser
+
+`--engine browser` draws the pages with a Chromium, Google Chrome, Microsoft Edge, Vivaldi or Helium that you
+already have. It is there for pages of manga that nmanga cannot draw itself, and makes the text of a novel
+blank pages. If it does not find your browser, or to pick another, set `CHROME` to the path of its program.
+
+Without any of them, it asks in a terminal whether to download Chrome Headless Shell from Google
+(about 100 MB). The [settings](gui.md#settings) of the window can download it too. The browser goes to
+`~/.cache/nmanga/chromium` on Linux and macOS, or `AppData/Local/nmanga/chromium` on Windows, and stays there
+until you delete that folder. Page scripts do not run and nothing outside the book is loaded.
+
+The `load_epub` node of `orchestra` always uses a browser for now.
 
 ## building from source
 

@@ -428,19 +428,14 @@ fn render_needs_only_the_books() {
         let path = home.path().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let page = xhtml("<img src=\"a.jpg\"/>");
-        let mut book = zip::ZipWriter::new(fs::File::create(path).unwrap());
-        for (name, data) in [
+        let files = [
             ("META-INF/container.xml", CONTAINER.into()),
             ("OEBPS/content.opf", package(pages, &[], "now")),
             ("OEBPS/a.xhtml", page.clone()),
             ("OEBPS/b.xhtml", page),
             ("OEBPS/a.jpg", jpg.clone()),
-        ] {
-            let options = zip::write::SimpleFileOptions::default();
-            book.start_file(name, options).unwrap();
-            book.write_all(&data).unwrap();
-        }
-        book.finish().unwrap();
+        ];
+        epub_file(&path, &files);
     };
     book("in/one v1.5.epub", &["a.xhtml", "b.xhtml"]);
     book("in/two.epub", &["a.xhtml", "gone.xhtml"]);

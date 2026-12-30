@@ -195,8 +195,8 @@ nmanga orchestra run pdf.json --set pdf=./v01.pdf --set color_model=./x.mclrpack
   and keep all of their shades, as `optimize` and `posterize` do that. Without another node that writes
   them, the files are large.
 - `load_epub` has two modes. `extract`, the default, takes the images as `epub extract` does. `render`
-  draws the pages as `epub render` does, and needs the size for those that do not give one. The other
-  options of `epub render` are only for that mode.
+  draws the pages as `epub render --engine browser` does, and needs the size for those that do not give
+  one. The other options of it are only for that mode.
 
 ```text
 "load": { "type": "load_epub", "params": { "path": "$epub" } }

@@ -8,15 +8,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `epub render --engine nmanga` draws the pages without a browser, with all text, SVG and the fonts of the
-  book, also if they are scrambled. It knows fixed pages, rolls and novels, also in Japanese with vertical
-  text and furigana, and says what it cannot draw. The browser stays the default.
-- `epub render --dpi` says how large the text of a novel is.
+- `epub render` draws the pages without a browser, with all text, SVG and the fonts of the book, also if they
+  are scrambled. It knows fixed pages, rolls and novels, also in Japanese with vertical text and furigana, and
+  says what it cannot draw. `--engine browser` still uses a browser.
+- `epub render` takes more than one book, and only needs `-o` for another folder than one with the name of the
+  book. `--pages` draws only some pages.
+- `epub render --dpi` and `--size` say how sharp the pages of a novel are, and `--scale` and `--margin` how
+  they look.
+- `epub render` makes text black that a publisher left at the dark gray of black ink on paper, such as
+  (35, 31, 32).
 
 ### Changed
 
-- `epub render` no longer needs `--default-w` and `--default-h` for a book that gives no size, if most of its
-  pages with only an image have the same one.
+- `epub render` no longer needs a size for a book that gives none. It takes the one that most pages with only
+  an image have, or 1200x1800. `--size` replaces `--default-w` and `--default-h`, which are deprecated.
+- `epub render --no-fix-black` replaces `--no-autolevel`, which is deprecated.
 - `epub render` says so if a book is protected against copies.
 - `epub render` uses the first layout, and not the last, if a book gives more than one.
 

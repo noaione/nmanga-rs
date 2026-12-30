@@ -145,7 +145,7 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
 its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
-`epub render` uses it with `--engine nmanga`. With what came later, it draws 76 of the 87 books of the W3C that show
+`epub render` uses it unless a browser is asked for. With what came later, it draws 76 of the 87 books of the W3C that show
 something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
@@ -196,14 +196,29 @@ first of these:
 1. What the user says.
 2. The size that most pages have that are only an image and are not wide. All of those in The Fearsome Witch are 1400
    pixels wide and 1965 to 1991 high. At least half of them have to be within 2% of each other.
-3. Nothing. Then it asks for the size, as `--default-w` and `--default-h` do now.
+3. 1200x1800, and it says so.
 
 All novels end up at 2, also those from Yen Press, which are 1200x1800. A publisher whose images all have other sizes
 ends up at 3.
 
-Text needs to know how large a pixel is. That is 300 DPI if the user does not say another one, so 12 pt are 50 pixels,
-and 1400x1965 is a page of 4.7 by 6.6 inches. Fixed pages do not need it, as they are drawn on their image. One without
-an image is as much larger than its `viewport` as most of the others in the book.
+Text needs to know how large the page is on paper. It is always 6 inches high, so 1800 pixels are 300 DPI and 12 pt are
+50 of them. So the text is as large on the page in each book, and only gets sharper with more pixels:
+
+- `--dpi` and `--size` say how many pixels a page has. Where it ends stays the same, as in `pdf render`.
+- `--scale` and `--margin` say how the page looks, so they change how many there are.
+
+Pages with only an image keep its pixels. Fixed pages do not need any of this, as they are drawn on their image. One
+without an image is as much larger than its `viewport` as most of the others in the book, or has the DPI that was given.
+
+#### black
+
+Some books have the black of a press as the color of their text. In Sora & Haena! it is `#231f1f`, as the text was
+taken from what was made for printing. `pdf fix-black` finds out what black became from the color spaces of the PDF, but
+an EPUB does not have those. So a color of the CSS becomes black if all of its channels are at most 40, and not more
+than 16 apart. That has the blacks of InDesign (35, 31, 32), Japan (35, 24, 21) and Europe (29, 29, 27), and leaves
+`#333` alone, which is meant to be gray. Pixels of images and shapes in an SVG are not changed.
+
+Text that is itself an image with alpha on top of the art is still made black by its pixels, as with a browser.
 
 #### what the book does not say
 
