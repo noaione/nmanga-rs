@@ -565,6 +565,37 @@ fn a_document_that_is_an_svg_is_drawn() {
     assert!(page.over.is_none() && asked.load(Ordering::Relaxed) > 0);
 }
 
+#[test]
+fn the_black_of_a_press_becomes_black() {
+    let text = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title>\
+         <meta name=\"viewport\" content=\"width=60, height=10\"/>\
+         <style>@font-face { font-family: S; src: url(square.ttf) }\
+         body { margin: 0; font: 10px/10px S; color: #231f20 } u { text-decoration: none; color: #333 }\
+         b { font-weight: normal; color: transparent; background: #231815 }\
+         i { font-style: normal; color: #1d1d1b }</style></head>\
+         <body>一<u>一</u><b>一</b><i>一</i></body></html>";
+    let files = |_: &str, link: &str| {
+        let data = fs::read(tests().join(link)).ok()?;
+        let path = link.to_owned();
+        Some(File { path, data })
+    };
+    let options = Options {
+        scale: Scale::Times(1.0),
+        ..Options::default()
+    };
+    let colors = |fix_black: bool| {
+        let mut painter = Painter::default();
+        painter.fix_black = fix_black;
+        let page = painter.paint("page.xhtml", text, &files, options);
+        let page = page.unwrap().image().unwrap();
+        [5, 15, 25, 35].map(|x| color(&page, x, 5))
+    };
+    // Gray that is meant to be gray stays.
+    assert_eq!(colors(true), [[0; 3], [51; 3], [0; 3], [0; 3]]);
+    let paper = [[35, 31, 32], [51; 3], [35, 24, 21], [29, 29, 27]];
+    assert_eq!(colors(false), paper);
+}
+
 /// A test has a small stack, as a thread that draws pages has.
 #[test]
 fn odd_pages_do_not_take_all_of_the_stack_or_memory() {

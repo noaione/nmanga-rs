@@ -177,6 +177,9 @@ impl Paper {
 pub struct Painter {
     /// The language of the book, for text that does not say its own.
     pub language: String,
+    /// Makes colors black that are the dark gray of black ink on paper.
+    // shortcut: not those of shapes in an SVG, which needs a pass through its paints once a book has one.
+    pub fix_black: bool,
     fonts: Fonts,
 }
 
@@ -310,6 +313,9 @@ impl Painter {
         }
         sheets.of_document(document, path)?;
         let mut styles = style::styles(document, &sheets.rules, view)?;
+        if self.fix_black {
+            style::fix_black(&mut styles);
+        }
         let vertical = style::turn(document, &mut styles)?;
         let book = Around {
             faces: &sheets.faces,

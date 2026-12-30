@@ -777,6 +777,25 @@ impl Style {
         }
     }
 
+    /// Makes the black of a press black, wherever it is a color.
+    fn fix_black(&mut self) {
+        for color in [
+            &mut self.color,
+            &mut self.background_color,
+            &mut self.border_top_color,
+            &mut self.border_right_color,
+            &mut self.border_bottom_color,
+            &mut self.border_left_color,
+            &mut self.emphasis_color,
+        ] {
+            if let Color::Rgba([r, g, b, _]) = color
+                && is_press_black([*r, *g, *b])
+            {
+                [*r, *g, *b] = [0; 3];
+            }
+        }
+    }
+
     /// Whether there is something behind what is in it.
     pub fn has_background(&self) -> bool {
         self.rgba(self.background_color)[3] > 0 || !self.background_image.is_empty()
@@ -842,6 +861,32 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
         }
     }
     Ok(mode == WritingMode::Vertical)
+}
+
+/// Whether a color is what black ink is on paper, as a book has it that was exported for a press:
+/// (35, 31, 32) from InDesign, (35, 24, 21) in Japan, (29, 29, 27) in Europe. Lighter ones, such as the
+/// `#333` of many pages, are meant to be gray.
+fn is_press_black(color: [u8; 3]) -> bool {
+    let most = color.into_iter().max().unwrap_or_default();
+    let least = color.into_iter().min().unwrap_or_default();
+    (1..=40).contains(&most) && most - least <= 16
+}
+
+/// Undoes that for all of a page.
+pub fn fix_black(all: &mut Styles) {
+    // A text shares the one of its element, which would be lost for one after the other.
+    let mut last: Option<(Rc<Style>, Rc<Style>)> = None;
+    for style in all.iter_mut().flatten() {
+        let new = match &last {
+            Some((old, new)) if Rc::ptr_eq(old, style) => Rc::clone(new),
+            _ => {
+                let mut new = Style::clone(style);
+                new.fix_black();
+                Rc::new(new)
+            }
+        };
+        last = Some((std::mem::replace(style, Rc::clone(&new)), new));
+    }
 }
 
 /// The look of each node, and none for one that is not there, such as with `display: none`. A text

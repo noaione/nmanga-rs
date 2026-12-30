@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use nmanga_core::archive::decode_name;
+use nmanga_core::number::PageSelection;
 use nmanga_image::levels::PeakOptions;
 use quick_xml::escape;
 use quick_xml::events::{BytesStart, Event};
@@ -39,18 +40,31 @@ pub enum Engine {
 }
 
 /// How `render` draws, which only builds with a browser have. Others can still check it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderOptions {
     pub engine: Engine,
     /// The width and height of a page that does not give them, and of a blank one. `None` is the size that
     /// most of the pages have that are only an image.
     pub default_size: Option<(u32, u32)>,
-    /// How many pixels an inch has, for text that goes on as many pages as it needs.
-    pub dpi: f64,
+    /// How many pixels an inch has, for pages that no image gives a size in pixels. A page with text is 6
+    /// inches high, and has as many pixels as `default_size` without this. Not for a browser.
+    pub dpi: Option<f64>,
+    /// How large text is that goes on as many pages as it needs, where 1 is what the book says. Not for a
+    /// browser.
+    pub scale: f64,
+    /// How much room is around such text, as a part of the width of the page. Not for a browser.
+    pub margin: f64,
+    /// The pages to draw by their numbers in the result, or all of them.
+    pub pages: Option<PageSelection>,
     /// How the black of the text is found, and what is added to it. `None` leaves it as it is.
     pub levels: Option<(PeakOptions, i64)>,
     /// Replace files that are there already.
     pub force: bool,
+}
+
+impl RenderOptions {
+    /// 8% leaves about 57 letters in a line. 6% looks cramped, and 10% loses a line.
+    pub const MARGIN: f64 = 0.08;
 }
 
 /// Why an EPUB could not be read or changed.
@@ -105,7 +119,7 @@ pub enum EpubError {
         name: String,
     },
     #[cfg(feature = "epub-render")]
-    #[error("nothing in {} says how large its pages are, so a size has to be given", path.display())]
+    #[error("nothing in {} says how large its pages are, so it has to be given, such as `--size 1400x2000`", path.display())]
     NoSize { path: PathBuf },
     #[cfg(feature = "epub-render")]
     #[error("cannot start the browser {}: {reason}", path.display())]

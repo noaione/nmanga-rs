@@ -418,3 +418,71 @@ fn render_copies_image_only_pages() {
     run(&format!("{options} -f"));
     assert_eq!(fs::read(out.join("i_0000.jpg")).unwrap(), jpg);
 }
+
+#[cfg(feature = "epub-render")]
+#[test]
+fn render_needs_only_the_books() {
+    let home = TempDir::new().unwrap();
+    let jpg = b"not really a jpeg".to_vec();
+    let book = |name: &str, pages: &[&str]| {
+        let path = home.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let page = xhtml("<img src=\"a.jpg\"/>");
+        let mut book = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, data) in [
+            ("META-INF/container.xml", CONTAINER.into()),
+            ("OEBPS/content.opf", package(pages, &[], "now")),
+            ("OEBPS/a.xhtml", page.clone()),
+            ("OEBPS/b.xhtml", page),
+            ("OEBPS/a.jpg", jpg.clone()),
+        ] {
+            let options = zip::write::SimpleFileOptions::default();
+            book.start_file(name, options).unwrap();
+            book.write_all(&data).unwrap();
+        }
+        book.finish().unwrap();
+    };
+    book("in/one v1.5.epub", &["a.xhtml", "b.xhtml"]);
+    book("in/two.epub", &["a.xhtml", "gone.xhtml"]);
+    book("other/two.epub", &["a.xhtml"]);
+    let run = |books: &[&str], options: &str| {
+        let books = ["render"].iter().chain(books);
+        let paths: Vec<&Path> = books.map(Path::new).collect();
+        on(&home, "epub", &paths, options)
+    };
+    let has = |folder: &str| names(&home.path().join(folder));
+
+    let done = run(&["in/one v1.5.epub"], "");
+    assert_eq!(done.code, Some(0), "{}", done.err);
+    assert_eq!(has("one v1.5"), ["i_0000.jpg", "i_0001.jpg"]);
+
+    // One that fails does not stop the others.
+    let books = ["in/two.epub", "in/one v1.5.epub"];
+    let done = run(&books, "-o all -p 2-3");
+    assert_eq!(done.code, Some(1), "{}", done.err);
+    assert!(done.err.contains("1 of 2 books"), "{}", done.err);
+    assert!(done.err.contains("only 2 pages"), "{}", done.err);
+    assert_eq!(has("all/one v1.5"), ["i_0001.jpg"]);
+
+    for (books, options, problem) in [
+        (
+            &["in/two.epub", "other/two.epub"][..],
+            "",
+            "two of the books",
+        ),
+        (&["in/two.epub"], "-p 9", "none of the pages"),
+        (&["in/two.epub"], "--size 5x", "such as 1400x2000"),
+        (&["in/two.epub"], "--margin 50%", "from 0 to 40"),
+        (&["in/two.epub"], "--dpi 300 --size 5x5", "--size"),
+        (
+            &["in/two.epub"],
+            "--dpi 300 --engine browser",
+            "does nothing",
+        ),
+        (&["in"], "", "need another folder"),
+    ] {
+        let done = run(books, options);
+        assert_ne!(done.code, Some(0), "{options}");
+        assert!(done.err.contains(problem), "{options}: {}", done.err);
+    }
+}

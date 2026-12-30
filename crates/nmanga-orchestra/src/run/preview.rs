@@ -211,7 +211,7 @@ impl Previewer {
     ) -> Result<&Unpacked, RunError> {
         let time = changed(path);
         let render = match node {
-            Node::LoadEpub(settings) => settings.render,
+            Node::LoadEpub(settings) => settings.render.clone(),
             _ => None,
         };
         let is_same = |files: &Unpacked| {

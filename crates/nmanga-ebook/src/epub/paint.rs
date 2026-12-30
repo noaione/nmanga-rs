@@ -14,14 +14,18 @@ use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_image::threads::{limit, share_of};
 use sha1::{Digest, Sha1};
 
-use super::render::{Made, inside, level, only_image, page_size, read, save, say};
+use super::render::{Made, inside, is_picked, level, only_image, page_size, read, save, say};
 use super::{EpubError, Node, Package, PageLayout, RenderOptions, decode, get, resolve, scan};
 
 /// How many pages are drawn at once. Each has all of its pixels in memory.
 const WORKERS: usize = 4;
 
-/// How wide the margins of a page with text are, as a part of its width.
-const MARGIN: f64 = 0.08;
+/// How high a page with text is, in inches. Its text is as large on all of them, however many pixels the
+/// images of the book have.
+const HEIGHT: f64 = 6.0;
+
+/// The size of the pages of a book in which nothing says one, as most novels in English have it.
+const SIZE: (u32, u32) = (1200, 1800);
 
 pub(super) const ENCRYPTION: &str = "META-INF/encryption.xml";
 
@@ -184,12 +188,11 @@ fn each<T: Send>(
 enum Way {
     /// It says how large it is.
     Fixed,
-    /// It is one page of this size, but does not say so.
-    Sized((u32, u32)),
+    /// It is one page of this size, but does not say so. It gets this many pixels from the left to the
+    /// right.
+    Sized((u32, u32), u32),
     /// Its text goes on as many pages as it needs.
     Flows(Paper),
-    /// Nothing says how large its pages are.
-    Unknown,
 }
 
 impl<'a> Book<'a> {
@@ -201,6 +204,7 @@ impl<'a> Book<'a> {
     ) -> Self {
         let mut painter = Painter::default();
         painter.language = package.language.clone().unwrap_or_default();
+        painter.fix_black = options.levels.is_some();
         Self {
             files: Files::new(root, package),
             painter,
@@ -217,13 +221,18 @@ impl<'a> Book<'a> {
         self.painter.taken()
     }
 
-    /// Draws all documents of the spine, and gives what became of each page. `None` if the size of the
-    /// pages is not known.
+    /// The size of pages with text, if nothing says one.
+    pub fn guessed(&self) -> Option<(u32, u32)> {
+        (self.size.get() == Some(&None)).then(|| self.pixels(SIZE))
+    }
+
+    /// Draws the documents of the spine, and gives what became of each page that was picked, and how many
+    /// there are.
     pub fn paint(
         &self,
         cancel: &CancelToken,
         progress: &mut impl FnMut(usize, usize),
-    ) -> Result<Option<Vec<(usize, Made)>>, EpubError> {
+    ) -> Result<(Vec<(usize, Made)>, usize), EpubError> {
         let total = self.package.spine.len();
         if self.package.layouts.first() == Some(&Some(PageLayout::Roll)) {
             // The widest one keeps its pixels, and the others get as wide.
@@ -237,12 +246,9 @@ impl<'a> Book<'a> {
 
         // The number of a page is only known once all before it are counted, which takes much less time
         // than drawing them.
-        let mut counts = vec![Some(1); total];
+        let mut counts = vec![1; total];
         let count = |at| Ok(self.count(at));
         each(total, cancel, count, |at, count| counts[at] = count)?;
-        let Some(counts) = counts.into_iter().collect::<Option<Vec<usize>>>() else {
-            return Ok(None);
-        };
         let mut starts = Vec::with_capacity(total);
         let mut pages = 0;
         for count in counts {
@@ -250,21 +256,37 @@ impl<'a> Book<'a> {
             pages += count;
         }
 
-        let mut made = Vec::with_capacity(pages);
+        let picked = (0..pages).filter(|&number| self.is_picked(number)).count();
+        let mut made = Vec::with_capacity(picked);
         let draw = |at: usize| self.draw(at, starts[at]);
         each(total, cancel, draw, |_, found| {
             made.extend(found);
-            progress(made.len(), pages);
+            progress(made.len(), picked);
         })?;
-        Ok(Some(made))
+        Ok((made, pages))
+    }
+
+    fn is_picked(&self, number: usize) -> bool {
+        is_picked(self.options, number)
     }
 
     /// The size of a page that does not say its own.
-    fn size(&self) -> Option<(u32, u32)> {
+    fn size(&self) -> (u32, u32) {
         let find = || page_size(self.files.root, self.package);
-        *self
+        let size = self
             .size
-            .get_or_init(|| self.options.default_size.or_else(find))
+            .get_or_init(|| self.options.default_size.or_else(find));
+        size.unwrap_or(SIZE)
+    }
+
+    /// How many pixels a page of this size gets, which all have the same shape.
+    fn pixels(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let Some(dpi) = self.options.dpi else {
+            return (width, height);
+        };
+        let high = HEIGHT * dpi;
+        let wide = high * f64::from(width) / f64::from(height);
+        (wide.round().max(1.0) as u32, high.round().max(1.0) as u32)
     }
 
     fn way(&self, at: usize, text: &str) -> Way {
@@ -273,32 +295,30 @@ impl<'a> Book<'a> {
         if layout != Some(PageLayout::Reflowable) && size_of(text).is_some() {
             return Way::Fixed;
         }
-        let Some(size) = self.size() else {
-            return Way::Unknown;
-        };
+        let size = self.size();
+        let pixels = self.pixels(size);
         match layout {
-            Some(PageLayout::Fixed | PageLayout::Roll) => Way::Sized(size),
+            Some(PageLayout::Fixed | PageLayout::Roll) => Way::Sized(size, pixels.0),
             _ => Way::Flows(Paper {
-                size,
-                dpi: self.options.dpi,
-                margin: MARGIN,
+                size: pixels,
+                dpi: f64::from(pixels.1) / HEIGHT * self.options.scale,
+                margin: self.options.margin,
             }),
         }
     }
 
     /// How many pages a document has. One that cannot be drawn takes the number of one.
-    fn count(&self, at: usize) -> Option<usize> {
+    fn count(&self, at: usize) -> usize {
         let (path, Source::Document(text)) = self.source(at) else {
-            return Some(1);
+            return 1;
         };
         let files = |base: &str, link: &str| self.files.open(base, link);
         match self.way(at, &text) {
-            Way::Fixed | Way::Sized(_) => Some(1),
+            Way::Fixed | Way::Sized(..) => 1,
             Way::Flows(paper) => {
                 let count = self.painter.count(path, &text, &files, &paper);
-                Some(count.unwrap_or(1).max(1))
+                count.unwrap_or(1).max(1)
             }
-            Way::Unknown => None,
         }
     }
 
@@ -330,11 +350,15 @@ impl<'a> Book<'a> {
     fn paint_options(&self, way: Way) -> Options {
         let first = Options::default();
         let (view, scale) = match way {
-            Way::Sized((width, height)) => {
+            Way::Sized((width, height), pixels) => {
                 let view = (width.into(), height.into());
-                (Some(view), Scale::Width(width))
+                (Some(view), Scale::Width(pixels))
             }
-            _ => (first.view, first.scale),
+            // A CSS pixel is a 96th of an inch.
+            _ => {
+                let times = self.options.dpi.map(|dpi| Scale::Times(dpi / 96.0));
+                (first.view, times.unwrap_or(first.scale))
+            }
         };
         Options {
             view,
@@ -362,6 +386,10 @@ impl<'a> Book<'a> {
     /// Draws the pages of a document, the first of which has the number `start`.
     fn draw(&self, at: usize, start: usize) -> Result<Vec<(usize, Made)>, EpubError> {
         let (path, source) = self.source(at);
+        let is_one = !matches!(&source, Source::Document(text) if matches!(self.way(at, text), Way::Flows(_)));
+        if is_one && !self.is_picked(start) {
+            return Ok(Vec::new());
+        }
         let fail = |reason| vec![(start, Made::Failed(path.to_owned(), reason))];
         let text = match source {
             Source::Broken(reason) => return Ok(fail(reason)),
@@ -396,20 +424,25 @@ impl<'a> Book<'a> {
         let is_done = |number: usize| self.is_done(&self.target(number, "png"));
         let mut skipped = Vec::new();
         let found = if let Way::Flows(paper) = way {
-            let count = self.painter.count(path, &text, &files, &paper);
-            count.and_then(|count| {
-                let mut goes_on = true;
-                skipped.extend((start..start + count).filter(|&number| is_done(number)));
-                if skipped.len() == count {
-                    return Ok(());
-                }
-                let wants = |number: usize| !skipped.contains(&(start + number));
+            let count = match self.painter.count(path, &text, &files, &paper) {
+                Ok(count) => count,
+                Err(_) if !self.is_picked(start) => return Ok(Vec::new()),
+                Err(error) => return Ok(fail(error.to_string())),
+            };
+            let mut goes_on = true;
+            let picked = (start..start + count).filter(|&number| self.is_picked(number));
+            let (done, left): (Vec<_>, Vec<_>) = picked.partition(|&number| is_done(number));
+            skipped = done;
+            let wants = |number: usize| left.contains(&(start + number));
+            if left.is_empty() {
+                Ok(())
+            } else {
                 self.painter
                     .pages(path, &text, &files, &paper, wants, |number, page| {
                         goes_on = goes_on && keep(start + number, page);
                         Ok(())
                     })
-            })
+            }
         } else if is_done(start) {
             skipped.push(start);
             Ok(())
@@ -511,6 +544,26 @@ mod tests {
         files: &[(&str, Vec<u8>)],
         spine: &[&str],
     ) -> Result<Rendered, EpubError> {
+        let options = RenderOptions {
+            engine: Engine::Nmanga,
+            default_size: None,
+            dpi: None,
+            scale: 1.0,
+            margin: RenderOptions::MARGIN,
+            pages: None,
+            levels: None,
+            force: false,
+        };
+        draw_with(folder, layout, files, spine, &options)
+    }
+
+    fn draw_with(
+        folder: &Path,
+        layout: &str,
+        files: &[(&str, Vec<u8>)],
+        spine: &[&str],
+        options: &RenderOptions,
+    ) -> Result<Rendered, EpubError> {
         let root = folder.join("book");
         fs::create_dir_all(root.join("META-INF")).unwrap();
         let container = "<container><rootfile full-path=\"content.opf\"/></container>";
@@ -529,17 +582,10 @@ mod tests {
              <manifest>{items}</manifest><spine>{order}</spine></package>"
         );
         fs::write(root.join("content.opf"), package).unwrap();
-        let options = RenderOptions {
-            engine: Engine::Nmanga,
-            default_size: None,
-            dpi: 300.0,
-            levels: None,
-            force: false,
-        };
         let cancel = CancelToken::default();
         let out = folder.join("out");
         let browser = || panic!("no browser is needed");
-        render(&root, &out, &options, &cancel, browser, |_, _| ())
+        render(&root, &out, options, &cancel, browser, |_, _| ())
     }
 
     fn page(body: &str) -> Vec<u8> {
@@ -633,6 +679,100 @@ mod tests {
 
         let again = draw(folder, "pre-paginated", &files, &spine);
         assert_eq!((again.rendered, again.copied, again.skipped), (0, 0, 4));
+    }
+
+    #[test]
+    fn dpi_makes_a_novel_sharper_and_scale_makes_its_text_larger() {
+        let font = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nmanga-gui/fonts/Inter.ttf");
+        let style =
+            "<style>@font-face { font-family: A; src: url(a.ttf) } p { font-family: A }</style>";
+        let novel = format!(
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>x</title>{style}</head>\
+             <body>{}</body></html>",
+            "<p>Some words of a novel that are long enough for a few lines.</p>".repeat(60)
+        );
+        let files = [
+            ("a.ttf", fs::read(font).unwrap()),
+            ("cover.png", white((100, 150))),
+            ("novel.xhtml", novel.into_bytes()),
+        ];
+        let first = RenderOptions {
+            engine: Engine::Nmanga,
+            default_size: None,
+            dpi: None,
+            scale: 1.0,
+            margin: RenderOptions::MARGIN,
+            pages: None,
+            levels: None,
+            force: false,
+        };
+        let spine = ["cover.png", "novel.xhtml"];
+        // How many pages it has, and the size of the cover and of a page with text.
+        let draw = |options: &RenderOptions, spine: &[&str]| {
+            let folder = tempfile::TempDir::new().unwrap();
+            let done = draw_with(folder.path(), "reflowable", &files, spine, options).unwrap();
+            assert_eq!(done.failed, []);
+            let sizes = [0, 1].map(|at| size(folder.path(), &format!("i_{at:04}.png")));
+            (done, sizes)
+        };
+        let (plain, sizes) = draw(&first, &spine);
+        assert_eq!(sizes, [(100, 150); 2]);
+        assert!(plain.total > 3, "{plain:?}");
+        assert_eq!(plain.guessed, None);
+
+        // The same pages with more pixels, while the cover keeps its own.
+        let sharp = RenderOptions {
+            dpi: Some(50.0),
+            ..first.clone()
+        };
+        let (sharp, sizes) = draw(&sharp, &spine);
+        assert_eq!(
+            (sharp.total, sizes),
+            (plain.total, [(100, 150), (200, 300)])
+        );
+        let exact = RenderOptions {
+            default_size: Some((200, 300)),
+            ..first.clone()
+        };
+        assert_eq!(draw(&exact, &spine).0.total, plain.total);
+
+        let large = RenderOptions {
+            scale: 1.5,
+            ..first.clone()
+        };
+        assert!(draw(&large, &spine).0.total > plain.total);
+        let wide = RenderOptions {
+            margin: 0.25,
+            ..first.clone()
+        };
+        assert!(draw(&wide, &spine).0.total > plain.total);
+
+        // Only the pages that were picked, with the numbers that they have in the book.
+        let folder = tempfile::TempDir::new().unwrap();
+        let picked = RenderOptions {
+            pages: Some("2,4".parse().unwrap()),
+            ..first.clone()
+        };
+        let done = draw_with(folder.path(), "reflowable", &files, &spine, &picked).unwrap();
+        assert_eq!(
+            (done.rendered, done.copied, done.total),
+            (2, 0, plain.total)
+        );
+        let mut names: Vec<_> = fs::read_dir(folder.path().join("out")).unwrap().collect();
+        names.sort_by_key(|one| one.as_ref().unwrap().file_name());
+        let names: Vec<_> = names
+            .into_iter()
+            .map(|one| one.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["i_0001.png", "i_0003.png"]);
+
+        // Nothing says how large it is.
+        let small = RenderOptions {
+            dpi: Some(75.0),
+            ..first
+        };
+        let (done, sizes) = draw(&small, &["novel.xhtml"]);
+        assert_eq!((done.guessed, sizes), (Some((300, 450)), [(300, 450); 2]));
     }
 
     #[test]

@@ -108,6 +108,10 @@ pub struct Rendered {
     pub copied: usize,
     /// Files that were there already, and were left as they are.
     pub skipped: usize,
+    /// How many pages the book has, also those that were not picked.
+    pub total: usize,
+    /// The size that pages with text got, if nothing in the book says one.
+    pub guessed: Option<(u32, u32)>,
     /// Pages with no image, which became white.
     pub blank: Vec<String>,
     /// Pages that could not be drawn, and why.
@@ -167,6 +171,7 @@ pub fn render(
     let mut made = match options.engine {
         Engine::Browser => {
             let size = options.default_size.or_else(|| page_size(&root, &package));
+            done.total = package.spine.len();
             browse(
                 &root,
                 &package,
@@ -179,9 +184,11 @@ pub fn render(
         }
         Engine::Nmanga => {
             let book = Book::new(&root, &package, output, options);
-            let made = book.paint(cancel, &mut progress)?;
+            let (made, total) = book.paint(cancel, &mut progress)?;
             done.fonts = book.fonts();
-            made.ok_or_else(no_size)?
+            done.guessed = book.guessed();
+            done.total = total;
+            made
         }
     };
     // They are not always finished in order.
@@ -232,6 +239,12 @@ fn most_common(sizes: &[(u32, u32)]) -> Option<(u32, u32)> {
     (around(*best) * 2 >= sizes.len()).then_some(*best)
 }
 
+/// Whether the page with this number from 0 is one to draw.
+pub(super) fn is_picked(options: &RenderOptions, number: usize) -> bool {
+    let pages = options.pages.as_ref();
+    pages.is_none_or(|pages| u32::try_from(number + 1).is_ok_and(|number| pages.contains(number)))
+}
+
 /// Draws the pages with the browser that `find` gives.
 fn browse(
     root: &Path,
@@ -243,7 +256,9 @@ fn browse(
     progress: &mut impl FnMut(usize, usize),
 ) -> Result<Vec<(usize, Made)>, EpubError> {
     let exists = |name: &str| inside(root, name).is_some();
-    let pages = &package.spine;
+    let is_picked = |number: usize| is_picked(options, number);
+    let pages = package.spine.iter().enumerate();
+    let pages: Vec<_> = pages.filter(|(number, _)| is_picked(*number)).collect();
     let mut browser = None;
     // The browser goes on with the next page while the text is put on the image of the last ones.
     thread::scope(|scope| {
@@ -273,7 +288,7 @@ fn browse(
         drop(waiting);
 
         let mut made = Vec::new();
-        for (number, page) in pages.iter().enumerate() {
+        for &(number, page) in &pages {
             let mut start = || -> Result<Option<Made>, EpubError> {
                 let failed = |name: &str, reason| Ok(Some(Made::Failed(name.to_owned(), reason)));
                 let path = match page {
@@ -917,7 +932,10 @@ mod tests {
         let options = RenderOptions {
             engine: Engine::Browser,
             default_size: Some((40, 60)),
-            dpi: 300.0,
+            dpi: None,
+            scale: 1.0,
+            margin: RenderOptions::MARGIN,
+            pages: None,
             levels: None,
             force: false,
         };
