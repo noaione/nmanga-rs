@@ -104,8 +104,16 @@ Without any of them, it asks in a terminal whether to download Chrome Headless S
 scripts do not run and nothing outside the book is loaded.
 
 With `--engine nmanga`, `epub render` draws the pages itself and needs no browser. This is new and cannot
-draw every book yet. A page with something that it does not know fails and says what it is, and the others
-are still saved.
+draw every book yet, such as novels in Japanese. A page with something that it does not know fails and says
+what it is, and the others are still saved.
+
+```sh
+nmanga epub render novel.epub -o pages --engine nmanga --dpi 300
+```
+
+A novel has no size for its pages. They get the one that most pages with only an image have, and without such
+images you have to give it with `--default-w` and `--default-h`. `--dpi` makes the text larger or smaller on
+them. At the end it says which fonts of your system it used, as most novels have none.
 
 ## building from source
 

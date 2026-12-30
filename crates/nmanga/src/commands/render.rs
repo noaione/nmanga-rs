@@ -39,22 +39,32 @@ pub struct Render {
     epub: PathBuf,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
-    /// The width of a page that does not give one, and of a blank one
+    /// The width of a page that does not give one. The default is that of most pages with only an image
     #[arg(
         long,
         value_name = SIDE,
         value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SIDE)),
-        allow_negative_numbers = true
+        allow_negative_numbers = true,
+        requires = "default_h"
     )]
-    default_w: u32,
-    /// The height of a page that does not give one, and of a blank one
+    default_w: Option<u32>,
+    /// The height of a page that does not give one
     #[arg(
         long,
         value_name = SIDE,
         value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SIDE)),
-        allow_negative_numbers = true
+        allow_negative_numbers = true,
+        requires = "default_w"
     )]
-    default_h: u32,
+    default_h: Option<u32>,
+    /// How many pixels an inch has, which text without its own page needs. It is 12 pt large
+    #[arg(
+        long,
+        value_name = "INTEGER RANGE 72<=x<=1200",
+        value_parser = clap::value_parser!(u32).range(72..=1200),
+        default_value_t = 300
+    )]
+    dpi: u32,
     /// The darkest black of the text that is leveled
     #[arg(
         long,
@@ -116,7 +126,8 @@ impl Render {
         };
         let options = RenderOptions {
             engine: self.engine.into(),
-            default_size: (self.default_w, self.default_h),
+            default_size: self.default_w.zip(self.default_h),
+            dpi: self.dpi.into(),
             levels: (!self.no_autolevel).then_some((peaks, self.peak_offset)),
             force: self.force.force,
         };
@@ -171,6 +182,16 @@ impl Render {
                 "Saved {} to {}{made}",
                 plural(total, "page"),
                 output.display()
+            ));
+        }
+        if !found.fonts.is_empty() {
+            let fonts = found
+                .fonts
+                .iter()
+                .map(|(name, font)| format!("{font} for {name}"));
+            console::info(&format!(
+                "Text without its own font has {}",
+                console::few(fonts)
             ));
         }
         if found.skipped > 0 {

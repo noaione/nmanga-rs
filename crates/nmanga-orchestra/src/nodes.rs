@@ -1513,7 +1513,8 @@ fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
         path,
         render: Some(RenderOptions {
             engine: Engine::default(),
-            default_size: (width, height),
+            default_size: Some((width, height)),
+            dpi: 300.0,
             levels: (!args.flag("no_autolevel")).then_some((peaks, offset)),
             force: false,
         }),

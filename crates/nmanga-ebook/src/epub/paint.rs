@@ -2,28 +2,32 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread;
 
 use nmanga_core::cancel::CancelToken;
-use nmanga_ebook_paint::{File, Options, Painter, Scale};
+use nmanga_ebook_paint::{File, Options, Page, Painter, Paper, Scale, size_of};
 use nmanga_image::codec;
 use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_image::threads::{limit, share_of};
 use sha1::{Digest, Sha1};
 
-use super::render::{Made, inside, level, only_image, read, save, say};
+use super::render::{Made, inside, level, only_image, page_size, read, save, say};
 use super::{EpubError, Node, Package, PageLayout, RenderOptions, decode, get, resolve, scan};
 
 /// How many pages are drawn at once. Each has all of its pixels in memory.
 const WORKERS: usize = 4;
 
-const ENCRYPTION: &str = "META-INF/encryption.xml";
+/// How wide the margins of a page with text are, as a part of its width.
+const MARGIN: f64 = 0.08;
+
+pub(super) const ENCRYPTION: &str = "META-INF/encryption.xml";
 
 /// How the start of a font is scrambled, so that nobody can copy it out of the book as it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Scramble {
+pub(super) enum Scramble {
     /// The one of the specification.
     Idpf,
     /// The older one of Adobe.
@@ -39,37 +43,43 @@ struct Files<'a> {
     identifier: &'a str,
 }
 
+/// The files of the book in `root` that are not as they should be, by their paths.
+pub(super) fn scrambled(root: &Path) -> HashMap<String, Scramble> {
+    let mut all = HashMap::new();
+    let text = read(root, ENCRYPTION).and_then(|data| decode(&data));
+    let Some(found) = text else {
+        return all;
+    };
+    let mut kind = Scramble::Unknown;
+    // What was found before a mistake still counts.
+    let _ = scan(&found.text, |_, node| {
+        let Node::Element {
+            name, attributes, ..
+        } = node
+        else {
+            return;
+        };
+        if name == "EncryptionMethod" {
+            kind = match get(attributes, "Algorithm").as_deref() {
+                Some("http://www.idpf.org/2008/embedding") => Scramble::Idpf,
+                Some("http://ns.adobe.com/pdf/enc#RC") => Scramble::Adobe,
+                _ => Scramble::Unknown,
+            };
+        } else if name == "CipherReference"
+            && let Some(link) = get(attributes, "URI")
+            && let Some(path) = resolve("", &link, |_| true)
+        {
+            all.insert(path, kind);
+        }
+    });
+    all
+}
+
 impl<'a> Files<'a> {
     fn new(root: &'a Path, package: &'a Package) -> Self {
-        let mut scrambled = HashMap::new();
-        let text = read(root, ENCRYPTION).and_then(|data| decode(&data));
-        if let Some(found) = text {
-            let mut kind = Scramble::Unknown;
-            // What was found before a mistake still counts.
-            let _ = scan(&found.text, |_, node| {
-                let Node::Element {
-                    name, attributes, ..
-                } = node
-                else {
-                    return;
-                };
-                if name == "EncryptionMethod" {
-                    kind = match get(attributes, "Algorithm").as_deref() {
-                        Some("http://www.idpf.org/2008/embedding") => Scramble::Idpf,
-                        Some("http://ns.adobe.com/pdf/enc#RC") => Scramble::Adobe,
-                        _ => Scramble::Unknown,
-                    };
-                } else if name == "CipherReference"
-                    && let Some(link) = get(attributes, "URI")
-                    && let Some(path) = resolve("", &link, |_| true)
-                {
-                    scrambled.insert(path, kind);
-                }
-            });
-        }
         Self {
             root,
-            scrambled,
+            scrambled: scrambled(root),
             identifier: package.identifier.as_deref().unwrap_or_default(),
         }
     }
@@ -124,49 +134,17 @@ enum Source {
     Broken(String),
 }
 
-struct Book<'a> {
+/// A book that is drawn, see [`Book::paint`].
+pub(super) struct Book<'a> {
     files: Files<'a>,
     painter: Painter,
     package: &'a Package,
     output: &'a Path,
     options: &'a RenderOptions,
     /// How wide all parts of a roll are, in pixels.
-    roll: Option<u32>,
-}
-
-/// Draws all pages of the spine. The number of each one is that in the spine.
-pub(super) fn paint(
-    root: &Path,
-    package: &Package,
-    output: &Path,
-    options: &RenderOptions,
-    cancel: &CancelToken,
-    progress: &mut impl FnMut(usize, usize),
-) -> Result<Vec<(usize, Made)>, EpubError> {
-    let mut book = Book {
-        files: Files::new(root, package),
-        painter: Painter::default(),
-        package,
-        output,
-        options,
-        roll: None,
-    };
-    let total = package.spine.len();
-    if package.layouts.first() == Some(&Some(PageLayout::Roll)) {
-        // The widest one keeps its pixels, and the others get as wide.
-        let mut most = None;
-        let width = |at| Ok(book.width(at));
-        each(total, cancel, width, |_, width| most = most.max(width))?;
-        book.roll = most;
-    }
-
-    let mut made = Vec::with_capacity(total);
-    let page = |at| book.page(at);
-    each(total, cancel, page, |at, page| {
-        made.push((at, page));
-        progress(made.len(), total);
-    })?;
-    Ok(made)
+    roll: OnceLock<u32>,
+    /// The size of a page that does not say its own, if anything does.
+    size: OnceLock<Option<(u32, u32)>>,
 }
 
 /// Does `work` for each number below `total` on a few threads. `done` gets the results as they come.
@@ -201,7 +179,129 @@ fn each<T: Send>(
     })
 }
 
-impl Book<'_> {
+/// How a document becomes pages.
+#[derive(Clone, Copy)]
+enum Way {
+    /// It says how large it is.
+    Fixed,
+    /// It is one page of this size, but does not say so.
+    Sized((u32, u32)),
+    /// Its text goes on as many pages as it needs.
+    Flows(Paper),
+    /// Nothing says how large its pages are.
+    Unknown,
+}
+
+impl<'a> Book<'a> {
+    pub fn new(
+        root: &'a Path,
+        package: &'a Package,
+        output: &'a Path,
+        options: &'a RenderOptions,
+    ) -> Self {
+        let mut painter = Painter::default();
+        painter.language = package.language.clone().unwrap_or_default();
+        Self {
+            files: Files::new(root, package),
+            painter,
+            package,
+            output,
+            options,
+            roll: OnceLock::new(),
+            size: OnceLock::new(),
+        }
+    }
+
+    /// What the text without its own font was drawn with.
+    pub fn fonts(&self) -> Vec<(String, String)> {
+        self.painter.taken()
+    }
+
+    /// Draws all documents of the spine, and gives what became of each page. `None` if the size of the
+    /// pages is not known.
+    pub fn paint(
+        &self,
+        cancel: &CancelToken,
+        progress: &mut impl FnMut(usize, usize),
+    ) -> Result<Option<Vec<(usize, Made)>>, EpubError> {
+        let total = self.package.spine.len();
+        if self.package.layouts.first() == Some(&Some(PageLayout::Roll)) {
+            // The widest one keeps its pixels, and the others get as wide.
+            let mut most = None;
+            let width = |at| Ok(self.width(at));
+            each(total, cancel, width, |_, width| most = most.max(width))?;
+            if let Some(most) = most {
+                self.roll.get_or_init(|| most);
+            }
+        }
+
+        // The number of a page is only known once all before it are counted, which takes much less time
+        // than drawing them.
+        let mut counts = vec![Some(1); total];
+        let count = |at| Ok(self.count(at));
+        each(total, cancel, count, |at, count| counts[at] = count)?;
+        let Some(counts) = counts.into_iter().collect::<Option<Vec<usize>>>() else {
+            return Ok(None);
+        };
+        let mut starts = Vec::with_capacity(total);
+        let mut pages = 0;
+        for count in counts {
+            starts.push(pages);
+            pages += count;
+        }
+
+        let mut made = Vec::with_capacity(pages);
+        let draw = |at: usize| self.draw(at, starts[at]);
+        each(total, cancel, draw, |_, found| {
+            made.extend(found);
+            progress(made.len(), pages);
+        })?;
+        Ok(Some(made))
+    }
+
+    /// The size of a page that does not say its own.
+    fn size(&self) -> Option<(u32, u32)> {
+        let find = || page_size(self.files.root, self.package);
+        *self
+            .size
+            .get_or_init(|| self.options.default_size.or_else(find))
+    }
+
+    fn way(&self, at: usize, text: &str) -> Way {
+        let layout = self.package.layouts[at];
+        // Only one that is said to flow does if it has a size.
+        if layout != Some(PageLayout::Reflowable) && size_of(text).is_some() {
+            return Way::Fixed;
+        }
+        let Some(size) = self.size() else {
+            return Way::Unknown;
+        };
+        match layout {
+            Some(PageLayout::Fixed | PageLayout::Roll) => Way::Sized(size),
+            _ => Way::Flows(Paper {
+                size,
+                dpi: self.options.dpi,
+                margin: MARGIN,
+            }),
+        }
+    }
+
+    /// How many pages a document has. One that cannot be drawn takes the number of one.
+    fn count(&self, at: usize) -> Option<usize> {
+        let (path, Source::Document(text)) = self.source(at) else {
+            return Some(1);
+        };
+        let files = |base: &str, link: &str| self.files.open(base, link);
+        match self.way(at, &text) {
+            Way::Fixed | Way::Sized(_) => Some(1),
+            Way::Flows(paper) => {
+                let count = self.painter.count(path, &text, &files, &paper);
+                Some(count.unwrap_or(1).max(1))
+            }
+            Way::Unknown => None,
+        }
+    }
+
     /// The path of a page, and what it is.
     fn source(&self, at: usize) -> (&str, Source) {
         let path = match &self.package.spine[at] {
@@ -227,12 +327,18 @@ impl Book<'_> {
         (path, source)
     }
 
-    fn paint_options(&self) -> Options {
-        let (width, height) = self.options.default_size;
+    fn paint_options(&self, way: Way) -> Options {
         let first = Options::default();
+        let (view, scale) = match way {
+            Way::Sized((width, height)) => {
+                let view = (width.into(), height.into());
+                (Some(view), Scale::Width(width))
+            }
+            _ => (first.view, first.scale),
+        };
         Options {
-            view: Some((width.into(), height.into())),
-            scale: self.roll.map_or(first.scale, Scale::Width),
+            view,
+            scale: self.roll.get().map_or(scale, |&width| Scale::Width(width)),
         }
     }
 
@@ -245,33 +351,83 @@ impl Book<'_> {
             }
             (path, Source::Document(text)) => {
                 let files = |base: &str, link: &str| self.files.open(base, link);
-                let size = self
-                    .painter
-                    .size(path, &text, &files, self.paint_options())
-                    .ok()?;
-                Some(size.0)
+                let options = self.paint_options(self.way(at, &text));
+                let size = self.painter.size(path, &text, &files, options);
+                Some(size.ok()?.0)
             }
             (_, Source::Broken(_)) => None,
         }
     }
 
-    fn page(&self, at: usize) -> Result<Made, EpubError> {
+    /// Draws the pages of a document, the first of which has the number `start`.
+    fn draw(&self, at: usize, start: usize) -> Result<Vec<(usize, Made)>, EpubError> {
         let (path, source) = self.source(at);
-        let made = match source {
-            Source::Broken(reason) => Err(reason),
-            Source::Image(file) => self.copy(at, &file)?,
-            Source::Document(text) => {
-                let target = self.target(at, "png");
-                if self.is_done(&target) {
-                    return Ok(Made::Skipped);
+        let fail = |reason| vec![(start, Made::Failed(path.to_owned(), reason))];
+        let text = match source {
+            Source::Broken(reason) => return Ok(fail(reason)),
+            Source::Image(file) => {
+                return Ok(match self.copy(start, &file)? {
+                    Ok(made) => vec![(start, made)],
+                    Err(reason) => fail(reason),
+                });
+            }
+            Source::Document(text) => text,
+        };
+        let way = self.way(at, &text);
+        let files = |base: &str, link: &str| self.files.open(base, link);
+        let mut made = Vec::new();
+        let mut problem = None;
+        let mut keep = |number: usize, page: Page| match self.finish(page) {
+            Ok(data) => match save(&self.target(number, "png"), &data) {
+                Ok(()) => {
+                    made.push((number, Made::Rendered));
+                    true
                 }
-                match self.draw(path, &text) {
-                    Ok(data) => save(&target, &data).map(|()| Ok(Made::Rendered))?,
-                    Err(reason) => Err(reason),
+                Err(error) => {
+                    problem = Some(error);
+                    false
                 }
+            },
+            Err(reason) => {
+                made.push((number, Made::Failed(path.to_owned(), reason)));
+                true
             }
         };
-        Ok(made.unwrap_or_else(|reason| Made::Failed(path.to_owned(), reason)))
+        let is_done = |number: usize| self.is_done(&self.target(number, "png"));
+        let mut skipped = Vec::new();
+        let found = if let Way::Flows(paper) = way {
+            let count = self.painter.count(path, &text, &files, &paper);
+            count.and_then(|count| {
+                let mut goes_on = true;
+                skipped.extend((start..start + count).filter(|&number| is_done(number)));
+                if skipped.len() == count {
+                    return Ok(());
+                }
+                let wants = |number: usize| !skipped.contains(&(start + number));
+                self.painter
+                    .pages(path, &text, &files, &paper, wants, |number, page| {
+                        goes_on = goes_on && keep(start + number, page);
+                        Ok(())
+                    })
+            })
+        } else if is_done(start) {
+            skipped.push(start);
+            Ok(())
+        } else {
+            let options = self.paint_options(way);
+            let page = self.painter.paint(path, &text, &files, options);
+            page.map(|page| {
+                keep(start, page);
+            })
+        };
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+        if let Err(error) = found {
+            return Ok(fail(error.to_string()));
+        }
+        made.extend(skipped.into_iter().map(|number| (number, Made::Skipped)));
+        Ok(made)
     }
 
     fn target(&self, number: usize, extension: &str) -> PathBuf {
@@ -287,7 +443,7 @@ impl Book<'_> {
         let Some(data) = read(self.files.root, file) else {
             return Ok(Err(format!("{file} cannot be read")));
         };
-        if let Some(width) = self.roll {
+        if let Some(&width) = self.roll.get() {
             let image = match codec::open_bytes(data.clone()) {
                 Ok(image) => image,
                 Err(error) => return Ok(Err(format!("{file} cannot be read: {error}"))),
@@ -314,12 +470,7 @@ impl Book<'_> {
     }
 
     /// The page as a PNG.
-    fn draw(&self, path: &str, text: &str) -> Result<Vec<u8>, String> {
-        let files = |base: &str, link: &str| self.files.open(base, link);
-        let mut page = self
-            .painter
-            .paint(path, text, &files, self.paint_options())
-            .map_err(say)?;
+    fn finish(&self, mut page: Page) -> Result<Vec<u8>, String> {
         if let (Some(_), Some((peaks, offset))) = (&page.under, self.options.levels)
             && let Some(over) = page.over.take()
         {
@@ -351,6 +502,15 @@ mod tests {
 
     /// Makes a book of these files, in the order of `spine`, and draws it.
     fn draw(folder: &Path, layout: &str, files: &[(&str, Vec<u8>)], spine: &[&str]) -> Rendered {
+        try_draw(folder, layout, files, spine).unwrap()
+    }
+
+    fn try_draw(
+        folder: &Path,
+        layout: &str,
+        files: &[(&str, Vec<u8>)],
+        spine: &[&str],
+    ) -> Result<Rendered, EpubError> {
         let root = folder.join("book");
         fs::create_dir_all(root.join("META-INF")).unwrap();
         let container = "<container><rootfile full-path=\"content.opf\"/></container>";
@@ -371,14 +531,15 @@ mod tests {
         fs::write(root.join("content.opf"), package).unwrap();
         let options = RenderOptions {
             engine: Engine::Nmanga,
-            default_size: (40, 60),
+            default_size: None,
+            dpi: 300.0,
             levels: None,
             force: false,
         };
         let cancel = CancelToken::default();
         let out = folder.join("out");
         let browser = || panic!("no browser is needed");
-        render(&root, &out, &options, &cancel, browser, |_, _| ()).unwrap()
+        render(&root, &out, &options, &cancel, browser, |_, _| ())
     }
 
     fn page(body: &str) -> Vec<u8> {

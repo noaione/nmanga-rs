@@ -42,8 +42,11 @@ pub enum Engine {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderOptions {
     pub engine: Engine,
-    /// The width and height of a page that does not give them, and of a blank one.
-    pub default_size: (u32, u32),
+    /// The width and height of a page that does not give them, and of a blank one. `None` is the size that
+    /// most of the pages have that are only an image.
+    pub default_size: Option<(u32, u32)>,
+    /// How many pixels an inch has, for text that goes on as many pages as it needs.
+    pub dpi: f64,
     /// How the black of the text is found, and what is added to it. `None` leaves it as it is.
     pub levels: Option<(PeakOptions, i64)>,
     /// Replace files that are there already.
@@ -90,6 +93,9 @@ pub enum EpubError {
          Edge, Vivaldi or Helium, or set the CHROME environment variable to its program"
     )]
     NoBrowser,
+    #[cfg(feature = "epub-render")]
+    #[error("nothing in {} says how large its pages are, so a size has to be given", path.display())]
+    NoSize { path: PathBuf },
     #[cfg(feature = "epub-render")]
     #[error("cannot start the browser {}: {reason}", path.display())]
     Browser { path: PathBuf, reason: String },

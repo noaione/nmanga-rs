@@ -28,7 +28,7 @@ pub use super::chromium::{
     HEADLESS_SHELL, downloaded as downloaded_browser, find as find_browser, program_in,
     version_numbers,
 };
-use super::paint::paint;
+use super::paint::Book;
 use super::{
     CONTAINER, EpubError, Node, Package, decode, get, read_package, resolve, rootfile, scan,
     unescape,
@@ -112,6 +112,8 @@ pub struct Rendered {
     pub blank: Vec<String>,
     /// Pages that could not be drawn, and why.
     pub failed: Vec<(String, String)>,
+    /// The fonts of this computer that were used for text without its own, and what for.
+    pub fonts: Vec<(String, String)>,
 }
 
 /// Writes the pages of the unpacked EPUB `book` into `output` as `i_0000.png` and so on. The
@@ -146,21 +148,32 @@ pub fn render(
         error,
     })?;
 
+    let no_size = || EpubError::NoSize {
+        path: book.to_path_buf(),
+    };
+    let mut done = Rendered::default();
     let mut made = match options.engine {
-        Engine::Browser => browse(
-            &root,
-            &package,
-            output,
-            options,
-            cancel,
-            &mut find,
-            &mut progress,
-        )?,
-        Engine::Nmanga => paint(&root, &package, output, options, cancel, &mut progress)?,
+        Engine::Browser => {
+            let size = options.default_size.or_else(|| page_size(&root, &package));
+            browse(
+                &root,
+                &package,
+                output,
+                (options, size.ok_or_else(no_size)?),
+                cancel,
+                &mut find,
+                &mut progress,
+            )?
+        }
+        Engine::Nmanga => {
+            let book = Book::new(&root, &package, output, options);
+            let made = book.paint(cancel, &mut progress)?;
+            done.fonts = book.fonts();
+            made.ok_or_else(no_size)?
+        }
     };
     // They are not always finished in order.
     made.sort_by_key(|(number, _)| *number);
-    let mut done = Rendered::default();
     for (_, made) in made {
         match made {
             Made::Rendered => done.rendered += 1,
@@ -173,12 +186,46 @@ pub fn render(
     Ok(done)
 }
 
+/// The size of most pages that are only an image, as no EPUB says how large its pages are. Those that go
+/// over two pages do not count.
+pub(super) fn page_size(root: &Path, package: &Package) -> Option<(u32, u32)> {
+    let sizes: Vec<(u32, u32)> = package
+        .spine
+        .iter()
+        .flatten()
+        .filter_map(|path| {
+            let data = read(root, path)?;
+            let data = match decode(&data).and_then(|found| only_image(&found.text)) {
+                Some(link) => read(root, &resolve(path, &link, |_| true)?)?,
+                None => data,
+            };
+            let size = codec::open_bytes(data).ok()?.size();
+            (size.0 < size.1).then_some(size)
+        })
+        .collect();
+    most_common(&sizes)
+}
+
+/// A size that at least half of all have, give or take 2%.
+fn most_common(sizes: &[(u32, u32)]) -> Option<(u32, u32)> {
+    let near = |a: u32, b: u32| f64::from(a.abs_diff(b)) <= f64::from(a) * 0.02;
+    let same = |one: (u32, u32)| sizes.iter().filter(move |&&other| other == one).count();
+    let around = |one: (u32, u32)| {
+        let near = |other: &&(u32, u32)| near(one.0, other.0) && near(one.1, other.1);
+        sizes.iter().filter(near).count()
+    };
+    let best = sizes
+        .iter()
+        .max_by_key(|&&one| (around(one), same(one), one))?;
+    (around(*best) * 2 >= sizes.len()).then_some(*best)
+}
+
 /// Draws the pages with the browser that `find` gives.
 fn browse(
     root: &Path,
     package: &Package,
     output: &Path,
-    options: &RenderOptions,
+    (options, default_size): (&RenderOptions, (u32, u32)),
     cancel: &CancelToken,
     find: &mut impl FnMut() -> Option<PathBuf>,
     progress: &mut impl FnMut(usize, usize),
@@ -251,7 +298,7 @@ fn browse(
                         browser.insert(open_browser(path, root.to_path_buf())?)
                     }
                 };
-                let size = viewport(&text, options.default_size);
+                let size = viewport(&text, default_size);
                 match draw(chromium, root, path, size) {
                     Ok(Some((image, shot))) => {
                         // Only fails if every worker has panicked, which the scope passes on.
@@ -264,7 +311,7 @@ fn browse(
                         });
                         Ok(None)
                     }
-                    Ok(None) => match codec::white_png(options.default_size) {
+                    Ok(None) => match codec::white_png(default_size) {
                         Ok(data) => {
                             save(&target, &data)?;
                             Ok(Some(Made::Blank(path.clone())))
@@ -708,6 +755,29 @@ mod tests {
     }
 
     #[test]
+    fn most_images_give_the_size_of_a_page() {
+        for (sizes, found) in [
+            (&[][..], None),
+            (&[(1400, 1990)], Some((1400, 1990))),
+            // All are near to the one in the middle, and the most have the last one.
+            (
+                &[
+                    (1400, 1965),
+                    (1400, 1980),
+                    (1400, 1991),
+                    (1400, 1980),
+                    (9, 10),
+                ],
+                Some((1400, 1980)),
+            ),
+            (&[(10, 20), (30, 50), (60, 90)], None),
+            (&[(10, 20), (30, 50), (30, 50), (60, 90)], Some((30, 50))),
+        ] {
+            assert_eq!(most_common(sizes), found, "{sizes:?}");
+        }
+    }
+
+    #[test]
     fn the_viewport_gives_the_size_of_a_page() {
         let size = |content: &str| {
             let meta = format!("<meta name=\"viewport\" content=\"{content}\"/>");
@@ -834,7 +904,8 @@ mod tests {
         let out = folder.path().join("out");
         let options = RenderOptions {
             engine: Engine::Browser,
-            default_size: (40, 60),
+            default_size: Some((40, 60)),
+            dpi: 300.0,
             levels: None,
             force: false,
         };
