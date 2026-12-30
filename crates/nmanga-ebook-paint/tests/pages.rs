@@ -377,7 +377,7 @@ fn a_page_says_what_it_cannot_draw() {
             "`z-index: calc(1 + 2)`",
         ),
         (
-            "p { -webkit-writing-mode: vertical-rl; position: absolute }",
+            "p { -webkit-writing-mode: vertical-rl; display: table-cell }",
             "<p/>",
             "text that goes another way and is not in a line in <p>",
         ),
@@ -2778,6 +2778,17 @@ fn shape_outside_narrows_float_by_shape() {
     // Circle centered at top-left leaves less width near y=0 than near y=35.
     let circle = words("shape-outside: circle(40px at 0 0)");
     assert!(circle[0].x > circle[3].x, "{circle:?}");
+}
+
+#[test]
+fn absolute_block_with_different_writing_mode_draws() {
+    let page = draw(
+        "body { margin: 0 } p { margin: 0; position: absolute; top: 10px; right: 10px; writing-mode: vertical-rl; height: 60px }",
+        "<p>あいう</p>",
+    )
+    .unwrap();
+    let vert = page.words.iter().find(|w| w.text.contains('あ')).unwrap();
+    assert!(vert.x > 60.0 && vert.y >= 10.0, "{:?}", page.words);
 }
 
 #[test]

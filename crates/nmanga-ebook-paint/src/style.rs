@@ -1377,7 +1377,7 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
                     | Display::Flex
                     | Display::Grid
             );
-            if !allowed || style.is_out() {
+            if !allowed {
                 return Err(PaintError::Unsupported {
                     what: "text that goes another way and is not in a line".into(),
                     element: document.tag(at),

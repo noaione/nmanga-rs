@@ -1070,6 +1070,83 @@ impl<'a> Layout<'a> {
     fn free(&mut self, free: &Free, area: Rect) -> Result<(Fragment, Vec<Free>), PaintError> {
         let node = free.node;
         let style = self.style(node);
+        if style.is_vertical() != self.vertical {
+            let around = self.vertical;
+            let view = self.view;
+            let mode = self.mode;
+            self.vertical = !around;
+            self.mode = style.writing_mode;
+            self.view = (view.1, view.0);
+            let turned_area = Rect {
+                x: area.y,
+                y: area.x,
+                width: area.height,
+                height: area.width,
+            };
+            let turned_free = Free {
+                node,
+                share: (free.share.1, free.share.0),
+                x: free.y,
+                y: free.x,
+            };
+            let found = self.free(&turned_free, turned_area);
+            self.vertical = around;
+            self.mode = mode;
+            self.view = view;
+            let (inside, more) = found?;
+            if let Some(first) = more.first() {
+                return Err(
+                    self.unsupported(first.node, "a position in text that goes another way")
+                );
+            }
+            let (outer_x, outer_y) = if !around {
+                (
+                    area.x + (area.width - (inside.rect.y - area.y) - inside.rect.height),
+                    area.y + (inside.rect.x - area.x),
+                )
+            } else {
+                (
+                    area.x + (inside.rect.y - area.y),
+                    area.y + (area.height - (inside.rect.x - area.x) - inside.rect.width),
+                )
+            };
+            let rect = Rect {
+                x: outer_x,
+                y: outer_y,
+                width: inside.rect.height,
+                height: inside.rect.width,
+            };
+            let local = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: rect.width,
+                height: rect.height,
+            };
+            let inside = Fragment {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    ..inside.rect
+                },
+                ..inside
+            };
+            let wrapper = Style {
+                writing_mode: match mode {
+                    WritingMode::VerticalLeft => WritingMode::Vertical,
+                    mode => mode,
+                },
+                ..Style::default()
+            };
+            return Ok((
+                Fragment {
+                    node: None,
+                    style: Rc::new(wrapper),
+                    rect,
+                    pieces: vec![Piece::Turned(local, inside)],
+                },
+                Vec::new(),
+            ));
+        }
         let edges = Edges::of(&style, area.width);
         let [top, right, bottom, left] =
             style.margin().map(|one| one.map(|one| one.of(area.width)));
