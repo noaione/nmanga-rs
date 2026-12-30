@@ -22,7 +22,7 @@ Editing is done with `flpdf` and rendering with `hayro`, not with `lopdf` and po
 | `pdf unwatermark` | shows images that repeat on many pages, and removes the ones you pick | both | done |
 | `pdf fix-black` | makes black real black again if it was stored as a dark RGB, also called prepress black | both | done |
 | `pdf render` | pages as images: a stored JPEG is copied out, the others are drawn | both | done |
-| spot colors | `hayro` ignores overprint, so a second ink can hide the black under it. A part of `render` | `post-processor` | not yet |
+| spot colors | `hayro` ignores overprint, so a second ink can hide the black under it. A part of `render` | `post-processor` | done |
 
 The other PDF commands of `post-processor` are left out, as the maintainer does not need them: removing the
 OutputIntent, dumping a page, and advice for `render`.
@@ -154,3 +154,30 @@ only image of a page is a gray or black-and-white scan below all else, its pixel
   not quite straight. Whether a pixel is in a clip is decided in its middle. `hayro` made five such pages
   1.3% darker and twice as large.
 - Colors, blend modes, masks, clips and several images in gray, or anything below the scan are left to `hayro`.
+
+## open issues
+
+Findings from reviewing the `hayro` rendering and B&W scan changes:
+
+- **Integer blocks are not packed into a palette.** At 1200 to 600 DPI, `blocks` gives 5 exact linear-light
+  shades (`0, 137, 188, 225, 255`), but `can_lose_shades` is false so `Shades::Usual` leaves `has_few` false.
+  `optimize_gray` then forbids a palette and the shades are not multiples of 17, so the page stays 8-bit gray
+  while 1050 to 600 DPI gets a 4-bit palette. Packing block-downscaled scans with 16 or fewer shades (2x2 or
+  3x3) would save space without changing a pixel.
+- **`light_lut` bins in sRGB, which clips highlights.** With 5 shades, `(shade * 4 + 127) / 255` maps
+  `224..=255` (25.5% of linear light) to white and `0..=31` (1.4%) to black. Light screentones and fine dots
+  at 1050 to 600 DPI can vanish into white, and redistributing `missing` globally darkens midtones elsewhere
+  on the page to keep the overall brightness the same. `measure_lut_banding` does not catch this on
+  screentones. Try binning in linear light (or linear-light Lloyd-Max), where white only clips `241..=255`
+  and matches 2x2 blocks.
+- **`by_light` panics on `count < 2`.** `usize::from(count) - 1` underflows for `0` and overwrites black with
+  white for `1`. Return `ImageError::Edit` when `count < 3` (or `< 2`), as `even_lut` and `lloyd_lut` do.
+- **`below.rs` ignores stencil alpha and transparency group opacity or soft masks.** `to_rgba8()` drops the
+  alpha byte on stencils, and `push_transparency_group` only checks `blend_mode`, not `alpha < 1.0` or
+  `mask.is_some()`.
+- **Tilted 8-bit B&W scans still get mixed.** `plan.is_bilevel` only checks `bits == Some(1)`, so a slightly
+  turned B&W scan stored in 8-bit gray goes through bilinear mixing in `below.rs` instead of nearest-neighbor.
+- **`are_few_shades` only checks `0` and `255`.** A two-tone scan with `--no-fix-black` or gray stencil ink
+  is not treated as line art when ink covers 2% or more of the page.
+- **`turned()` can copy more bilevel runs.** Applying `closest` before `is_still` lets tilted B&W runs take
+  the `copy_from_slice` path whenever the rounded offset does not change across the run.
