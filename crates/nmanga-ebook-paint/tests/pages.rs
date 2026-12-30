@@ -2551,3 +2551,26 @@ fn missed_spacing_wrapping_and_shape_properties_are_refused() {
     assert_eq!(none.len(), 1, "{none:?}");
     assert_eq!(manual.len(), 2, "{manual:?}");
 }
+
+#[test]
+fn closed_details_hides_its_content() {
+    let words = |body| draw("", body).unwrap().words;
+    let closed = words("<details><summary>head</summary>body<p>more</p></details>");
+    assert_eq!(
+        closed.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+        ["head"]
+    );
+    let open = words("<details open=''><summary>head</summary><p>more</p></details>");
+    assert_eq!(
+        open.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+        ["head", "more"]
+    );
+    let bare = words("<details><p>hidden</p></details>");
+    assert!(bare.is_empty(), "{bare:?}");
+    // Only the first `<summary>` stays visible when closed.
+    let two = words("<details><summary>one</summary><summary>two</summary></details>");
+    assert_eq!(
+        two.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+        ["one"]
+    );
+}

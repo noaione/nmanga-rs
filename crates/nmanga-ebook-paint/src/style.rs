@@ -1157,9 +1157,10 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
     let mode = page.map_or(WritingMode::Horizontal, |page| page.writing_mode);
     for at in 0..all.len() {
         let parent = document.nodes[at].parent;
-        // A text has the look of its element.
+        // A text has the look of its element, unless it is hidden on its own.
         if let Some(parent) = parent
             && document.element(at).is_none()
+            && all[at].is_some()
         {
             all[at] = all[parent].clone();
             continue;
@@ -1264,6 +1265,25 @@ pub fn styles(
             Some(Some(around)) => Rc::clone(around),
             None => Rc::new(first.clone()),
         };
+        if let Some(parent) = node.parent
+            && let Some(holder) = document.element(parent)
+            && holder.name == "details"
+            && holder.get("open").is_none()
+        {
+            let first = document.nodes[parent]
+                .children
+                .iter()
+                .copied()
+                .find(|&child| {
+                    document
+                        .element(child)
+                        .is_some_and(|one| one.name == "summary")
+                });
+            if first != Some(at) {
+                all.push(None);
+                continue;
+            }
+        }
         let Kind::Element(element) = &node.kind else {
             all.push(Some(around));
             continue;
