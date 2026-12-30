@@ -272,6 +272,68 @@ fn the_right_rule_wins() {
 }
 
 #[test]
+fn a_style_sheet_can_add_text_and_boxes() {
+    // Without the spaces.
+    let text = |css: &str, body: &str| {
+        let page = draw(css, body).unwrap_or_else(|error| panic!("{body}: {error}"));
+        let all: Vec<_> = page.words.into_iter().map(|word| word.text).collect();
+        all.concat()
+    };
+    for (css, body, expected) in [
+        ("p::before { content: 'A' ' B ' }", "<p>c</p>", "ABc"),
+        (
+            "p:after { content: ' ' attr(title) }",
+            "<p title=\"x\">c</p>",
+            "cx",
+        ),
+        (
+            "p::before { content: 'A' } p.no::before { content: none }",
+            "<p class=\"no\">c</p>",
+            "c",
+        ),
+        // `*` and `:first-child` are only for what is in the document.
+        (
+            "* { display: none } html, body, p { display: block } p::before { content: 'A ' }",
+            "<p>c</p>",
+            "Ac",
+        ),
+        (
+            "p::before { content: 'A ' } b:first-child { display: none }",
+            "<p><b>c</b>d</p>",
+            "Ad",
+        ),
+        ("", "<p><q>a <q>b</q></q></p>", "“a‘b’”"),
+        ("", "<p lang=\"ja\"><q>a</q></p>", "「a」"),
+        (
+            "q { quotes: '(' ')' }",
+            "<p><q>a <q>b</q></q></p>",
+            "(a(b))",
+        ),
+        ("q { quotes: none }", "<p><q>a</q></p>", "a"),
+        (
+            "p::before { content: no-open-quote } p::after { content: close-quote }",
+            "<p>a<q>b</q></p>",
+            "a‘b’”",
+        ),
+    ] {
+        assert_eq!(text(css, body), expected, "{css} {body}");
+    }
+    check(
+        "body { margin: 0 } div::before { content: ''; display: block; height: 10px; background: red } \
+         div { position: relative; height: 40px } \
+         div::after { content: ''; position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; \
+         background: blue }",
+        "<div/>",
+        &[
+            (50, 5, RED),
+            (50, 15, WHITE),
+            (95, 35, BLUE),
+            (85, 35, WHITE),
+        ],
+    );
+}
+
+#[test]
 fn a_page_says_what_it_cannot_draw() {
     for (css, body, message) in [
         (
@@ -331,7 +393,12 @@ fn a_page_says_what_it_cannot_draw() {
             "<p/>",
             "`linear-gradient` behind vertical text in <p>",
         ),
-        ("p::before { content: 'x' }", "<p/>", "the selector"),
+        ("p::first-letter { color: red }", "<p/>", "the selector"),
+        (
+            "p::before { content: counter(x) }",
+            "<p class=\"a\"/>",
+            "`content: counter(x)` in `::before` of <p class=\"a\">",
+        ),
         (
             "@supports (x: y) { p { color: red } }",
             "<p/>",

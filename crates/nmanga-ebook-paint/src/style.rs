@@ -309,6 +309,26 @@ pub struct Place {
 
 impl Compute for Place {}
 
+/// A part of the text of `::before` and `::after`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Say {
+    Text(Rc<str>),
+    /// Of the element that it is for.
+    Attribute(Rc<str>),
+    /// One that is not shown still counts for those in it.
+    Quote {
+        open: bool,
+        shown: bool,
+    },
+}
+
+impl Compute for Rc<[Say]> {}
+
+/// What is before and after a quote, one in that, and so on. The last ones are also for all further in.
+pub type Quotes = Rc<[[Rc<str>; 2]]>;
+
+impl Compute for Quotes {}
+
 impl WhiteSpace {
     pub fn wraps(self) -> bool {
         !matches!(self, Self::NoWrap | Self::Pre)
@@ -548,6 +568,8 @@ const BLACK: Color = Color::Rgba([0, 0, 0, 255]);
 
 properties! {
     "display" Display display: Display = Display::Inline, false;
+    "content" Content content: Option<Rc<[Say]>> = None, false;
+    "quotes" Quotes quotes: Option<Quotes> = None, true;
     "position" Position position: Position = Position::Static, false;
     "top" Top top: Auto = None, false;
     "right" Right right: Auto = None, false;
@@ -1045,7 +1067,10 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
                 style.apply(&declaration.action, &around, &first);
             }
         }
-        if style.display == Display::None {
+        let is_empty = element.is_generated()
+            && style.content.is_none()
+            && !unsupported.contains_key("content");
+        if style.display == Display::None || is_empty {
             all.push(None);
             continue;
         }
@@ -1088,6 +1113,84 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         all.push(Some(Rc::new(style)));
     }
     Ok(all)
+}
+
+/// Adds what only `rules` have to a document, with no text yet.
+pub fn generate(document: Document, rules: &[Rule]) -> Document {
+    document.generate(|document, at, name| {
+        let is_drawing =
+            matches!(document.element(at), Some(one) if matches!(&*one.name, "img" | "svg" | "br"));
+        let mut all = rules.iter().flat_map(|rule| &rule.selectors);
+        !is_drawing && all.any(|one| one.generates(document, at, name)) && !inside_svg(document, at)
+    })
+}
+
+/// Writes the texts into that. `language` is the one of the book.
+pub fn say(document: &mut Document, styles: &Styles, language: &str) {
+    let mut depth = 0_usize;
+    for at in 0..document.nodes.len() {
+        let Some(style) = &styles[at] else {
+            continue;
+        };
+        let (Some(parent), Some(all)) = (document.nodes[at].parent, &style.content) else {
+            continue;
+        };
+        if document.element(at).is_none_or(|one| !one.is_generated()) {
+            continue;
+        }
+        let mut text = String::new();
+        for one in all.iter() {
+            match one {
+                Say::Text(one) => text.push_str(one),
+                Say::Attribute(name) => {
+                    let found = document.element(parent).and_then(|one| one.get(name));
+                    text.push_str(found.unwrap_or_default());
+                }
+                Say::Quote { open, shown } => {
+                    // One that ends without a start is nothing.
+                    let is_odd = !open && depth == 0;
+                    let inside = if *open {
+                        depth
+                    } else {
+                        depth.saturating_sub(1)
+                    };
+                    if *shown && !is_odd {
+                        let last = |all: &Quotes| Some(all.get(inside).or(all.last())?.clone());
+                        let found = match &style.quotes {
+                            Some(all) => last(all),
+                            None => {
+                                let language = document.language(parent).unwrap_or(language);
+                                Some(marks(language)[inside.min(1)].map(Rc::from))
+                            }
+                        };
+                        if let Some([start, end]) = found {
+                            text.push_str(if *open { &start } else { &end });
+                        }
+                    }
+                    depth = if *open { depth + 1 } else { inside };
+                }
+            }
+        }
+        let child = document.nodes[at].children[0];
+        document.nodes[child].kind = Kind::Text(text);
+    }
+}
+
+/// The quotation marks of a language, and those in others, as Chromium has them.
+fn marks(language: &str) -> [[&'static str; 2]; 2] {
+    let language = language.to_ascii_lowercase();
+    match language.split('-').next().unwrap_or_default() {
+        "ja" => [["「", "」"], ["『", "』"]],
+        "zh" if language.starts_with("zh-hant") => [["「", "」"], ["『", "』"]],
+        "de" => [["„", "“"], ["‚", "‘"]],
+        "fr" => [["«", "»"], ["«", "»"]],
+        "it" => [["«", "»"], ["“", "”"]],
+        "ru" | "uk" => [["«", "»"], ["„", "“"]],
+        "pl" => [["„", "”"], ["«", "»"]],
+        "nl" => [["‘", "’"], ["‘", "’"]],
+        "sv" => [["”", "”"], ["’", "’"]],
+        _ => [["“", "”"], ["‘", "’"]],
+    }
 }
 
 fn inside_svg(document: &Document, at: usize) -> bool {

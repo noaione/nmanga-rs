@@ -34,6 +34,11 @@ pub struct Element {
 }
 
 impl Element {
+    /// Whether it is `::before` or `::after`, which only a style sheet has.
+    pub fn is_generated(&self) -> bool {
+        self.name.starts_with("::")
+    }
+
     pub fn get(&self, name: &str) -> Option<&str> {
         let found = self.attributes.iter().find(|(key, _)| key == name);
         found.map(|(_, value)| value.as_str())
@@ -107,6 +112,57 @@ impl Document {
         }
     }
 
+    /// Adds a `::before` and `::after` with a text to each element that `wants` one.
+    pub fn generate(self, wants: impl Fn(&Self, usize, &str) -> bool) -> Self {
+        let mut all: Vec<[bool; 2]> = Vec::with_capacity(self.nodes.len());
+        for at in 0..self.nodes.len() {
+            let is_element = self.element(at).is_some();
+            all.push(["::before", "::after"].map(|name| is_element && wants(&self, at, name)));
+        }
+        if !all.iter().flatten().any(|&one| one) {
+            return self;
+        }
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        // Where each node is now. The ones that are open are kept with where they were, as the numbers go
+        // up in the order of the document.
+        let mut places = vec![0; self.nodes.len()];
+        let mut open: Vec<usize> = Vec::new();
+        let add_one = |nodes: &mut Vec<Node>, parent: usize, name: &str| {
+            let element = Element {
+                name: name.to_owned(),
+                attributes: Vec::new(),
+            };
+            let at = add(nodes, Some(&parent), Kind::Element(element));
+            add(nodes, Some(&at), Kind::Text(String::new()));
+        };
+        for (at, node) in self.nodes.into_iter().enumerate() {
+            while let Some(last) = open.pop_if(|last| Some(*last) != node.parent) {
+                if all[last][1] {
+                    add_one(&mut nodes, places[last], "::after");
+                }
+            }
+            let parent = node.parent.map(|parent| places[parent]);
+            places[at] = add(&mut nodes, parent.as_ref(), node.kind);
+            open.push(at);
+            if all[at][0] {
+                add_one(&mut nodes, places[at], "::before");
+            }
+        }
+        while let Some(last) = open.pop() {
+            if all[last][1] {
+                add_one(&mut nodes, places[last], "::after");
+            }
+        }
+        Self { nodes }
+    }
+
+    /// The language that an element says it has, or one around it.
+    pub fn language(&self, at: usize) -> Option<&str> {
+        let mut around = std::iter::successors(Some(at), |&at| self.nodes[at].parent)
+            .filter_map(|at| self.element(at));
+        around.find_map(|one| one.get("lang").or_else(|| one.get("xml:lang")))
+    }
+
     /// All of the text in an element.
     pub fn text(&self, at: usize) -> String {
         let children = self.nodes[at].children.iter();
@@ -125,6 +181,9 @@ impl Document {
                 .parent
                 .map_or_else(String::new, |parent| self.tag(parent));
         };
+        if let Some(parent) = self.nodes[at].parent.filter(|_| element.is_generated()) {
+            return format!("`{}` of {}", element.name, self.tag(parent));
+        }
         let class = element
             .get("class")
             .map(|class| format!(" class=\"{class}\""));

@@ -14,9 +14,9 @@ use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BorderStyle, BoxSizing, Break, Case, Color, Display, Emphasis, FontStyle, Gradient,
     Layers, Length, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap,
-    Place, Position, Property, RubyPosition, Set, Shape, TextAlign, TextCombine, TextOrientation,
-    TextTransform, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
-    WritingMode, px,
+    Place, Position, Property, Quotes, RubyPosition, Say, Set, Shape, TextAlign, TextCombine,
+    TextOrientation, TextTransform, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak, WritingMode, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -40,7 +40,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("column-count", &["auto", "1"]),
     ("column-width", &["auto"]),
     ("columns", &["auto"]),
-    ("content", &["normal", "none"]),
     ("direction", &["ltr"]),
     ("filter", &["none"]),
     ("float", &["none"]),
@@ -671,6 +670,9 @@ fn later(name: &str, text: &str) -> Option<Action> {
                 word == "table" || parts.contains(&word)
             }
         }),
+        "content" => ["counter(", "counters("]
+            .iter()
+            .any(|one| lower.contains(one)),
         "position" => has(&["fixed", "sticky"]),
         "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
         "background-position" => words.count() > 2,
@@ -977,6 +979,8 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
 fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
     Ok(match name {
         "display" => Set::Display(word(input, Display::parse)?),
+        "content" => Set::Content(content(input)?),
+        "quotes" => Set::Quotes(quotes(input)?),
         "position" => Set::Position(word(input, Position::parse)?),
         "top" => Set::Top(auto(input)?),
         "right" => Set::Right(auto(input)?),
@@ -1319,6 +1323,73 @@ fn color(input: &mut Parser) -> Parsed<Color> {
             })
         }
         _ => Err(input.new_error_for_next_token()),
+    }
+}
+
+fn content(input: &mut Parser) -> Parsed<Option<Rc<[Say]>>> {
+    let nothing = |word: &str| matches!(word, "normal" | "none").then_some(());
+    if input.try_parse(|input| word(input, nothing)).is_ok() {
+        return Ok(None);
+    }
+    let mut all = Vec::new();
+    while !input.is_exhausted() {
+        // What comes after it is read aloud, and not shown.
+        if !all.is_empty() && input.try_parse(|input| input.expect_delim('/')).is_ok() {
+            rest(input);
+            break;
+        }
+        all.push(match input.next()?.clone() {
+            Token::QuotedString(text) => Say::Text(text.as_ref().into()),
+            Token::Function(name) if name.eq_ignore_ascii_case("attr") => {
+                let name = input.parse_nested_block(|input| Ok(input.expect_ident_cloned()?))?;
+                Say::Attribute(name.as_ref().into())
+            }
+            Token::Ident(word) => match word.to_ascii_lowercase().as_str() {
+                "open-quote" => Say::Quote {
+                    open: true,
+                    shown: true,
+                },
+                "close-quote" => Say::Quote {
+                    open: false,
+                    shown: true,
+                },
+                "no-open-quote" => Say::Quote {
+                    open: true,
+                    shown: false,
+                },
+                "no-close-quote" => Say::Quote {
+                    open: false,
+                    shown: false,
+                },
+                _ => return Err(input.new_error_for_next_token()),
+            },
+            _ => return Err(input.new_error_for_next_token()),
+        });
+    }
+    match all.is_empty() {
+        true => Err(input.new_error_for_next_token()),
+        false => Ok(Some(all.into())),
+    }
+}
+
+/// `None` is `auto`, which is up to the language.
+fn quotes(input: &mut Parser) -> Parsed<Option<Quotes>> {
+    let named = |word: &str| match word {
+        "auto" => Some(None),
+        "none" => Some(Some(Quotes::from([]))),
+        _ => None,
+    };
+    if let Ok(found) = input.try_parse(|input| word(input, named)) {
+        return Ok(found);
+    }
+    let mut all = Vec::new();
+    while !input.is_exhausted() {
+        let mut one = || Ok::<Rc<str>, ParseError<()>>(input.expect_string()?.as_ref().into());
+        all.push([one()?, one()?]);
+    }
+    match all.is_empty() {
+        true => Err(input.new_error_for_next_token()),
+        false => Ok(Some(all.into())),
     }
 }
 
@@ -1772,6 +1843,8 @@ enum Simple {
     Last,
     Root,
     Link,
+    /// `::before` or `::after`, as a child of the element that it is for.
+    Generated(&'static str),
     /// Such as `:hover`, which a page that nobody touches does not have.
     Never,
     Not(Vec<Simple>),
@@ -1780,6 +1853,12 @@ enum Simple {
 impl Selector {
     pub fn matches(&self, document: &Document, at: usize) -> bool {
         self.matches_from(document, at, 0)
+    }
+
+    /// Whether it is for something that is only in the style sheet, and is that in this element.
+    pub fn generates(&self, document: &Document, at: usize, name: &str) -> bool {
+        let is_it = |one: &Simple| matches!(one, Simple::Generated(found) if *found == name);
+        self.parts[0].1.iter().any(is_it) && self.matches_from(document, at, 1)
     }
 
     fn matches_from(&self, document: &Document, at: usize, part: usize) -> bool {
@@ -1817,7 +1896,10 @@ fn siblings(document: &Document, at: usize) -> impl DoubleEndedIterator<Item = u
     let parent = document.nodes[at].parent;
     let all = parent.map_or(&[][..], |parent| &document.nodes[parent].children);
     let all = all.iter().copied();
-    all.filter(|&one| document.element(one).is_some())
+    all.filter(|&one| {
+        let element = document.element(one);
+        element.is_some_and(|element| !element.is_generated())
+    })
 }
 
 fn before(document: &Document, at: usize) -> Option<usize> {
@@ -1829,6 +1911,9 @@ impl Simple {
         let Some(element) = document.element(at) else {
             return false;
         };
+        if element.is_generated() {
+            return matches!(self, Self::Generated(name) if element.name == *name);
+        }
         let get = |name: &str| get(element, name);
         match self {
             Self::Any => true,
@@ -1852,7 +1937,7 @@ impl Simple {
             Self::Last => siblings(document, at).next_back() == Some(at),
             Self::Root => document.nodes[at].parent.is_none(),
             Self::Link => element.name == "a" && get("href").is_some(),
-            Self::Never => false,
+            Self::Generated(_) | Self::Never => false,
             Self::Not(all) => !all.iter().all(|one| one.matches(document, at)),
         }
     }
@@ -1860,7 +1945,7 @@ impl Simple {
     fn weight(&self) -> (u32, u32, u32) {
         match self {
             Self::Any => (0, 0, 0),
-            Self::Tag(_) => (0, 0, 1),
+            Self::Tag(_) | Self::Generated(_) => (0, 0, 1),
             Self::Id(_) => (1, 0, 0),
             Self::Not(all) => all.iter().map(Self::weight).fold((0, 0, 0), add),
             _ => (0, 1, 0),
@@ -1888,12 +1973,20 @@ fn selector(input: &mut Parser) -> Parsed<Selector> {
     let mut relation = Relation::Same;
     input.skip_whitespace();
     loop {
-        let compound = compound(input, &mut unsupported)?;
+        let (compound, generated) = compound(input, &mut unsupported)?;
         // The relation is kept with the element on its left, which is where the search goes next.
         if let Some(last) = parts.last_mut() {
             last.0 = relation;
         }
         parts.push((Relation::Same, compound));
+        if let Some(generated) = generated {
+            parts.push((Relation::Same, vec![generated]));
+            let at = parts.len() - 2;
+            parts[at].0 = Relation::Child;
+            input.skip_whitespace();
+            input.expect_exhausted()?;
+            break;
+        }
 
         let space = input.try_parse(|input| input.expect_whitespace().map(|_| ()));
         input.skip_whitespace();
@@ -1921,7 +2014,11 @@ fn selector(input: &mut Parser) -> Parsed<Selector> {
     })
 }
 
-fn compound(input: &mut Parser, unsupported: &mut Option<String>) -> Parsed<Vec<Simple>> {
+/// All that is said about one element, and what of it is meant if that is not the element itself.
+fn compound(
+    input: &mut Parser,
+    unsupported: &mut Option<String>,
+) -> Parsed<(Vec<Simple>, Option<Simple>)> {
     let mut all = Vec::new();
     loop {
         let start = input.state();
@@ -1953,11 +2050,14 @@ fn compound(input: &mut Parser, unsupported: &mut Option<String>) -> Parsed<Vec<
                 break;
             }
         };
+        if matches!(one, Simple::Generated(_)) {
+            return Ok((all, Some(one)));
+        }
         all.push(one);
     }
     match all.is_empty() {
         true => Err(input.new_error_for_next_token()),
-        false => Ok(all),
+        false => Ok((all, None)),
     }
 }
 
@@ -1976,7 +2076,10 @@ fn pseudo(input: &mut Parser, double: bool) -> Parsed<Option<Simple>> {
             }
             input.skip_whitespace();
             let mut unsupported = None;
-            let inside = compound(input, &mut unsupported)?;
+            let (inside, generated) = compound(input, &mut unsupported)?;
+            if generated.is_some() {
+                return Err(input.new_error_for_next_token());
+            }
             // More than one selector, or one with a relation.
             if !input.is_exhausted() || unsupported.is_some() {
                 rest(input);
@@ -1986,7 +2089,9 @@ fn pseudo(input: &mut Parser, double: bool) -> Parsed<Option<Simple>> {
         });
     }
     Ok(match (name.as_str(), double) {
-        ("before" | "after" | "first-letter" | "first-line" | "marker", _) => None,
+        ("before", _) => Some(Simple::Generated("::before")),
+        ("after", _) => Some(Simple::Generated("::after")),
+        ("first-letter" | "first-line" | "marker", _) => None,
         ("first-child", false) => Some(Simple::First),
         ("last-child", false) => Some(Simple::Last),
         ("root", false) => Some(Simple::Root),

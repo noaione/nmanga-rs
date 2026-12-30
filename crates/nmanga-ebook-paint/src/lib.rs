@@ -272,7 +272,7 @@ impl Painter {
         let document = Document::read(text)?;
         let (view, inside, _) = paper.views();
         let flows = Some(inside);
-        self.lay_out_as(path, &document, files, view, flows, |column, images| {
+        self.lay_out_as(path, document, files, view, flows, |column, images| {
             work(column, images, &pages::parts(column, column.rect.height)?)
         })
     }
@@ -287,14 +287,14 @@ impl Painter {
     ) -> Result<T, PaintError> {
         let document = Document::read(text)?;
         let view = viewport(&document).or(view).ok_or(PaintError::NoSize)?;
-        self.lay_out_as(path, &document, files, view, None, work)
+        self.lay_out_as(path, document, files, view, None, work)
     }
 
     /// `inside` is the size that the text has on each page, if it flows.
     fn lay_out_as<T>(
         &self,
         path: &str,
-        document: &Document,
+        document: Document,
         files: &Files,
         view: (f64, f64),
         inside: Option<(f64, f64)>,
@@ -311,8 +311,11 @@ impl Painter {
         if inside.is_some() {
             sheets.defaults(FLOWING);
         }
-        sheets.of_document(document, path)?;
-        let mut styles = style::styles(document, &sheets.rules, view)?;
+        sheets.of_document(&document, path)?;
+        let mut document = style::generate(document, &sheets.rules);
+        let mut styles = style::styles(&document, &sheets.rules, view)?;
+        style::say(&mut document, &styles, &self.language);
+        let document = &document;
         if self.fix_black {
             style::fix_black(&mut styles);
         }

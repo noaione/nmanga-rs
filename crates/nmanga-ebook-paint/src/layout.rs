@@ -1169,9 +1169,7 @@ impl<'a> Layout<'a> {
     }
 
     fn text_kind(&self, node: usize) -> TextKind<'a> {
-        let around = std::iter::successors(Some(node), |&at| self.document.nodes[at].parent);
-        let mut around = around.filter_map(|at| self.document.element(at));
-        let language = around.find_map(|one| one.get("lang").or_else(|| one.get("xml:lang")));
+        let language = self.document.language(node);
         TextKind {
             language: language.unwrap_or(self.book.language),
             flows: self.book.flows,

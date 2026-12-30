@@ -186,6 +186,7 @@ later, as the widths differ by a few hundredths of a pixel.
 - `text-align` with `justify`, `text-indent`, `line-height`, bold and italic
 - Where a line may break, from `icu_segmenter`
 - Borders of all kinds that are not in 3D, and round corners, but not for images
+- `::before` and `::after` with texts, `attr()` and quotation marks, which `<q>` also gets
 - Pages: their size and margins, what stays together, `orphans` and `widows`, and breaks before a chapter
 
 #### the size of a page
@@ -326,6 +327,7 @@ Novels cannot be compared, as the browser way makes their text white pages.
 
 - MathML
 - `float`, and tables
+- `::first-letter`, `::first-line` and `::marker`, and counters or images in `content`.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
   two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.
