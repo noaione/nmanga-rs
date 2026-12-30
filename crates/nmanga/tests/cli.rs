@@ -737,14 +737,16 @@ fn ctrl_c_finishes_the_pages_that_were_started() {
     for at in 0..400 {
         fs::write(pages.join(format!("p{at:03}.png")), &page).unwrap();
     }
+    // Made before, as a new folder only says that it is about to start.
     let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
     let args = [
         "jpegify",
         pages.to_str().unwrap(),
         "-o",
         out.to_str().unwrap(),
     ];
-    let run = interrupt(&home, &dir, &args);
+    let run = interrupt(&home, &out, &args);
     assert_eq!(run.code, Some(130), "{}", run.err);
     assert!(run.err.contains(" of 400 were done"), "{}", run.err);
     // No temporary file, and no half page.
