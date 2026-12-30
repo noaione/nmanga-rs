@@ -1914,7 +1914,7 @@ enum Simple {
     Last,
     Root,
     Link,
-    /// `::before` or `::after`, as a child of the element that it is for.
+    /// `::before`, `::after` or `::first-letter`, as a child of the element that it is for.
     Generated(&'static str),
     /// Such as `:hover`, which a page that nobody touches does not have.
     Never,
@@ -1926,10 +1926,15 @@ impl Selector {
         self.matches_from(document, at, 0)
     }
 
-    /// Whether it is for something that is only in the style sheet, and is that in this element.
-    pub fn generates(&self, document: &Document, at: usize, name: &str) -> bool {
+    /// Whether it is for something with this name that is only in the style sheet.
+    pub fn is_for(&self, name: &str) -> bool {
         let is_it = |one: &Simple| matches!(one, Simple::Generated(found) if *found == name);
-        self.parts[0].1.iter().any(is_it) && self.matches_from(document, at, 1)
+        self.parts[0].1.iter().any(is_it)
+    }
+
+    /// Whether it is for that in this element.
+    pub fn generates(&self, document: &Document, at: usize, name: &str) -> bool {
+        self.is_for(name) && self.matches_from(document, at, 1)
     }
 
     fn matches_from(&self, document: &Document, at: usize, part: usize) -> bool {
@@ -1945,7 +1950,7 @@ impl Selector {
         let mut next = at;
         loop {
             let found = match relation {
-                Relation::Inside | Relation::Child => document.nodes[next].parent,
+                Relation::Inside | Relation::Child => document.owner(next),
                 Relation::Next | Relation::After | Relation::Same => before(document, next),
             };
             let Some(found) = found else {
@@ -2162,7 +2167,8 @@ fn pseudo(input: &mut Parser, double: bool) -> Parsed<Option<Simple>> {
     Ok(match (name.as_str(), double) {
         ("before", _) => Some(Simple::Generated("::before")),
         ("after", _) => Some(Simple::Generated("::after")),
-        ("first-letter" | "first-line" | "marker", _) => None,
+        ("first-letter", _) => Some(Simple::Generated("::first-letter")),
+        ("first-line" | "marker", _) => None,
         ("first-child", false) => Some(Simple::First),
         ("last-child", false) => Some(Simple::Last),
         ("root", false) => Some(Simple::Root),

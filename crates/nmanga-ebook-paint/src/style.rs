@@ -3,9 +3,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::GeneralCategory;
+use icu_segmenter::GraphemeClusterSegmenter;
+
 use crate::PaintError;
-use crate::css::{Action, Declaration, Rule, Wide};
-use crate::doc::{Document, Element, Kind};
+use crate::css::{Action, Declaration, Rule, Selector, Wide};
+use crate::doc::{Document, Element, Kind, Letter};
 use crate::layout::counted;
 
 /// The size of text that a document does not give.
@@ -1124,7 +1128,16 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
                 style.apply(&declaration.action, &around, &first);
             }
         }
+        let is_letter = element.name == "::first-letter";
+        if is_letter {
+            // Only `float` makes it more than a part of its line.
+            style.display = Display::Inline;
+            style.position = Position::Static;
+            (style.width, style.min_width, style.max_width) = (None, None, None);
+            (style.height, style.min_height, style.max_height) = (None, None, None);
+        }
         let is_empty = element.is_generated()
+            && !is_letter
             && style.content.is_none()
             && !unsupported.contains_key("content");
         if style.display == Display::None || is_empty {
@@ -1190,6 +1203,113 @@ pub fn generate(document: Document, rules: &[Rule]) -> Document {
         let mut all = rules.iter().flat_map(|rule| &rule.selectors);
         !is_drawing && all.any(|one| one.generates(document, at, name)) && !inside_svg(document, at)
     })
+}
+
+/// The first letters that `rules` have a look for.
+pub fn first_letters(document: &Document, rules: &[Rule], styles: &Styles) -> Vec<Letter> {
+    let mut all = BTreeMap::new();
+    let selectors = rules.iter().flat_map(|rule| &rule.selectors);
+    let selectors: Vec<_> = selectors
+        .filter(|one| one.is_for("::first-letter"))
+        .collect();
+    if selectors.is_empty() {
+        return Vec::new();
+    }
+    for owner in 0..document.nodes.len() {
+        let (Some(style), Some(element)) = (&styles[owner], document.element(owner)) else {
+            continue;
+        };
+        let has_lines = matches!(
+            style.display,
+            Display::Block
+                | Display::ListItem
+                | Display::InlineBlock
+                | Display::Cell
+                | Display::Caption
+        );
+        let is_it = |one: &&Selector| one.generates(document, owner, "::first-letter");
+        if has_lines && !element.is_generated() && selectors.iter().any(is_it) {
+            // An element that is further in comes later, and counts more.
+            all.extend(first_letter(document, styles, owner).map(|one| (one.text, one)));
+        }
+    }
+    all.into_values().collect()
+}
+
+fn first_letter(document: &Document, styles: &Styles, owner: usize) -> Option<Letter> {
+    let is_inline =
+        |at: &usize| matches!(&styles[*at], Some(one) if one.display == Display::Inline);
+    let block = |text: usize| {
+        let mut around =
+            std::iter::successors(document.nodes[text].parent, |&at| document.nodes[at].parent);
+        around.find(|at| !is_inline(at))
+    };
+    let mut skipped = None;
+    let mut marks: Option<Letter> = None;
+    // What is in an element comes right after it.
+    for text in owner + 1..document.nodes.len() {
+        let parent = document.nodes[text]
+            .parent
+            .filter(|&parent| parent >= owner)?;
+        if skipped.is_some_and(|skipped| parent >= skipped) {
+            continue;
+        }
+        skipped = None;
+        let Some(style) = &styles[text] else {
+            continue;
+        };
+        let element = match &document.nodes[text].kind {
+            Kind::Element(element) => element,
+            Kind::Text(all) => {
+                // Marks in an element of their own have the look alone, as in Chromium.
+                marks = marks.filter(|one| block(one.text) == block(text));
+                if let Some(end) = letter_in(all) {
+                    return marks.or(Some(Letter { text, owner, end }));
+                }
+                if marks.is_none() && !all.trim().is_empty() {
+                    let end = all.len();
+                    marks = Some(Letter { text, owner, end });
+                }
+                continue;
+            }
+        };
+        let is_drawing = matches!(element.name.as_str(), "img" | "svg" | "br");
+        if style.float != Float::None || style.position == Position::Absolute {
+            skipped = Some(text);
+        } else if matches!(
+            style.display,
+            Display::InlineBlock | Display::InlineTable | Display::Table
+        ) || is_drawing && style.display == Display::Inline
+        {
+            return None;
+        } else if is_drawing {
+            skipped = Some(text);
+        }
+    }
+    None
+}
+
+/// Where the first letter of a text ends, with the marks around it.
+fn letter_in(text: &str) -> Option<usize> {
+    use GeneralCategory as Kind;
+    let kind = |letter: char| CodePointMapData::<Kind>::new().get(letter);
+    let is_mark = |letter: char| {
+        matches!(
+            kind(letter),
+            Kind::ClosePunctuation
+                | Kind::InitialPunctuation
+                | Kind::FinalPunctuation
+                | Kind::OtherPunctuation
+        )
+    };
+    let is_before = |letter: char| {
+        let is_open = matches!(kind(letter), Kind::OpenPunctuation | Kind::DashPunctuation);
+        is_open || is_mark(letter) || letter.is_whitespace()
+    };
+    let rest = text.trim_start_matches(is_before);
+    // It starts with 0.
+    let size = GraphemeClusterSegmenter::new().segment_str(rest).nth(1)?;
+    Some(text.len() - rest[size..].trim_start_matches(is_mark).len())
 }
 
 /// A number that a style sheet counts.

@@ -19,6 +19,15 @@ pub struct Node {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub kind: Kind,
+    /// The element that a `::first-letter` is for, which is not always the one that it is in.
+    pub owner: Option<usize>,
+}
+
+/// The first letter of `owner`, which is the start of one of its texts.
+pub struct Letter {
+    pub text: usize,
+    pub owner: usize,
+    pub end: usize,
 }
 
 pub enum Kind {
@@ -34,7 +43,7 @@ pub struct Element {
 }
 
 impl Element {
-    /// Whether it is `::before` or `::after`, which only a style sheet has.
+    /// Whether it is one that only a style sheet has, such as `::before`.
     pub fn is_generated(&self) -> bool {
         self.name.starts_with("::")
     }
@@ -156,6 +165,42 @@ impl Document {
         Self { nodes }
     }
 
+    /// Puts letters into a `::first-letter`. They are in the order of the document.
+    pub fn split(self, letters: Vec<Letter>) -> Self {
+        let mut nodes = Vec::with_capacity(self.nodes.len() + 3 * letters.len());
+        let mut letters = letters.into_iter().peekable();
+        let mut places = Vec::with_capacity(self.nodes.len());
+        for (at, node) in self.nodes.into_iter().enumerate() {
+            let parent = node.parent.map(|parent| places[parent]);
+            places.push(nodes.len());
+            let (text, letter) = match (node.kind, letters.next_if(|one| one.text == at)) {
+                (Kind::Text(text), Some(letter)) => (text, letter),
+                (kind, _) => {
+                    add(&mut nodes, parent.as_ref(), kind);
+                    continue;
+                }
+            };
+            let element = Element {
+                name: "::first-letter".to_owned(),
+                attributes: Vec::new(),
+            };
+            let inside = add(&mut nodes, parent.as_ref(), Kind::Element(element));
+            nodes[inside].owner = Some(places[letter.owner]);
+            let (letter, rest) = text.split_at(letter.end);
+            add(&mut nodes, Some(&inside), Kind::Text(letter.to_owned()));
+            if !rest.is_empty() {
+                add(&mut nodes, parent.as_ref(), Kind::Text(rest.to_owned()));
+            }
+        }
+        Self { nodes }
+    }
+
+    /// The element that one is for if only a style sheet has it, and else the one that it is in.
+    pub fn owner(&self, at: usize) -> Option<usize> {
+        let node = &self.nodes[at];
+        node.owner.or(node.parent)
+    }
+
     /// The language that an element says it has, or one around it.
     pub fn language(&self, at: usize) -> Option<&str> {
         let mut around = std::iter::successors(Some(at), |&at| self.nodes[at].parent)
@@ -181,7 +226,7 @@ impl Document {
                 .parent
                 .map_or_else(String::new, |parent| self.tag(parent));
         };
-        if let Some(parent) = self.nodes[at].parent.filter(|_| element.is_generated()) {
+        if let Some(parent) = self.owner(at).filter(|_| element.is_generated()) {
             return format!("`{}` of {}", element.name, self.tag(parent));
         }
         let class = element
@@ -201,6 +246,7 @@ fn add(nodes: &mut Vec<Node>, parent: Option<&usize>, kind: Kind) -> usize {
         parent,
         children: Vec::new(),
         kind,
+        owner: None,
     });
     at
 }

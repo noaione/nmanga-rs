@@ -407,7 +407,12 @@ fn a_page_says_what_it_cannot_draw() {
             "<p/>",
             "`linear-gradient` behind vertical text in <p>",
         ),
-        ("p::first-letter { color: red }", "<p/>", "the selector"),
+        ("p::first-line { color: red }", "<p/>", "the selector"),
+        (
+            "p::first-letter { rotate: 3deg }",
+            "<p>x</p>",
+            "in `::first-letter` of <p>",
+        ),
         (
             "p::before { content: counter(list-item) }",
             "<p class=\"a\"/>",
@@ -1089,6 +1094,44 @@ fn text_goes_around_a_float() {
         places(&css, "<p><i/>一<br/>二<br/>三</p>"),
         "一 85,30; 二 65,30; 三 45,0"
     );
+}
+
+#[test]
+fn the_first_letter_can_have_its_own_look() {
+    // It is where the letters are 20 wide and not 10.
+    let css = "p, div { height: auto } p::first-letter, div::first-letter { font-size: 20px } i { float: left }";
+    let large = |body: &str| {
+        let page = draw(&format!("{JAPANESE} {css}"), body)
+            .unwrap_or_else(|error| panic!("{body}: {error}"));
+        let words = page.words.iter().filter(|word| word.height > 15.0);
+        words.map(|word| word.text.as_str()).collect::<String>()
+    };
+    for (body, expected) in [
+        ("<p>一二</p><p> 三四</p>", "一三"),
+        // With the marks around it.
+        ("<p>「一」二</p>", "「一」"),
+        ("<p>— 一「二</p>", "—一"),
+        ("<p>一、二</p>", "一、"),
+        ("<p>「」</p>", ""),
+        ("<p>「<b>一</b></p>", "「"),
+        // In the elements that are first in it, and only once.
+        ("<p><b></b><b>一</b>二</p>", "一"),
+        ("<div><p>一</p>二</div>", "一"),
+        ("<div><p>「</p><p>一</p></div>", "一"),
+        ("<p><i>一</i>二</p>", "二"),
+        // Not after something else.
+        ("<p><br/>一</p>", ""),
+        ("<p><img src=\"a.png\"/>一</p>", ""),
+        ("<p><b style=\"display: inline-block\">一</b>二</p>", ""),
+        ("<div><table><tr><td>一</td></tr></table>二</div>", ""),
+        ("<b>一</b>", ""),
+    ] {
+        assert_eq!(large(body), expected, "{body}");
+    }
+    // The way to make a large letter with text around it, which has no size of its own.
+    let css = "p { height: auto } p::first-letter { float: left; font-size: 40px; line-height: 40px; width: 90px }";
+    let expected = "一 0,0 40x40; 二 40,5; 三 50,5; 四 40,25; 五 0,45";
+    assert_eq!(places(css, "<p>一二三<br/>四<br/>五</p>"), expected);
 }
 
 #[test]

@@ -315,6 +315,11 @@ impl Painter {
         let mut document = style::generate(document, &sheets.rules);
         let mut styles = style::styles(&document, &sheets.rules, view)?;
         style::say(&mut document, &styles, &self.language);
+        let letters = style::first_letters(&document, &sheets.rules, &styles);
+        if !letters.is_empty() {
+            document = document.split(letters);
+            styles = style::styles(&document, &sheets.rules, view)?;
+        }
         let document = &document;
         if self.fix_black {
             style::fix_black(&mut styles);
