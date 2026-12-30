@@ -9,8 +9,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `epub render --engine nmanga` draws the pages without a browser, with all text, SVG and the fonts of the
-  book, also if they are scrambled. It knows fixed pages, rolls and novels that are written from left to
-  right, and says what it cannot draw. The browser stays the default.
+  book, also if they are scrambled. It knows fixed pages, rolls and novels, also in Japanese with vertical
+  text and furigana, and says what it cannot draw. The browser stays the default.
 - `epub render --dpi` says how large the text of a novel is.
 
 ### Changed

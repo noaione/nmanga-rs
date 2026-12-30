@@ -137,7 +137,15 @@ words! {
         "inline" Inline,
         "inline-block" InlineBlock,
         "list-item" ListItem,
+        "ruby" Ruby,
+        "ruby-text" RubyText,
     }
+    /// Lines from left to right below each other, or from top to bottom with the next one on the left.
+    WritingMode { "horizontal-tb" Horizontal, "vertical-rl" Vertical }
+    TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
+    TextCombine { "none" None, "all" All }
+    /// `alternate` only does something for a second one.
+    RubyPosition { "over" Over, "alternate" Alternate, "under" Under }
     Position { "static" Static, "relative" Relative, "absolute" Absolute }
     BoxSizing { "content-box" Content, "border-box" Border }
     /// A page does not scroll, so everything that is not visible is only cut off.
@@ -227,6 +235,65 @@ impl Break {
 }
 
 impl Compute for Break {}
+
+/// The marks next to each character of a text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Emphasis {
+    /// Without one it is a circle, and a sesame in vertical text.
+    Shape {
+        filled: bool,
+        shape: Option<Shape>,
+    },
+    Text(Rc<str>),
+}
+
+words! {
+    Shape {
+        "dot" Dot,
+        "circle" Circle,
+        "double-circle" DoubleCircle,
+        "triangle" Triangle,
+        "sesame" Sesame,
+    }
+}
+
+impl Emphasis {
+    pub fn text(&self, vertical: bool) -> &str {
+        let (filled, shape) = match self {
+            Self::Text(text) => return text,
+            Self::Shape { filled, shape } => (*filled, *shape),
+        };
+        let first = if vertical {
+            Shape::Sesame
+        } else {
+            Shape::Circle
+        };
+        match (shape.unwrap_or(first), filled) {
+            (Shape::Dot, true) => "\u{2022}",
+            (Shape::Dot, false) => "\u{25E6}",
+            (Shape::Circle, true) => "\u{25CF}",
+            (Shape::Circle, false) => "\u{25CB}",
+            (Shape::DoubleCircle, true) => "\u{25C9}",
+            (Shape::DoubleCircle, false) => "\u{25CE}",
+            (Shape::Triangle, true) => "\u{25B2}",
+            (Shape::Triangle, false) => "\u{25B3}",
+            (Shape::Sesame, true) => "\u{FE45}",
+            (Shape::Sesame, false) => "\u{FE46}",
+        }
+    }
+}
+
+impl Compute for Emphasis {}
+
+/// Which side of a text something is on, where `None` is up to the language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Place {
+    pub under: bool,
+    /// Of vertical text.
+    pub right: Option<bool>,
+}
+
+impl Compute for Place {}
 
 impl WhiteSpace {
     pub fn wraps(self) -> bool {
@@ -444,12 +511,85 @@ properties! {
     "break-inside" BreakInside break_inside: Break = Break::Auto, false;
     "orphans" Orphans orphans: i32 = 2, true;
     "widows" Widows widows: i32 = 2, true;
+    "writing-mode" WritingMode writing_mode: WritingMode = WritingMode::Horizontal, true;
+    "text-orientation" TextOrientation text_orientation: TextOrientation = TextOrientation::Mixed, true;
+    "text-combine-upright" TextCombine text_combine: TextCombine = TextCombine::None, true;
+    "text-emphasis-style" EmphasisStyle emphasis: Option<Emphasis> = None, true;
+    "text-emphasis-color" EmphasisColor emphasis_color: Color = Color::Current, true;
+    "text-emphasis-position" EmphasisPlace emphasis_place: Place = Place { under: false, right: None }, true;
+    "text-underline-position" UnderlinePlace underline_place: Place = Place { under: false, right: None }, true;
+    "ruby-position" RubyPosition ruby_position: RubyPosition = RubyPosition::Alternate, true;
 }
 
 impl Style {
     /// The size of the text in pixels.
     pub fn em(&self) -> f64 {
         self.font_size.value
+    }
+
+    pub fn is_vertical(&self) -> bool {
+        self.writing_mode == WritingMode::Vertical
+    }
+
+    /// Does what a rule says, unless it is not supported.
+    fn apply(&mut self, action: &Action, around: &Self, first: &Self) {
+        match action {
+            Action::Set(set) => self.set(set),
+            Action::Wide(property, wide) => {
+                let inherit = match wide {
+                    Wide::Inherit => true,
+                    Wide::Initial => false,
+                    Wide::Unset => property.is_inherited(),
+                };
+                self.copy(*property, if inherit { around } else { first });
+            }
+            Action::Nothing | Action::Unsupported(_) => {}
+        }
+    }
+
+    /// How a box of vertical text looks if its lines went from left to right, so that only the drawing
+    /// has to know better. The right side of the page is the top then, and the top is on the left.
+    ///
+    /// Four times is the same as not at all.
+    fn turned(&self) -> Self {
+        let one = self.clone();
+        Self {
+            top: one.right,
+            right: one.bottom,
+            bottom: one.left,
+            left: one.top,
+            width: one.height,
+            height: one.width,
+            min_width: one.min_height,
+            min_height: one.min_width,
+            max_width: one.max_height,
+            max_height: one.max_width,
+            margin_top: one.margin_right,
+            margin_right: one.margin_bottom,
+            margin_bottom: one.margin_left,
+            margin_left: one.margin_top,
+            padding_top: one.padding_right,
+            padding_right: one.padding_bottom,
+            padding_bottom: one.padding_left,
+            padding_left: one.padding_top,
+            border_top_width: one.border_right_width,
+            border_right_width: one.border_bottom_width,
+            border_bottom_width: one.border_left_width,
+            border_left_width: one.border_top_width,
+            border_top_style: one.border_right_style,
+            border_right_style: one.border_bottom_style,
+            border_bottom_style: one.border_left_style,
+            border_left_style: one.border_top_style,
+            border_top_color: one.border_right_color,
+            border_right_color: one.border_bottom_color,
+            border_bottom_color: one.border_left_color,
+            border_left_color: one.border_top_color,
+            top_left: swapped(one.top_right),
+            top_right: swapped(one.bottom_right),
+            bottom_right: swapped(one.bottom_left),
+            bottom_left: swapped(one.top_left),
+            ..one
+        }
     }
 
     /// Top, right, bottom and left.
@@ -549,6 +689,53 @@ impl Style {
     }
 }
 
+fn swapped<T>([one, other]: [T; 2]) -> [T; 2] {
+    [other, one]
+}
+
+/// Turns the styles of vertical text, and says whether that is all of the page.
+pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
+    let name = |at: usize| document.element(at).map_or("", |one| &one.name);
+    // The one of `body` is also for the page around it.
+    let body = (0..all.len()).find(|&at| name(at) == "body");
+    let page = body.and_then(|at| all[at].as_deref()).or(all[0].as_deref());
+    let mode = page.map_or(WritingMode::Horizontal, |page| page.writing_mode);
+    for at in 0..all.len() {
+        let parent = document.nodes[at].parent;
+        // A text has the look of its element.
+        if let Some(parent) = parent
+            && document.element(at).is_none()
+        {
+            all[at] = all[parent].clone();
+            continue;
+        }
+        let around = parent.and_then(|parent| all[parent].as_ref());
+        let around = around.map_or(mode, |around| around.writing_mode);
+        let Some(style) = &mut all[at] else {
+            continue;
+        };
+        let is_image = matches!(name(at), "img" | "svg") || inside_svg(document, at);
+        if body.is_some_and(|body| at < body) || is_image {
+            Rc::make_mut(style).writing_mode = around;
+        } else if style.writing_mode != around {
+            let style = Rc::make_mut(style);
+            if style.display == Display::Inline {
+                style.display = Display::InlineBlock;
+            }
+            if style.display != Display::InlineBlock || style.position == Position::Absolute {
+                return Err(PaintError::Unsupported {
+                    what: "vertical and horizontal text that is not in a line".into(),
+                    element: document.tag(at),
+                });
+            }
+        }
+        if style.is_vertical() {
+            *style = Rc::new(style.turned());
+        }
+    }
+    Ok(mode == WritingMode::Vertical)
+}
+
 /// The look of each node, and none for one that is not there, such as with `display: none`. A text
 /// has the one of its element.
 pub type Styles = Vec<Option<Rc<Style>>>;
@@ -605,6 +792,16 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         found.sort_by_key(|(order, _)| *order);
 
         let mut style = around.inside();
+        // What goes with the direction of the text needs to know that first.
+        let mode = |one: &&&Declaration| match &one.action {
+            Action::Set(set) => set.property() == Property::WritingMode,
+            Action::Wide(property, _) => *property == Property::WritingMode,
+            _ => false,
+        };
+        let mut modes = found.iter().map(|(_, one)| one);
+        if let Some(mode) = modes.rfind(mode) {
+            style.apply(&mode.action, &around, &first);
+        }
         let mut unsupported = BTreeMap::new();
         for (_, declaration) in found {
             let name = declaration.name.as_str();
@@ -612,20 +809,14 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
             if let Action::Set(Set::FontSize(size)) = &declaration.action {
                 fixed[at] |= !matches!(size.unit, Unit::Em | Unit::Percent);
             }
-            match &declaration.action {
-                Action::Set(set) => style.set(set),
-                Action::Wide(property, wide) => {
-                    let inherit = match wide {
-                        Wide::Inherit => true,
-                        Wide::Initial => false,
-                        Wide::Unset => property.is_inherited(),
-                    };
-                    style.copy(*property, if inherit { &around } else { &first });
-                }
-                Action::Nothing => {}
-                Action::Unsupported(value) => {
-                    unsupported.insert(name, value.as_str());
-                }
+            if let Action::Unsupported(value) = &declaration.action {
+                unsupported.insert(name, value.as_str());
+            } else if declaration.flows && style.is_vertical() {
+                style = style.turned();
+                style.apply(&declaration.action, &around.turned(), &first);
+                style = style.turned().turned().turned();
+            } else {
+                style.apply(&declaration.action, &around, &first);
             }
         }
         if style.display == Display::None {

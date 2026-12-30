@@ -12,9 +12,10 @@ use cssparser::{
 
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Break, Color, Display, FontStyle, Length, LineBreak, LineHeight,
-    ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Position, Property, Set, TextAlign,
-    TextTransform, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, px,
+    Auto, BorderStyle, BoxSizing, Break, Color, Display, Emphasis, FontStyle, Length, LineBreak,
+    LineHeight, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
+    RubyPosition, Set, Shape, TextAlign, TextCombine, TextOrientation, TextTransform, Transform,
+    Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -27,16 +28,9 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("backdrop-filter", &["none"]),
     ("background-clip", &["border-box"]),
     ("background-image", &["none"]),
-    ("block-size", &["auto"]),
-    ("border-block", &["none", "0"]),
-    ("border-block-end", &["none", "0"]),
-    ("border-block-start", &["none", "0"]),
     ("border-collapse", &["separate"]),
     ("border-image", &["none"]),
     ("border-image-source", &["none"]),
-    ("border-inline", &["none", "0"]),
-    ("border-inline-end", &["none", "0"]),
-    ("border-inline-start", &["none", "0"]),
     ("box-shadow", &["none"]),
     ("clip", &["auto"]),
     ("clip-path", &["none"]),
@@ -59,17 +53,7 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("font-variant-position", &["normal"]),
     ("font-variation-settings", &["normal"]),
     ("initial-letter", &["normal"]),
-    ("inline-size", &["auto"]),
-    ("inset", &["auto"]),
-    ("inset-block", &["auto"]),
-    ("inset-inline", &["auto"]),
     ("list-style-image", &["none"]),
-    ("margin-block", &["0", "0px"]),
-    ("margin-block-end", &["0", "0px"]),
-    ("margin-block-start", &["0", "0px"]),
-    ("margin-inline", &["0", "0px"]),
-    ("margin-inline-end", &["0", "0px"]),
-    ("margin-inline-start", &["0", "0px"]),
     ("mask", &["none"]),
     ("mask-image", &["none"]),
     ("mix-blend-mode", &["normal"]),
@@ -77,31 +61,22 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("offset-path", &["none"]),
     ("outline", &["none", "0"]),
     ("outline-style", &["none"]),
-    ("padding-block", &["0", "0px"]),
-    ("padding-block-end", &["0", "0px"]),
-    ("padding-block-start", &["0", "0px"]),
-    ("padding-inline", &["0", "0px"]),
-    ("padding-inline-end", &["0", "0px"]),
-    ("padding-inline-start", &["0", "0px"]),
     ("perspective", &["none"]),
     ("rotate", &["none"]),
+    ("ruby-align", &["space-around"]),
+    ("ruby-merge", &["separate"]),
+    ("ruby-overhang", &["auto"]),
     ("scale", &["none"]),
-    ("text-combine-upright", &["none"]),
     ("text-decoration-color", &["currentcolor"]),
     ("text-decoration-style", &["solid"]),
     ("text-decoration-thickness", &["auto"]),
-    ("text-emphasis", &["none"]),
-    ("text-emphasis-style", &["none"]),
     ("text-fill-color", &["currentcolor"]),
-    ("text-orientation", &["mixed"]),
     ("text-shadow", &["none"]),
     ("text-stroke", &["0", "0px"]),
     ("text-stroke-width", &["0", "0px"]),
     ("text-underline-offset", &["auto"]),
-    ("text-underline-position", &["auto"]),
     ("translate", &["none"]),
     ("unicode-bidi", &["normal"]),
-    ("writing-mode", &["horizontal-tb"]),
     ("zoom", &["1", "normal", "100%"]),
 ];
 
@@ -130,13 +105,17 @@ const PREFIXED: &[&str] = &[
     "opacity",
     "text-align-last",
     "text-combine-upright",
+    "ruby-position",
     "text-emphasis",
+    "text-emphasis-color",
+    "text-emphasis-position",
     "text-emphasis-style",
     "text-fill-color",
     "text-orientation",
     "text-stroke",
     "text-stroke-width",
     "text-transform",
+    "text-underline-position",
     "transform",
     "transform-origin",
     "word-break",
@@ -193,6 +172,8 @@ pub struct Declaration {
     pub name: String,
     pub action: Action,
     pub important: bool,
+    /// Whether the name is the one it has in horizontal text, and the text can be vertical.
+    pub flows: bool,
 }
 
 pub struct Rule {
@@ -572,10 +553,25 @@ impl<'i> DeclarationParser<'i> for Body {
             _ if name == "page-break-inside" => "break-inside",
             _ => name.as_str(),
         };
+        let flowing = flowing(name);
+        let flows = flowing.is_some();
+        let (name, end) = flowing.unwrap_or_else(|| (name.to_owned(), None));
+        let name = name.as_str();
 
         let start = input.position();
         let found = input.try_parse(|input| {
-            let actions = input.parse_until_before(Delimiter::Bang, |input| value(name, input))?;
+            let actions = input.parse_until_before(Delimiter::Bang, |input| {
+                let state = input.state();
+                let mut all = value(name, input)?;
+                if let Some(end) = &end {
+                    // One value is for both sides.
+                    if input.is_exhausted() {
+                        input.reset(&state);
+                    }
+                    all.extend(value(end, input)?);
+                }
+                Ok(all)
+            })?;
             let important = input.try_parse(parse_important).is_ok();
             input.expect_exhausted()?;
             Ok::<_, ParseError<()>>((actions, important))
@@ -596,6 +592,7 @@ impl<'i> DeclarationParser<'i> for Body {
             name,
             action,
             important,
+            flows,
         });
         Ok(all.collect())
     }
@@ -678,6 +675,9 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "list-style-type" | "list-style" => words.next().is_some(),
         "text-transform" => has(&["full-width", "full-size-kana", "-epub-fullwidth"]),
         "text-align" => has(&["match-parent"]),
+        "writing-mode" => has(&["vertical-lr", "sideways-rl", "sideways-lr", "tb-lr"]),
+        "text-combine-upright" => has(&["digits"]),
+        "ruby-position" => has(&["inter-character"]),
         "text-decoration" | "text-decoration-line" => {
             has(&["dashed", "dotted", "double", "wavy", "from-font"]) || has(&["blink"])
         }
@@ -699,6 +699,36 @@ fn later(name: &str, text: &str) -> Option<Action> {
     if valid || odd { unsupported() } else { None }
 }
 
+/// The property that is the same as one with `block` or `inline` if the text is horizontal, such as
+/// `margin-top` for `margin-block-start`, and a second one if it is for both sides.
+fn flowing(name: &str) -> Option<(String, Option<String>)> {
+    if let Some(size) = name.strip_suffix("inline-size") {
+        return Some((format!("{size}width"), None));
+    }
+    if let Some(size) = name.strip_suffix("block-size") {
+        return Some((format!("{size}height"), None));
+    }
+    let (before, after) = name.split_once('-')?;
+    if !matches!(before, "border" | "inset" | "margin" | "padding") {
+        return None;
+    }
+    let (first, second, after) = match after.strip_prefix("block") {
+        Some(after) => ("top", "bottom", after),
+        None => ("left", "right", after.strip_prefix("inline")?),
+    };
+    let one = |side: &str, after: &str| match before {
+        "inset" => format!("{side}{after}"),
+        _ => format!("{before}-{side}{after}"),
+    };
+    Some(if let Some(after) = after.strip_prefix("-start") {
+        (one(first, after), None)
+    } else if let Some(after) = after.strip_prefix("-end") {
+        (one(second, after), None)
+    } else {
+        (one(first, after), Some(one(second, after)))
+    })
+}
+
 /// The properties that one is short for, which all take the same kind of value.
 fn longhands(name: &str) -> Vec<String> {
     let sides = |before: &str, after: &str| {
@@ -707,6 +737,7 @@ fn longhands(name: &str) -> Vec<String> {
     };
     match name {
         "margin" | "padding" => sides(name, ""),
+        "inset" => SIDES.map(str::to_owned).to_vec(),
         "border-width" => sides("border", "-width"),
         "border-style" => sides("border", "-style"),
         "border-color" => sides("border", "-color"),
@@ -728,6 +759,7 @@ fn longhands(name: &str) -> Vec<String> {
             .map(str::to_owned)
             .to_vec(),
         "text-decoration" => vec!["text-decoration-line".into()],
+        "text-emphasis" => vec!["text-emphasis-style".into(), "text-emphasis-color".into()],
         "font" => [
             "font-style",
             "font-weight",
@@ -784,6 +816,11 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
                 Set::MarginBottom,
                 Set::MarginLeft,
             ];
+            Ok(sides.iter().zip(all).map(|(set, v)| one(set(v))).collect())
+        }
+        "inset" => {
+            let all = four(input, auto)?;
+            let sides = [Set::Top as fn(_) -> _, Set::Right, Set::Bottom, Set::Left];
             Ok(sides.iter().zip(all).map(|(set, v)| one(set(v))).collect())
         }
         "padding" => {
@@ -874,6 +911,21 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
         "text-decoration" => {
             let lines = lines(input)?;
             Ok(vec![one(Set::TextDecoration(lines))])
+        }
+        "text-emphasis" => {
+            let (mut style, mut shade) = (None, None);
+            while !input.is_exhausted() {
+                match input.try_parse(color) {
+                    Ok(found) if shade.is_none() => shade = Some(found),
+                    _ if style.is_none() => style = Some(emphasis(input)?),
+                    _ => return Err(input.new_error_for_next_token()),
+                }
+            }
+            let shade = shade.unwrap_or(Color::Current);
+            Ok(vec![
+                one(Set::EmphasisStyle(style.flatten())),
+                one(Set::EmphasisColor(shade)),
+            ])
         }
         "list-style" => {
             let (mut style, mut place) = (None, None);
@@ -987,6 +1039,30 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "break-before" => Set::BreakBefore(word(input, Break::parse)?),
         "break-after" => Set::BreakAfter(word(input, Break::parse)?),
         "break-inside" => Set::BreakInside(word(input, Break::parse)?),
+        "writing-mode" => Set::WritingMode(word(input, |word| match word {
+            // The names from SVG.
+            "lr" | "lr-tb" => Some(WritingMode::Horizontal),
+            "tb" | "tb-rl" => Some(WritingMode::Vertical),
+            _ => WritingMode::parse(word),
+        })?),
+        "text-orientation" => Set::TextOrientation(word(input, |word| match word {
+            "sideways-right" => Some(TextOrientation::Sideways),
+            _ => TextOrientation::parse(word),
+        })?),
+        "text-combine-upright" => Set::TextCombine(word(input, |word| match word {
+            // What it was before it had its name.
+            "horizontal" => Some(TextCombine::All),
+            _ => TextCombine::parse(word),
+        })?),
+        "text-emphasis-style" => Set::EmphasisStyle(emphasis(input)?),
+        "text-emphasis-color" => Set::EmphasisColor(color(input)?),
+        "text-emphasis-position" => Set::EmphasisPlace(place(input)?),
+        "text-underline-position" => Set::UnderlinePlace(place(input)?),
+        "ruby-position" => Set::RubyPosition(word(input, |word| match word {
+            "before" => Some(RubyPosition::Over),
+            "after" => Some(RubyPosition::Under),
+            _ => RubyPosition::parse(word),
+        })?),
         "orphans" | "widows" => {
             let lines = input.expect_integer()?;
             if lines < 1 {
@@ -1307,6 +1383,59 @@ fn font(input: &mut Parser) -> Parsed<[Set; 5]> {
         Set::LineHeight(height),
         Set::FontFamily(families(input)?),
     ])
+}
+
+fn emphasis(input: &mut Parser) -> Parsed<Option<Emphasis>> {
+    if let Ok(text) = input.try_parse(|input| input.expect_string_cloned()) {
+        // Only the first character is drawn.
+        let first: String = text.chars().take(1).collect();
+        let mark = (!first.is_empty()).then(|| Emphasis::Text(first.into()));
+        return Ok(mark);
+    }
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let (mut filled, mut shape) = (None, None);
+    let is_filled = |word: &str| match word {
+        "filled" => Some(true),
+        "open" => Some(false),
+        _ => None,
+    };
+    loop {
+        if filled.is_none()
+            && let Ok(found) = input.try_parse(|input| word(input, is_filled))
+        {
+            filled = Some(found);
+        } else if shape.is_none()
+            && let Ok(found) = input.try_parse(|input| word(input, Shape::parse))
+        {
+            shape = Some(found);
+        } else if (filled, shape) == (None, None) {
+            return Err(input.new_error_for_next_token());
+        } else {
+            let filled = filled.unwrap_or(true);
+            return Ok(Some(Emphasis::Shape { filled, shape }));
+        }
+    }
+}
+
+fn place(input: &mut Parser) -> Parsed<Place> {
+    let mut place = Place::default();
+    loop {
+        match word(input, |word| Some(word.to_owned()))?.as_str() {
+            "auto" | "over" | "from-font" => {}
+            "under" => place.under = true,
+            "right" => place.right = Some(true),
+            "left" => place.right = Some(false),
+            _ => return Err(input.new_error_for_next_token()),
+        }
+        if input.is_exhausted() {
+            return Ok(place);
+        }
+    }
 }
 
 fn vertical_align(input: &mut Parser) -> Parsed<VerticalAlign> {

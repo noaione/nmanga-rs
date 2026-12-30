@@ -68,6 +68,26 @@ pub struct Fake {
 /// How far a slanted letter goes to the right for each pixel up.
 const SLANT: f64 = 0.25;
 
+/// How a letter stands in its line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stand {
+    /// On its baseline, which is on its side in vertical text.
+    Along,
+    /// Upright in vertical text, and as wide as this times what it is.
+    Upright(f64),
+}
+
+impl Stand {
+    /// What is `right` and `down` of a place, as a letter sees it.
+    pub fn from(self, x: f64, y: f64, right: f64, down: f64) -> (f64, f64) {
+        match self {
+            Self::Along => (x + right, y + down),
+            // A line goes down the page, and the next one is on its left.
+            Self::Upright(times) => (x + down, y - right * times),
+        }
+    }
+}
+
 /// The place of a line of text around its baseline, in whole pixels, as Chromium has it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics {
@@ -75,6 +95,19 @@ pub struct Metrics {
     pub descent: f64,
     pub gap: f64,
     pub x_height: f64,
+}
+
+impl Metrics {
+    /// Those of vertical text, where all letters are around the middle of a line.
+    pub fn central(self) -> Self {
+        let height = self.ascent + self.descent;
+        let descent = (height / 2.0).floor();
+        Self {
+            ascent: height - descent,
+            descent,
+            ..self
+        }
+    }
 }
 
 /// A line that is drawn with the text, from its top, where the baseline is 0.
@@ -196,6 +229,21 @@ impl Face {
 
     /// The glyphs for `text` from left to right. Without `ligatures`, each letter has its own.
     pub fn shape(&self, text: &str, size: f64, ligatures: bool) -> Result<Vec<Glyph>, PaintError> {
+        self.place(text, size, ligatures, false)
+    }
+
+    /// The glyphs for `text` from top to bottom, from the middle of the line. Each advance goes down.
+    pub fn shape_down(&self, text: &str, size: f64) -> Result<Vec<Glyph>, PaintError> {
+        self.place(text, size, true, true)
+    }
+
+    fn place(
+        &self,
+        text: &str,
+        size: f64,
+        ligatures: bool,
+        down: bool,
+    ) -> Result<Vec<Glyph>, PaintError> {
         let mut buffer = Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
@@ -204,6 +252,9 @@ impl Face {
                 "`{}` is not written from left to right",
                 text.trim()
             )));
+        }
+        if down {
+            buffer.set_direction(Direction::TopToBottom);
         }
         let off = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 0, ..);
         let features = match ligatures {
@@ -221,14 +272,24 @@ impl Face {
                 id: info.glyph_id,
                 x: f64::from(place.x_offset) * times,
                 y: f64::from(place.y_offset) * times,
-                advance: f64::from(place.x_advance) * times,
+                advance: match down {
+                    true => -f64::from(place.y_advance) * times,
+                    false => f64::from(place.x_advance) * times,
+                },
                 at: info.cluster as usize,
             });
         Ok(all.collect())
     }
 
     /// Adds the outline of a glyph to `path`, with its baseline at `y`.
-    pub fn outline(&self, glyph: u32, size: f64, (x, y): (f64, f64), path: &mut BezPath) {
+    pub fn outline(
+        &self,
+        glyph: u32,
+        size: f64,
+        (x, y): (f64, f64),
+        stand: Stand,
+        path: &mut BezPath,
+    ) {
         let Some(outline) = self.font.outline_glyphs().get(GlyphId::new(glyph)) else {
             return;
         };
@@ -238,6 +299,7 @@ impl Face {
             y,
             times: size / f64::from(self.font.metrics().units_per_em),
             slant: if self.fake.slanted { SLANT } else { 0.0 },
+            stand,
         };
         // A glyph that is damaged is left out, as others do.
         let _ = outline.draw(&DrawOptions::new(), DrawMemory::default(), &mut pen);
@@ -258,14 +320,14 @@ struct Pen<'a> {
     y: f64,
     times: f64,
     slant: f64,
+    stand: Stand,
 }
 
 impl Pen<'_> {
     fn at(&self, x: f32, y: f32) -> (f64, f64) {
-        (
-            self.x + (f64::from(x) + f64::from(y) * self.slant) * self.times,
-            self.y - f64::from(y) * self.times,
-        )
+        let right = (f64::from(x) + f64::from(y) * self.slant) * self.times;
+        let down = -f64::from(y) * self.times;
+        self.stand.from(self.x, self.y, right, down)
     }
 }
 

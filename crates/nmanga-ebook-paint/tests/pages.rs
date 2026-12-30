@@ -33,13 +33,13 @@ fn draw_as(view: &str, css: &str, body: &str) -> Result<Page, PaintError> {
     let text = format!(
         "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title>\
          <meta name=\"viewport\" content=\"{view}\"/><style>{css}</style></head>\
-         <body>{body}</body></html>"
+         <body>{body}</body>\n</html>"
     );
     let files = |_: &str, link: &str| {
         let data = match link {
             "a.png" => picture(),
             "font.ttf" => fs::read(font()).ok()?,
-            "small.woff" | "small.woff2" => fs::read(tests().join(link)).ok()?,
+            "square.ttf" | "small.woff" | "small.woff2" => fs::read(tests().join(link)).ok()?,
             "a.svg" => format!("<?xml version=\"1.0\"?>\n{SVG}").into_bytes(),
             "red.css" => b"@import 'more.css'; .linked { background: red }".to_vec(),
             "more.css" => b".linked { width: 10px; height: 10px }".to_vec(),
@@ -286,14 +286,14 @@ fn a_page_says_what_it_cannot_draw() {
             "`width: calc(1px + 2px)`",
         ),
         (
-            "p { writing-mode: vertical-rl }",
+            "p { writing-mode: vertical-lr }",
             "<p/>",
-            "`writing-mode: vertical-rl`",
+            "`writing-mode: vertical-lr`",
         ),
         (
             "p { -webkit-writing-mode: vertical-rl }",
             "<p/>",
-            "`writing-mode: vertical-rl`",
+            "vertical and horizontal text that is not in a line in <p>",
         ),
         (
             "p { border-top-style: groove }",
@@ -321,7 +321,6 @@ fn a_page_says_what_it_cannot_draw() {
             "<table><tr><td>x</td></tr></table>",
             "`display: table` in <table>",
         ),
-        ("", "<ruby>x<rt>y</rt></ruby>", "`display: ruby` in <ruby>"),
         (
             "",
             "<table><tr><td>x</td></tr></table>",
@@ -482,6 +481,7 @@ fn flow(css: &str, body: &str) -> Result<Vec<Page>, PaintError> {
         let data = match link {
             "a.png" => picture(),
             "font.ttf" => fs::read(font()).ok()?,
+            "square.ttf" => fs::read(tests().join(link)).ok()?,
             _ => return None,
         };
         let path = link.to_owned();
@@ -644,4 +644,190 @@ fn lists_have_markers() {
     };
     assert!(ink("<ol><li>a</li></ol>") && ink("<ul><li>a</li></ul>"));
     assert!(!ink("<ul style=\"list-style: none\"><li>a</li></ul>"));
+}
+
+/// How the tests for Japanese start: letters of 10x10, and room for a note of 5 next to each line.
+const JAPANESE: &str = "@font-face { font-family: S; src: url(square.ttf) }\
+    html { font: 10px/20px S } body, p { margin: 0; height: 100px }";
+
+/// Each word on a page as `text x,y`, or with its size if that is not the one of a letter.
+fn places(css: &str, body: &str) -> String {
+    let css = format!("{JAPANESE} {css}");
+    let page = draw(&css, body).unwrap_or_else(|error| panic!("{body}: {error}"));
+    let words = page.words.iter().filter(|word| !word.text.is_empty());
+    let words = words.map(|word| {
+        let size = match (word.width, word.height) {
+            (10.0, 10.0) => String::new(),
+            (width, height) => format!(" {width}x{height}"),
+        };
+        format!("{} {},{}{size}", word.text, word.x, word.y)
+    });
+    words.collect::<Vec<_>>().join("; ")
+}
+
+const VERTICAL: &str = "body { writing-mode: vertical-rl }";
+
+#[test]
+fn vertical_text_goes_down_and_to_the_left() {
+    for (body, vertical, horizontal) in [
+        (
+            "<p>あい<br/>うab</p>",
+            "あ 85,0; い 85,10; う 65,0; ab 65,10",
+            "あ 0,5; い 10,5; う 0,25; ab 10,25",
+        ),
+        // Some digits next to each other.
+        (
+            "<p>あ<span style='text-combine-upright: all'>12</span>い</p>",
+            "あ 85,0; 12 85,10; い 85,20",
+            "あ 0,5; 12 10,5; い 20,5",
+        ),
+        (
+            "<p style='text-orientation: upright'>ab</p>",
+            "ab 85,0 10x20",
+            "ab 0,5",
+        ),
+        // What has lines that go another way is one box in its line.
+        (
+            "<p>一<span style='writing-mode: horizontal-tb'>二三</span>四</p>",
+            "一 85,0; 二 80,15; 三 90,15; 四 85,30",
+            "一 0,5; 二 10,5; 三 20,5; 四 30,5",
+        ),
+        (
+            "<p>一<img src='a.png' width='20' height='30'/>四</p>",
+            "一 85,0; 四 85,40",
+            "一 0,21; 四 30,21",
+        ),
+        // Names of sides that go with the text, and those that do not.
+        (
+            "<p style='margin-block-start: 10px; margin-inline: 7px; padding-inline-start: 3px'>一</p>\
+             <p style='margin-right: 5px; margin-top: 2px'>二</p>",
+            "一 75,10; 二 50,2",
+            "一 10,15; 二 0,117",
+        ),
+        (
+            "<ul style='margin-block: 0; padding-inline-start: 30px'><li>一</li></ul>",
+            "一 85,30",
+            "一 30,5",
+        ),
+    ] {
+        assert_eq!(places(VERTICAL, body), vertical, "{body}");
+        assert_eq!(places("", body), horizontal, "{body}");
+    }
+}
+
+#[test]
+fn notes_are_next_to_their_text() {
+    let note = |text: &str, note: &str| format!("<ruby>{text}<rt>{note}</rt></ruby>");
+    // One that is longer than its text only goes over the text around as far as half of its size.
+    let body = format!("<p>{}う{}え</p>", note("一", "あい"), note("二", "うっょ"));
+    assert_eq!(
+        places(VERTICAL, &body),
+        "一 85,0; あ 95.5,0 5x5; い 95.5,5 5x5; う 85,10; 二 85,17.5 10x15; う 95.5,17.5 5x5; \
+         っ 95.5,22.5 5x5; ょ 95.5,27.5 5x5; え 85,30"
+    );
+    assert_eq!(
+        places("", &body),
+        "一 0,5; あ 0,0 5x5; い 5,0 5x5; う 10,5; 二 17.5,5 15x10; う 17.5,0 5x5; \
+         っ 22.5,0 5x5; ょ 27.5,0 5x5; え 30,5"
+    );
+    // They move lines apart that have no room for them.
+    let body = format!(
+        "一<br/>{}<br/>{}",
+        note("二", "い"),
+        note("三", "う").replace("<ruby", "<ruby style='ruby-position: under'")
+    );
+    let body = format!("<p style='line-height: 12px'>{body}<br/>四</p>");
+    assert_eq!(
+        places("", &body),
+        "一 0,1; 二 0,16; い 2.5,11 5x5; 三 0,28; う 2.5,38 5x5; 四 0,44"
+    );
+    // Nor do marks touch the text.
+    let css = format!("{JAPANESE} p {{ text-emphasis: circle red }}");
+    check(
+        &css,
+        "<p>あ、い</p>",
+        &[(5, 2, RED), (15, 2, WHITE), (25, 2, RED), (5, 7, [0; 3])],
+    );
+    let css = format!("{css} {VERTICAL}");
+    let marks = [
+        (97, 5, RED),
+        (97, 15, WHITE),
+        (97, 25, RED),
+        (92, 5, [0; 3]),
+    ];
+    check(&css, "<p>あ、い</p>", &marks);
+}
+
+#[test]
+fn stops_and_brackets_have_no_room_for_nothing() {
+    for (body, expected) in [
+        // Only one half of them has ink.
+        (
+            "一」「二。」三",
+            "一 85,0; 」 85,10; 「 85,20 10x5; 二 85,25; 。 85,35 10x5; 」 85,40; 三 85,50",
+        ),
+        (
+            "一二三四五一二三四。五",
+            "一 85,0; 二 85,10; 三 85,20; 四 85,30; 五 85,40; 一 85,50; 二 85,60; 三 85,70; \
+             四 85,80; 。 85,90; 五 65,0",
+        ),
+        // A line does not start with one.
+        (
+            "一二三四五一二三四五」二",
+            "一 85,0; 二 85,10; 三 85,20; 四 85,30; 五 85,40; 一 85,50; 二 85,60; 三 85,70; \
+             四 85,80; 五 65,0; 」 65,10; 二 65,20",
+        ),
+    ] {
+        assert_eq!(places(VERTICAL, &format!("<p>{body}</p>")), expected);
+    }
+    // They look another way in vertical text.
+    let black = [0; 3];
+    let css = format!("{JAPANESE} {VERTICAL}");
+    let turned = [
+        (87, 2, WHITE),
+        (87, 7, black),
+        (87, 12, black),
+        (87, 17, WHITE),
+    ];
+    check(&css, "<p>「」</p>", &turned);
+    let along = [
+        (2, 10, WHITE),
+        (7, 10, black),
+        (12, 10, black),
+        (17, 10, WHITE),
+    ];
+    check(JAPANESE, "<p>「」</p>", &along);
+}
+
+#[test]
+fn lines_are_on_the_right_side_of_vertical_text() {
+    for (style, left, right) in [
+        ("text-decoration: underline", WHITE, RED),
+        ("text-decoration: overline", RED, WHITE),
+        (
+            "text-decoration: underline; -epub-text-underline-position: under left",
+            RED,
+            WHITE,
+        ),
+    ] {
+        let css = format!("{JAPANESE} {VERTICAL} p {{ color: red; {style} }}");
+        // Without ink, so that there is only the line.
+        let body = "<p lang=\"ja\"><span>　　</span></p>";
+        check(&css, body, &[(83, 10, left), (96, 10, right)]);
+    }
+}
+
+#[test]
+fn vertical_text_goes_on_to_the_next_page() {
+    let css = "@font-face { font-family: S; src: url(square.ttf) }\
+               body { writing-mode: vertical-rl; font: 10px/20px S }";
+    // Ten lines of ten letters are on each page.
+    let body = format!("<p>{}</p>", "一二三四五".repeat(50));
+    let pages = flow(css, &body).unwrap();
+    let words: Vec<usize> = pages.iter().map(|page| page.words.len()).collect();
+    assert_eq!(words, [100, 100, 50]);
+    for page in &pages {
+        let first = &page.words[0];
+        assert_eq!((first.text.as_str(), first.x, first.y), ("一", 210.0, 25.0));
+    }
 }

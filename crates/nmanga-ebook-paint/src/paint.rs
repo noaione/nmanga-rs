@@ -117,7 +117,7 @@ pub fn size(
     images: &[(String, Image)],
     scale: Scale,
 ) -> Result<(u32, u32), PaintError> {
-    Ok(plan(&mut ops(page), area(page.rect), images, scale)?.size)
+    Ok(plan(&mut ops(page), area(whole(page)), images, scale)?.size)
 }
 
 /// How many pixels a page gets.
@@ -209,7 +209,7 @@ pub fn draw(
     scale: Scale,
 ) -> Result<Drawn, PaintError> {
     let mut ops = ops(page);
-    let Plan { under, size, view } = plan(&mut ops, area(page.rect), images, scale)?;
+    let Plan { under, size, view } = plan(&mut ops, area(whole(page)), images, scale)?;
     let under = under.map(|image| images[image].1.clone());
     let over = if ops.is_empty() && under.is_some() {
         None
@@ -221,6 +221,35 @@ pub fn draw(
 
 fn area(rect: Rect) -> Area {
     Area::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
+}
+
+/// The width and height of a page, which is on its side as long as its text is vertical.
+pub fn size_on_page(page: &Fragment) -> (f64, f64) {
+    let Rect { width, height, .. } = page.rect;
+    match page.style.is_vertical() {
+        true => (height, width),
+        false => (width, height),
+    }
+}
+
+fn whole(page: &Fragment) -> Rect {
+    let (width, height) = size_on_page(page);
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    }
+}
+
+/// Puts vertical text into `rect` of the page as it is seen. Its next line is on the left.
+fn on_side(rect: Rect) -> Affine {
+    Affine::new([0.0, 1.0, -1.0, 0.0, rect.x + rect.width, rect.y])
+}
+
+/// Puts what is upright on the page into `rect` of vertical text, from its corner on the page.
+fn upright(rect: Rect) -> Affine {
+    Affine::new([0.0, -1.0, 1.0, 0.0, rect.x, rect.y + rect.height])
 }
 
 /// Whether a place is not turned, stretched or made larger.
@@ -247,7 +276,10 @@ fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
 /// All of a page from the back to the front.
 fn ops(page: &Fragment) -> Vec<Op<'_>> {
     let state = State {
-        place: Affine::IDENTITY,
+        place: match page.style.is_vertical() {
+            true => on_side(whole(page)),
+            false => Affine::IDENTITY,
+        },
         clips: Rc::default(),
     };
     // The background of the root is that of the whole page, and else it is the one of `body`.
@@ -428,6 +460,17 @@ impl Collect {
                         _ => What::Shape(round, color),
                     }));
                 }
+                Piece::Turned(rect, child) => {
+                    let place = match child.style.is_vertical() {
+                        true => on_side(*rect),
+                        false => upright(*rect),
+                    };
+                    let state = State {
+                        place: state.place * place,
+                        ..state.clone()
+                    };
+                    self.context(child, state, &mut group.front);
+                }
                 Piece::Picture(_) | Piece::Svg(..) | Piece::Dot(..) | Piece::Line(..) => {}
             }
         }
@@ -444,6 +487,20 @@ fn enter(fragment: &Fragment, state: State) -> State {
     } = fragment.rect;
     let mut place = state.place * Affine::translate((x, y));
     if !fragment.style.transform.is_empty() {
+        // The book says it for the page as it is seen.
+        let is_vertical = fragment.style.is_vertical();
+        let own = upright(Rect {
+            x: 0.0,
+            y: 0.0,
+            ..fragment.rect
+        });
+        let (width, height) = match is_vertical {
+            true => (height, width),
+            false => (width, height),
+        };
+        if is_vertical {
+            place *= own;
+        }
         let [left, top] = fragment.style.transform_origin;
         let origin = Point::new(left.of(width), top.of(height)).to_vec2();
         place *= Affine::translate(origin);
@@ -454,6 +511,9 @@ fn enter(fragment: &Fragment, state: State) -> State {
             };
         }
         place *= Affine::translate(-origin);
+        if is_vertical {
+            place *= own.inverse();
+        }
     }
     State { place, ..state }
 }
@@ -743,7 +803,8 @@ fn render_text(context: &mut RenderContext, text: &Text) {
     }
     let mut path = BezPath::new();
     for &(glyph, x, y) in &text.glyphs {
-        text.face.outline(glyph, text.size, (x, y), &mut path);
+        text.face
+            .outline(glyph, text.size, (x, y), text.stand, &mut path);
     }
     context.set_paint(paint(text.style.rgba(text.style.color)));
     context.fill_path(&path);

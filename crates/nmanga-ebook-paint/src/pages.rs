@@ -310,6 +310,7 @@ fn moved(piece: &Piece, by: f64) -> Piece {
     match &mut piece {
         Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = down(fragment.rect),
         Piece::Inline(_, rect, _) | Piece::Dot(_, _, rect) => *rect = down(*rect),
+        Piece::Turned(rect, _) => *rect = down(*rect),
         Piece::Svg(_, rect, clip) => (*rect, *clip) = (down(*rect), down(*clip)),
         Piece::Picture(picture) => {
             picture.rect = down(picture.rect);

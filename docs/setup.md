@@ -104,7 +104,7 @@ Without any of them, it asks in a terminal whether to download Chrome Headless S
 scripts do not run and nothing outside the book is loaded.
 
 With `--engine nmanga`, `epub render` draws the pages itself and needs no browser. This is new and cannot
-draw every book yet, such as novels in Japanese. A page with something that it does not know fails and says
+draw every book yet, such as those with tables. A page with something that it does not know fails and says
 what it is, and the others are still saved.
 
 ```sh

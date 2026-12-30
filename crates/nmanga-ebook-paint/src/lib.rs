@@ -194,7 +194,7 @@ impl Painter {
             Ok(Page {
                 under: drawn.under,
                 over: drawn.over,
-                view: (page.rect.width, page.rect.height),
+                view: paint::size_on_page(page),
                 words: paint::words(page),
             })
         })
@@ -236,11 +236,15 @@ impl Painter {
     ) -> Result<(), PaintError> {
         let (view, _, margin) = paper.views();
         self.flow(path, text, files, paper, |column, images, parts| {
+            let whole = match column.style.is_vertical() {
+                true => (view.1, view.0),
+                false => view,
+            };
             for (number, &part) in parts.iter().enumerate() {
                 if !wants(number) {
                     continue;
                 }
-                let page = pages::page(column, part, view, (margin, margin));
+                let page = pages::page(column, part, whole, (margin, margin));
                 let drawn = paint::draw(&page, images, files, Scale::Width(paper.size.0))?;
                 let page = Page {
                     under: drawn.under,
@@ -266,7 +270,7 @@ impl Painter {
         let (view, inside, _) = paper.views();
         let flows = Some(inside);
         self.lay_out_as(path, &document, files, view, flows, |column, images| {
-            work(column, images, &pages::parts(column, inside.1)?)
+            work(column, images, &pages::parts(column, column.rect.height)?)
         })
     }
 
@@ -305,7 +309,8 @@ impl Painter {
             sheets.defaults(FLOWING);
         }
         sheets.of_document(document, path)?;
-        let styles = style::styles(document, &sheets.rules, view)?;
+        let mut styles = style::styles(document, &sheets.rules, view)?;
+        let vertical = style::turn(document, &mut styles)?;
         let book = Around {
             faces: &sheets.faces,
             css: &sheets.css,
@@ -315,7 +320,13 @@ impl Painter {
             language: &self.language,
             flows: inside.is_some(),
         };
-        let mut layout = Layout::new(document, &styles, book, inside.unwrap_or(view));
+        let (width, height) = inside.unwrap_or(view);
+        let view = if vertical {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let mut layout = Layout::new(document, &styles, book, view);
         let page = layout.page()?;
         work(&page, &layout.images)
     }

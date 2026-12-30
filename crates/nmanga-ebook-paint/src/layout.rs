@@ -6,16 +6,20 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use icu_locale_core::{LanguageIdentifier, langid};
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, VerticalOrientation};
 use icu_segmenter::LineSegmenter;
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
 use nmanga_image::codec::{self, Image};
 
 use crate::css::FontFace;
 use crate::doc::{Document, Kind};
-use crate::font::{Face, Fonts, Line, Metrics, Stack, TextKind};
+use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Display, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit, OverflowWrap,
-    Position, Style, Styles, TextAlign, TextTransform, VerticalAlign, WordBreak,
+    Auto, BoxSizing, Color, Display, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit,
+    OverflowWrap, Position, RubyPosition, Style, Styles, TextAlign, TextCombine, TextOrientation,
+    TextTransform, VerticalAlign, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -58,6 +62,8 @@ pub enum Piece {
     Picture(Picture),
     /// An SVG that has more in it than images, in a place and cut off at another one.
     Svg(Rc<Svg>, Rect, Rect),
+    /// A box whose lines go another way than those around it, in its place.
+    Turned(Rect, Fragment),
     /// What is in front of a part of a list.
     Dot(Rc<Style>, ListStyle, Rect),
     /// The next pieces up to another one of these or a block are in a line, from its top to its bottom.
@@ -70,6 +76,7 @@ pub struct Text {
     pub style: Rc<Style>,
     pub face: Arc<Face>,
     pub size: f64,
+    pub stand: Stand,
     /// The number of each glyph and where its baseline starts.
     pub glyphs: Vec<(u32, f64, f64)>,
     pub x: f64,
@@ -146,7 +153,31 @@ struct Content {
     /// Of the first line and the last one.
     first: Option<f64>,
     baseline: Option<f64>,
+    notes: Notes,
     free: Vec<Free>,
+}
+
+/// How far the small texts next to lines go out of a box, as they must not touch other lines.
+#[derive(Debug, Clone, Copy, Default)]
+struct Notes {
+    above: f64,
+    /// Less than 0 if there is room that others can use.
+    below: f64,
+}
+
+/// Where a small text next to another one is, from the baseline of that.
+#[derive(Clone, Copy)]
+struct Far {
+    /// Down to its own.
+    baseline: f64,
+    /// How far it goes up and down.
+    above: f64,
+    below: f64,
+}
+
+/// How much more room than `gap` what comes after `below` needs.
+fn pushed(below: f64, gap: f64, above: f64) -> f64 {
+    below.max(0.0) + (above + below.min(0.0) - gap).max(0.0)
 }
 
 /// A box with what the ones around it need to know.
@@ -157,6 +188,7 @@ struct Placed {
     empty: bool,
     first: Option<f64>,
     baseline: Option<f64>,
+    notes: Notes,
     free: Vec<Free>,
 }
 
@@ -182,15 +214,28 @@ enum Unit {
     Text(usize, String),
     /// Letters that belong together.
     Letters(Letters),
+    /// What a note is for starts here, and how far that is moved to be closer to what is before it.
+    Noted(f64),
+    /// It ends here.
+    Note(Note),
     Break,
     Atom(usize),
     Free(usize),
+}
+
+/// The small text next to another one, which `rt` is.
+struct Note {
+    node: usize,
+    letters: Vec<Letters>,
+    /// How far what comes next is moved to be closer.
+    less: f64,
 }
 
 struct Letters {
     /// The element that the text is in.
     node: usize,
     face: Arc<Face>,
+    stand: Stand,
     /// The number of each glyph and its place from the start of this.
     glyphs: Vec<(u32, f64, f64)>,
     width: f64,
@@ -199,6 +244,46 @@ struct Letters {
     space: bool,
     /// How wide the hyphen is that a word gets if a line ends here. It is only there then.
     hyphen: Option<f64>,
+    /// All of a text that is upright next to each other in vertical text.
+    combined: bool,
+    /// The empty half of a bracket that was cut off at its start, which it still has at the start of a line.
+    cut: f64,
+    /// The empty part that a bracket has at its end, which is cut off if a line has no room for it.
+    spare: f64,
+}
+
+impl Letters {
+    /// Adds room on both sides.
+    fn widen(&mut self, before: f64, after: f64) {
+        for (_, x, _) in &mut self.glyphs {
+            *x += before;
+        }
+        self.width += before + after;
+    }
+}
+
+/// Characters of Japanese and Chinese that are as wide as others, but have an empty half.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Punctuation {
+    None,
+    Open,
+    Close,
+    /// The dot in the middle, which only makes those next to it narrower.
+    Middle,
+}
+
+impl Punctuation {
+    fn of(text: &str, centered: bool) -> Self {
+        match text.chars().next().unwrap_or_default() {
+            '「' | '『' | '（' | '【' | '〈' | '《' | '〔' | '［' | '｛' | '〖' | '〘' | '〚'
+            | '｟' | '〝' => Self::Open,
+            '」' | '』' | '）' | '】' | '〉' | '》' | '〕' | '］' | '｝' | '〗' | '〙' | '〛'
+            | '｠' | '〟' => Self::Close,
+            '、' | '。' | '，' | '．' if !centered => Self::Close,
+            '・' => Self::Middle,
+            _ => Self::None,
+        }
+    }
 }
 
 /// How high a piece of a line is around the baseline of the line.
@@ -238,13 +323,23 @@ pub struct Layout<'a> {
     pub document: &'a Document,
     pub styles: &'a Styles,
     pub book: Around<'a>,
+    /// On its side if the text is vertical, as all places are.
     pub view: (f64, f64),
+    vertical: bool,
     pub images: Vec<(String, Image)>,
     svgs: HashMap<String, Rc<Document>>,
     units: HashMap<usize, Rc<Units>>,
     stacks: HashMap<usize, Rc<Stack>>,
     /// The narrowest and widest that the inside of an element gets.
     widths: HashMap<usize, (f64, f64)>,
+    /// What the marks next to the text of an element look like.
+    marks: HashMap<usize, Rc<Mark>>,
+}
+
+/// The mark next to each character of a text.
+struct Mark {
+    style: Rc<Style>,
+    letters: Vec<Letters>,
 }
 
 impl<'a> Layout<'a> {
@@ -259,11 +354,13 @@ impl<'a> Layout<'a> {
             styles,
             book,
             view,
+            vertical: styles[0].as_ref().is_some_and(|root| root.is_vertical()),
             images: Vec::new(),
             svgs: HashMap::new(),
             units: HashMap::new(),
             stacks: HashMap::new(),
             widths: HashMap::new(),
+            marks: HashMap::new(),
         }
     }
 
@@ -274,7 +371,13 @@ impl<'a> Layout<'a> {
         let (width, height) = self.view;
         let mut page = Fragment {
             node: None,
-            style: Rc::new(Style::default()),
+            style: Rc::new(Style {
+                writing_mode: match self.vertical {
+                    true => WritingMode::Vertical,
+                    false => WritingMode::Horizontal,
+                },
+                ..Style::default()
+            }),
             rect: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -498,6 +601,7 @@ impl<'a> Layout<'a> {
             empty,
             first: content.first,
             baseline: content.baseline,
+            notes: content.notes,
             free,
         })
     }
@@ -557,11 +661,12 @@ impl<'a> Layout<'a> {
             ListStyle::Disc | ListStyle::Circle | ListStyle::Square
         ) {
             // The sizes are those of Chromium.
-            let part = (metrics.ascent * 2.0 / 3.0).floor();
+            let ascent = self.stack(node)?[0].metrics(style.em()).ascent;
+            let part = (ascent * 2.0 / 3.0).floor();
             let side = ((part + 1.0) / 2.0).floor();
             let rect = Rect {
                 x: edges.left() - part - 8.0,
-                y: baseline - metrics.ascent + (3.0 * (metrics.ascent - part) / 2.0).floor(),
+                y: baseline - metrics.ascent + (3.0 * (ascent - part) / 2.0).floor(),
                 width: side,
                 height: side,
             };
@@ -577,7 +682,7 @@ impl<'a> Layout<'a> {
         let mut marker = Vec::new();
         let mut x = edges.left() - letters.clone().map(|one| one.width).sum::<f64>();
         for one in letters {
-            self.write(node, one, (x, baseline), &mut marker);
+            self.write(node, one, &style, (x, baseline), &mut marker);
             x += one.width;
         }
         // It is not a part of the text of the book.
@@ -714,6 +819,9 @@ impl<'a> Layout<'a> {
     /// A box in a line of text, with its margins as part of its height.
     fn atom(&mut self, node: usize, width: f64, height: Option<f64>) -> Result<Placed, PaintError> {
         let style = self.style(node);
+        if style.is_vertical() != self.vertical {
+            return self.turned(node, width, height);
+        }
         let edges = Edges::of(&style, width);
         let replaced = match self.is_replaced(node) {
             true => Some(self.replaced(node, width, height, width)?),
@@ -758,6 +866,9 @@ impl<'a> Layout<'a> {
         }
         let whole = top + tall + edges.high() + bottom;
         let baseline = content.baseline.filter(|_| !style.clips());
+        // Without a text, it is in the middle of a vertical line, and else on the baseline.
+        let middle = self.vertical.then(|| whole - top - (whole / 2.0).floor());
+        let baseline = baseline.or(middle);
         let free = self.settle(&mut fragment, &edges, inner)?;
         Ok(Placed {
             fragment,
@@ -766,7 +877,59 @@ impl<'a> Layout<'a> {
             empty: false,
             first: None,
             baseline: baseline.map(|baseline| top + baseline),
+            notes: Notes::default(),
             free,
+        })
+    }
+
+    /// A box in a line whose own lines go the other way.
+    fn turned(
+        &mut self,
+        node: usize,
+        width: f64,
+        height: Option<f64>,
+    ) -> Result<Placed, PaintError> {
+        let around = self.vertical;
+        let view = self.view;
+        self.vertical = !around;
+        self.view = (view.1, view.0);
+        let room = height.unwrap_or(view.1);
+        let found = self.atom(node, room, width.is_finite().then_some(width));
+        self.vertical = around;
+        self.view = view;
+        let found = found?;
+        if let Some(free) = found.free.first() {
+            return Err(self.unsupported(free.node, "a position in text that goes another way"));
+        }
+
+        let inside = found.fragment;
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: found.bottom.sum(),
+            height: inside.rect.x + inside.rect.width + found.top.sum(),
+        };
+        let style = Style {
+            writing_mode: match around {
+                true => WritingMode::Vertical,
+                false => WritingMode::Horizontal,
+            },
+            ..Style::default()
+        };
+        Ok(Placed {
+            fragment: Fragment {
+                node: None,
+                style: Rc::new(style),
+                rect,
+                pieces: vec![Piece::Turned(rect, inside)],
+            },
+            top: Margin::default(),
+            bottom: Margin::of(rect.height),
+            empty: false,
+            first: None,
+            baseline: around.then(|| rect.height - (rect.height / 2.0).floor()),
+            notes: Notes::default(),
+            free: Vec::new(),
         })
     }
 
@@ -815,6 +978,8 @@ impl<'a> Layout<'a> {
         };
         let mut y = 0.0;
         let mut margin = Margin::default();
+        // How far the notes of the last line go down.
+        let mut below = 0.0;
         for child in self.children(node)? {
             match child {
                 Child::Block(child) => {
@@ -825,11 +990,14 @@ impl<'a> Layout<'a> {
                     } else {
                         if out.empty && collapse.0 {
                             out.top = start;
+                            out.notes.above = placed.notes.above;
                         } else {
-                            y += start.sum();
+                            let room = start.sum();
+                            y += room + pushed(below, room, placed.notes.above);
                         }
                         out.empty = false;
                         margin = placed.bottom;
+                        below = placed.notes.below;
                     }
                     placed.fragment.rect.x += left;
                     placed.fragment.rect.y += top + y;
@@ -868,14 +1036,18 @@ impl<'a> Layout<'a> {
                     } else {
                         margin.sum()
                     };
-                    let lines = self.lines(node, &nodes, width, height, (left, top + y + start))?;
+                    let before = (!out.empty || !collapse.0).then_some((below, start));
+                    let place = (left, top + y + start);
+                    let lines = self.lines(node, &nodes, (width, height), place, before)?;
                     out.free.extend(lines.free);
                     if lines.height == 0.0 {
                         continue;
                     }
                     if out.empty && collapse.0 {
                         out.top = margin;
+                        out.notes.above = lines.notes.above;
                     }
+                    below = lines.notes.below;
                     y += start + lines.height;
                     margin = Margin::default();
                     out.empty = false;
@@ -889,8 +1061,12 @@ impl<'a> Layout<'a> {
             out.top = margin;
         } else if collapse.1 {
             out.bottom = margin;
+            // The room in a box with an edge is only for what is in it.
+            let is_open = edges.high() == 0.0;
+            out.notes.below = if is_open { below } else { below.max(0.0) };
         } else {
-            y += margin.sum();
+            let room = margin.sum();
+            y += room + (below - edges.bottom()).max(0.0);
         }
         out.height = y.max(0.0);
         Ok(out)
@@ -949,7 +1125,8 @@ impl<'a> Layout<'a> {
         for &node in nodes {
             self.take_apart(container, node, &mut units, &mut space)?;
         }
-        let units = self.shaped(units)?;
+        let mut units = self.shaped(units)?;
+        self.make_room(&mut units);
         let units = Rc::new(Units {
             breaks: self.breaks(&units),
             all: units,
@@ -988,12 +1165,122 @@ impl<'a> Layout<'a> {
                 return Err(self.unsupported(node, "`position: relative` in a line"));
             }
             units.push(Unit::Open(node));
-            for child in self.children_of(node) {
-                self.take_apart(container, child, units, space)?;
+            if style.display == Display::Ruby {
+                self.ruby(container, node, units, space)?;
+            } else {
+                for child in self.children_of(node) {
+                    self.take_apart(container, child, units, space)?;
+                }
             }
             units.push(Unit::Close(node));
         }
         Ok(())
+    }
+
+    /// Texts that each have a note after them.
+    fn ruby(
+        &mut self,
+        container: usize,
+        node: usize,
+        units: &mut Vec<Unit>,
+        space: &mut bool,
+    ) -> Result<(), PaintError> {
+        let mut base = Vec::new();
+        for child in self.children_of(node) {
+            if self.is_blank(child) {
+                continue;
+            }
+            if self.style(child).display != Display::RubyText {
+                self.take_apart(container, child, &mut base, space)?;
+                continue;
+            }
+            let mut text = Vec::new();
+            for inner in self.children_of(child) {
+                self.take_apart(container, inner, &mut text, &mut true)?;
+            }
+            let mut letters = Vec::new();
+            for unit in self.shaped(text)? {
+                match unit {
+                    Unit::Letters(one) => letters.push(one),
+                    Unit::Open(_) | Unit::Close(_) | Unit::Break => {}
+                    _ => return Err(self.unsupported(child, "more than text")),
+                }
+            }
+            letters.truncate(
+                letters
+                    .iter()
+                    .rposition(|one| !one.space)
+                    .map_or(0, |at| at + 1),
+            );
+            if letters.is_empty() {
+                units.append(&mut base);
+                continue;
+            }
+            units.push(Unit::Noted(0.0));
+            units.append(&mut base);
+            units.push(Unit::Note(Note {
+                node: child,
+                letters,
+                less: 0.0,
+            }));
+        }
+        units.append(&mut base);
+        Ok(())
+    }
+
+    /// Makes a text wider that has a longer note, and lets that be next to other text a little.
+    fn make_room(&self, units: &mut [Unit]) {
+        let mut start = None;
+        for at in 0..units.len() {
+            let (from, (width, em)) = match (&units[at], start) {
+                (Unit::Noted(_), _) => {
+                    start = Some(at);
+                    continue;
+                }
+                (Unit::Note(note), Some(from)) => {
+                    let width = note.letters.iter().map(|one| one.width).sum::<f64>();
+                    (from, (width, self.style(note.node).em()))
+                }
+                _ => continue,
+            };
+            start = None;
+            let mut base: Vec<&mut Letters> = Vec::new();
+            for unit in &mut units[from..at] {
+                if let Unit::Letters(letters) = unit {
+                    base.push(letters);
+                }
+            }
+            let rest = width - base.iter().map(|one| one.width).sum::<f64>();
+            if rest <= 0.0 {
+                continue;
+            }
+            let side = match base.len() {
+                0 => 0.0,
+                count if base.iter().all(|one| is_wide_text(&one.text)) => {
+                    let side = rest / count as f64 / 2.0;
+                    for one in base {
+                        one.widen(side, side);
+                    }
+                    side
+                }
+                count => {
+                    base[0].widen(rest / 2.0, 0.0);
+                    base[count - 1].widen(0.0, rest / 2.0);
+                    rest / 2.0
+                }
+            };
+            let less = side.min(em / 2.0);
+            let is_edge = |unit: &&Unit| matches!(unit, Unit::Open(_) | Unit::Close(_));
+            let is_text = |unit: Option<&Unit>| matches!(unit, Some(Unit::Letters(_)));
+            let before = is_text(units[..from].iter().rev().find(|unit| !is_edge(unit)));
+            let after = is_text(units[at + 1..].iter().find(|unit| !is_edge(unit)));
+            if let Unit::Noted(size) = &mut units[from] {
+                *size = if before { -less } else { 0.0 };
+            }
+            if let Unit::Note(note) = &mut units[at] {
+                note.less = if after { less } else { 0.0 };
+            }
+        }
     }
 
     fn letters(
@@ -1082,7 +1369,10 @@ impl<'a> Layout<'a> {
     fn looks_same(&self, one: usize, other: usize) -> bool {
         let (a, b) = (self.style(one), self.style(other));
         one == other
-            || a.font_family == b.font_family
+            || a.text_combine == TextCombine::None
+                && b.text_combine == TextCombine::None
+                && a.text_orientation == b.text_orientation
+                && a.font_family == b.font_family
                 && a.font_size == b.font_size
                 && a.font_weight == b.font_weight
                 && a.font_style == b.font_style
@@ -1107,9 +1397,17 @@ impl<'a> Layout<'a> {
         let style = &*style;
         let mut out = Vec::with_capacity(text.len());
         let stack = self.stack(node)?;
-        let mut runs: Vec<(usize, Arc<Face>)> = Vec::new();
+        if self.vertical && style.text_combine == TextCombine::All {
+            let text = text.trim_matches(is_space);
+            return match text.is_empty() {
+                true => Ok(out),
+                false => Ok(vec![(0, self.combined(node, text)?)]),
+            };
+        }
+        // Where another font starts, and whether its letters are upright in vertical text.
+        let mut runs: Vec<(usize, Arc<Face>, bool)> = Vec::new();
         for (at, letter) in text.char_indices() {
-            let last = runs.last().map(|(_, face)| face);
+            let last = runs.last().map(|(_, face, _)| face);
             let face = match last {
                 Some(last) if joins(letter) => Arc::clone(last),
                 _ => {
@@ -1132,22 +1430,44 @@ impl<'a> Layout<'a> {
                     }
                 }
             };
-            if last.is_none_or(|last| !Arc::ptr_eq(last, &face)) {
-                runs.push((at, face));
+            let is_upright = match runs.last() {
+                Some(&(.., last)) if joins(letter) => last,
+                _ => self.vertical && is_upright(letter, style.text_orientation),
+            };
+            let is_same = |(_, last, way): &(usize, Arc<Face>, bool)| {
+                Arc::ptr_eq(last, &face) && *way == is_upright
+            };
+            if !runs.last().is_some_and(is_same) {
+                runs.push((at, face, is_upright));
             }
         }
 
         let spacing = style.letter_spacing.value;
-        for (number, (start, face)) in runs.iter().enumerate() {
-            let end = runs.get(number + 1).map_or(text.len(), |(start, _)| *start);
+        for (number, (start, face, is_upright)) in runs.iter().enumerate() {
+            let end = runs
+                .get(number + 1)
+                .map_or(text.len(), |(start, ..)| *start);
             let run = &text[*start..end];
-            let glyphs = face.shape(run, style.em(), spacing == 0.0)?;
+            let glyphs = match is_upright {
+                true => face.shape_down(run, style.em())?,
+                false => face.shape(run, style.em(), spacing == 0.0)?,
+            };
+            let own = face.metrics(style.em());
+            // Letters on their side are in the middle of the line too.
+            let down = match self.vertical {
+                true => (own.ascent - own.descent) / 2.0,
+                false => 0.0,
+            };
+            let place = |glyph: &Glyph, start: f64| match is_upright {
+                true => (glyph.id, start - glyph.y, -glyph.x),
+                false => (glyph.id, start + glyph.x, down - glyph.y),
+            };
             let mut glyphs = glyphs.iter().peekable();
             while let Some(first) = glyphs.next() {
                 let mut width = first.advance;
-                let mut placed = vec![(first.id, first.x, -first.y)];
+                let mut placed = vec![place(first, 0.0)];
                 while let Some(more) = glyphs.next_if(|one| one.at == first.at) {
-                    placed.push((more.id, width + more.x, -more.y));
+                    placed.push(place(more, width));
                     width += more.advance;
                 }
                 let end = glyphs.peek().map_or(run.len(), |next| next.at);
@@ -1162,7 +1482,10 @@ impl<'a> Layout<'a> {
                 let mut hyphen = None;
                 if letters == "\u{AD}" {
                     let dash = face.shape("-", style.em(), false)?;
-                    placed = dash.iter().map(|one| (one.id, one.x, -one.y)).collect();
+                    placed = dash
+                        .iter()
+                        .map(|one| (one.id, one.x, down - one.y))
+                        .collect();
                     hyphen = Some(dash.iter().map(|one| one.advance).sum());
                 }
                 let one = Letters {
@@ -1177,11 +1500,91 @@ impl<'a> Layout<'a> {
                     text: letters.to_owned(),
                     space: letters == " " && !style.white_space.keeps_spaces(),
                     hyphen,
+                    stand: match is_upright {
+                        true => Stand::Upright(1.0),
+                        false => Stand::Along,
+                    },
+                    combined: false,
+                    cut: 0.0,
+                    spare: 0.0,
                 };
                 out.push((*start + first.at, one));
             }
         }
+        self.trim(&mut out, style.em(), node);
         Ok(out)
+    }
+
+    /// Cuts off the empty half of brackets and stops that are next to each other, as
+    /// `text-spacing-trim: normal` says, which is what it is without a rule.
+    fn trim(&self, letters: &mut [(usize, Letters)], em: f64, node: usize) {
+        let language = self.text_kind(node).language.to_ascii_lowercase();
+        // Those have their stops in the middle.
+        let centered = ["zh-tw", "zh-hk", "zh-mo", "zh-hant"].contains(&&*language);
+        let kinds: Vec<Punctuation> = letters
+            .iter()
+            .map(|(_, one)| match (one.width - em).abs() < em / 10.0 {
+                true => Punctuation::of(&one.text, centered),
+                false => Punctuation::None,
+            })
+            .collect();
+        for (at, (_, one)) in letters.iter_mut().enumerate() {
+            let before = at.checked_sub(1).map(|at| kinds[at]);
+            let after = kinds.get(at + 1);
+            match kinds[at] {
+                Punctuation::Open if before.is_some_and(|before| before != Punctuation::None) => {
+                    one.widen(-em / 2.0, 0.0);
+                    one.cut = em / 2.0;
+                }
+                Punctuation::Close
+                    if matches!(after, Some(Punctuation::Close | Punctuation::Middle)) =>
+                {
+                    one.width -= em / 2.0;
+                }
+                // A space that is as wide as the others may go over the end of a line.
+                _ if one.text == "\u{3000}" => one.spare = one.width,
+                // Not a stop, as in Chromium.
+                Punctuation::Close if !matches!(&*one.text, "、" | "。" | "，" | "．") => {
+                    one.spare = em / 2.0;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A few letters next to each other in the place of one, such as a number in vertical text.
+    fn combined(&mut self, node: usize, text: &str) -> Result<Letters, PaintError> {
+        let style = self.style(node);
+        let em = style.em();
+        let stack = self.stack(node)?;
+        let has_all = |face: &&Arc<Face>| text.chars().all(|letter| face.has(letter));
+        // shortcut: one font for all of it, take one for each letter if a book needs that.
+        let face = stack.iter().find(has_all).unwrap_or(&stack[0]);
+        let glyphs = face.shape(text, em, true)?;
+        let wide: f64 = glyphs.iter().map(|one| one.advance).sum();
+        // Chromium lets it be a little wider than the others.
+        let times = if wide > em * 1.1 { em / wide } else { 1.0 };
+        let own = face.metrics(em);
+        let down = (em - own.ascent - own.descent) / 2.0 + own.ascent;
+        let mut right = -wide * times / 2.0;
+        let mut placed = Vec::with_capacity(glyphs.len());
+        for one in glyphs {
+            placed.push((one.id, down - one.y, -(right + one.x * times)));
+            right += one.advance * times;
+        }
+        Ok(Letters {
+            node,
+            face: Arc::clone(face),
+            stand: Stand::Upright(times),
+            glyphs: placed,
+            width: em + style.letter_spacing.value,
+            text: text.to_owned(),
+            space: false,
+            hyphen: None,
+            combined: true,
+            cut: 0.0,
+            spare: 0.0,
+        })
     }
 
     /// Where the rules of Unicode let a line end, for each unit.
@@ -1189,36 +1592,56 @@ impl<'a> Layout<'a> {
         let mut text = String::new();
         // Where each unit starts, and the element that says how its text is broken.
         let mut places: Vec<Option<(usize, usize)>> = Vec::with_capacity(units.len());
+        // No line ends in a text with a note.
+        let mut whole = Vec::with_capacity(units.len());
+        let mut inside = None;
         for unit in units {
+            whole.push(inside == Some(true) && matches!(unit, Unit::Letters(_)));
             let (part, node) = match unit {
+                Unit::Letters(letters) if letters.combined => ("\u{FFFC}", letters.node),
                 Unit::Letters(letters) => (letters.text.as_str(), letters.node),
                 // What stands for an object in a text.
                 Unit::Atom(node) => ("\u{FFFC}", self.document.nodes[*node].parent.unwrap_or(0)),
                 Unit::Break => ("\n", 0),
-                Unit::Open(_) | Unit::Close(_) | Unit::Free(_) | Unit::Text(..) => {
+                Unit::Noted(_)
+                | Unit::Note(_)
+                | Unit::Open(_)
+                | Unit::Close(_)
+                | Unit::Free(_)
+                | Unit::Text(..) => {
+                    match unit {
+                        Unit::Noted(_) => inside = Some(false),
+                        Unit::Note(_) => inside = None,
+                        _ => {}
+                    }
                     places.push(None);
                     continue;
                 }
             };
+            inside = inside.map(|_| true);
             places.push(Some((text.len(), node)));
             text.push_str(part);
         }
-        let mut found: Vec<((WordBreak, LineBreak), Vec<usize>)> = Vec::new();
+        let mut found: Vec<((WordBreak, LineBreak, bool), Vec<usize>)> = Vec::new();
         let mut last = None;
         let mut out = Vec::with_capacity(units.len());
-        for place in places {
+        for (place, whole) in places.into_iter().zip(whole) {
             let Some((at, node)) = place else {
                 out.push(false);
                 continue;
             };
             // What is before a place decides about it.
             let style = self.style(last.replace(node).unwrap_or(node));
-            let key = (style.word_break, style.line_break);
+            let language = self.text_kind(node).language;
+            let is_japanese = matches!(language.get(..2), Some("ja" | "zh"));
+            let key = (style.word_break, style.line_break, is_japanese);
             if !found.iter().any(|(one, _)| *one == key) {
                 found.push((key, line_ends(&text, key)));
             }
             let ends = found.iter().find(|(one, _)| *one == key);
-            out.push(at > 0 && ends.is_some_and(|(_, ends)| ends.binary_search(&at).is_ok()));
+            out.push(
+                at > 0 && !whole && ends.is_some_and(|(_, ends)| ends.binary_search(&at).is_ok()),
+            );
         }
         out
     }
@@ -1229,11 +1652,14 @@ impl<'a> Layout<'a> {
         // An element starts and ends together with what is in it.
         let mut before = units[..at].iter().rev();
         let before = match units[at] {
-            Unit::Close(_) | Unit::Free(_) | Unit::Break => return false,
-            _ => before.find(|unit| !matches!(unit, Unit::Close(_) | Unit::Free(_))),
+            Unit::Close(_) | Unit::Note(_) | Unit::Free(_) | Unit::Break => return false,
+            _ => {
+                before.find(|unit| !matches!(unit, Unit::Close(_) | Unit::Note(_) | Unit::Free(_)))
+            }
         };
         let mut after = units[at..].iter().enumerate();
-        let after = after.find(|(_, unit)| !matches!(unit, Unit::Open(_) | Unit::Free(_)));
+        let after =
+            after.find(|(_, unit)| !matches!(unit, Unit::Open(_) | Unit::Noted(_) | Unit::Free(_)));
         let Some((_, after)) = after.filter(|&(more, _)| breaks[at + more]) else {
             return false;
         };
@@ -1264,14 +1690,15 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// The texts and elements in `nodes` as lines. `place` is where the first one starts.
+    /// The texts and elements in `nodes` as lines. `place` is where the first one starts, and
+    /// `before` what [`pushed`] needs, if that is known here.
     fn lines(
         &mut self,
         container: usize,
         nodes: &[usize],
-        width: f64,
-        height: Option<f64>,
+        (width, height): (f64, Option<f64>),
         place: (f64, f64),
+        before: Option<(f64, f64)>,
     ) -> Result<Content, PaintError> {
         let units = self.units(container, nodes)?;
         let style = self.style(container);
@@ -1287,13 +1714,19 @@ impl<'a> Layout<'a> {
             Unit::Letters(letters) => letters.width,
             // `atom` puts its margin on the right in `top`.
             Unit::Atom(node) => atoms.get(node).map_or(0.0, |atom| {
-                let left = self.style(*node).margin_left;
+                let style = self.style(*node);
+                // One whose lines go another way has its margins in it.
+                let left = style
+                    .margin_left
+                    .filter(|_| style.is_vertical() == self.vertical);
                 let left = left.map_or(0.0, |left| left.of(width));
                 left + atom.fragment.rect.width + atom.top.sum()
             }),
+            Unit::Noted(size) => *size,
+            Unit::Note(note) => -note.less,
             Unit::Break | Unit::Free(_) | Unit::Text(..) => 0.0,
         };
-        let sizes: Vec<f64> = units.all.iter().map(wide).collect();
+        let mut sizes: Vec<f64> = units.all.iter().map(wide).collect();
 
         let mut out = Content::default();
         let mut open: Vec<usize> = Vec::new();
@@ -1305,7 +1738,30 @@ impl<'a> Layout<'a> {
             } else {
                 0.0
             };
+            // There is nothing before a line that a note could be next to, and nothing after it.
+            let is_edge = |unit: &Unit| matches!(unit, Unit::Open(_) | Unit::Close(_));
+            let first = units.all[start..].iter().position(|unit| !is_edge(unit));
+            if let Some(first) = first.map(|first| start + first)
+                && matches!(units.all[first], Unit::Noted(_))
+            {
+                sizes[first] = 0.0;
+            }
+            let is_shown = |unit: &Unit| matches!(unit, Unit::Letters(one) if !one.space);
+            let first = units.all[start..].iter().position(is_shown);
+            if let Some(first) = first.map(|first| start + first)
+                && let Unit::Letters(letters) = &units.all[first]
+            {
+                sizes[first] = letters.width + letters.cut;
+            }
             let (end, forced) = self.line_end(&units, &sizes, start, width - indent);
+            let last = units.all[start..end]
+                .iter()
+                .rposition(|unit| !is_edge(unit));
+            if let Some(last) = last.map(|last| start + last)
+                && matches!(units.all[last], Unit::Note(_))
+            {
+                sizes[last] = 0.0;
+            }
             let line = Row {
                 container,
                 units: &units.all[start..end],
@@ -1314,6 +1770,10 @@ impl<'a> Layout<'a> {
                 indent,
                 last: forced || end == units.all.len(),
                 place: (place.0, place.1 + y),
+                before: match out.first {
+                    Some(_) => Some((out.notes.below, 0.0)),
+                    None => before,
+                },
             };
             y += self.row(&line, &mut atoms, &mut open, &mut out)?;
             start = end;
@@ -1341,14 +1801,19 @@ impl<'a> Layout<'a> {
                     return (at, false);
                 }
                 let hyphen = match &units[at - 1] {
-                    Unit::Letters(letters) => letters.hyphen.unwrap_or(0.0),
+                    Unit::Letters(letters) => letters.hyphen.unwrap_or(-letters.spare),
                     _ => 0.0,
                 };
                 if wide + hyphen <= width + TINY {
                     last = Some(at);
                 }
             }
-            if wide + sizes[at] > width + TINY && !is_space && sizes[at] > 0.0 {
+            let spare = match &units[at] {
+                Unit::Letters(letters) => letters.spare,
+                _ => 0.0,
+            };
+            // What a note does to a line that ends after it is too little to look at here.
+            if wide + sizes[at] - spare > width + TINY && !is_space && sizes[at] > 0.0 {
                 if let Some(last) = last {
                     return (last, false);
                 }
@@ -1409,7 +1874,15 @@ impl<'a> Layout<'a> {
 
     fn metrics(&mut self, node: usize) -> Result<Metrics, PaintError> {
         let size = self.style(node).em();
-        Ok(self.stack(node)?[0].metrics(size))
+        let metrics = self.stack(node)?[0].metrics(size);
+        Ok(self.around(metrics))
+    }
+
+    fn around(&self, metrics: Metrics) -> Metrics {
+        match self.vertical {
+            true => metrics.central(),
+            false => metrics,
+        }
     }
 
     /// Puts one line in its place, and gives its height.
@@ -1447,7 +1920,12 @@ impl<'a> Layout<'a> {
             .sum::<f64>()
             + hyphen.unwrap_or(0.0);
         let style = self.style(row.container);
-        let rest = row.width - row.indent - used;
+        let mut rest = row.width - row.indent - used;
+        if rest < -TINY
+            && let Some(Unit::Letters(letters)) = last.map(|last| &row.units[last])
+        {
+            rest += letters.spare;
+        }
         // What a line that is justified gets wider after.
         let shown = (0..row.units.len()).filter(|&at| is_there(at));
         let mut letters = shown.filter_map(|at| match &row.units[at] {
@@ -1503,7 +1981,7 @@ impl<'a> Layout<'a> {
                     let (height, primary) = self.heights(row.container, letters.node)?;
                     high(height);
                     let style = self.style(letters.node);
-                    let own = letters.face.metrics(style.em());
+                    let own = self.around(letters.face.metrics(style.em()));
                     if style.line_height == LineHeight::Normal && own != primary {
                         let (ascent, descent) = leaded(&style, own);
                         high(Height {
@@ -1563,14 +2041,50 @@ impl<'a> Layout<'a> {
         }
         let edge: HashMap<usize, f64> = edge.into_iter().collect();
 
-        let baseline = row.place.1 + top;
+        // The notes next to the text must not touch the lines around.
+        let own = self.metrics(row.container)?;
+        let (mut over, mut under) = (top, own.descent);
+        for (at, unit) in row.units.iter().enumerate() {
+            let node = match unit {
+                Unit::Letters(letters) if is_there(at) => letters.node,
+                Unit::Note(note) => note.node,
+                _ => continue,
+            };
+            let (height, own) = self.heights(row.container, node)?;
+            let far = match unit {
+                Unit::Note(note) => Some(self.note(row.container, note)?),
+                Unit::Letters(letters) => self.emphasis(letters)?.map(|(_, far)| far),
+                _ => None,
+            };
+            over = over.max(height.shift + far.map_or(own.ascent, |far| far.above));
+            under = under.max(far.map_or(own.descent, |far| far.below) - height.shift);
+        }
+        let (over, below) = (over - top, under - bottom);
+        let shift = row
+            .before
+            .map_or(0.0, |(below, gap)| pushed(below, gap, over));
+
+        let baseline = row.place.1 + shift + top;
         let mut back = Vec::new();
         let mut front: Vec<Piece> = Vec::new();
         // Where each element that is open started, and whether that was in this line.
         let mut started: Vec<(usize, f64, bool)> =
             open.iter().map(|&node| (node, x, false)).collect();
+        // Where a text with a note started, and how much wider the last letter got.
+        let (mut noted, mut wider) = (x, 0.0);
         for (at, unit) in row.units.iter().enumerate() {
             match unit {
+                Unit::Noted(_) => {
+                    x += row.sizes[at];
+                    noted = x;
+                }
+                Unit::Note(note) => {
+                    let (height, _) = self.heights(row.container, note.node)?;
+                    let place = (row.place.0 + noted, baseline - height.shift);
+                    let width = x - wider - noted;
+                    self.annotate(row.container, note, place, width, &mut front)?;
+                    x += row.sizes[at];
+                }
                 Unit::Open(node) => {
                     let margin = self.style(*node).margin_left;
                     let margin = margin.map_or(0.0, |margin| margin.of(row.width));
@@ -1594,12 +2108,15 @@ impl<'a> Layout<'a> {
                         && (letters.hyphen.is_none() || hyphen.is_some() && last == Some(at)) =>
                 {
                     let (height, _) = self.heights(row.container, letters.node)?;
-                    let place = (row.place.0 + x, baseline - height.shift);
-                    self.write(row.container, letters, place, &mut front);
-                    x += letters.width;
-                    if gaps.contains(&at) {
-                        x += gap;
+                    if first == Some(at) {
+                        x += letters.cut;
                     }
+                    let place = (row.place.0 + x, baseline - height.shift);
+                    let style = self.style(letters.node);
+                    self.write(row.container, letters, &style, place, &mut front);
+                    self.emphasize(row.container, letters, place, &mut front)?;
+                    wider = if gaps.contains(&at) { gap } else { 0.0 };
+                    x += letters.width + wider;
                 }
                 Unit::Atom(node) => {
                     let Some(atom) = atoms.remove(node) else {
@@ -1648,14 +2165,205 @@ impl<'a> Layout<'a> {
         if !is_real {
             return Ok(0.0);
         }
-        let above = row.place.1;
-        out.pieces.push(Piece::Line(above, above + top + bottom));
+        let above = baseline - top;
+        out.pieces
+            .push(Piece::Line(above - over, above + top + bottom));
         // The outer elements are behind the inner ones, which end first.
         out.pieces.extend(back.into_iter().rev().flatten());
         out.pieces.extend(front);
-        out.first.get_or_insert(baseline);
+        if out.first.is_none() {
+            out.first = Some(baseline);
+            out.notes.above = over;
+        }
         out.baseline = Some(baseline);
-        Ok(top + bottom)
+        out.notes.below = below;
+        Ok(shift + top + bottom)
+    }
+
+    /// Puts a note next to its text, which starts at `place` and is `width` long.
+    fn annotate(
+        &mut self,
+        container: usize,
+        note: &Note,
+        (x, baseline): (f64, f64),
+        width: f64,
+        out: &mut Vec<Piece>,
+    ) -> Result<(), PaintError> {
+        let far = self.note(container, note)?.baseline;
+        let used: f64 = note.letters.iter().map(|one| one.width).sum();
+        let rest = (width - used).max(0.0);
+        let (before, between) = match note.letters.iter().all(|one| is_wide_text(&one.text)) {
+            true => {
+                let one = rest / note.letters.len() as f64;
+                (one / 2.0, one)
+            }
+            false => (rest / 2.0, 0.0),
+        };
+        let mut x = x + before;
+        for one in &note.letters {
+            let style = self.style(one.node);
+            self.write(container, one, &style, (x, baseline + far), out);
+            x += one.width + between;
+        }
+        Ok(())
+    }
+
+    fn note(&mut self, container: usize, note: &Note) -> Result<Far, PaintError> {
+        let style = self.style(note.node);
+        let parent = self.document.nodes[note.node].parent.unwrap_or(container);
+        let under = style.ruby_position == RubyPosition::Under;
+        let own = self.metrics(note.node)?;
+        self.far(parent, &style, own, under)
+    }
+
+    /// Where a small text next to the one of `node` is.
+    fn far(
+        &mut self,
+        node: usize,
+        small: &Style,
+        own: Metrics,
+        under: bool,
+    ) -> Result<Far, PaintError> {
+        let (em, metrics) = (self.style(node).em(), self.metrics(node)?);
+        // The squares that the letters of both are in touch each other.
+        let square = |em: f64, metrics: Metrics| {
+            let ascent = match self.vertical {
+                true => em / 2.0,
+                false => em * metrics.ascent / (metrics.ascent + metrics.descent).max(1.0),
+            };
+            (ascent, em - ascent)
+        };
+        let (around, own) = (square(em, metrics), square(small.em(), own));
+        Ok(match under {
+            true => Far {
+                baseline: around.1 + own.0,
+                above: -around.1,
+                below: around.1 + small.em(),
+            },
+            false => Far {
+                baseline: -around.0 - own.1,
+                above: around.0 + small.em(),
+                below: -around.0,
+            },
+        })
+    }
+
+    /// The mark next to a character, if it gets one, and where.
+    fn emphasis(&mut self, letters: &Letters) -> Result<Option<(Rc<Mark>, Far)>, PaintError> {
+        let node = letters.node;
+        let style = self.style(node);
+        let Some(emphasis) = &style.emphasis else {
+            return Ok(None);
+        };
+        let has_mark = letters.text.chars().next().is_some_and(is_marked);
+        if !has_mark {
+            return Ok(None);
+        }
+        let mark = match self.marks.get(&node) {
+            Some(mark) => Rc::clone(mark),
+            None => {
+                let small = Rc::new(Style {
+                    font_size: px(style.em() / 2.0),
+                    color: Color::Rgba(style.rgba(style.emphasis_color)),
+                    text_decoration: [false; 3],
+                    ..(*style).clone()
+                });
+                let text = emphasis.text(self.vertical);
+                let mark = Rc::new(Mark {
+                    letters: self.small(node, &small, text)?,
+                    style: small,
+                });
+                self.marks.insert(node, Rc::clone(&mark));
+                mark
+            }
+        };
+        let place = style.emphasis_place;
+        let under = match self.vertical {
+            true => place.right == Some(false),
+            false => place.under,
+        };
+        let Some(first) = mark.letters.first() else {
+            return Ok(None);
+        };
+        let own = self.around(first.face.metrics(mark.style.em()));
+        let far = self.far(node, &mark.style, own, under)?;
+        Ok(Some((mark, far)))
+    }
+
+    /// Puts the mark of a text next to one of its characters.
+    fn emphasize(
+        &mut self,
+        container: usize,
+        letters: &Letters,
+        (x, baseline): (f64, f64),
+        out: &mut Vec<Piece>,
+    ) -> Result<(), PaintError> {
+        let Some((mark, far)) = self.emphasis(letters)? else {
+            return Ok(());
+        };
+        let style = self.style(letters.node);
+        let width: f64 = mark.letters.iter().map(|one| one.width).sum();
+        let mut x = x + (letters.width - style.letter_spacing.value - width) / 2.0;
+        for one in &mark.letters {
+            self.write(
+                container,
+                one,
+                &mark.style,
+                (x, baseline + far.baseline),
+                out,
+            );
+            x += one.width;
+        }
+        // It is not a part of the text of the book.
+        if let Some(Piece::Text(text)) = out.last_mut() {
+            text.words.clear();
+        }
+        Ok(())
+    }
+
+    /// The letters of a text that is smaller than the one of its element.
+    fn small(&self, node: usize, style: &Style, text: &str) -> Result<Vec<Letters>, PaintError> {
+        let kind = self.text_kind(node);
+        let stack = self
+            .book
+            .fonts
+            .stack(style, kind, self.book.faces, self.book.files)?;
+        let mut out = Vec::new();
+        for letter in text.chars() {
+            let found = stack.iter().find(|face| face.has(letter)).cloned();
+            let found = found.or_else(|| self.book.fonts.other(letter, style, kind));
+            let face = found.ok_or_else(|| {
+                PaintError::Font(format!("no font has `{letter}`, which is next to a text"))
+            })?;
+            let text = letter.to_string();
+            let glyphs = match self.vertical {
+                true => face.shape_down(&text, style.em())?,
+                false => face.shape(&text, style.em(), true)?,
+            };
+            out.push(Letters {
+                node,
+                glyphs: glyphs
+                    .iter()
+                    .map(|one| match self.vertical {
+                        true => (one.id, -one.y, -one.x),
+                        false => (one.id, one.x, -one.y),
+                    })
+                    .collect(),
+                stand: match self.vertical {
+                    true => Stand::Upright(1.0),
+                    false => Stand::Along,
+                },
+                width: glyphs.iter().map(|one| one.advance).sum(),
+                face,
+                text,
+                space: false,
+                hyphen: None,
+                combined: false,
+                cut: 0.0,
+                spare: 0.0,
+            });
+        }
+        Ok(out)
     }
 
     /// The background and borders of an element in a line.
@@ -1708,16 +2416,42 @@ impl<'a> Layout<'a> {
             let style = self.style(one);
             let [under, over, through] = style.text_decoration;
             let color = style.rgba(style.color);
-            if under {
-                all.push((face.underline(size), color));
-            }
-            if over {
+            if self.vertical {
                 let line = face.underline(size);
-                let top = -face.metrics(size).ascent;
-                all.push((Line { top, ..line }, color));
-            }
-            if through {
-                all.push((face.strike(size), color));
+                let own = self.around(face.metrics(size));
+                let language = self.text_kind(one).language;
+                let is_right = style
+                    .underline_place
+                    .right
+                    .unwrap_or(matches!(language.get(..2), Some("ja" | "ko")));
+                // An overline is on the other side of an underline.
+                let left = own.descent + 1.0;
+                let right = -own.ascent - line.thickness;
+                let tops = match is_right {
+                    true => [right - 1.0, left],
+                    false => [left, right],
+                };
+                let ascent = face.metrics(size).ascent;
+                let middle = (ascent * 2.0 / 3.0 - line.thickness / 2.0).round() - own.ascent;
+                let lines = [(under, tops[0]), (over, tops[1]), (through, middle)];
+                let lines = lines.into_iter().filter(|line| line.0);
+                all.extend(lines.map(|(_, top)| (Line { top, ..line }, color)));
+            } else {
+                if under {
+                    let mut line = face.underline(size);
+                    if style.underline_place.under {
+                        line.top = face.metrics(size).descent + 1.0;
+                    }
+                    all.push((line, color));
+                }
+                if over {
+                    let line = face.underline(size);
+                    let top = -face.metrics(size).ascent;
+                    all.push((Line { top, ..line }, color));
+                }
+                if through {
+                    all.push((face.strike(size), color));
+                }
             }
             if style.position == Position::Absolute || style.display == Display::InlineBlock {
                 break;
@@ -1728,12 +2462,18 @@ impl<'a> Layout<'a> {
     }
 
     /// Adds letters to the text before them, or as a new one.
-    fn write(&self, container: usize, letters: &Letters, place: (f64, f64), out: &mut Vec<Piece>) {
-        let (x, baseline) = place;
-        let style = self.style(letters.node);
+    fn write(
+        &self,
+        container: usize,
+        letters: &Letters,
+        style: &Rc<Style>,
+        (x, baseline): (f64, f64),
+        out: &mut Vec<Piece>,
+    ) {
         let fits = |piece: &Piece| {
-            matches!(piece, Piece::Text(text) if Rc::ptr_eq(&text.style, &style)
+            matches!(piece, Piece::Text(text) if Rc::ptr_eq(&text.style, style)
                 && Arc::ptr_eq(&text.face, &letters.face)
+                && text.stand == letters.stand
                 && text.baseline == baseline)
         };
         if !out.last().is_some_and(fits) {
@@ -1746,15 +2486,16 @@ impl<'a> Layout<'a> {
             out.push(Piece::Text(Text {
                 face: Arc::clone(&letters.face),
                 size,
+                stand: letters.stand,
                 glyphs: Vec::new(),
                 x,
                 width: 0.0,
                 baseline,
-                metrics: letters.face.metrics(size),
+                metrics: self.around(letters.face.metrics(size)),
                 lines: self.decorations(letters.node, &letters.face, size),
                 words: Vec::new(),
                 opacity: own * self.opacity(container, letters.node),
-                style,
+                style: Rc::clone(style),
             }));
         }
         let Some(Piece::Text(text)) = out.last_mut() else {
@@ -1764,13 +2505,21 @@ impl<'a> Layout<'a> {
         text.glyphs
             .extend(glyphs.map(|&(id, left, down)| (id, x + left, baseline + down)));
         let end = x + letters.width;
+        // Text without spaces has no words, so each character is one.
+        let is_one = is_wide_text(&letters.text)
+            || text
+                .words
+                .last()
+                .is_some_and(|word| is_wide_text(&word.text));
         if letters.text.chars().all(char::is_whitespace) {
             text.words.push(Word {
                 text: String::new(),
                 x: end,
                 width: 0.0,
             });
-        } else if let Some(word) = text.words.last_mut() {
+        } else if let Some(word) = text.words.last_mut()
+            && (!is_one || word.text.is_empty())
+        {
             if word.text.is_empty() {
                 // A space can be wider than its letter in a justified line.
                 word.x = x;
@@ -1807,6 +2556,10 @@ impl<'a> Layout<'a> {
 
     fn outside_widths(&mut self, node: usize) -> Result<(f64, f64), PaintError> {
         let style = self.style(node);
+        if style.is_vertical() != self.vertical {
+            let width = self.turned(node, f64::INFINITY, None)?.fragment.rect.width;
+            return Ok((width, width));
+        }
         let edges = Edges::of(&style, 0.0);
         // A part of a width that is not known yet is nothing.
         let fixed = |side: Auto| side.and_then(|side| resolve(Some(side), None));
@@ -1840,6 +2593,8 @@ impl<'a> Layout<'a> {
         let (mut line, mut part, mut spaces) = (0.0, 0.0, 0.0);
         for at in 0..units.all.len() {
             let size = match &units.all[at] {
+                Unit::Noted(size) => *size,
+                Unit::Note(note) => -note.less,
                 Unit::Open(node) => self.side(*node, 0.0, true),
                 Unit::Close(node) => self.side(*node, 0.0, false),
                 Unit::Letters(letters) if letters.space => {
@@ -1927,6 +2682,15 @@ impl<'a> Layout<'a> {
         Ok((None, None, ratio))
     }
 
+    /// The same for vertical text, which has everything on its side.
+    fn natural_along(&mut self, node: usize) -> Result<(Auto2, Auto2, Auto2), PaintError> {
+        let (width, height, ratio) = self.natural(node)?;
+        Ok(match self.vertical {
+            true => (height, width, ratio.map(|ratio| 1.0 / ratio)),
+            false => (width, height, ratio),
+        })
+    }
+
     fn size(&self, image: usize) -> (f64, f64) {
         let (width, height) = self.images[image].1.size();
         (f64::from(width), f64::from(height))
@@ -1944,7 +2708,12 @@ impl<'a> Layout<'a> {
         let style = self.style(node);
         let around = if width.is_finite() { width } else { 0.0 };
         let edges = Edges::of(&style, around);
-        let (natural_width, natural_height, ratio) = self.natural(node)?;
+        let (natural_width, natural_height, ratio) = self.natural_along(node)?;
+        // The size of what has none, as browsers have it.
+        let (first_wide, first_high) = match self.vertical {
+            true => (150.0, 300.0),
+            false => (300.0, 150.0),
+        };
         let own_width = resolve(style.width, width.is_finite().then_some(width))
             .map(|own| edges.inside(&style, own));
         let own_height = self.own_height(&style, &edges, height);
@@ -1956,12 +2725,12 @@ impl<'a> Layout<'a> {
             .or(natural_width)
             .unwrap_or(match (ratio, room.is_finite()) {
                 (Some(_), true) => (room - edges.wide()).max(0.0),
-                _ => 300.0,
+                _ => first_wide,
             });
         let mut high = own_height
             .or(ratio.map(|ratio| wide / ratio))
             .or(natural_height)
-            .unwrap_or(150.0);
+            .unwrap_or(first_high);
         let limited = self.limit_width(&style, &edges, wide, around);
         if limited != wide {
             wide = limited;
@@ -2003,11 +2772,21 @@ impl<'a> Layout<'a> {
         if self.style(node).is_round() {
             return Err(self.unsupported(node, "`border-radius` of an image"));
         }
-        let area = Rect {
+        let place = Rect {
             x: edges.left(),
             y: edges.top(),
             width,
             height,
+        };
+        // As it is seen on the page.
+        let area = match self.vertical {
+            true => Rect {
+                x: 0.0,
+                y: 0.0,
+                width: height,
+                height: width,
+            },
+            false => place,
         };
         let mut pieces = Vec::new();
         if let Some(element) = self.document.element(node) {
@@ -2028,7 +2807,7 @@ impl<'a> Layout<'a> {
                     }
                 }
             } else if !self.is_only_images(node)? {
-                let size = (width, height);
+                let size = (area.width, area.height);
                 let (css, path) = (self.book.css, self.book.path);
                 let drawing = Svg::new(self.document, node, size, css, path)?;
                 pieces.push(Piece::Svg(Rc::new(drawing), area, area));
@@ -2038,6 +2817,19 @@ impl<'a> Layout<'a> {
                 let map = Map::new(view, align, area);
                 self.drawing(node, map, area, &mut pieces)?;
             }
+        }
+        if self.vertical {
+            let style = Style {
+                visibility: self.style(node).visibility,
+                ..Style::default()
+            };
+            let image = Fragment {
+                node: None,
+                style: Rc::new(style),
+                rect: area,
+                pieces,
+            };
+            pieces = vec![Piece::Turned(place, image)];
         }
         Ok(Content {
             pieces,
@@ -2143,6 +2935,8 @@ struct Row<'a> {
     /// Whether it is the end of a paragraph, which is not justified.
     last: bool,
     place: (f64, f64),
+    /// How far the notes of the line before go down, and the margin after that, if that is known.
+    before: Option<(f64, f64)>,
 }
 
 /// The space between the outside of a box and what is in it.
@@ -2352,14 +3146,60 @@ fn is_wide(letter: char) -> bool {
     )
 }
 
+fn is_wide_text(text: &str) -> bool {
+    text.chars().next().is_some_and(is_wide)
+}
+
+/// Whether a character stands upright in vertical text.
+fn is_upright(letter: char, how: TextOrientation) -> bool {
+    match how {
+        TextOrientation::Upright => true,
+        TextOrientation::Sideways => false,
+        TextOrientation::Mixed => {
+            let found = CodePointMapData::<VerticalOrientation>::new().get(letter);
+            found != VerticalOrientation::Rotated
+        }
+    }
+}
+
+/// Whether a character has a mark next to it if its text has them.
+fn is_marked(letter: char) -> bool {
+    use GeneralCategory as Kind;
+    let kind = CodePointMapData::<Kind>::new().get(letter);
+    let is_mark = matches!(
+        letter,
+        '#' | '%' | '&' | '@' | '§' | '¶' | '٪' | '‰' | '＃' | '％' | '＆' | '＠'
+    );
+    is_mark
+        || !matches!(
+            kind,
+            Kind::Control
+                | Kind::Format
+                | Kind::Unassigned
+                | Kind::SpaceSeparator
+                | Kind::LineSeparator
+                | Kind::ParagraphSeparator
+                | Kind::DashPunctuation
+                | Kind::OpenPunctuation
+                | Kind::ClosePunctuation
+                | Kind::ConnectorPunctuation
+                | Kind::OtherPunctuation
+                | Kind::InitialPunctuation
+                | Kind::FinalPunctuation
+        )
+}
+
 /// Whether a line can end in a word that is wider than it.
 fn breaks_words(style: &Style) -> bool {
     style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord
 }
 
 /// Every place in a text where a line can end, by its byte.
-fn line_ends(text: &str, (word, line): (WordBreak, LineBreak)) -> Vec<usize> {
+fn line_ends(text: &str, (word, line, is_japanese): (WordBreak, LineBreak, bool)) -> Vec<usize> {
+    static JAPANESE: LanguageIdentifier = langid!("ja");
     let mut options = LineBreakOptions::default();
+    // Some more places are allowed in Japanese and Chinese.
+    options.content_locale = is_japanese.then_some(&JAPANESE);
     options.strictness = Some(match line {
         LineBreak::Auto | LineBreak::Strict => LineBreakStrictness::Strict,
         LineBreak::Normal => LineBreakStrictness::Normal,
