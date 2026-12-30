@@ -21,7 +21,7 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Caps, Case, Clear, Color, Display, Float, Hyphens, Length, LineBreak,
+    Auto, BgImage, BoxSizing, Caps, Case, Clear, Color, Display, Float, Hyphens, Length, LineBreak,
     LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition,
     SkipInk, Style, Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit,
     VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
@@ -433,6 +433,8 @@ pub struct Layout<'a> {
     /// Which way the lines go that are laid out now.
     mode: WritingMode,
     pub images: Vec<(String, Image)>,
+    /// Loaded background images keyed by `(base, link)`.
+    pub bg_images: HashMap<(String, String), usize>,
     svgs: HashMap<String, Rc<Document>>,
     units: HashMap<usize, Rc<Units>>,
     stacks: HashMap<usize, Rc<Stack>>,
@@ -476,6 +478,7 @@ impl<'a> Layout<'a> {
                 .as_ref()
                 .map_or(WritingMode::Horizontal, |root| root.writing_mode),
             images: Vec::new(),
+            bg_images: HashMap::new(),
             svgs: HashMap::new(),
             units: HashMap::new(),
             stacks: HashMap::new(),
@@ -523,7 +526,46 @@ impl<'a> Layout<'a> {
             free.extend(more);
         }
         self.stick(&mut page)?;
+        self.load_backgrounds()?;
         Ok(page)
+    }
+
+    fn load_backgrounds(&mut self) -> Result<(), PaintError> {
+        let mut needed: Vec<(usize, Rc<str>, Rc<str>)> = Vec::new();
+        for (node, style) in self.styles.iter().enumerate() {
+            let Some(style) = style else {
+                continue;
+            };
+            if self.document.element(node).is_none() {
+                continue;
+            }
+            for image in style.background_image.iter() {
+                if let BgImage::Url { link, base } = image {
+                    needed.push((node, Rc::clone(base), Rc::clone(link)));
+                }
+            }
+        }
+        for (node, base, link) in needed {
+            let key = (base.to_string(), link.to_string());
+            if self.bg_images.contains_key(&key) {
+                continue;
+            }
+            let from = if base.is_empty() {
+                self.book.path
+            } else {
+                &*base
+            };
+            let source = self.image_from(node, from, &link)?;
+            match source {
+                Source::Pixels(at) => {
+                    self.bg_images.insert(key, at);
+                }
+                Source::Svg(_) => {
+                    return Err(self.unsupported(node, "an SVG as a background image"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn style(&self, node: usize) -> Rc<Style> {
@@ -3603,6 +3645,10 @@ impl<'a> Layout<'a> {
     }
 
     fn image(&mut self, node: usize, link: &str) -> Result<Source, PaintError> {
+        self.image_from(node, self.book.path, link)
+    }
+
+    fn image_from(&mut self, node: usize, base: &str, link: &str) -> Result<Source, PaintError> {
         let link = link.trim();
         if link.is_empty() {
             return Err(self.unsupported(node, "an image without an address"));
@@ -3613,7 +3659,7 @@ impl<'a> Layout<'a> {
         if let Some(at) = self.images.iter().position(|(path, _)| is_known(path)) {
             return Ok(Source::Pixels(at));
         }
-        let file = open(self.book.files, self.book.path, link).ok_or_else(missing)?;
+        let file = open(self.book.files, base, link).ok_or_else(missing)?;
         if let Some(at) = self.images.iter().position(|(path, _)| *path == file.path) {
             return Ok(Source::Pixels(at));
         }

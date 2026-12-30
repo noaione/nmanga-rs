@@ -16,12 +16,12 @@ use crate::boxes;
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Break, Caps, CaptionSide, Case, Clear, Collapse, Color, Counters,
-    Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Hyphens, Layers, Length, LineBreak,
-    LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place,
-    Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shape, SkipInk, TableLayout,
-    TextAlign, TextCombine, TextOrientation, TextTransform, Thickness, Toward, Transform, Unit,
-    VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    Auto, BgBox, BgImage, BgSize, BorderStyle, BoxSizing, Break, Caps, CaptionSide, Case, Clear,
+    Collapse, Color, Counters, Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Hyphens,
+    Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, Overflow,
+    OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyPosition, Say, Set, Shape,
+    SkipInk, TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform, Thickness,
+    Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -33,9 +33,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("aspect-ratio", &["auto"]),
     ("backdrop-filter", &["none"]),
     ("background-blend-mode", &["normal"]),
-    ("background-clip", &["border-box"]),
-    ("background-image", &["none"]),
-    ("background-origin", &["padding-box"]),
     ("border-image", &["none"]),
     ("border-image-source", &["none"]),
     ("box-decoration-break", &["slice"]),
@@ -153,31 +150,6 @@ const PREFIXED: &[&str] = &[
     "writing-mode",
 ];
 
-/// The words of `background` that are about an image.
-const BACKGROUND: &[&str] = &[
-    "auto",
-    "border-box",
-    "bottom",
-    "center",
-    "contain",
-    "content-box",
-    "cover",
-    "fixed",
-    "left",
-    "local",
-    "no-repeat",
-    "none",
-    "padding-box",
-    "repeat",
-    "repeat-x",
-    "repeat-y",
-    "right",
-    "round",
-    "scroll",
-    "space",
-    "top",
-];
-
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -277,11 +249,11 @@ pub fn is_for(text: &str, view: (f64, f64)) -> bool {
 
 /// Reads the `style` of an element.
 pub fn declarations(text: &str) -> Vec<Declaration> {
-    body(&mut Parser::new(text))
+    body(&mut Parser::new(text), "")
 }
 
-fn body(input: &mut Parser) -> Vec<Declaration> {
-    let mut reader = Body;
+fn body(input: &mut Parser, base: &str) -> Vec<Declaration> {
+    let mut reader = Body { base };
     let found = RuleBodyParser::new(input, &mut reader);
     found.flatten().flatten().collect()
 }
@@ -450,7 +422,15 @@ impl<'i> QualifiedRuleParser<'i> for Reader<'_> {
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
         let layer = self.current_layer;
-        rule_body(&selectors, input, self.view, layer, &mut self.items, 0);
+        rule_body(
+            &selectors,
+            input,
+            self.base,
+            self.view,
+            layer,
+            &mut self.items,
+            0,
+        );
         Ok(())
     }
 }
@@ -460,6 +440,7 @@ const MAX_NEST_DEPTH: usize = 16;
 fn rule_body(
     parent: &[Selector],
     input: &mut Parser,
+    base: &str,
     view: (f64, f64),
     layer: u32,
     items: &mut Vec<Item>,
@@ -467,6 +448,7 @@ fn rule_body(
 ) {
     let mut nest = Nest {
         parent,
+        base,
         view,
         layer,
         items,
@@ -479,6 +461,7 @@ fn rule_body(
 
 struct Nest<'a> {
     parent: &'a [Selector],
+    base: &'a str,
     view: (f64, f64),
     layer: u32,
     items: &'a mut Vec<Item>,
@@ -509,7 +492,7 @@ impl<'i> DeclarationParser<'i> for Nest<'_> {
         input: &mut Parser<'i>,
         state: &ParserState,
     ) -> Parsed<()> {
-        let mut body = Body;
+        let mut body = Body { base: self.base };
         self.pending.extend(body.parse_value(name, input, state)?);
         Ok(())
     }
@@ -538,6 +521,7 @@ impl<'i> QualifiedRuleParser<'i> for Nest<'_> {
         rule_body(
             &selectors,
             input,
+            self.base,
             self.view,
             self.layer,
             self.items,
@@ -579,6 +563,7 @@ impl<'i> AtRuleParser<'i> for Nest<'_> {
                 rule_body(
                     self.parent,
                     input,
+                    self.base,
                     self.view,
                     self.layer,
                     self.items,
@@ -839,24 +824,26 @@ impl<'i> DeclarationParser<'i> for Face {
 }
 
 /// What is between the braces of a rule.
-struct Body;
+struct Body<'a> {
+    base: &'a str,
+}
 
 /// Neither has rules inside of its braces.
 macro_rules! only_declarations {
-    ($($name:ident $item:ty;)+) => {$(
-        impl AtRuleParser<'_> for $name {
+    ($($name:ident $(<$lt:lifetime>)? => $item:ty;)+) => {$(
+        impl<$($lt)?> AtRuleParser<'_> for $name$(<$lt>)? {
             type Prelude = ();
             type AtRule = $item;
             type Error = ();
         }
 
-        impl QualifiedRuleParser<'_> for $name {
+        impl<$($lt)?> QualifiedRuleParser<'_> for $name$(<$lt>)? {
             type Prelude = ();
             type QualifiedRule = $item;
             type Error = ();
         }
 
-        impl RuleBodyItemParser<'_, $item, ()> for $name {
+        impl<$($lt)?> RuleBodyItemParser<'_, $item, ()> for $name$(<$lt>)? {
             fn parse_declarations(&self) -> bool {
                 true
             }
@@ -869,11 +856,11 @@ macro_rules! only_declarations {
 }
 
 only_declarations! {
-    Face ();
-    Body Vec<Declaration>;
+    Face => ();
+    Body<'a> => Vec<Declaration>;
 }
 
-impl<'i> DeclarationParser<'i> for Body {
+impl<'i> DeclarationParser<'i> for Body<'_> {
     type Declaration = Vec<Declaration>;
     type Error = ();
 
@@ -935,13 +922,13 @@ impl<'i> DeclarationParser<'i> for Body {
         let found = input.try_parse(|input| {
             let actions = input.parse_until_before(Delimiter::Bang, |input| {
                 let state = input.state();
-                let mut all = value(name, input)?;
+                let mut all = value(name, input, self.base)?;
                 if let Some(end) = &end {
                     // One value is for both sides.
                     if input.is_exhausted() {
                         input.reset(&state);
                     }
-                    all.extend(value(end, input)?);
+                    all.extend(value(end, input, self.base)?);
                 }
                 Ok(all)
             })?;
@@ -1070,6 +1057,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
+        "background-clip" => has(&["text"]),
         "ruby-position" => has(&["inter-character"]),
         _ => false,
     };
@@ -1142,9 +1130,11 @@ fn longhands(name: &str) -> Vec<String> {
         "border-radius" => ["top-left", "top-right", "bottom-right", "bottom-left"]
             .map(|corner| format!("border-{corner}-radius"))
             .to_vec(),
-        "background" => ["color", "image", "size", "position", "repeat"]
-            .map(|part| format!("background-{part}"))
-            .to_vec(),
+        "background" => [
+            "color", "image", "size", "position", "repeat", "clip", "origin",
+        ]
+        .map(|part| format!("background-{part}"))
+        .to_vec(),
         "list-style" => ["list-style-type", "list-style-position", "list-style-image"]
             .map(str::to_owned)
             .to_vec(),
@@ -1170,7 +1160,7 @@ fn longhands(name: &str) -> Vec<String> {
 }
 
 /// The properties that a declaration sets, by the names of the longer ones.
-fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
+fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Action)>> {
     let all = longhands(name);
     let names = if all.is_empty() {
         vec![name.to_owned()]
@@ -1288,44 +1278,83 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
         }
         "background" => {
             let mut shade = None;
-            let (mut images, mut has_place) = (Vec::new(), false);
-            while !input.is_exhausted() {
-                if shade.is_none()
-                    && let Ok(found) = input.try_parse(color)
-                {
-                    shade = Some(found);
-                    continue;
+            let mut images = Vec::new();
+            let mut sizes = Vec::new();
+            let mut positions = Vec::new();
+            let mut repeats = Vec::new();
+            let mut origin = BgBox::Padding;
+            let mut clip = BgBox::Border;
+            let layers = input.parse_comma_separated(|input| {
+                let mut img = None;
+                let mut pos = None;
+                let mut sz = None;
+                let mut rep = None;
+                let mut boxes = Vec::new();
+                while !input.is_exhausted() {
+                    if shade.is_none()
+                        && let Ok(found) = input.try_parse(color)
+                    {
+                        shade = Some(found);
+                    } else if img.is_none()
+                        && let Ok(found) = input.try_parse(|input| bg_image(input, base))
+                    {
+                        img = Some(Some(found));
+                    } else if img.is_none()
+                        && input
+                            .try_parse(|input| input.expect_ident_matching("none"))
+                            .is_ok()
+                    {
+                        img = Some(None);
+                    } else if rep.is_none()
+                        && let Ok(found) = input.try_parse(bg_repeat)
+                    {
+                        rep = Some(found);
+                    } else if let Ok(found) = input.try_parse(|input| word(input, BgBox::parse)) {
+                        boxes.push(found);
+                    } else if let Ok(()) = input.try_parse(|input| {
+                        word(input, |w| {
+                            matches!(w, "scroll" | "fixed" | "local").then_some(())
+                        })
+                    }) {
+                        // Static pages do not scroll.
+                    } else if pos.is_none()
+                        && let Ok(found) = input.try_parse(position)
+                    {
+                        pos = Some(found);
+                        if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+                            sz = Some(bg_size(input)?);
+                        }
+                    } else if sz.is_none()
+                        && input.try_parse(|input| input.expect_delim('/')).is_ok()
+                    {
+                        sz = Some(bg_size(input)?);
+                    } else {
+                        return Err(input.new_error_for_next_token());
+                    }
                 }
-                if let Ok(found) = input.try_parse(gradient) {
-                    images.push(found);
-                    continue;
+                if let Some(first) = boxes.first().copied() {
+                    origin = first;
+                    clip = boxes.get(1).copied().unwrap_or(first);
                 }
-                if !images.is_empty() && input.try_parse(|input| input.expect_comma()).is_ok() {
-                    continue;
+                Ok((img.flatten(), pos, sz, rep))
+            })?;
+            for (img, pos, sz, rep) in layers {
+                if let Some(img) = img {
+                    images.push(img);
+                    positions.push(pos.unwrap_or([px(0.0); 2]));
+                    sizes.push(sz.unwrap_or(BgSize::Auto));
+                    repeats.push(rep.unwrap_or([Repeat::Again; 2]));
                 }
-                // Where an image would be and how, which does nothing without one.
-                let place = |word: &str| BACKGROUND.contains(&word).then_some(());
-                let nothing = |input: &mut Parser| {
-                    let word = input.try_parse(|input| word(input, place));
-                    let slash = |input: &mut Parser| input.expect_delim('/');
-                    word.or_else(|_| Ok(input.try_parse(slash)?))
-                        .or_else(|_: ParseError<()>| length(input).map(|_| ()))
-                };
-                nothing(input)?;
-                has_place = true;
-            }
-            // shortcut: next to a gradient these are not read, use the properties that are only for
-            // them until a book has it.
-            if has_place && !images.is_empty() {
-                return Err(input.new_error_for_next_token());
             }
             let shade = shade.unwrap_or(Color::Rgba([0; 4]));
             Ok(vec![
                 one(Set::BackgroundColor(shade)),
                 one(Set::BackgroundImage(Rc::new(images))),
-                one(Set::BackgroundSize(Rc::default())),
-                one(Set::BackgroundPosition(Rc::default())),
-                one(Set::BackgroundRepeat(Rc::default())),
+                one(Set::BackgroundSize(Rc::new(sizes))),
+                one(Set::BackgroundPosition(Rc::new(positions))),
+                one(Set::BackgroundRepeat(Rc::new(repeats))),
+                one(Set::BackgroundOrigin(origin)),
+                one(Set::BackgroundClip(clip)),
             ])
         }
         "font" => font(input).map(|all| all.map(one).to_vec()),
@@ -1393,11 +1422,11 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
             let image = ("list-style-image".to_owned(), Action::Nothing);
             Ok(vec![style, place, image])
         }
-        _ => Ok(vec![one(longhand(name, input)?)]),
+        _ => Ok(vec![one(longhand(name, input, base)?)]),
     }
 }
 
-fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
+fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
     if let Some(set) = boxes::longhand(name, input) {
         return set;
     }
@@ -1476,35 +1505,14 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
             let none = input.try_parse(|input| input.expect_ident_matching("none"));
             Set::BackgroundImage(match none {
                 Ok(()) => Rc::default(),
-                Err(_) => layers(input, gradient)?,
+                Err(_) => layers(input, |input| bg_image(input, base))?,
             })
         }
-        "background-size" => Set::BackgroundSize(layers(input, |input| {
-            // A gradient is as large as there is room.
-            let all = |name: &str| matches!(name, "contain" | "cover").then_some([None; 2]);
-            if let Ok(size) = input.try_parse(|input| word(input, all)) {
-                return Ok(size);
-            }
-            let width = size(input, "auto")?;
-            Ok([
-                width,
-                input.try_parse(|input| size(input, "auto")).unwrap_or(None),
-            ])
-        })?),
+        "background-size" => Set::BackgroundSize(layers(input, bg_size)?),
         "background-position" => Set::BackgroundPosition(layers(input, position)?),
-        "background-repeat" => Set::BackgroundRepeat(layers(input, |input| {
-            let both = |name: &str| match name {
-                "repeat-x" => Some([Repeat::Again, Repeat::Once]),
-                "repeat-y" => Some([Repeat::Once, Repeat::Again]),
-                _ => None,
-            };
-            if let Ok(both) = input.try_parse(|input| word(input, both)) {
-                return Ok(both);
-            }
-            let first = word(input, Repeat::parse)?;
-            let second = input.try_parse(|input| word(input, Repeat::parse));
-            Ok([first, second.unwrap_or(first)])
-        })?),
+        "background-repeat" => Set::BackgroundRepeat(layers(input, bg_repeat)?),
+        "background-clip" => Set::BackgroundClip(word(input, BgBox::parse)?),
+        "background-origin" => Set::BackgroundOrigin(word(input, BgBox::parse)?),
         "overflow" => Set::Overflow(word(input, Overflow::parse)?),
         "opacity" => {
             let value = match input.try_parse(|input| input.expect_percentage()) {
@@ -2456,6 +2464,44 @@ fn layers<T>(
 ) -> Parsed<Layers<T>> {
     let all = input.parse_comma_separated(|input| parse(input))?;
     Ok(Rc::new(all))
+}
+
+fn bg_image(input: &mut Parser, base: &str) -> Parsed<BgImage> {
+    if let Ok(url) = input.try_parse(|input| input.expect_url()) {
+        return Ok(BgImage::Url {
+            link: Rc::from(url.as_ref()),
+            base: Rc::from(base),
+        });
+    }
+    gradient(input).map(BgImage::Gradient)
+}
+
+fn bg_size(input: &mut Parser) -> Parsed<BgSize> {
+    let all = |name: &str| match name {
+        "contain" => Some(BgSize::Contain),
+        "cover" => Some(BgSize::Cover),
+        _ => None,
+    };
+    if let Ok(found) = input.try_parse(|input| word(input, all)) {
+        return Ok(found);
+    }
+    let width = size(input, "auto")?;
+    let height = input.try_parse(|input| size(input, "auto")).unwrap_or(None);
+    Ok(BgSize::Lengths([width, height]))
+}
+
+fn bg_repeat(input: &mut Parser) -> Parsed<[Repeat; 2]> {
+    let both = |name: &str| match name {
+        "repeat-x" => Some([Repeat::Again, Repeat::Once]),
+        "repeat-y" => Some([Repeat::Once, Repeat::Again]),
+        _ => None,
+    };
+    if let Ok(both) = input.try_parse(|input| word(input, both)) {
+        return Ok(both);
+    }
+    let first = word(input, Repeat::parse)?;
+    let second = input.try_parse(|input| word(input, Repeat::parse));
+    Ok([first, second.unwrap_or(first)])
 }
 
 fn gradient(input: &mut Parser) -> Parsed<Gradient> {

@@ -387,16 +387,6 @@ fn a_page_says_what_it_cannot_draw() {
             "`text-stroke: 1px red`",
         ),
         (
-            "p { background: url(a.png) }",
-            "<p/>",
-            "`background: url(a.png)`",
-        ),
-        (
-            "p { background: linear-gradient(red, blue) no-repeat }",
-            "<p/>",
-            "`background: linear-gradient(red, blue) no-repeat`",
-        ),
-        (
             "p { background-image: radial-gradient(red, blue) }",
             "<p/>",
             "`background-image: radial-gradient(red, blue)`",
@@ -2829,4 +2819,34 @@ fn border_radius_clips_overflow_and_images() {
         20,
     );
     assert_ne!(mid, WHITE);
+}
+
+#[test]
+fn background_image_clip_origin_and_shorthand_work() {
+    // Background image via shorthand with position, size, and no-repeat.
+    let css = "div { width: 80px; height: 80px; background: url('a.png') 40px 20px / 20px 30px no-repeat }";
+    let image = draw(css, "<div/>").unwrap().image().unwrap();
+    assert_eq!(color(&image, 10, 10), WHITE);
+    assert_ne!(color(&image, 50, 35), WHITE);
+    assert_eq!(color(&image, 70, 35), WHITE);
+
+    // `background-clip: content-box` leaves padding uncolored.
+    check(
+        "div { width: 20px; height: 20px; padding: 10px; background: red; background-clip: content-box }",
+        "<div/>",
+        &[(5, 5, WHITE), (20, 20, RED), (35, 35, WHITE)],
+    );
+
+    // `background-origin: content-box` places a gradient inside padding.
+    check(
+        "div { width: 20px; height: 20px; padding: 10px; background: linear-gradient(red, red) 0 0 / 20px 20px no-repeat content-box padding-box }",
+        "<div/>",
+        &[(5, 5, WHITE), (15, 15, RED), (35, 35, WHITE)],
+    );
+
+    // `background-clip: text` is still refused.
+    let err = draw("p { background-clip: text }", "<p>a</p>")
+        .err()
+        .map(|error| error.to_string());
+    assert!(err.is_some_and(|error| error.contains("background-clip")));
 }

@@ -1,5 +1,6 @@
 //! Puts boxes on top of each other in the order of CSS 2.1, appendix E, and draws them.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,8 +16,8 @@ use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContex
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
 use crate::style::{
-    BorderStyle, Length, LineStyle, ListStyle, Repeat, Style, Transform, Visibility, WritingMode,
-    px,
+    BgBox, BgImage, BgSize, BorderStyle, Length, LineStyle, ListStyle, Repeat, Style, Transform,
+    Visibility, WritingMode, px,
 };
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
@@ -44,12 +45,17 @@ struct Op<'a> {
     what: What<'a>,
 }
 
+/// Map from `(stylesheet_base, link)` to image index in `images`.
+pub type BgMap = HashMap<(String, String), usize>;
+
 enum What<'a> {
     Fill(Area, [u8; 4]),
     Shape(BezPath, [u8; 4]),
     /// The colors in the box, inside of the shape. It can be there again and again along its sides, each as
     /// far from the one before.
     Tiles(BezPath, Area, [Option<f64>; 2], Gradient),
+    /// A raster image tiled inside of the shape.
+    BgPicture(BezPath, Area, [Option<f64>; 2], usize),
     Picture(&'a Picture),
     Svg(&'a Svg, Area, Area),
     Text(&'a Text),
@@ -93,7 +99,8 @@ pub struct Drawn {
 
 pub fn words(page: &Fragment) -> Vec<Word> {
     let mut all = Vec::new();
-    find_words(&ops(page), &mut all);
+    let empty_bg = BgMap::new();
+    find_words(&ops(page, &[], &empty_bg), &mut all);
     all
 }
 
@@ -133,9 +140,16 @@ struct Plan {
 pub fn size(
     page: &Fragment,
     images: &[(String, Image)],
+    bg_images: &BgMap,
     scale: Scale,
 ) -> Result<(u32, u32), PaintError> {
-    Ok(plan(&mut ops(page), area(whole(page)), images, scale)?.size)
+    Ok(plan(
+        &mut ops(page, images, bg_images),
+        area(whole(page)),
+        images,
+        scale,
+    )?
+    .size)
 }
 
 /// How many pixels a page gets.
@@ -226,10 +240,11 @@ fn plan(
 pub fn draw(
     page: &Fragment,
     images: &[(String, Image)],
+    bg_images: &BgMap,
     files: &Files,
     scale: Scale,
 ) -> Result<Drawn, PaintError> {
-    let mut ops = ops(page);
+    let mut ops = ops(page, images, bg_images);
     let Plan { under, size, view } = plan(&mut ops, area(whole(page)), images, scale)?;
     let under = under.map(|image| images[image].1.clone());
     let over = if ops.is_empty() && under.is_some() {
@@ -311,7 +326,7 @@ fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
 }
 
 /// All of a page from the back to the front.
-fn ops(page: &Fragment) -> Vec<Op<'_>> {
+fn ops<'a>(page: &'a Fragment, images: &'a [(String, Image)], bg_images: &'a BgMap) -> Vec<Op<'a>> {
     let state = State {
         place: match page.style.is_vertical() {
             true => onto_page(whole(page), &page.style),
@@ -335,14 +350,18 @@ fn ops(page: &Fragment) -> Vec<Op<'_>> {
         });
         let shape = area(page.rect).to_path(0.1);
         let place = area(root.map_or(page.rect, |root| root.rect));
-        all.extend(tiles(&canvas.style, place, &shape).map(|what| Op {
-            place: state.place,
-            clips: Rc::clone(&state.clips),
-            what,
-        }));
+        all.extend(
+            tiles(&canvas.style, place, &shape, images, bg_images).map(|what| Op {
+                place: state.place,
+                clips: Rc::clone(&state.clips),
+                what,
+            }),
+        );
     }
     let mut collect = Collect {
         canvas: canvas.map(std::ptr::from_ref),
+        images,
+        bg_images,
     };
     collect.context(page, state, &mut all);
     all
@@ -355,19 +374,33 @@ fn as_block(piece: &Piece) -> Option<&Fragment> {
     }
 }
 
-/// The gradients behind an element from the back to the front. The first one of each is in `place`.
+/// The gradients and images behind an element from the back to the front. The first one of each is in `place`.
 fn tiles<'a, 'b>(
     style: &'b Style,
     place: Area,
     shape: &'b BezPath,
+    all_images: &'b [(String, Image)],
+    bg_images: &'b BgMap,
 ) -> impl Iterator<Item = What<'a>> + 'b {
     let images = style.background_image.iter().enumerate().rev();
     images.filter_map(move |(at, image)| {
         // They start again if there are more images.
-        let size = style.background_size.iter().cycle().nth(at);
-        let [width, height] = size.copied().unwrap_or_default();
-        let width = width.map_or(place.width(), |width| width.of(place.width()));
-        let height = height.map_or(place.height(), |height| height.of(place.height()));
+        let size = style
+            .background_size
+            .iter()
+            .cycle()
+            .nth(at)
+            .copied()
+            .unwrap_or_default();
+        let natural = match image {
+            BgImage::Gradient(_) => None,
+            BgImage::Url { link, base } => {
+                let idx = *bg_images.get(&(base.to_string(), link.to_string()))?;
+                let (w, h) = all_images.get(idx)?.1.size();
+                Some((idx, f64::from(w), f64::from(h)))
+            }
+        };
+        let (width, height) = resolve_bg_size(size, place, natural.map(|(_, w, h)| (w, h)));
         if width <= 0.0 || height <= 0.0 {
             return None;
         }
@@ -378,19 +411,94 @@ fn tiles<'a, 'b>(
         let (x, width, step_x) = repeated(along, x, width, place.width());
         let (y, height, step_y) = repeated(down, y, height, place.height());
         let (x, y) = (place.x0 + x, place.y0 + y);
-        let ([from, to], stops) = image.along((width, height));
-        let stops: Vec<ColorStop> = stops
-            .into_iter()
-            .map(|(at, color)| (at as f32, paint(style.rgba(color))).into())
-            .collect();
-        let gradient = Gradient::new_linear((x + from.0, y + from.1), (x + to.0, y + to.1));
-        Some(What::Tiles(
-            shape.clone(),
-            Area::new(x, y, x + width, y + height),
-            [step_x, step_y],
-            gradient.with_stops(&*stops),
-        ))
+        let tile = Area::new(x, y, x + width, y + height);
+        match image {
+            BgImage::Gradient(image) => {
+                let ([from, to], stops) = image.along((width, height));
+                let stops: Vec<ColorStop> = stops
+                    .into_iter()
+                    .map(|(at, color)| (at as f32, paint(style.rgba(color))).into())
+                    .collect();
+                let gradient = Gradient::new_linear((x + from.0, y + from.1), (x + to.0, y + to.1));
+                Some(What::Tiles(
+                    shape.clone(),
+                    tile,
+                    [step_x, step_y],
+                    gradient.with_stops(&*stops),
+                ))
+            }
+            BgImage::Url { .. } => {
+                let (idx, _, _) = natural?;
+                Some(What::BgPicture(shape.clone(), tile, [step_x, step_y], idx))
+            }
+        }
     })
+}
+
+fn resolve_bg_size(size: BgSize, place: Area, natural: Option<(f64, f64)>) -> (f64, f64) {
+    let (pw, ph) = (place.width(), place.height());
+    let Some((nw, nh)) = natural else {
+        return match size {
+            BgSize::Lengths([w, h]) => (w.map_or(pw, |w| w.of(pw)), h.map_or(ph, |h| h.of(ph))),
+            BgSize::Auto | BgSize::Contain | BgSize::Cover => (pw, ph),
+        };
+    };
+    if nw <= 0.0 || nh <= 0.0 {
+        return (0.0, 0.0);
+    }
+    match size {
+        BgSize::Auto => (nw, nh),
+        BgSize::Contain => {
+            let scale = (pw / nw).min(ph / nh);
+            (nw * scale, nh * scale)
+        }
+        BgSize::Cover => {
+            let scale = (pw / nw).max(ph / nh);
+            (nw * scale, nh * scale)
+        }
+        BgSize::Lengths([w, h]) => match (w, h) {
+            (Some(w), Some(h)) => (w.of(pw), h.of(ph)),
+            (Some(w), None) => {
+                let w = w.of(pw);
+                (w, w * nh / nw)
+            }
+            (None, Some(h)) => {
+                let h = h.of(ph);
+                (h * nw / nh, h)
+            }
+            (None, None) => (nw, nh),
+        },
+    }
+}
+
+fn bg_box(
+    kind: BgBox,
+    whole: Area,
+    border: [f64; 4],
+    round: [(f64, f64); 4],
+    style: &Style,
+) -> (Area, [(f64, f64); 4]) {
+    let [bt, br, bb, bl] = border;
+    let [pt, pr, pb, pl] = style.padding((whole.width() - bl - br).max(0.0));
+    let [t, r, b, l] = match kind {
+        BgBox::Border => [0.0; 4],
+        BgBox::Padding => [bt, br, bb, bl],
+        BgBox::Content => [bt + pt, br + pr, bb + pb, bl + pl],
+    };
+    let area = Area::new(
+        whole.x0 + l,
+        whole.y0 + t,
+        (whole.x1 - r).max(whole.x0 + l),
+        (whole.y1 - b).max(whole.y0 + t),
+    );
+    let less = [(l, t), (r, t), (r, b), (l, b)];
+    let corners = std::array::from_fn(|at| {
+        (
+            (round[at].0 - less[at].0).max(0.0),
+            (round[at].1 - less[at].1).max(0.0),
+        )
+    });
+    (area, corners)
 }
 
 /// Where the first image is along a side, how long it is there, and how far the next one is from it.
@@ -420,12 +528,14 @@ struct Positioned<'a> {
     ops: Vec<Op<'a>>,
 }
 
-struct Collect {
+struct Collect<'b> {
     /// The box whose background is already drawn.
     canvas: Option<*const Fragment>,
+    images: &'b [(String, Image)],
+    bg_images: &'b BgMap,
 }
 
-impl Collect {
+impl Collect<'_> {
     /// A box that keeps all that is in it together. `state` is where the box around it is.
     fn context<'a>(&mut self, fragment: &'a Fragment, state: State, out: &mut Vec<Op<'a>>) {
         let clips = Rc::clone(&state.clips);
@@ -467,7 +577,16 @@ impl Collect {
         };
         let is_drawn = self.canvas == Some(std::ptr::from_ref(fragment));
         let border = fragment.style.border();
-        look(&fragment.style, rect, border, !is_drawn, state, out);
+        look(
+            &fragment.style,
+            rect,
+            border,
+            !is_drawn,
+            state,
+            self.images,
+            self.bg_images,
+            out,
+        );
     }
 
     fn inside<'a>(
@@ -560,7 +679,16 @@ impl Collect {
                 }
                 Piece::Inline(style, rect, border) | Piece::Edge(style, rect, border) => {
                     if style.visibility == Visibility::Visible {
-                        look(style, *rect, *border, true, &state, &mut group.front);
+                        look(
+                            style,
+                            *rect,
+                            *border,
+                            true,
+                            &state,
+                            self.images,
+                            self.bg_images,
+                            &mut group.front,
+                        );
                     }
                 }
                 Piece::Text(text) => group.front.push(op(What::Text(text))),
@@ -641,12 +769,15 @@ fn enter(fragment: &Fragment, state: State) -> State {
     State { place, ..state }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn look<'a>(
     style: &Style,
     rect: Rect,
     border: [f64; 4],
     fill: bool,
     state: &State,
+    images: &[(String, Image)],
+    bg_images: &BgMap,
     out: &mut Vec<Op<'a>>,
 ) {
     let mut add = |what| {
@@ -661,20 +792,17 @@ fn look<'a>(
     let round = style.corners((rect.width, rect.height));
     let is_round = style.is_round();
     if fill && color[3] > 0 {
+        let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
         match is_round {
-            true => add(What::Shape(rounded(whole, round), color)),
-            false => add(What::Fill(whole, color)),
+            true => add(What::Shape(rounded(clip_area, clip_round), color)),
+            false => add(What::Fill(clip_area, color)),
         }
     }
     if fill && !style.background_image.is_empty() {
-        let [top, right, bottom, left] = border;
-        let inside = Area::new(
-            whole.x0 + left,
-            whole.y0 + top,
-            whole.x1 - right,
-            whole.y1 - bottom,
-        );
-        tiles(style, inside, &rounded(whole, round)).for_each(&mut add);
+        let (origin_area, _) = bg_box(style.background_origin, whole, border, round, style);
+        let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
+        let shape = rounded(clip_area, clip_round);
+        tiles(style, origin_area, &shape, images, bg_images).for_each(&mut add);
     }
     if border == [0.0; 4] {
         return;
@@ -999,6 +1127,19 @@ fn render_ops(
                 render_tiles(context, inside, *tile, *repeat, gradient, view * op.place)?;
                 context.pop_clip();
             }
+            What::BgPicture(shape, tile, repeat, idx) => {
+                context.push_clip_path(shape);
+                let inside = shape.bounding_box();
+                render_bg_picture(
+                    context,
+                    inside,
+                    *tile,
+                    *repeat,
+                    &book.0[*idx].1,
+                    view * op.place,
+                )?;
+                context.pop_clip();
+            }
             What::Ring(path, color) => {
                 context.set_paint(paint(*color));
                 context.set_stroke(Stroke::new(1.0));
@@ -1094,6 +1235,45 @@ fn render_tiles(
     }
     context.reset_paint_transform();
     context.set_aliasing_threshold(None);
+    Ok(())
+}
+
+fn render_bg_picture(
+    context: &mut RenderContext,
+    inside: Area,
+    tile: Area,
+    [along, down]: [Option<f64>; 2],
+    image: &Image,
+    place: Affine,
+) -> Result<(), PaintError> {
+    if place.determinant() == 0.0 {
+        return Ok(());
+    }
+    let range = |step: Option<f64>, first: f64, from: f64, to: f64| match step {
+        Some(step) => (
+            ((from - first) / step).floor(),
+            ((to - first) / step).ceil(),
+        ),
+        None => (0.0, 1.0),
+    };
+    let (left, right) = range(along, tile.x0, inside.x0, inside.x1);
+    let (top, bottom) = range(down, tile.y0, inside.y0, inside.y1);
+    if (right - left) * (bottom - top) > MAX_TILES {
+        return Err(PaintError::Unsupported {
+            what: "a background image that is there so often".into(),
+            element: "a background".into(),
+        });
+    }
+    for y in top as i64..bottom as i64 {
+        for x in left as i64..right as i64 {
+            let by = (
+                x as f64 * along.unwrap_or_default(),
+                y as f64 * down.unwrap_or_default(),
+            );
+            let rect = tile + kurbo::Vec2::from(by);
+            pixmap(context, image, rect, inside, place)?;
+        }
+    }
     Ok(())
 }
 

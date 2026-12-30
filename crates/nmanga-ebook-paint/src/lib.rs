@@ -196,8 +196,8 @@ impl Painter {
         files: &Files,
         options: Options,
     ) -> Result<Page, PaintError> {
-        self.lay_out(path, text, files, options.view, |page, images| {
-            let drawn = paint::draw(page, images, files, options.scale)?;
+        self.lay_out(path, text, files, options.view, |page, images, bg| {
+            let drawn = paint::draw(page, images, bg, files, options.scale)?;
             Ok(Page {
                 under: drawn.under,
                 over: drawn.over,
@@ -215,8 +215,8 @@ impl Painter {
         files: &Files,
         options: Options,
     ) -> Result<(u32, u32), PaintError> {
-        self.lay_out(path, text, files, options.view, |page, images| {
-            paint::size(page, images, options.scale)
+        self.lay_out(path, text, files, options.view, |page, images, bg| {
+            paint::size(page, images, bg, options.scale)
         })
     }
 
@@ -228,7 +228,7 @@ impl Painter {
         files: &Files,
         paper: &Paper,
     ) -> Result<usize, PaintError> {
-        self.flow(path, text, files, paper, |_, _, parts| Ok(parts.len()))
+        self.flow(path, text, files, paper, |_, _, _, parts| Ok(parts.len()))
     }
 
     /// Draws the pages of a document whose text flows, if `wants` says so for their number in it.
@@ -242,7 +242,7 @@ impl Painter {
         mut done: impl FnMut(usize, Page) -> Result<(), PaintError>,
     ) -> Result<(), PaintError> {
         let (view, _, margin) = paper.views();
-        self.flow(path, text, files, paper, |column, images, parts| {
+        self.flow(path, text, files, paper, |column, images, bg, parts| {
             let whole = match column.style.is_vertical() {
                 true => (view.1, view.0),
                 false => view,
@@ -252,7 +252,7 @@ impl Painter {
                     continue;
                 }
                 let page = pages::page(column, part, whole, (margin, margin));
-                let drawn = paint::draw(&page, images, files, Scale::Width(paper.size.0))?;
+                let drawn = paint::draw(&page, images, bg, files, Scale::Width(paper.size.0))?;
                 let page = Page {
                     under: drawn.under,
                     over: drawn.over,
@@ -271,13 +271,23 @@ impl Painter {
         text: &str,
         files: &Files,
         paper: &Paper,
-        work: impl FnOnce(&Fragment, &[(String, Image)], &[pages::Part]) -> Result<T, PaintError>,
+        work: impl FnOnce(
+            &Fragment,
+            &[(String, Image)],
+            &paint::BgMap,
+            &[pages::Part],
+        ) -> Result<T, PaintError>,
     ) -> Result<T, PaintError> {
         let document = Document::read(text)?;
         let (view, inside, _) = paper.views();
         let flows = Some(inside);
-        self.lay_out_as(path, document, files, view, flows, |column, images| {
-            work(column, images, &pages::parts(column, column.rect.height)?)
+        self.lay_out_as(path, document, files, view, flows, |column, images, bg| {
+            work(
+                column,
+                images,
+                bg,
+                &pages::parts(column, column.rect.height)?,
+            )
         })
     }
 
@@ -287,7 +297,7 @@ impl Painter {
         text: &str,
         files: &Files,
         view: Option<(f64, f64)>,
-        work: impl FnOnce(&Fragment, &[(String, Image)]) -> Result<T, PaintError>,
+        work: impl FnOnce(&Fragment, &[(String, Image)], &paint::BgMap) -> Result<T, PaintError>,
     ) -> Result<T, PaintError> {
         let document = Document::read(text)?;
         let view = viewport(&document).or(view).ok_or(PaintError::NoSize)?;
@@ -302,7 +312,7 @@ impl Painter {
         files: &Files,
         view: (f64, f64),
         inside: Option<(f64, f64)>,
-        work: impl FnOnce(&Fragment, &[(String, Image)]) -> Result<T, PaintError>,
+        work: impl FnOnce(&Fragment, &[(String, Image)], &paint::BgMap) -> Result<T, PaintError>,
     ) -> Result<T, PaintError> {
         let mut sheets = Sheets {
             files,
@@ -364,7 +374,7 @@ impl Painter {
         if inside.is_none() {
             pages::mirror(&mut page);
         }
-        work(&page, &layout.images)
+        work(&page, &layout.images, &layout.bg_images)
     }
 
     /// What the names that are no fonts became, such as `serif`, and what other characters needed.

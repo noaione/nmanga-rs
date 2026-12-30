@@ -590,6 +590,48 @@ impl Compute for Gradient {
     }
 }
 
+/// An image or gradient behind an element.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BgImage {
+    Gradient(Gradient),
+    Url { link: Rc<str>, base: Rc<str> },
+}
+
+impl Compute for BgImage {
+    fn compute(&mut self, units: &Units) {
+        if let Self::Gradient(gradient) = self {
+            gradient.compute(units);
+        }
+    }
+}
+
+/// How large a background image is scaled.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum BgSize {
+    Contain,
+    Cover,
+    Lengths([Auto; 2]),
+    #[default]
+    Auto,
+}
+
+impl Compute for BgSize {
+    fn compute(&mut self, units: &Units) {
+        if let Self::Lengths(lengths) = self {
+            lengths.compute(units);
+        }
+    }
+}
+
+words! {
+    /// Which box a background is drawn inside of or placed against.
+    BgBox {
+        "border-box" Border,
+        "padding-box" Padding,
+        "content-box" Content,
+    }
+}
+
 words! {
     /// Whether an image behind an element is there again and again, as large as it is, or so that a whole
     /// number of them fits.
@@ -794,10 +836,12 @@ properties! {
     "border-bottom-right-radius" BottomRight bottom_right: [Length; 2] = [ZERO; 2], false;
     "border-bottom-left-radius" BottomLeft bottom_left: [Length; 2] = [ZERO; 2], false;
     "background-color" BackgroundColor background_color: Color = Color::Rgba([0; 4]), false;
-    "background-image" BackgroundImage background_image: Layers<Gradient> = Rc::default(), false;
-    "background-size" BackgroundSize background_size: Layers<[Auto; 2]> = Rc::default(), false;
+    "background-image" BackgroundImage background_image: Layers<BgImage> = Rc::default(), false;
+    "background-size" BackgroundSize background_size: Layers<BgSize> = Rc::default(), false;
     "background-position" BackgroundPosition background_position: Layers<[Length; 2]> = Rc::default(), false;
     "background-repeat" BackgroundRepeat background_repeat: Layers<[Repeat; 2]> = Rc::default(), false;
+    "background-clip" BackgroundClip background_clip: BgBox = BgBox::Border, false;
+    "background-origin" BackgroundOrigin background_origin: BgBox = BgBox::Padding, false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;
@@ -1192,7 +1236,11 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
             }
         }
         if style.is_vertical() {
-            if !style.background_image.is_empty() {
+            if style
+                .background_image
+                .iter()
+                .any(|one| matches!(one, BgImage::Gradient(_)))
+            {
                 return Err(PaintError::Unsupported {
                     what: "`linear-gradient` behind vertical text".into(),
                     element: document.tag(at),
