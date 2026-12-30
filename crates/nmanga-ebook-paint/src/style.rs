@@ -283,6 +283,7 @@ words! {
         "pre" Pre,
         "pre-wrap" PreWrap,
         "pre-line" PreLine,
+        "break-spaces" BreakSpaces,
     }
     OverflowWrap { "normal" Normal, "break-word" BreakWord, "anywhere" Anywhere }
     WordBreak { "normal" Normal, "break-all" BreakAll, "keep-all" KeepAll, "break-word" BreakWord }
@@ -440,7 +441,7 @@ impl WhiteSpace {
     }
 
     pub fn keeps_spaces(self) -> bool {
-        matches!(self, Self::Pre | Self::PreWrap)
+        matches!(self, Self::Pre | Self::PreWrap | Self::BreakSpaces)
     }
 
     pub fn keeps_lines(self) -> bool {

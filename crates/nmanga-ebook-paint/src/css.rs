@@ -718,7 +718,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "counter-reset" => lower.contains("reversed("),
         "position" => has(&["fixed", "sticky"]),
         "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
-        "white-space" => has(&["break-spaces"]),
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),

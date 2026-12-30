@@ -21,8 +21,8 @@ use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
     Auto, BoxSizing, Case, Clear, Color, Display, Float, Length, LineBreak, LineHeight, LineStyle,
     ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition, Style, Styles,
-    TextAlign, TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WordBreak,
-    WritingMode, px,
+    TextAlign, TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WhiteSpace,
+    WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -322,6 +322,8 @@ struct Letters {
     text: String,
     /// A space that is not there at the start and end of a line.
     space: bool,
+    /// A space of `white-space: pre-wrap`, which can go over the end of a line.
+    hangs: bool,
     /// How wide the hyphen is that a word gets if a line ends here. It is only there then.
     hyphen: Option<f64>,
     /// All of a text that is upright next to each other in vertical text.
@@ -2080,6 +2082,7 @@ impl<'a> Layout<'a> {
                     },
                     text: letters.to_owned(),
                     space: letters == " " && !style.white_space.keeps_spaces(),
+                    hangs: letters == " " && style.white_space == WhiteSpace::PreWrap,
                     hyphen,
                     stand: match is_upright {
                         true => Stand::Upright(1.0),
@@ -2161,6 +2164,7 @@ impl<'a> Layout<'a> {
             width: em + style.letter_spacing.value,
             text: text.to_owned(),
             space: false,
+            hangs: false,
             hyphen: None,
             combined: true,
             cut: 0.0,
@@ -2221,9 +2225,11 @@ impl<'a> Layout<'a> {
                 found.push((key, line_ends(&text, key)));
             }
             let ends = found.iter().find(|(one, _)| *one == key);
-            out.push(
-                at > 0 && !whole && ends.is_some_and(|(_, ends)| ends.binary_search(&at).is_ok()),
-            );
+            let is_end = ends.is_some_and(|(_, ends)| ends.binary_search(&at).is_ok());
+            // A line can end after each space.
+            let is_spaces =
+                text[..at].ends_with(' ') && style.white_space == WhiteSpace::BreakSpaces;
+            out.push(at > 0 && !whole && (is_end || is_spaces));
         }
         out
     }
@@ -2456,6 +2462,7 @@ impl<'a> Layout<'a> {
             if is_space && !has_letters {
                 continue;
             }
+            let hangs = matches!(&units[at], Unit::Letters(letters) if letters.hangs);
             if at > start && has_letters && self.can_break(lines, at) {
                 if wide > width + TINY {
                     return (at, false);
@@ -2473,7 +2480,7 @@ impl<'a> Layout<'a> {
                 _ => 0.0,
             };
             // What a note does to a line that ends after it is too little to look at here.
-            if wide + sizes[at] - spare > width + TINY && !is_space && sizes[at] > 0.0 {
+            if wide + sizes[at] - spare > width + TINY && !is_space && !hangs && sizes[at] > 0.0 {
                 if let Some(last) = last {
                     return (last, false);
                 }
@@ -2591,8 +2598,21 @@ impl<'a> Layout<'a> {
         {
             rest += letters.spare;
         }
+        // Where the spaces start that can go over the end.
+        let hangs = |at: usize| matches!(&row.units[at], Unit::Letters(one) if one.hangs);
+        let is_other = |&at: &usize| is_there(at) && is_shown(&row.units[at]) && !hangs(at);
+        let mut tail = (0..row.units.len()).rfind(is_other).map_or(0, |at| at + 1);
+        let hanging = (tail..row.units.len()).filter(|&at| hangs(at));
+        let hanging: f64 = hanging.map(|at| row.sizes[at]).sum();
+        if row.last || broken {
+            // They only do that if there is no room.
+            rest += hanging.min(-rest).max(0.0);
+            tail = row.units.len();
+        } else {
+            rest += hanging;
+        }
         // What a line that is justified gets wider after.
-        let shown = (0..row.units.len()).filter(|&at| is_there(at));
+        let shown = (0..tail).filter(|&at| is_there(at));
         let mut letters = shown.filter_map(|at| match &row.units[at] {
             Unit::Letters(one) => Some((at, one.text.as_str())),
             Unit::Atom(_) => Some((at, "")),
@@ -3068,6 +3088,7 @@ impl<'a> Layout<'a> {
                 face,
                 text,
                 space: false,
+                hangs: false,
                 hyphen: None,
                 combined: false,
                 cut: 0.0,
@@ -3388,6 +3409,8 @@ impl<'a> Layout<'a> {
         // The width of the line and of its last part that cannot be broken, with and without the spaces
         // at their end.
         let (mut line, mut part, mut spaces) = (0.0, 0.0, 0.0);
+        // The spaces at the end of the part that can go over the end of a line.
+        let mut over = 0.0;
         let mut floats = 0.0;
         for at in 0..units.all.len() {
             let size = match &units.all[at] {
@@ -3409,8 +3432,8 @@ impl<'a> Layout<'a> {
                 }
                 Unit::Break(_) => {
                     most = most.max(line);
-                    least = least.max(part);
-                    (line, part, spaces) = (0.0, 0.0, 0.0);
+                    least = least.max(part - over);
+                    (line, part, spaces, over) = (0.0, 0.0, 0.0, 0.0);
                     continue;
                 }
                 Unit::Float(node) => {
@@ -3422,8 +3445,8 @@ impl<'a> Layout<'a> {
                 Unit::Free(_) | Unit::Text(..) => continue,
             };
             if at > 0 && self.can_break(&units, at) {
-                least = least.max(part);
-                part = 0.0;
+                least = least.max(part - over);
+                (part, over) = (0.0, 0.0);
             } else {
                 part += spaces;
             }
@@ -3432,8 +3455,13 @@ impl<'a> Layout<'a> {
             if !matches!(units.all[at], Unit::Atom(_)) {
                 part += size;
             }
+            match &units.all[at] {
+                Unit::Letters(letters) if letters.hangs => over += size,
+                Unit::Letters(_) | Unit::Atom(_) => over = 0.0,
+                _ => {}
+            }
         }
-        Ok((least.max(part), most.max(line) + floats))
+        Ok((least.max(part - over), most.max(line) + floats))
     }
 
     fn image(&mut self, node: usize, link: &str) -> Result<Source, PaintError> {

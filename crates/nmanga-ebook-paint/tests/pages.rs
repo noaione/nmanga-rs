@@ -1466,6 +1466,21 @@ fn a_list_has_a_counter() {
 }
 
 #[test]
+fn spaces_can_be_kept_in_lines() {
+    let words = |look: &str, text: &str| {
+        let css = format!("p {{ width: 30px; height: auto; {look} }}");
+        places(&css, &format!("<p>{text}</p>"))
+    };
+    // A space is 5 px wide. Those at the end go over it, or each one is as good as a letter.
+    let over = words("white-space: pre-wrap", "一二        三");
+    assert_eq!(over, words("", "一二<br/>三"));
+    let next = words("white-space: break-spaces", "一二        三");
+    assert_eq!(next, words("", "一二<br/><br/>三"));
+    let right = words("white-space: pre-wrap; text-align: right", "一二    三");
+    assert_eq!(right, words("text-align: right", "一二<br/>三"));
+}
+
+#[test]
 fn colors_can_be_mixed() {
     for (color, expected) in [
         ("color-mix(in srgb, red, blue)", [128, 0, 128]),
