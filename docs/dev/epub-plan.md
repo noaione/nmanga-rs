@@ -111,6 +111,7 @@ It works in five steps, and each can be tested without the next one:
 | finding fonts | `fontdb` | yes |
 | placing glyphs and their outlines | `harfrust` | only with the window |
 | layout | our own | |
+| places in `flex` and `grid` | `taffy`, MIT | no |
 | painting | `vello_cpu` and `kurbo` | yes, from `hayro` |
 | images | `nmanga-image` | yes |
 | WOFF and WOFF2 | `wuff`, MIT | no |
@@ -121,7 +122,7 @@ It works in five steps, and each can be tested without the next one:
 
 Use the versions that `hayro` has. With the window there are two of `skrifa` and `vello_cpu` already, and there should
 not be a third. `blitz` does all of this, but is a beta and has `stylo`, the whole CSS engine of Firefox.
-`taffy` is for flexbox and grid, which no book here has.
+`taffy` is only called for `flex` and `grid`, see [below](#flex-and-grid).
 
 ## when something is not supported
 
@@ -339,7 +340,9 @@ Novels cannot be compared, as the browser way makes their text white pages.
 - `::first-line` and `::marker`, images in `content`, and `reversed()` for a counter.
 - `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
 - Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
-- `flex` and `grid` for `display`, and `sticky` for `position`.
+- `position: relative` and `sticky` for a part of a line.
+- Selectors that count or look at what else is there: `:nth-child()`, `:only-child`, `:first-of-type`, `:empty` and
+  others like them.
 - `rotate3d()` and `matrix3d()`, `ruby-position: inter-character`, `word-break: auto-phrase`, and the fonts of the
   system by name, such as `font: caption`.
 - Small capitals in an SVG, and other kinds of them such as `petite-caps`.
@@ -357,17 +360,24 @@ MathML is never drawn. No manga or novel here has any, so a page with it only sa
 
 #### flex and grid
 
-`display: flex` and `grid` can come from [`taffy`](https://github.com/DioxusLabs/taffy) (MIT), which is only layout.
-[Obscura](https://github.com/h4ckf0r0day/obscura) has them from there. No book here needs them yet, only a few of the
-W3C tests have `flex`. The plan, of which nothing is tried yet:
+`display: flex` and `grid` have their places from [`taffy`](https://github.com/DioxusLabs/taffy) (MIT), which is only
+layout. Everything else is ours:
 
-- Only its flex and grid, called for one box at a time. It asks how large each thing in the box is, and our own layout
-  answers. Text, tables, floats and Japanese stay ours. That needs no tree of its own, so `taffy` without its default
-  features, and `smallvec` for grid.
-- It is used as it is. Obscura has a changed copy, mostly for floats and rounding, which we do not need from it.
-- It has no vertical text as far as we know, so width and height are swapped before and after.
-- It counts in `f32` and we do in `f64`. A box that gets a little narrower that way must not break a line.
-- A box with `flex` or `grid` stays whole on a page. One that is higher than a page is an error, like a row of a table.
+- `src/boxes.rs` reads the properties, and `src/layout/flex.rs` calls `taffy` for one box at a time. It asks how large
+  each thing in the box is, and our own layout answers. Text, tables, floats and Japanese stay ours.
+- Only its features `std`, `calc`, `flexbox` and `grid` are used, which bring nothing that was not there before.
+- It never sees that a text is vertical, as our layout already has everything on its side by then.
+- On pages, things next to each other are a row like that of a table. A page can end between rows and not in one, and
+  a row that is higher than a page is an error.
+- At most 40 of these boxes can be in each other, as each one takes a lot of the stack.
+
+`subgrid`, `masonry`, `last baseline`, and an absolute position in an area of a grid are not supported, and neither is
+`-webkit-box`, which is an older `flex` with other rules.
+
+#### sticky
+
+Nothing scrolls here. On a page with a fixed size such a box moves away from the edges as its rule says, as in a
+browser that shows the top of the page. In a novel it stays where it is.
 
 ## tests
 
