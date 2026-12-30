@@ -985,15 +985,40 @@ pub fn pixmap(
         alpha_type: ImageAlphaType::Alpha,
     };
     let pixmap = Pixmap::from_parts(pixels, width as u16, height as u16, kind);
+
+    // One that has its pixels now goes on whole pixels of the page, as in a browser. Anything between
+    // them would make it blurry.
+    let on_page = place.transform_rect_bbox(rect);
+    let (wide, high) = (f64::from(width), f64::from(height));
+    let is_upright = b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0;
+    let is_exact =
+        is_upright && (on_page.width().round(), on_page.height().round()) == (wide, high);
     context.set_paint(Brush {
         image: ImageSource::Pixmap(Arc::new(pixmap)),
         sampler: ImageSampler {
             x_extend: Extend::Pad,
             y_extend: Extend::Pad,
-            quality: ImageQuality::High,
+            quality: match is_exact {
+                true => ImageQuality::Low,
+                false => ImageQuality::High,
+            },
             alpha: 1.0,
         },
     });
+    if is_exact {
+        let corner = on_page.origin().round();
+        let whole = Area::from_origin_size(corner, (wide, high));
+        let shown = match clip.contains_rect(rect) {
+            true => whole,
+            false => whole.intersect(place.transform_rect_bbox(clip)),
+        };
+        context.set_transform(Affine::IDENTITY);
+        context.set_paint_transform(Affine::translate(corner.to_vec2()));
+        context.fill_rect(&shown);
+        context.reset_paint_transform();
+        context.set_transform(place);
+        return Ok(());
+    }
     let fit = Affine::translate(rect.origin().to_vec2())
         * Affine::scale_non_uniform(
             rect.width() / f64::from(width),

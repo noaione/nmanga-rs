@@ -596,6 +596,50 @@ fn the_black_of_a_press_becomes_black() {
     assert_eq!(colors(false), paper);
 }
 
+#[test]
+fn an_image_with_its_own_size_keeps_its_pixels() {
+    // Every second pixel is black, which would become gray between two pixels of the page.
+    let pixels: Vec<u8> = (0..20 * 20)
+        .map(|at| if (at % 20 + at / 20) % 2 == 0 { 0 } else { 255 })
+        .collect();
+    let image = codec::from_pixels(pixels, (20, 20)).unwrap();
+    let image = codec::encode_png(&image).unwrap();
+    let files = |_: &str, link: &str| {
+        let path = link.to_owned();
+        Some(File {
+            path,
+            data: image.clone(),
+        })
+    };
+    let options = Options {
+        scale: Scale::Times(1.0),
+        ..Options::default()
+    };
+    for body in [
+        "<img src=\"a.png\" style=\"position: absolute; left: 10.3px; top: 4.4px\"/>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 60 40\" width=\"60\" height=\"40\" \
+         style=\"display: block\"><image x=\"10\" y=\"4\" width=\"20\" height=\"20\" href=\"a.png\"/>\
+         <rect width=\"9\" height=\"3\" fill-opacity=\"0\"/></svg>",
+    ] {
+        let text = format!(
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title>\
+             <meta name=\"viewport\" content=\"width=60, height=40\"/></head>\
+             <body style=\"margin: 0\">{body}</body></html>"
+        );
+        let page = Painter::default().paint("page.xhtml", &text, &files, options);
+        let page = page.unwrap().image().unwrap();
+        for (x, y) in [(10, 4), (11, 4), (29, 23), (28, 23), (17, 12)] {
+            let expected = if (x + y) % 2 == 0 { [0; 3] } else { WHITE };
+            assert_eq!(color(&page, x, y), expected, "{x},{y} of {body}");
+        }
+        assert_eq!(
+            [color(&page, 9, 4), color(&page, 30, 23)],
+            [WHITE; 2],
+            "{body}"
+        );
+    }
+}
+
 /// A test has a small stack, as a thread that draws pages has.
 #[test]
 fn odd_pages_do_not_take_all_of_the_stack_or_memory() {
