@@ -28,7 +28,7 @@ pub use super::chromium::{
     HEADLESS_SHELL, downloaded as downloaded_browser, find as find_browser, program_in,
     version_numbers,
 };
-use super::paint::Book;
+use super::paint::{Book, ENCRYPTION, Scramble, scrambled};
 use super::{
     CONTAINER, EpubError, Node, Package, decode, get, read_package, resolve, rootfile, scan,
     unescape,
@@ -143,6 +143,18 @@ pub fn render(
     let exists = |name: &str| inside(&root, name).is_some();
     let package = read_package(&text(&root, &package_path)?, &package_path, exists)
         .map_err(|reason| broken(&package_path, reason))?;
+    let locked = scrambled(&root);
+    let is_locked = |path: &&String| locked.get(*path) == Some(&Scramble::Unknown);
+    if let Some(name) = package.spine.iter().flatten().find(is_locked) {
+        return Err(EpubError::Protected {
+            path: book.to_path_buf(),
+            kind: match read(&root, ENCRYPTION).and_then(|data| decode(&data)) {
+                Some(found) if found.text.contains("readium.org/2014/01/lcp") => " (LCP)",
+                _ => "",
+            },
+            name: name.clone(),
+        });
+    }
     fs::create_dir_all(output).map_err(|error| EpubError::Write {
         path: output.to_path_buf(),
         error,

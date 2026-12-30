@@ -94,6 +94,17 @@ pub enum EpubError {
     )]
     NoBrowser,
     #[cfg(feature = "epub-render")]
+    #[error(
+        "{} is protected against copies{kind}, so nobody but the app of its shop can read {name}",
+        path.display()
+    )]
+    Protected {
+        path: PathBuf,
+        /// What does that, in brackets, if it is known.
+        kind: &'static str,
+        name: String,
+    },
+    #[cfg(feature = "epub-render")]
     #[error("nothing in {} says how large its pages are, so a size has to be given", path.display())]
     NoSize { path: PathBuf },
     #[cfg(feature = "epub-render")]
@@ -459,7 +470,7 @@ pub fn read_package(
                     Some(("language", _)) if package.language.is_none() => {
                         package.language = Some(text.to_owned());
                     }
-                    Some(("rendition:layout", _)) => {
+                    Some(("rendition:layout", _)) if layout.is_none() => {
                         layout = match text {
                             "reflowable" => Some(PageLayout::Reflowable),
                             "pre-paginated" => Some(PageLayout::Fixed),

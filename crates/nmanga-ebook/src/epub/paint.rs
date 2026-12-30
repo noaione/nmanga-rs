@@ -613,6 +613,24 @@ mod tests {
         // An SVG that says its size has 300 DPI.
         assert_eq!(size(folder, "i_0002.png"), (125, 188));
 
+        // What a shop has encrypted is not copied as if it were an image.
+        let encryption = "<encryption><EncryptedData>\
+            <EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes256-cbc\"/>\
+            <CipherData><CipherReference URI=\"large.png\"/></CipherData>\
+            </EncryptedData></encryption>";
+        let protected = tempfile::TempDir::new().unwrap();
+        let locked = [
+            (ENCRYPTION, encryption.into()),
+            ("large.png", white((80, 120))),
+        ];
+        let error = try_draw(protected.path(), "pre-paginated", &locked, &["large.png"]);
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.contains("protected") && error.contains("large.png"),
+            "{error}"
+        );
+        assert!(!protected.path().join("out").exists());
+
         let again = draw(folder, "pre-paginated", &files, &spine);
         assert_eq!((again.rendered, again.copied, again.skipped), (0, 0, 4));
     }

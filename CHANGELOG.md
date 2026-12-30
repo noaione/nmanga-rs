@@ -17,6 +17,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 - `epub render` no longer needs `--default-w` and `--default-h` for a book that gives no size, if most of its
   pages with only an image have the same one.
+- `epub render` says so if a book is protected against copies.
+- `epub render` uses the first layout, and not the last, if a book gives more than one.
 
 ## [0.2.0] - 2026-12-30
 
