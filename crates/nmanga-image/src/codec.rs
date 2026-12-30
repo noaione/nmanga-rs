@@ -139,6 +139,11 @@ pub fn to_gray(image: &Image) -> Result<Image, ImageError> {
     })?)
 }
 
+/// Convert to 8 bits of RGB, without alpha.
+pub fn to_rgb(image: &Image) -> Result<Image, ImageError> {
+    eight_bits(image, false)
+}
+
 /// The pixels of a page as 8-bit RGB with its width and height, which is what a model takes. Alpha
 /// is left out, see [`from_rgb8`].
 pub fn rgb8(image: &Image) -> Result<(Vec<u8>, (u32, u32)), ImageError> {
@@ -358,11 +363,13 @@ pub fn white_png((width, height): (u32, u32)) -> Result<Vec<u8>, ImageError> {
     encode_png(&from_pixels(pixels, (width, height))?)
 }
 
-/// An image of 8-bit gray or RGB `pixels`, whichever their number fits.
+/// An image of 8-bit gray, RGB or RGBA `pixels`, whichever their number fits.
 pub fn from_pixels(pixels: Vec<u8>, (width, height): (u32, u32)) -> Result<Image, ImageError> {
     let mut shape = vec![height as usize, width as usize];
-    if pixels.len() != shape[0] * shape[1] {
-        shape.push(3);
+    let area = shape[0] * shape[1];
+    if pixels.len() != area {
+        // Of a wrong length, `from_samples` says so.
+        shape.push(if pixels.len() == area * 4 { 4 } else { 3 });
     }
     let threads = NonZeroUsize::MIN;
     edit::from_samples(Samples::U8(pixels), shape, None, None, None, None, threads)
