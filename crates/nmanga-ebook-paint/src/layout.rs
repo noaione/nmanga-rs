@@ -24,8 +24,8 @@ use crate::style::{
     Auto, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display, Float,
     Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
     OverflowWrap, Position, RubyPosition, Say, SkipInk, Style, Styles, TabSize, TextAlign,
-    TextCombine, TextOrientation, TextWrapMode, TextWrapStyle, Unit as LengthUnit, VerticalAlign,
-    WhiteSpace, WordBreak, WritingMode, px,
+    TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextWrapMode, TextWrapStyle,
+    Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -2461,9 +2461,13 @@ impl<'a> Layout<'a> {
         Ok(out)
     }
 
-    /// Cuts off the empty half of brackets and stops that are next to each other, as
-    /// `text-spacing-trim: normal` says, which is what it is without a rule.
+    /// Cuts or keeps the empty half of brackets and stops per `text-spacing-trim`,
+    /// applies `text-autospace`, and sets hanging allowance per `hanging-punctuation`.
     fn trim(&self, letters: &mut [(usize, Letters)], em: f64, node: usize) {
+        let style = self.style(node);
+        let trim_mode = style.text_spacing_trim;
+        let auto = style.text_autospace;
+        let hang = style.hanging_punctuation;
         let language = self.text_kind(node).language.to_ascii_lowercase();
         // Those have their stops in the middle.
         let centered = ["zh-tw", "zh-hk", "zh-mo", "zh-hant"].contains(&&*language);
@@ -2474,26 +2478,76 @@ impl<'a> Layout<'a> {
                 false => Punctuation::None,
             })
             .collect();
+        let len = letters.len();
         for (at, (_, one)) in letters.iter_mut().enumerate() {
             let before = at.checked_sub(1).map(|at| kinds[at]);
             let after = kinds.get(at + 1);
-            match kinds[at] {
-                Punctuation::Open if before.is_some_and(|before| before != Punctuation::None) => {
-                    one.widen(-em / 2.0, 0.0);
-                    one.cut = em / 2.0;
+            let is_stop = matches!(&*one.text, "、" | "。" | "，" | "．");
+            if trim_mode != TextSpacingTrim::SpaceAll {
+                match kinds[at] {
+                    Punctuation::Open => match trim_mode {
+                        TextSpacingTrim::TrimAll => one.widen(-em / 2.0, 0.0),
+                        TextSpacingTrim::TrimStart | TextSpacingTrim::TrimBoth if at == 0 => {
+                            one.widen(-em / 2.0, 0.0);
+                        }
+                        _ if before.is_some_and(|before| before != Punctuation::None) => {
+                            one.widen(-em / 2.0, 0.0);
+                            one.cut = em / 2.0;
+                        }
+                        _ => {}
+                    },
+                    Punctuation::Close => match trim_mode {
+                        TextSpacingTrim::TrimAll => one.width -= em / 2.0,
+                        TextSpacingTrim::TrimBoth if at + 1 == len => one.width -= em / 2.0,
+                        _ if matches!(after, Some(Punctuation::Close | Punctuation::Middle)) => {
+                            one.width -= em / 2.0;
+                        }
+                        _ if !is_stop => one.spare = em / 2.0,
+                        _ => {}
+                    },
+                    _ if one.text == "\u{3000}" => one.spare = one.width,
+                    _ => {}
                 }
-                Punctuation::Close
-                    if matches!(after, Some(Punctuation::Close | Punctuation::Middle)) =>
+            } else if one.text == "\u{3000}" {
+                one.spare = one.width;
+            }
+            if is_stop && (hang.allow_end || hang.force_end || hang.last) {
+                one.spare = one.spare.max(one.width);
+            }
+        }
+        if auto != TextAutospace::NoAutospace {
+            let want_alpha = matches!(
+                auto,
+                TextAutospace::Normal | TextAutospace::Alpha | TextAutospace::Both
+            );
+            let want_num = matches!(
+                auto,
+                TextAutospace::Normal | TextAutospace::Numeric | TextAutospace::Both
+            );
+            let class = |text: &str| -> u8 {
+                let Some(ch) = text.chars().next() else {
+                    return 0;
+                };
+                if is_wide(ch)
+                    && Punctuation::of(text, centered) == Punctuation::None
+                    && ch != '\u{3000}'
                 {
-                    one.width -= em / 2.0;
+                    1
+                } else if want_alpha && ch.is_ascii_alphabetic() {
+                    2
+                } else if want_num && ch.is_ascii_digit() {
+                    3
+                } else {
+                    0
                 }
-                // A space that is as wide as the others may go over the end of a line.
-                _ if one.text == "\u{3000}" => one.spare = one.width,
-                // Not a stop, as in Chromium.
-                Punctuation::Close if !matches!(&*one.text, "、" | "。" | "，" | "．") => {
-                    one.spare = em / 2.0;
+            };
+            let classes: Vec<u8> = letters.iter().map(|(_, one)| class(&one.text)).collect();
+            let gap = em / 8.0;
+            for at in 0..classes.len().saturating_sub(1) {
+                let pair = (classes[at], classes[at + 1]);
+                if matches!(pair, (1, 2 | 3) | (2 | 3, 1)) {
+                    letters[at].1.width += gap;
                 }
-                _ => {}
             }
         }
     }

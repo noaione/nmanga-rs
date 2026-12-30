@@ -302,6 +302,21 @@ words! {
         "stable" Stable,
         "pretty" Pretty,
     }
+    TextSpacingTrim {
+        "normal" Normal,
+        "space-all" SpaceAll,
+        "space-first" SpaceFirst,
+        "trim-start" TrimStart,
+        "trim-both" TrimBoth,
+        "trim-all" TrimAll,
+    }
+    TextAutospace {
+        "no-autospace" NoAutospace,
+        "normal" Normal,
+        "ideograph-alpha" Alpha,
+        "ideograph-numeric" Numeric,
+        "both" Both,
+    }
     OverflowWrap { "normal" Normal, "break-word" BreakWord, "anywhere" Anywhere }
     WordBreak { "normal" Normal, "break-all" BreakAll, "keep-all" KeepAll, "break-word" BreakWord }
     LineBreak {
@@ -348,6 +363,17 @@ words! {
         "scale-down" ScaleDown,
     }
 }
+
+/// Flags for `hanging-punctuation`: `[first, last, force-end, allow-end]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HangingPunctuation {
+    pub first: bool,
+    pub last: bool,
+    pub force_end: bool,
+    pub allow_end: bool,
+}
+
+impl Compute for HangingPunctuation {}
 
 /// How far apart tab stops are along a line.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -920,6 +946,9 @@ properties! {
     "white-space" WhiteSpace white_space: WhiteSpace = WhiteSpace::Normal, true;
     "text-wrap-mode" TextWrapMode text_wrap_mode: TextWrapMode = TextWrapMode::Wrap, true;
     "text-wrap-style" TextWrapStyle text_wrap_style: TextWrapStyle = TextWrapStyle::Auto, true;
+    "text-spacing-trim" TextSpacingTrim text_spacing_trim: TextSpacingTrim = TextSpacingTrim::Normal, true;
+    "text-autospace" TextAutospace text_autospace: TextAutospace = TextAutospace::NoAutospace, true;
+    "hanging-punctuation" HangingPunctuation hanging_punctuation: HangingPunctuation = HangingPunctuation::default(), true;
     "overflow-wrap" OverflowWrap overflow_wrap: OverflowWrap = OverflowWrap::Normal, true;
     "text-align" TextAlign text_align: TextAlign = TextAlign::Start, true;
     "text-align-last" TextAlignLast text_align_last: Option<TextAlign> = None, true;

@@ -2623,23 +2623,17 @@ fn a_part_of_the_view_is_without_the_margins_of_paper() {
 
 #[test]
 fn missed_spacing_wrapping_and_shape_properties_are_refused() {
-    for (prop, ok_value, bad_value) in [
-        ("hanging-punctuation", "none", "first"),
-        ("shape-outside", "none", "circle()"),
-        ("text-autospace", "no-autospace", "normal"),
-        ("text-spacing-trim", "normal", "space-all"),
-    ] {
-        let ok = draw(&format!("p {{ {prop}: {ok_value} }}"), "<p>a</p>");
-        assert!(ok.is_ok(), "{prop}: {ok_value} => {:?}", ok.err());
-        let err = draw(&format!("p {{ {prop}: {bad_value} }}"), "<p>a</p>")
-            .err()
-            .map(|error| error.to_string());
-        assert!(
-            err.as_deref()
-                .is_some_and(|error| error.contains(&format!("`{prop}: {bad_value}`"))),
-            "{prop}: {bad_value} => {err:?}"
-        );
-    }
+    let (prop, ok_value, bad_value) = ("shape-outside", "none", "circle()");
+    let ok = draw(&format!("p {{ {prop}: {ok_value} }}"), "<p>a</p>");
+    assert!(ok.is_ok(), "{prop}: {ok_value} => {:?}", ok.err());
+    let err = draw(&format!("p {{ {prop}: {bad_value} }}"), "<p>a</p>")
+        .err()
+        .map(|error| error.to_string());
+    assert!(
+        err.as_deref()
+            .is_some_and(|error| error.contains(&format!("`{prop}: {bad_value}`"))),
+        "{prop}: {bad_value} => {err:?}"
+    );
     // `hyphens: none` ignores soft hyphens; `manual` breaks at them.
     let soft = "<p style='width: 25px'>aa\u{AD}bb</p>";
     let none = draw("p { hyphens: none }", soft).unwrap().words;
@@ -2733,6 +2727,44 @@ fn text_wrap_mode_and_balance_work() {
     assert!(
         line1_end(&bal) < line1_end(&auto),
         "auto={auto:?} bal={bal:?}"
+    );
+}
+
+#[test]
+fn japanese_spacing_properties_work() {
+    let words = |css: &str, body: &str| {
+        draw(
+            &format!("body {{ margin: 0 }} p {{ margin: 0; font-size: 20px; {css} }}"),
+            body,
+        )
+        .unwrap()
+        .words
+    };
+    let span =
+        |ws: &[nmanga_ebook_paint::Word]| ws.last().unwrap().x + ws.last().unwrap().width - ws[0].x;
+    // `text-autospace: normal` adds space between kanji and Latin/digits.
+    let no_auto = words("text-autospace: no-autospace", "<p>漢a1</p>");
+    let auto = words("text-autospace: normal", "<p>漢a1</p>");
+    assert!(
+        span(&auto) > span(&no_auto),
+        "no_auto={no_auto:?} auto={auto:?}"
+    );
+    // `text-spacing-trim: trim-all` trims fullwidth brackets unconditionally; `space-all` keeps them.
+    let trimmed = words("text-spacing-trim: trim-all", "<p>「漢」</p>");
+    let spaced = words("text-spacing-trim: space-all", "<p>「漢」</p>");
+    assert!(
+        span(&trimmed) < span(&spaced),
+        "trimmed={trimmed:?} spaced={spaced:?}"
+    );
+    // `hanging-punctuation: allow-end` allows trailing stops to fit at line end.
+    let normal = words("width: 45px", "<p>漢漢。</p>");
+    let hang = words(
+        "width: 45px; hanging-punctuation: allow-end",
+        "<p>漢漢。</p>",
+    );
+    assert!(
+        hang.len() <= normal.len(),
+        "normal={normal:?} hang={hang:?}"
     );
 }
 

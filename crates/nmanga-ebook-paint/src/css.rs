@@ -18,11 +18,12 @@ use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BgBox, BgImage, BgSize, BorderStyle, BoxDecorationBreak, BoxSizing, Break, Caps,
     CaptionSide, Case, Clear, Collapse, Color, Counters, Display, Emphasis, Float, FontStyle,
-    FontUnit, Gradient, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace,
-    ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat,
-    RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize, TableLayout, TextAlign, TextCombine,
-    TextOrientation, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
-    Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    FontUnit, Gradient, HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight,
+    LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
+    Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize, TableLayout,
+    TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextTransform,
+    TextWrapMode, TextWrapStyle, Thickness, Toward, Transform, Unit, VerticalAlign, Visibility,
+    WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -53,7 +54,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("font-variant-numeric", &["normal"]),
     ("font-variant-position", &["normal"]),
     ("font-variation-settings", &["normal"]),
-    ("hanging-punctuation", &["none"]),
     ("initial-letter", &["normal"]),
     ("mask", &["none"]),
     ("mask-image", &["none"]),
@@ -69,9 +69,7 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("ruby-overhang", &["auto"]),
     ("scale", &["none"]),
     ("shape-outside", &["none"]),
-    ("text-autospace", &["no-autospace"]),
-    ("text-spacing-trim", &["normal"]),
-    ("translate", &["none"]),
+    ("text-wrap", &["wrap", "auto"]),
     ("unicode-bidi", &["normal"]),
     ("zoom", &["1", "normal", "100%"]),
 ];
@@ -1601,6 +1599,9 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "white-space" => Set::WhiteSpace(word(input, WhiteSpace::parse)?),
         "text-wrap-mode" => Set::TextWrapMode(word(input, TextWrapMode::parse)?),
         "text-wrap-style" => Set::TextWrapStyle(word(input, TextWrapStyle::parse)?),
+        "text-spacing-trim" => Set::TextSpacingTrim(word(input, TextSpacingTrim::parse)?),
+        "text-autospace" => Set::TextAutospace(autospace(input)?),
+        "hanging-punctuation" => Set::HangingPunctuation(hanging_punctuation(input)?),
         "overflow-wrap" => Set::OverflowWrap(word(input, OverflowWrap::parse)?),
         "text-align" => Set::TextAlign(word(input, TextAlign::parse)?),
         "text-indent" => Set::TextIndent(length(input)?),
@@ -2554,6 +2555,55 @@ fn layers<T>(
 ) -> Parsed<Layers<T>> {
     let all = input.parse_comma_separated(|input| parse(input))?;
     Ok(Rc::new(all))
+}
+
+fn autospace(input: &mut Parser) -> Parsed<TextAutospace> {
+    if let Ok(found) = input.try_parse(|input| word(input, TextAutospace::parse)) {
+        if input.is_exhausted() {
+            return Ok(found);
+        }
+        let mut alpha = found == TextAutospace::Alpha;
+        let mut numeric = found == TextAutospace::Numeric;
+        if !(alpha || numeric) {
+            return Err(input.new_error_for_next_token());
+        }
+        while !input.is_exhausted() {
+            let next = word(input, TextAutospace::parse)?;
+            match next {
+                TextAutospace::Alpha if !alpha => alpha = true,
+                TextAutospace::Numeric if !numeric => numeric = true,
+                _ => return Err(input.new_error_for_next_token()),
+            }
+        }
+        return Ok(match (alpha, numeric) {
+            (true, true) => TextAutospace::Both,
+            (true, false) => TextAutospace::Alpha,
+            (false, true) => TextAutospace::Numeric,
+            (false, false) => TextAutospace::NoAutospace,
+        });
+    }
+    Err(input.new_error_for_next_token())
+}
+
+fn hanging_punctuation(input: &mut Parser) -> Parsed<HangingPunctuation> {
+    let mut out = HangingPunctuation::default();
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(out);
+    }
+    while !input.is_exhausted() {
+        let one = word(input, |w| Some(w.to_owned()))?;
+        match one.as_str() {
+            "first" if !out.first => out.first = true,
+            "last" if !out.last => out.last = true,
+            "force-end" if !out.force_end && !out.allow_end => out.force_end = true,
+            "allow-end" if !out.allow_end && !out.force_end => out.allow_end = true,
+            _ => return Err(input.new_error_for_next_token()),
+        }
+    }
+    Ok(out)
 }
 
 fn shadow(input: &mut Parser, allow_box: bool) -> Parsed<Shadow> {
