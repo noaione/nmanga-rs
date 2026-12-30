@@ -4,6 +4,7 @@ members = [
     "crates/nmanga",
     "crates/nmanga-core",
     "crates/nmanga-ebook",
+    "crates/nmanga-ebook-paint",
     "crates/nmanga-gui",
     "crates/nmanga-image",
     "crates/nmanga-infer",
@@ -104,6 +105,14 @@ fontdb = { version = "0.24.0", default-features = false, features = ["fontconfig
 quick-xml = { version = "0.43.0", features = ["escape-html"] }
 # The text diffs of `epub diff`
 similar = "3.3.0"
+
+## Drawing the documents of an EPUB
+# MPL-2.0. Splits CSS into tokens and rules, and knows the names of colors
+cssparser = "0.38.0"
+# MIT. Places the glyphs of a text, and has their outlines. The version that the window has
+harfrust = "0.15.0"
+# MIT or Apache-2.0. The version and features that `hayro` has
+vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
 
 ## EPUB rendering; only in builds with the `epub-render` feature
 # The types of the DevTools protocol, MIT or Apache-2.0. Not `chromey` itself, which needs tokio

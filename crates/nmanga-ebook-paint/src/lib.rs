@@ -1,0 +1,280 @@
+//! Draws a document of an EPUB as pixels, without a browser.
+//!
+//! What it cannot draw is an error that says what and where, and never a page that looks wrong.
+
+mod css;
+mod doc;
+mod font;
+mod layout;
+mod paint;
+mod style;
+
+use nmanga_image::codec::{self, Image, ImageError};
+
+use crate::css::{FontFace, Item, Rule};
+use crate::doc::Document;
+use crate::font::Fonts;
+use crate::layout::Layout;
+
+/// How deep style sheets can import others.
+const MAX_IMPORTS: usize = 8;
+
+/// What each document has without its own rules.
+const DEFAULTS: &str = include_str!("defaults.css");
+
+#[derive(Debug, thiserror::Error)]
+pub enum PaintError {
+    #[error("the page is not valid XML: {0}")]
+    NotWellFormed(String),
+    #[error("{what} in {element} is not supported yet")]
+    Unsupported { what: String, element: String },
+    #[error("{0}")]
+    Font(String),
+    #[error("{0}")]
+    Text(String),
+    #[error("{0}")]
+    File(String),
+    #[error("the page does not say how large it is")]
+    NoSize,
+    #[error("the page is too large: {0}")]
+    Size(String),
+    #[error("cannot read {path}: {error}")]
+    Image { path: String, error: ImageError },
+    #[error("cannot put the page together: {0}")]
+    Edit(ImageError),
+}
+
+/// A file of the book.
+pub struct File {
+    /// Always the same for the same file.
+    pub path: String,
+    pub data: Vec<u8>,
+}
+
+/// Finds a file from the path of the document or style sheet that links to it, and the link.
+pub type Files<'a> = dyn Fn(&str, &str) -> Option<File> + 'a;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// The width and height of the page in CSS pixels, if the document does not say it.
+    pub view: Option<(f64, f64)>,
+    /// How many pixels a CSS pixel has, for a page without images.
+    pub scale: f64,
+}
+
+impl Default for Options {
+    /// 300 DPI, as an inch has 96 CSS pixels.
+    fn default() -> Self {
+        Self {
+            view: None,
+            scale: 300.0 / 96.0,
+        }
+    }
+}
+
+/// A page that is drawn.
+pub struct Page {
+    /// The image that is all of the page, if there is one, with the pixels that it has in the book.
+    pub under: Option<Image>,
+    /// What is on top of that with alpha, or all of a page without such an image.
+    pub over: Option<Image>,
+    /// In CSS pixels.
+    pub view: (f64, f64),
+    /// In the order they are drawn.
+    pub words: Vec<Word>,
+    colored: bool,
+}
+
+/// A word and where it is, in CSS pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Word {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Page {
+    /// The page as one image. It is only in color if something on it is.
+    pub fn image(&self) -> Result<Image, PaintError> {
+        let edit = |error: codec::ImageError| PaintError::Edit(error);
+        let paste = |under: &Image, over: &Image| {
+            let whole = under.paste(over, (0, 0), Some(over));
+            whole.map_err(|error| PaintError::Edit(ImageError::Edit(error.to_string())))
+        };
+        match (&self.under, &self.over) {
+            (Some(under), None) => Ok(under.clone()),
+            (Some(under), Some(over)) if self.colored && codec::is_stored_gray(under) => {
+                paste(&codec::to_rgb(under).map_err(edit)?, over)
+            }
+            (Some(under), Some(over)) => paste(under, over),
+            (None, Some(over)) => {
+                let flat = codec::to_rgb(over).map_err(edit)?;
+                match self.colored {
+                    true => Ok(flat),
+                    false => codec::to_gray(&flat).map_err(edit),
+                }
+            }
+            (None, None) => Err(PaintError::NoSize),
+        }
+    }
+}
+
+/// Draws pages. It keeps the fonts, so use one for all pages of a book, and not for two books.
+#[derive(Default)]
+pub struct Painter {
+    fonts: Fonts,
+}
+
+impl Painter {
+    /// Draws the document `text`, which is at `path` in the book.
+    pub fn paint(
+        &self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        options: Options,
+    ) -> Result<Page, PaintError> {
+        let document = Document::read(text)?;
+        let view = viewport(&document).or(options.view);
+        let view = view.ok_or(PaintError::NoSize)?;
+        let mut sheets = Sheets {
+            files,
+            view,
+            rules: Vec::new(),
+            faces: Vec::new(),
+        };
+        sheets.defaults();
+        sheets.of_document(&document, path)?;
+        let styles = style::styles(&document, &sheets.rules, view)?;
+        let mut layout = Layout::new(
+            &document,
+            &styles,
+            &sheets.faces,
+            files,
+            &self.fonts,
+            path,
+            view,
+        );
+        let page = layout.page()?;
+        let drawn = paint::draw(&page, &layout.images, options.scale)?;
+        Ok(Page {
+            under: drawn.under,
+            over: drawn.over,
+            view,
+            words: paint::words(&page),
+            colored: drawn.colored,
+        })
+    }
+}
+
+/// The size that a document says it has.
+fn viewport(document: &Document) -> Option<(f64, f64)> {
+    let root = document.element(0)?;
+    if root.name == "svg" {
+        let side = |name| {
+            let text = root.get(name)?.trim();
+            text.trim_end_matches("px").parse::<f64>().ok()
+        };
+        let own = side("width").zip(side("height"));
+        let view_box = || layout::view_box(root.get("viewBox")).map(|[_, _, w, h]| (w, h));
+        return own.or_else(view_box).filter(is_size);
+    }
+    let nodes = 0..document.nodes.len();
+    let mut metas = nodes
+        .filter_map(|at| document.element(at))
+        .filter(|one| one.name == "meta" && one.get("name") == Some("viewport"));
+    let content = metas.next()?.get("content")?;
+    // Some have spaces around the `=`, and spaces or semicolons between the two.
+    let side = |name: &str| {
+        let mut parts = content
+            .split([',', ';', '=', ' ', '\t', '\n', '\r'])
+            .filter(|part| !part.is_empty());
+        parts.find(|part| part.eq_ignore_ascii_case(name))?;
+        let digits: String = parts
+            .next()?
+            .chars()
+            .take_while(|one| one.is_ascii_digit() || *one == '.')
+            .collect();
+        digits.parse::<f64>().ok()
+    };
+    side("width").zip(side("height")).filter(is_size)
+}
+
+fn is_size(&(width, height): &(f64, f64)) -> bool {
+    let most = f64::from(paint::MAX_SIDE);
+    [width, height]
+        .iter()
+        .all(|side| (1.0..=most).contains(side))
+}
+
+struct Sheets<'a> {
+    files: &'a Files<'a>,
+    view: (f64, f64),
+    rules: Vec<Rule>,
+    faces: Vec<FontFace>,
+}
+
+impl Sheets<'_> {
+    fn defaults(&mut self) {
+        for item in css::sheet(DEFAULTS, "", self.view) {
+            if let Item::Rule(rule) = item {
+                self.rules.push(Rule { origin: 0, ..rule });
+            }
+        }
+    }
+
+    fn of_document(&mut self, document: &Document, path: &str) -> Result<(), PaintError> {
+        for at in 0..document.nodes.len() {
+            let Some(element) = document.element(at) else {
+                continue;
+            };
+            let media = element.get("media").unwrap_or_default();
+            if !css::is_for(media, self.view) {
+                continue;
+            }
+            if element.name == "style" {
+                self.add(&document.text(at), path, 0)?;
+            } else if element.name == "link" {
+                let mut kinds = element.get("rel").unwrap_or_default().split_whitespace();
+                let is_sheet = |kind: &str| kind.eq_ignore_ascii_case("stylesheet");
+                let alternate = |kind: &str| kind.eq_ignore_ascii_case("alternate");
+                if kinds.clone().any(is_sheet) && !kinds.any(alternate) {
+                    self.link(path, element.get("href").unwrap_or_default(), 0)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A style sheet that is not there changes nothing in a browser, but the page would look wrong.
+    fn link(&mut self, base: &str, link: &str, depth: usize) -> Result<(), PaintError> {
+        let missing = || PaintError::File(format!("the style sheet {link} cannot be read"));
+        let file = (self.files)(base, link).ok_or_else(missing)?;
+        let text = String::from_utf8_lossy(&file.data);
+        self.add(text.trim_start_matches('\u{FEFF}'), &file.path, depth)
+    }
+
+    fn add(&mut self, text: &str, base: &str, depth: usize) -> Result<(), PaintError> {
+        for item in css::sheet(text, base, self.view) {
+            match item {
+                Item::Rule(rule) => self.rules.push(rule),
+                Item::Font(face) => self.faces.push(face),
+                Item::Import(link) if depth < MAX_IMPORTS => self.link(base, &link, depth + 1)?,
+                Item::Import(link) => {
+                    return Err(PaintError::File(format!(
+                        "the style sheet {link} is imported too deep"
+                    )));
+                }
+                Item::Unsupported(name) => {
+                    return Err(PaintError::Unsupported {
+                        what: format!("`@{name}`"),
+                        element: base.to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}

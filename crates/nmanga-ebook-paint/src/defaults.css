@@ -1,0 +1,40 @@
+/* What browsers have for each document, but without the margin of `body`: a page has its own size, and
+   one that sets no margin wants none. */
+area, audio:not([controls]), base, datalist, defs, head, link, meta, param, rp, script, style,
+template, title, [hidden] { display: none }
+
+address, article, aside, blockquote, body, center, dd, details, dialog, div, dl, dt, fieldset,
+figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, main,
+nav, ol, p, pre, section, summary, ul { display: block }
+li { display: list-item }
+
+table { display: table }
+caption, col, colgroup, tbody, td, tfoot, th, thead, tr { display: table-cell }
+ruby { display: ruby }
+
+blockquote, figure { margin: 1em 40px }
+dl, ol, p, pre, ul { margin: 1em 0 }
+dd { margin-left: 40px }
+ol, ul { padding-left: 40px }
+ol ol, ol ul, ul ol, ul ul { margin-top: 0; margin-bottom: 0 }
+hr { margin: 0.5em 0; border: 1px solid #808080 }
+h1 { font-size: 2em; margin: 0.67em 0 }
+h2 { font-size: 1.5em; margin: 0.83em 0 }
+h3 { font-size: 1.17em; margin: 1em 0 }
+h4 { margin: 1.33em 0 }
+h5 { font-size: 0.83em; margin: 1.67em 0 }
+h6 { font-size: 0.67em; margin: 2.33em 0 }
+h1, h2, h3, h4, h5, h6, b, strong { font-weight: bold }
+address, cite, dfn, em, i, var { font-style: italic }
+code, kbd, pre, samp, tt { font-family: monospace }
+pre { white-space: pre }
+big { font-size: larger }
+small, sub, sup { font-size: smaller }
+sub { vertical-align: sub }
+sup { vertical-align: super }
+ins, u { text-decoration: underline }
+del, s, strike { text-decoration: line-through }
+mark { background-color: #ffff00; color: #000000 }
+center { text-align: center }
+:link { color: #0000ee; text-decoration: underline }
+svg { overflow: hidden }

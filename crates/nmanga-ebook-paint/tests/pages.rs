@@ -1,0 +1,409 @@
+//! Pages that are drawn, compared with what a browser makes of them.
+
+use std::cell::Cell;
+use std::fs;
+use std::path::Path;
+
+use nmanga_ebook_paint::{File, Options, Page, PaintError, Painter};
+use nmanga_image::codec::{self, Image};
+
+const RED: [u8; 3] = [255, 0, 0];
+const GREEN: [u8; 3] = [0, 255, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const WHITE: [u8; 3] = [255; 3];
+
+/// A gray image of 40x60 pixels that gets lighter to the right.
+fn picture() -> Vec<u8> {
+    let pixels = (0..60).flat_map(|_| (0..40).map(|x| x * 6)).collect();
+    codec::encode_png(&codec::from_pixels(pixels, (40, 60)).unwrap()).unwrap()
+}
+
+/// Draws a page of 100x100, with a pixel for each CSS pixel if it has no image.
+fn draw(css: &str, body: &str) -> Result<Page, PaintError> {
+    draw_as("width=100, height=100", css, body)
+}
+
+fn draw_as(view: &str, css: &str, body: &str) -> Result<Page, PaintError> {
+    let text = format!(
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title>\
+         <meta name=\"viewport\" content=\"{view}\"/><style>{css}</style></head>\
+         <body>{body}</body></html>"
+    );
+    let files = |_: &str, link: &str| {
+        let data = match link {
+            "a.png" => picture(),
+            "font.ttf" => fs::read(font()).ok()?,
+            "red.css" => b"@import 'more.css'; .linked { background: red }".to_vec(),
+            "more.css" => b".linked { width: 10px; height: 10px }".to_vec(),
+            _ => return None,
+        };
+        let path = link.to_owned();
+        Some(File { path, data })
+    };
+    let options = Options {
+        scale: 1.0,
+        ..Options::default()
+    };
+    Painter::default().paint("page.xhtml", &text, &files, options)
+}
+
+fn font() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../nmanga-gui/fonts/Inter.ttf")
+}
+
+fn color(image: &Image, x: usize, y: usize) -> [u8; 3] {
+    let (pixels, (width, _)) = codec::rgb8(image).unwrap();
+    let at = (y * width as usize + x) * 3;
+    [pixels[at], pixels[at + 1], pixels[at + 2]]
+}
+
+/// Checks the colors at some places of a page.
+fn check(css: &str, body: &str, places: &[(usize, usize, [u8; 3])]) {
+    let page = draw(css, body).unwrap_or_else(|error| panic!("{body}: {error}"));
+    let image = page.image().unwrap();
+    for &(x, y, expected) in places {
+        assert_eq!(color(&image, x, y), expected, "{x},{y} of {css} {body}");
+    }
+}
+
+/// `text.tsv` has the place of each word of `text.xhtml` in Chromium 159, on macOS.
+#[test]
+fn text_is_where_a_browser_has_it() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let text = fs::read_to_string(folder.join("text.xhtml")).unwrap();
+    let files = |_: &str, link: &str| {
+        let data = fs::read(folder.join(link)).ok()?;
+        let path = link.to_owned();
+        Some(File { path, data })
+    };
+    let page = Painter::default()
+        .paint("text.xhtml", &text, &files, Options::default())
+        .unwrap();
+    assert_eq!(page.image().unwrap().size(), (1875, 2500), "300 DPI");
+
+    let mut left = page.words;
+    let expected = fs::read_to_string(folder.join("text.tsv")).unwrap();
+    for line in expected.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let numbers: Vec<f64> = parts[..4].iter().map(|one| one.parse().unwrap()).collect();
+        let found = left.iter().position(|word| {
+            let place = [word.x, word.y, word.width, word.height];
+            word.text.to_lowercase() == parts[4].to_lowercase()
+                && place.iter().zip(&numbers).all(|(a, b)| (a - b).abs() < 0.1)
+        });
+        let found = found.unwrap_or_else(|| panic!("no word at {line}, but {left:?}"));
+        left.remove(found);
+    }
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn an_image_that_is_all_of_the_page_keeps_its_pixels() {
+    let image = "<div style=\"position: absolute; overflow: hidden; width: 20px; height: 30px\">\
+                 <img src=\"a.png\" style=\"position: absolute; height: 100%; z-index: -1\"/>";
+    let original = codec::open_bytes(picture()).unwrap();
+    let whole = |more: &str| {
+        let body = format!("{image}{more}</div>");
+        draw_as("width=20,height=30", "body { background: white }", &body).unwrap()
+    };
+
+    let page = whole("");
+    assert!(page.over.is_none());
+    assert_eq!(
+        page.image().unwrap().tobytes().unwrap(),
+        original.tobytes().unwrap()
+    );
+
+    // What is on top only changes its own pixels, and the page only has colors if that has some.
+    for (shade, expected) in [("#ffffff", WHITE), ("#ff0000", RED)] {
+        let style = format!("position: absolute; background: {shade}; width: 5px; height: 5px");
+        let page = whole(&format!("<div style=\"{style}\"/>")).image().unwrap();
+        assert_eq!(page.size(), (40, 60));
+        assert_eq!(codec::is_stored_gray(&page), expected == WHITE);
+        assert_eq!(color(&page, 9, 9), expected);
+        assert_eq!(color(&page, 10, 9), [60; 3]);
+        assert_eq!(color(&page, 39, 59), [234; 3]);
+    }
+}
+
+#[test]
+fn boxes_are_where_the_rules_say() {
+    let css = "div { width: 20px; height: 20px } .r { background: red } .g { background: #0f0 }
+               .b { background: rgb(0 0 255) } .a { position: absolute }";
+    // Margins that touch are one, and also those of a parent and its first child.
+    let body = "<div class=\"r\" style=\"margin: 10px\"/><section style=\"margin-top: 5px\">\
+                <div class=\"g\" style=\"margin: 15px 10px\"/></section>";
+    check(
+        css,
+        body,
+        &[
+            (10, 9, WHITE),
+            (10, 10, RED),
+            (29, 29, RED),
+            (30, 29, WHITE),
+            (10, 44, WHITE),
+            (10, 45, GREEN),
+            (10, 64, GREEN),
+            (10, 65, WHITE),
+        ],
+    );
+    // The number says who is on top, and then the order in the document.
+    let body = "<div class=\"a r\" style=\"z-index: 1; left: 0\"/>\
+                <div class=\"a g\" style=\"left: 10px; top: 0\"/>\
+                <div class=\"a b\" style=\"left: 20px; top: 0\"/>\
+                <div class=\"g\" style=\"width: 100px\"/>";
+    check(css, body, &[(15, 5, RED), (25, 5, BLUE), (45, 5, GREEN)]);
+    // From the right and bottom, and between two sides.
+    let body = "<div class=\"a r\" style=\"right: 5px; bottom: 5px\"/>\
+                <div class=\"a g\" style=\"left: 10px; right: 50%; width: auto; top: 0\"/>";
+    check(
+        css,
+        body,
+        &[
+            (94, 94, RED),
+            (95, 94, WHITE),
+            (75, 75, RED),
+            (10, 5, GREEN),
+            (49, 5, GREEN),
+            (50, 5, WHITE),
+        ],
+    );
+    // Cut off, turned, and lighter as one.
+    let body = "<div class=\"a\" style=\"overflow: hidden\">\
+                <div class=\"r\" style=\"width: 50px\"/></div>\
+                <div class=\"a g\" style=\"left: 50px; top: 50px; height: 4px; width: 40px;\
+                transform: rotate(90deg)\"/>\
+                <div class=\"a r\" style=\"top: 80px; opacity: 0.5\"><div class=\"b\"/></div>";
+    check(
+        css,
+        body,
+        &[
+            (19, 5, RED),
+            (20, 5, WHITE),
+            (70, 35, GREEN),
+            (55, 52, WHITE),
+        ],
+    );
+    let page = draw(css, body).unwrap().image().unwrap();
+    let [r, g, b] = color(&page, 5, 85);
+    assert!(
+        r.abs_diff(128) <= 1 && g.abs_diff(128) <= 1 && b == 255,
+        "{r} {g} {b}"
+    );
+    // Borders are outside of the width, or inside of it with `border-box`.
+    let body = "<div class=\"r\" style=\"border: 5px solid blue\"/>\
+                <div class=\"r\" style=\"border: 5px solid blue; box-sizing: border-box\"/>";
+    check(
+        css,
+        body,
+        &[
+            (4, 4, BLUE),
+            (5, 5, RED),
+            (29, 29, BLUE),
+            (19, 40, BLUE),
+            (20, 40, WHITE),
+        ],
+    );
+}
+
+#[test]
+fn the_right_rule_wins() {
+    let square = "p { margin: 0; width: 10px; height: 10px; background: blue }";
+    let body = "<section><p class=\"one two\" id=\"three\" title=\"some words\"/></section>";
+    for (rules, expected) in [
+        ("p { background: red }", RED),
+        ("p.one { background: red } p { background: lime }", RED),
+        (
+            "#three { background: red } p.one.two { background: lime }",
+            RED,
+        ),
+        (
+            "p { background: red !important } #three { background: lime }",
+            RED,
+        ),
+        ("section > p { background: red }", RED),
+        ("body section p:first-child { background: red }", RED),
+        ("[title~=words], .none { background: red }", RED),
+        ("p:not(.none) { background: red }", RED),
+        (
+            "p:not(.one), body > p, p + p, p:hover { background: red }",
+            BLUE,
+        ),
+        (
+            "@media screen and (max-width: 200px) { p { background: red } }",
+            RED,
+        ),
+        (
+            "@media print, (min-width: 200px) { p { background: red } }",
+            BLUE,
+        ),
+        (
+            "p { background: nonsense; color: ; } p { background: red }",
+            RED,
+        ),
+        ("p { background: red; width: 10 }", RED),
+        ("p, p:nonsense { background: red }", BLUE),
+        // Not in the way if another one wins.
+        (
+            "p { display: flex } p.one { display: block; background: red }",
+            RED,
+        ),
+        ("section { color: red } p { background: currentColor }", RED),
+    ] {
+        check(&format!("{square} {rules}"), body, &[(5, 5, expected)]);
+    }
+    check(
+        "@import url(red.css);",
+        "<p class=\"linked\" style=\"margin: 0\"/>",
+        &[(9, 9, RED), (10, 9, WHITE)],
+    );
+}
+
+#[test]
+fn a_page_says_what_it_cannot_draw() {
+    for (css, body, message) in [
+        (
+            "p { display: flex }",
+            "<p class=\"a\">x</p>",
+            "`display: flex` in <p class=\"a\">",
+        ),
+        ("p { float: left }", "<p/>", "`float: left` in <p>"),
+        (
+            "p { width: calc(1px + 2px) }",
+            "<p/>",
+            "`width: calc(1px + 2px)`",
+        ),
+        (
+            "p { writing-mode: vertical-rl }",
+            "<p/>",
+            "`writing-mode: vertical-rl`",
+        ),
+        (
+            "p { -webkit-writing-mode: vertical-rl }",
+            "<p/>",
+            "`writing-mode: vertical-rl`",
+        ),
+        (
+            "p { border-top-left-radius: 3px }",
+            "<p/>",
+            "`border-top-left-radius: 3px`",
+        ),
+        (
+            "p { -webkit-text-stroke: 1px red }",
+            "<p/>",
+            "`text-stroke: 1px red`",
+        ),
+        (
+            "p { background: url(a.png) }",
+            "<p/>",
+            "`background: url(a.png)`",
+        ),
+        ("p::before { content: 'x' }", "<p/>", "the selector"),
+        (
+            "@supports (x: y) { p { color: red } }",
+            "<p/>",
+            "`@supports`",
+        ),
+        (
+            "",
+            "<table><tr><td>x</td></tr></table>",
+            "`display: table` in <table>",
+        ),
+        ("", "<ruby>x<rt>y</rt></ruby>", "`display: ruby` in <ruby>"),
+        ("", "<ul><li>x</li></ul>", "the marker of a list in <li>"),
+        (
+            "",
+            "<svg viewBox=\"0 0 1 1\"><path d=\"M0 0\"/></svg>",
+            "the shape in <path>",
+        ),
+        ("", "<video/>", "the element in <video>"),
+        ("", "<img src=\"none.png\"/>", "the image none.png"),
+        ("@import 'none.css';", "", "the style sheet none.css"),
+        (
+            "p { font-family: 'None of These' }",
+            "<p>x</p>",
+            "`None of These` is not in the book",
+        ),
+        ("", "<p>x", "not valid XML"),
+        ("", "&nothing;", "not valid XML"),
+    ] {
+        let error = draw(css, body).err().map(|error| error.to_string());
+        let error = error.unwrap_or_else(|| panic!("{css} {body} is drawn"));
+        assert!(error.contains(message), "{error} for {css} {body}");
+    }
+    // What cannot be seen does not matter.
+    for (css, body) in [
+        (
+            "p { float: none; filter: none; cursor: pointer; page-break-after: always }",
+            "<p/>",
+        ),
+        ("p { display: none; float: left }", "<p><video/></p>"),
+        (
+            "p.none { display: flex } p.none::before { content: 'x' }",
+            "<p/>",
+        ),
+        (
+            "@page { margin: 0 } @keyframes a { from { color: red } }",
+            "<p/>",
+        ),
+    ] {
+        assert!(draw(css, body).is_ok(), "{css} {body}");
+    }
+}
+
+#[test]
+fn a_font_that_does_not_fit_is_an_error() {
+    let face = "@font-face { font-family: A; src: url(font.ttf) } p { font-family: A }";
+    let message = |css: &str, body: &str| {
+        let error = draw(&format!("{face} {css}"), body).err();
+        error.map(|error| error.to_string()).unwrap_or_default()
+    };
+    assert_eq!(message("", "<p>words</p>"), "");
+    assert!(message("p { font-weight: bold }", "<p>x</p>").contains("no bold letters"));
+    assert!(message("", "<p><i>x</i></p>").contains("no italic letters"));
+    assert!(message("", "<p>\u{E123}</p>").contains("U+E123"));
+    assert!(message("", "<p>\u{5E9}\u{5DC}</p>").contains("not written from left to right"));
+}
+
+#[test]
+fn a_document_that_is_an_svg_is_drawn() {
+    let text = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+                viewBox=\"0 0 20 30\"><image width=\"20\" height=\"30\" xlink:href=\"a.png\"/></svg>";
+    let asked = Cell::new(0);
+    let files = |base: &str, link: &str| {
+        assert_eq!((base, link), ("page.svg", "a.png"));
+        asked.set(asked.get() + 1);
+        let path = link.to_owned();
+        Some(File {
+            path,
+            data: picture(),
+        })
+    };
+    let page = Painter::default().paint("page.svg", text, &files, Options::default());
+    let page = page.unwrap();
+    assert_eq!(page.view, (20.0, 30.0));
+    assert_eq!(page.image().unwrap().size(), (40, 60));
+    assert!(page.over.is_none() && asked.get() > 0);
+}
+
+/// A test has a small stack, as a thread that draws pages has.
+#[test]
+fn odd_pages_do_not_take_all_of_the_stack_or_memory() {
+    for style in [
+        "",
+        "display: inline-block",
+        "position: absolute",
+        "opacity: 0.9; padding: 1px",
+    ] {
+        let nested = |depth: usize| {
+            let open = format!("<div style=\"{style}\">").repeat(depth);
+            draw("", &format!("{open}{}", "</div>".repeat(depth)))
+        };
+        assert!(nested(190).is_ok(), "{style}");
+        let error = nested(300).err().map(|error| error.to_string());
+        assert!(error.is_some_and(|error| error.contains("inside of each other")));
+    }
+    let huge = "<img src=\"a.png\" style=\"width: 9000000px; height: 9000000px\"/>";
+    let page = draw("", huge).unwrap().image().unwrap();
+    assert_eq!(page.size(), (100, 100));
+}

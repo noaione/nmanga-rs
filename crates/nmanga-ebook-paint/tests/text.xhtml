@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<title>text</title>
+<meta name="viewport" content="width=600, height=800"/>
+<style>
+@font-face { font-family: "Test"; src: url(../../nmanga-gui/fonts/Inter.ttf); font-weight: 100 900 }
+body { margin: 0; font: 20px/1.5 Test }
+p { margin: 10px 20px; width: 260px }
+.center { text-align: center; text-transform: uppercase }
+.justify { text-align: justify; text-indent: 2em }
+.box { display: inline-block; width: 50px; height: 40px; margin: 0 5px; background: #ff0000 }
+.free { position: absolute; right: 30px; top: 100px; white-space: nowrap }
+.turned { position: absolute; left: 350px; top: 300px; transform: rotate(30deg); letter-spacing: 2px }
+.placed { position: relative; left: 5px; top: 7px; padding: 3px; border: 2px solid #0000ff }
+.placed span { position: absolute; bottom: 0; left: 50% }
+</style>
+</head>
+<body>
+<p>One two&#160;three four five six seven eight nine ten.</p>
+<p class="center">
+  centered   words <br/> on lines
+</p>
+<p class="justify">These words are spread over the width of each line but not over the last one.</p>
+<p>before<span class="box"></span>after H<sub>2</sub>O and x<sup>2</sup>, <big>large</big></p>
+<div class="placed"><p>inside</p><span>corner</span></div>
+<div class="free">free words</div>
+<div class="turned">turned</div>
+<pre style="font-family: Test">  kept
+    spaces</pre>
+<div style="font-weight: 700">bold</div>
+</body>
+</html>

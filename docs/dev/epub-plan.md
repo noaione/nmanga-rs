@@ -87,8 +87,8 @@ trusted cannot reach anything else, and a test does not need an EPUB.
 - Out: the pages, and what could not be drawn.
 
 `nmanga-ebook` keeps reading the package and its order of pages, copying pages that are only an image, and saving.
-An example in the crate, `cargo run -p nmanga-ebook-paint --example draw -- page.xhtml`, draws one page for a look at
-it.
+An example in the crate, `cargo run -p nmanga-ebook-paint --example draw -- folder page.xhtml`, draws pages of a book
+that is unpacked, and says where each word is.
 
 It works in five steps, and each can be tested without the next one:
 
@@ -106,8 +106,7 @@ It works in five steps, and each can be tested without the next one:
 | CSS | `cssparser`, MPL-2.0 | no |
 | which rule is for an element | our own, as the selectors are simple | |
 | finding fonts | `fontdb` | yes |
-| outlines of glyphs | `skrifa` | yes, from `hayro` |
-| placing glyphs | `harfrust` | only with the window |
+| placing glyphs and their outlines | `harfrust` | only with the window |
 | layout | our own | |
 | painting | `vello_cpu` and `kurbo` | yes, from `hayro` |
 | images | `nmanga-image` | yes |
@@ -136,6 +135,13 @@ The other pages of the book are still drawn, and the command ends with an error,
 ## steps
 
 ### 1. fixed pages
+
+Done: the first list, for a page that says how large it is. All 211 pages of the book from Kobo are drawn, and 12182 of
+its 12183 words that could be compared are less than a pixel from where Chromium 159 has them. `epub render` does not
+use it yet.
+
+Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
+macOS, and with the others the text of that book is a fifth of its size too high in the bubbles.
 
 All that the book from Kobo has:
 

@@ -1,0 +1,625 @@
+//! Puts boxes on top of each other in the order of CSS 2.1, appendix E, and draws them.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nmanga_image::codec::{self, Image};
+use nmanga_image::resize::{ResizeTarget, resize};
+use vello_cpu::color::{AlphaColor, Srgb};
+use vello_cpu::kurbo::{Affine, BezPath, Point, Rect as Area, Shape};
+use vello_cpu::peniko::{Extend, ImageAlphaType, ImageQuality, ImageSampler};
+use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
+
+use crate::layout::{Fragment, Picture, Piece, Rect, Text};
+use crate::style::{Style, Transform, Visibility};
+use crate::{PaintError, Word};
+
+/// The longest side of a page, as in `epub render`.
+pub const MAX_SIDE: u32 = 16_384;
+
+/// Letters sit this close to the edge of an image that is all of the page, in CSS pixels.
+const NEARLY: f64 = 1.0;
+
+type Clips = Rc<Vec<(Affine, Area)>>;
+
+struct Op<'a> {
+    place: Affine,
+    clips: Clips,
+    what: What<'a>,
+}
+
+enum What<'a> {
+    Fill(Area, [u8; 4]),
+    Shape(BezPath, [u8; 4]),
+    Picture(&'a Picture),
+    Text(&'a Text),
+    /// Drawn as one, and then made lighter.
+    Together(f64, Vec<Op<'a>>),
+}
+
+/// Where a box is, and what cuts it off.
+#[derive(Clone)]
+struct State {
+    place: Affine,
+    clips: Clips,
+}
+
+/// What a box has in it, apart from what is positioned.
+#[derive(Default)]
+struct Group<'a> {
+    back: Vec<Op<'a>>,
+    front: Vec<Op<'a>>,
+}
+
+impl<'a> Group<'a> {
+    fn join(self) -> Vec<Op<'a>> {
+        let mut all = self.back;
+        all.extend(self.front);
+        all
+    }
+}
+
+/// The result, before the image under it and the rest are one.
+pub struct Drawn {
+    /// An image that is all of the page, with its own pixels.
+    pub under: Option<Image>,
+    /// What is on top of it, or all of the page.
+    pub over: Option<Image>,
+    /// Whether something that is on top has a color.
+    pub colored: bool,
+}
+
+pub fn words(page: &Fragment) -> Vec<Word> {
+    let mut all = Vec::new();
+    find_words(&ops(page), &mut all);
+    all
+}
+
+fn find_words(ops: &[Op], all: &mut Vec<Word>) {
+    for op in ops {
+        match &op.what {
+            What::Together(_, ops) => find_words(ops, all),
+            What::Text(text) => {
+                let top = text.baseline - text.metrics.ascent;
+                let height = text.metrics.ascent + text.metrics.descent;
+                for word in text.words.iter().filter(|word| !word.text.is_empty()) {
+                    let area = Area::new(word.x, top, word.x + word.width, top + height);
+                    let area = op.place.transform_rect_bbox(area);
+                    all.push(Word {
+                        text: word.text.clone(),
+                        x: area.x0,
+                        y: area.y0,
+                        width: area.width(),
+                        height: area.height(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Draws a page, with `scale` pixels for each CSS pixel if no image says how many.
+pub fn draw(page: &Fragment, images: &[(String, Image)], scale: f64) -> Result<Drawn, PaintError> {
+    let mut ops = ops(page);
+    let whole = area(page.rect);
+
+    // Nothing behind an image that covers the page can be seen.
+    let covers = |op: &Op| match &op.what {
+        What::Picture(picture) => {
+            let rect = op.place.transform_rect_bbox(area(picture.rect));
+            let near = |a: f64, b: f64| (a - b).abs() <= NEARLY;
+            is_moved(op.place)
+                && !images[picture.image].1.has_alpha()
+                && near(rect.x0, whole.x0)
+                && near(rect.y0, whole.y0)
+                && near(rect.x1, whole.x1)
+                && near(rect.y1, whole.y1)
+                && op.clips.iter().all(|(place, clip)| {
+                    let clip = place.transform_rect_bbox(*clip).inflate(NEARLY, NEARLY);
+                    is_moved(*place) && clip.contains_rect(whole)
+                })
+        }
+        _ => false,
+    };
+    let under = match ops.iter().rposition(covers) {
+        Some(at) => {
+            let op = ops.drain(..=at).next_back();
+            op.and_then(|op| match op.what {
+                What::Picture(picture) => Some((
+                    picture.image,
+                    op.place.transform_rect_bbox(area(picture.rect)),
+                )),
+                _ => None,
+            })
+        }
+        None => None,
+    };
+
+    let (size, view) = if let Some((image, rect)) = under {
+        let (width, height) = images[image].1.size();
+        let times = (
+            f64::from(width) / rect.width(),
+            f64::from(height) / rect.height(),
+        );
+        let view =
+            Affine::scale_non_uniform(times.0, times.1) * Affine::translate((-rect.x0, -rect.y0));
+        ((width, height), view)
+    } else {
+        // As sharp as the sharpest image, but a blurry one does not make the text blurry too.
+        let mut most = 0.0_f64;
+        sharpest(&ops, images, &mut most);
+        let scale = if most > 0.0 { most.max(1.0) } else { scale };
+        let longest = whole.width().max(whole.height());
+        let scale = scale.min(f64::from(MAX_SIDE) / longest);
+        let side = |side: f64| ((side * scale).round() as u32).clamp(1, MAX_SIDE);
+        (
+            (side(whole.width()), side(whole.height())),
+            Affine::scale(scale),
+        )
+    };
+    if size.0.max(size.1) > MAX_SIDE {
+        return Err(PaintError::Size(format!(
+            "it is {}x{} pixels large, and {MAX_SIDE} is the most",
+            size.0, size.1
+        )));
+    }
+
+    let under = under.map(|(image, _)| images[image].1.clone());
+    let over = if ops.is_empty() && under.is_some() {
+        None
+    } else {
+        Some(render(&ops, images, size, view, under.is_none())?)
+    };
+    Ok(Drawn {
+        under,
+        over,
+        colored: has_color(&ops, images),
+    })
+}
+
+fn area(rect: Rect) -> Area {
+    Area::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
+}
+
+/// Whether a place is not turned, stretched or made larger.
+fn is_moved(place: Affine) -> bool {
+    place.as_coeffs()[..4] == [1.0, 0.0, 0.0, 1.0]
+}
+
+fn has_color(ops: &[Op], images: &[(String, Image)]) -> bool {
+    let colored = |[r, g, b, a]: [u8; 4]| a > 0 && (r != g || g != b);
+    ops.iter().any(|op| match &op.what {
+        What::Fill(_, color) | What::Shape(_, color) => colored(*color),
+        What::Picture(picture) => !codec::is_stored_gray(&images[picture.image].1),
+        What::Text(text) => {
+            colored(text.style.rgba(text.style.color))
+                || text.lines.iter().any(|(_, color)| colored(*color))
+        }
+        What::Together(_, ops) => has_color(ops, images),
+    })
+}
+
+fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
+    for op in ops {
+        match &op.what {
+            What::Together(_, ops) => sharpest(ops, images, most),
+            What::Picture(picture) if picture.rect.width >= 1.0 => {
+                let times = op.place.determinant().abs().sqrt();
+                let width = f64::from(images[picture.image].1.width());
+                if times > 0.0 {
+                    *most = most.max(width / (picture.rect.width * times));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// All of a page from the back to the front.
+fn ops(page: &Fragment) -> Vec<Op<'_>> {
+    let state = State {
+        place: Affine::IDENTITY,
+        clips: Rc::default(),
+    };
+    // The background of the root is that of the whole page, and else it is the one of `body`.
+    let root = page.pieces.iter().find_map(as_block);
+    let body = root.and_then(|root| root.pieces.iter().find_map(as_block));
+    let canvas = [root, body]
+        .into_iter()
+        .flatten()
+        .find(|one| background(&one.style)[3] > 0);
+    let mut all = Vec::new();
+    if let Some(canvas) = canvas {
+        all.push(Op {
+            place: state.place,
+            clips: Rc::clone(&state.clips),
+            what: What::Fill(area(page.rect), background(&canvas.style)),
+        });
+    }
+    let mut collect = Collect {
+        canvas: canvas.map(std::ptr::from_ref),
+    };
+    collect.context(page, state, &mut all);
+    all
+}
+
+fn as_block(piece: &Piece) -> Option<&Fragment> {
+    match piece {
+        Piece::Block(fragment) => Some(fragment),
+        _ => None,
+    }
+}
+
+fn background(style: &Style) -> [u8; 4] {
+    style.rgba(style.background_color)
+}
+
+struct Positioned<'a> {
+    z: i32,
+    ops: Vec<Op<'a>>,
+}
+
+struct Collect {
+    /// The box whose background is already drawn.
+    canvas: Option<*const Fragment>,
+}
+
+impl Collect {
+    /// A box that keeps all that is in it together. `state` is where the box around it is.
+    fn context<'a>(&mut self, fragment: &'a Fragment, state: State, out: &mut Vec<Op<'a>>) {
+        let clips = Rc::clone(&state.clips);
+        let state = enter(fragment, state);
+        let mut group = Group::default();
+        let mut own = Vec::new();
+        self.look(fragment, &state, &mut own);
+        let mut positioned = Vec::new();
+        self.inside(fragment, &state, &mut group, &mut positioned);
+        // It keeps the order of the document for those with the same number.
+        positioned.sort_by_key(|one| one.z);
+        let front = positioned.partition_point(|one| one.z < 0);
+        let above = positioned.split_off(front);
+
+        let mut all = own;
+        all.extend(positioned.into_iter().flat_map(|one| one.ops));
+        all.extend(group.join());
+        all.extend(above.into_iter().flat_map(|one| one.ops));
+        if fragment.style.opacity < 1.0 {
+            out.push(Op {
+                place: Affine::IDENTITY,
+                clips,
+                what: What::Together(fragment.style.opacity, all),
+            });
+        } else {
+            out.extend(all);
+        }
+    }
+
+    /// The background and borders of a box.
+    fn look<'a>(&self, fragment: &'a Fragment, state: &State, out: &mut Vec<Op<'a>>) {
+        if fragment.style.visibility != Visibility::Visible {
+            return;
+        }
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            ..fragment.rect
+        };
+        let is_drawn = self.canvas == Some(std::ptr::from_ref(fragment));
+        let border = fragment.style.border();
+        look(&fragment.style, rect, border, !is_drawn, state, out);
+    }
+
+    fn inside<'a>(
+        &mut self,
+        fragment: &'a Fragment,
+        state: &State,
+        group: &mut Group<'a>,
+        positioned: &mut Vec<Positioned<'a>>,
+    ) {
+        let mut state = state.clone();
+        if fragment.style.clips() {
+            let [top, right, bottom, left] = fragment.style.border();
+            let (width, height) = (fragment.rect.width, fragment.rect.height);
+            let inside = Area::new(
+                left,
+                top,
+                (width - right).max(left),
+                (height - bottom).max(top),
+            );
+            let mut clips = (*state.clips).clone();
+            clips.push((state.place, inside));
+            state.clips = Rc::new(clips);
+        }
+        let is_shown = fragment.style.visibility == Visibility::Visible;
+        let op = |what| Op {
+            place: state.place,
+            clips: Rc::clone(&state.clips),
+            what,
+        };
+        for piece in &fragment.pieces {
+            match piece {
+                Piece::Block(child) | Piece::Atom(child) => {
+                    let style = &child.style;
+                    let is_atom = matches!(piece, Piece::Atom(_));
+                    let keeps = !style.transform.is_empty()
+                        || style.opacity < 1.0
+                        || (style.is_positioned() && style.z_index.is_some());
+                    if keeps {
+                        let mut ops = Vec::new();
+                        self.context(child, state.clone(), &mut ops);
+                        let z = style.z_index.filter(|_| style.is_positioned());
+                        let z = z.unwrap_or(0);
+                        positioned.push(Positioned { z, ops });
+                    } else if style.is_positioned() || is_atom {
+                        // Its place is before those of what is in it.
+                        let at = positioned.len();
+                        if style.is_positioned() {
+                            positioned.push(Positioned {
+                                z: 0,
+                                ops: Vec::new(),
+                            });
+                        }
+                        let state = enter(child, state.clone());
+                        let mut ops = Vec::new();
+                        self.look(child, &state, &mut ops);
+                        let mut own = Group::default();
+                        self.inside(child, &state, &mut own, positioned);
+                        ops.extend(own.join());
+                        match style.is_positioned() {
+                            true => positioned[at].ops = ops,
+                            false => group.front.extend(ops),
+                        }
+                    } else {
+                        let state = enter(child, state.clone());
+                        self.look(child, &state, &mut group.back);
+                        self.inside(child, &state, group, positioned);
+                    }
+                }
+                Piece::Inline(style, rect, border) => {
+                    if style.visibility == Visibility::Visible {
+                        look(style, *rect, *border, true, &state, &mut group.front);
+                    }
+                }
+                Piece::Text(text) => group.front.push(op(What::Text(text))),
+                Piece::Picture(picture) if is_shown => {
+                    group.front.push(op(What::Picture(picture)));
+                }
+                Piece::Picture(_) => {}
+            }
+        }
+    }
+}
+
+/// Goes into the coordinates of a box.
+fn enter(fragment: &Fragment, state: State) -> State {
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = fragment.rect;
+    let mut place = state.place * Affine::translate((x, y));
+    if !fragment.style.transform.is_empty() {
+        let [left, top] = fragment.style.transform_origin;
+        let origin = Point::new(left.of(width), top.of(height)).to_vec2();
+        place *= Affine::translate(origin);
+        for one in fragment.style.transform.iter() {
+            place *= match *one {
+                Transform::Translate(x, y) => Affine::translate((x.of(width), y.of(height))),
+                Transform::Matrix(all) => Affine::new(all),
+            };
+        }
+        place *= Affine::translate(-origin);
+    }
+    State { place, ..state }
+}
+
+fn look<'a>(
+    style: &Style,
+    rect: Rect,
+    border: [f64; 4],
+    fill: bool,
+    state: &State,
+    out: &mut Vec<Op<'a>>,
+) {
+    let mut add = |what| {
+        out.push(Op {
+            place: state.place,
+            clips: Rc::clone(&state.clips),
+            what,
+        });
+    };
+    let whole = area(rect);
+    let color = background(style);
+    if fill && color[3] > 0 {
+        add(What::Fill(whole, color));
+    }
+    if border == [0.0; 4] {
+        return;
+    }
+    let [top, right, bottom, left] = border;
+    let inner = Area::new(
+        whole.x0 + left,
+        whole.y0 + top,
+        whole.x1 - right,
+        whole.y1 - bottom,
+    );
+    let corners = |area: Area| {
+        [
+            Point::new(area.x0, area.y0),
+            Point::new(area.x1, area.y0),
+            Point::new(area.x1, area.y1),
+            Point::new(area.x0, area.y1),
+        ]
+    };
+    let (outside, inside) = (corners(whole), corners(inner));
+    let colors = style.border_colors();
+    let all_same = colors.iter().all(|one| *one == colors[0]);
+    let mut path = BezPath::new();
+    for side in 0..4 {
+        if border[side] <= 0.0 {
+            continue;
+        }
+        let next = (side + 1) % 4;
+        path.move_to(outside[side]);
+        path.line_to(outside[next]);
+        path.line_to(inside[next]);
+        path.line_to(inside[side]);
+        path.close_path();
+        // As one shape, the sides have no line where they meet.
+        if !all_same {
+            let path = std::mem::take(&mut path);
+            add(What::Shape(path, colors[side]));
+        }
+    }
+    if all_same && colors[0][3] > 0 {
+        add(What::Shape(path, colors[0]));
+    }
+}
+
+fn render(
+    ops: &[Op],
+    images: &[(String, Image)],
+    size: (u32, u32),
+    view: Affine,
+    white: bool,
+) -> Result<Image, PaintError> {
+    // `MAX_SIDE` fits.
+    let (width, height) = (size.0 as u16, size.1 as u16);
+    let mut context = RenderContext::new(width, height);
+    if white {
+        context.set_paint(paint([255; 4]));
+        let whole = Area::new(0.0, 0.0, f64::from(width), f64::from(height));
+        context.fill_rect(&whole);
+    }
+    render_ops(&mut context, ops, images, view)?;
+    context.flush();
+    let mut pixmap = Pixmap::new(width, height);
+    context.render(&mut pixmap, &mut Resources::default());
+    let pixels = pixmap.take_rgba8(ImageAlphaType::Alpha);
+    codec::from_pixels(pixels, size).map_err(PaintError::Edit)
+}
+
+fn paint([r, g, b, a]: [u8; 4]) -> AlphaColor<Srgb> {
+    AlphaColor::from_rgba8(r, g, b, a)
+}
+
+fn render_ops(
+    context: &mut RenderContext,
+    ops: &[Op],
+    images: &[(String, Image)],
+    view: Affine,
+) -> Result<(), PaintError> {
+    for op in ops {
+        for (place, clip) in op.clips.iter() {
+            context.set_transform(view * *place);
+            context.push_clip_path(&clip.to_path(0.1));
+        }
+        context.set_transform(view * op.place);
+        match &op.what {
+            What::Fill(area, color) => {
+                context.set_paint(paint(*color));
+                context.fill_rect(area);
+            }
+            What::Shape(path, color) => {
+                context.set_paint(paint(*color));
+                context.fill_path(path);
+            }
+            What::Picture(picture) => {
+                render_picture(context, picture, images, view, op.place)?;
+            }
+            What::Text(text) => render_text(context, text),
+            What::Together(opacity, ops) => {
+                context.push_opacity_layer(*opacity as f32);
+                render_ops(context, ops, images, view)?;
+                context.pop_layer();
+            }
+        }
+        for _ in op.clips.iter() {
+            context.pop_clip();
+        }
+    }
+    Ok(())
+}
+
+fn render_text(context: &mut RenderContext, text: &Text) {
+    if text.style.visibility != Visibility::Visible || text.opacity == 0.0 {
+        return;
+    }
+    if text.opacity < 1.0 {
+        context.push_opacity_layer(text.opacity as f32);
+    }
+    let mut path = BezPath::new();
+    for &(glyph, x, y) in &text.glyphs {
+        text.face.outline(glyph, text.size, (x, y), &mut path);
+    }
+    context.set_paint(paint(text.style.rgba(text.style.color)));
+    context.fill_path(&path);
+    for (line, color) in &text.lines {
+        let top = text.baseline + line.top;
+        context.set_paint(paint(*color));
+        context.fill_rect(&Area::new(
+            text.x,
+            top,
+            text.x + text.width,
+            top + line.thickness,
+        ));
+    }
+    if text.opacity < 1.0 {
+        context.pop_layer();
+    }
+}
+
+fn render_picture(
+    context: &mut RenderContext,
+    picture: &Picture,
+    images: &[(String, Image)],
+    view: Affine,
+    place: Affine,
+) -> Result<(), PaintError> {
+    let rect = area(picture.rect);
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return Ok(());
+    }
+    // `vello_cpu` makes a rough one of a large one, so it only gets the pixels that it has on the page.
+    // One that is made larger stays as it is, as a book could ask for a size that fills the memory.
+    let [a, b, c, d, ..] = (view * place).as_coeffs();
+    let natural = images[picture.image].1.size();
+    let side = |length: f64, most: u32| (length.round() as u32).clamp(1, most.min(MAX_SIDE));
+    let target = ResizeTarget::Exact {
+        width: side(rect.width() * a.hypot(b), natural.0),
+        height: side(rect.height() * c.hypot(d), natural.1),
+    };
+    let image = codec::rgba8(&images[picture.image].1).map_err(PaintError::Edit)?;
+    let image = resize(&image, target, "lanczos3").map_err(PaintError::Edit)?;
+    let (width, height) = image.size();
+    // `vello_cpu` needs a length and capacity that it can take four bytes at a time from.
+    let pixels = image
+        .tobytes()
+        .map_err(|error| PaintError::Edit(codec::ImageError::Edit(error.to_string())))?;
+    let pixels = pixels.into_boxed_slice().into_vec();
+    let kind = PixelMetadata {
+        may_have_transparency: true,
+        alpha_type: ImageAlphaType::Alpha,
+    };
+    let pixmap = Pixmap::from_parts(pixels, width as u16, height as u16, kind);
+    context.set_paint(Brush {
+        image: ImageSource::Pixmap(Arc::new(pixmap)),
+        sampler: ImageSampler {
+            x_extend: Extend::Pad,
+            y_extend: Extend::Pad,
+            quality: ImageQuality::High,
+            alpha: 1.0,
+        },
+    });
+    let fit = Affine::translate(rect.origin().to_vec2())
+        * Affine::scale_non_uniform(
+            rect.width() / f64::from(width),
+            rect.height() / f64::from(height),
+        );
+    context.set_paint_transform(fit);
+    context.fill_rect(&picture.clip.map_or(rect, |clip| rect.intersect(area(clip))));
+    context.reset_paint_transform();
+    Ok(())
+}

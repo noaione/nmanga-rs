@@ -1,0 +1,1695 @@
+//! Reads style sheets. What CSS says is not valid is skipped, as a browser does, and what is valid
+//! but not drawn is kept as [`Action::Unsupported`].
+
+use std::rc::Rc;
+
+use cssparser::color::{parse_hash_color, parse_named_color};
+use cssparser::{
+    AtRuleParser, CowRcStr, DeclarationParser, Delimiter, ParseError, Parser, ParserState,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
+    parse_important,
+};
+
+use crate::doc::{Document, Element};
+use crate::style::{
+    Auto, BorderStyle, BoxSizing, Color, Display, FontStyle, Length, LineHeight, ListStyle,
+    ObjectFit, Overflow, OverflowWrap, Position, Property, Set, TextAlign, TextTransform,
+    Transform, Unit, VerticalAlign, Visibility, WhiteSpace, px,
+};
+
+type Parsed<T> = Result<T, ParseError<()>>;
+
+/// Changes how a page looks, but is not drawn yet. The words are the ones that change nothing.
+const UNSUPPORTED: &[(&str, &[&str])] = &[
+    ("animation", &["none"]),
+    ("animation-name", &["none"]),
+    ("aspect-ratio", &["auto"]),
+    ("backdrop-filter", &["none"]),
+    ("background-clip", &["border-box"]),
+    ("background-image", &["none"]),
+    ("block-size", &["auto"]),
+    ("border-block", &["none", "0"]),
+    ("border-block-end", &["none", "0"]),
+    ("border-block-start", &["none", "0"]),
+    ("border-bottom-left-radius", &["0", "0px"]),
+    ("border-bottom-right-radius", &["0", "0px"]),
+    ("border-collapse", &["separate"]),
+    ("border-image", &["none"]),
+    ("border-image-source", &["none"]),
+    ("border-inline", &["none", "0"]),
+    ("border-inline-end", &["none", "0"]),
+    ("border-inline-start", &["none", "0"]),
+    ("border-radius", &["0", "0px"]),
+    ("border-top-left-radius", &["0", "0px"]),
+    ("border-top-right-radius", &["0", "0px"]),
+    ("box-shadow", &["none"]),
+    ("clip", &["auto"]),
+    ("clip-path", &["none"]),
+    ("column-count", &["auto", "1"]),
+    ("column-width", &["auto"]),
+    ("columns", &["auto"]),
+    ("content", &["normal", "none"]),
+    ("direction", &["ltr"]),
+    ("filter", &["none"]),
+    ("float", &["none"]),
+    ("font-feature-settings", &["normal"]),
+    ("font-kerning", &["auto", "normal"]),
+    ("font-size-adjust", &["none"]),
+    ("font-stretch", &["normal"]),
+    ("font-variant", &["normal", "none"]),
+    ("font-variant-caps", &["normal"]),
+    ("font-variant-east-asian", &["normal"]),
+    ("font-variant-ligatures", &["normal"]),
+    ("font-variant-numeric", &["normal"]),
+    ("font-variant-position", &["normal"]),
+    ("font-variation-settings", &["normal"]),
+    ("initial-letter", &["normal"]),
+    ("inline-size", &["auto"]),
+    ("inset", &["auto"]),
+    ("inset-block", &["auto"]),
+    ("inset-inline", &["auto"]),
+    ("list-style-image", &["none"]),
+    ("margin-block", &["0", "0px"]),
+    ("margin-block-end", &["0", "0px"]),
+    ("margin-block-start", &["0", "0px"]),
+    ("margin-inline", &["0", "0px"]),
+    ("margin-inline-end", &["0", "0px"]),
+    ("margin-inline-start", &["0", "0px"]),
+    ("mask", &["none"]),
+    ("mask-image", &["none"]),
+    ("mix-blend-mode", &["normal"]),
+    ("object-position", &["50% 50%", "center", "center center"]),
+    ("offset-path", &["none"]),
+    ("outline", &["none", "0"]),
+    ("outline-style", &["none"]),
+    ("padding-block", &["0", "0px"]),
+    ("padding-block-end", &["0", "0px"]),
+    ("padding-block-start", &["0", "0px"]),
+    ("padding-inline", &["0", "0px"]),
+    ("padding-inline-end", &["0", "0px"]),
+    ("padding-inline-start", &["0", "0px"]),
+    ("perspective", &["none"]),
+    ("rotate", &["none"]),
+    ("scale", &["none"]),
+    ("text-align-last", &["auto"]),
+    ("text-combine-upright", &["none"]),
+    ("text-decoration-color", &["currentcolor"]),
+    ("text-decoration-style", &["solid"]),
+    ("text-decoration-thickness", &["auto"]),
+    ("text-emphasis", &["none"]),
+    ("text-emphasis-style", &["none"]),
+    ("text-fill-color", &["currentcolor"]),
+    ("text-orientation", &["mixed"]),
+    ("text-shadow", &["none"]),
+    ("text-stroke", &["0", "0px"]),
+    ("text-stroke-width", &["0", "0px"]),
+    ("text-underline-offset", &["auto"]),
+    ("text-underline-position", &["auto"]),
+    ("translate", &["none"]),
+    ("unicode-bidi", &["normal"]),
+    ("word-break", &["normal"]),
+    ("writing-mode", &["horizontal-tb"]),
+    ("zoom", &["1", "normal", "100%"]),
+];
+
+/// Properties that a book can have with the prefix of EPUB or WebKit, which browsers also take.
+const PREFIXED: &[&str] = &[
+    "animation",
+    "animation-name",
+    "backdrop-filter",
+    "background-clip",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
+    "border-radius",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "box-shadow",
+    "box-sizing",
+    "column-count",
+    "column-width",
+    "columns",
+    "filter",
+    "font-feature-settings",
+    "initial-letter",
+    "mask",
+    "mask-image",
+    "opacity",
+    "text-align-last",
+    "text-combine-upright",
+    "text-emphasis",
+    "text-emphasis-style",
+    "text-fill-color",
+    "text-orientation",
+    "text-stroke",
+    "text-stroke-width",
+    "text-transform",
+    "transform",
+    "transform-origin",
+    "word-break",
+    "writing-mode",
+];
+
+/// The words of `background` that are about an image.
+const BACKGROUND: &[&str] = &[
+    "auto",
+    "border-box",
+    "bottom",
+    "center",
+    "contain",
+    "content-box",
+    "cover",
+    "fixed",
+    "left",
+    "local",
+    "no-repeat",
+    "none",
+    "padding-box",
+    "repeat",
+    "repeat-x",
+    "repeat-y",
+    "right",
+    "round",
+    "scroll",
+    "space",
+    "top",
+];
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wide {
+    Inherit,
+    Initial,
+    Unset,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Set(Set),
+    Wide(Property, Wide),
+    /// It says what is there without it, for a property that is not drawn.
+    Nothing,
+    /// With its value.
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Declaration {
+    /// Without a prefix.
+    pub name: String,
+    pub action: Action,
+    pub important: bool,
+}
+
+pub struct Rule {
+    pub selectors: Vec<Selector>,
+    pub declarations: Vec<Declaration>,
+    /// 0 for what each document has, and 1 for the book.
+    pub origin: u8,
+}
+
+/// A font that a book has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFace {
+    pub family: String,
+    pub sources: Vec<Source>,
+    /// The least and the most that it can have.
+    pub weight: (u16, u16),
+    pub style: FontStyle,
+    /// The document or style sheet that its links start from.
+    pub base: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    Url(String),
+    /// The name of an installed font.
+    Local(String),
+}
+
+pub enum Item {
+    Rule(Rule),
+    Font(FontFace),
+    Import(String),
+    /// An at-rule that can change the page.
+    Unsupported(String),
+}
+
+/// Reads a style sheet for a page that is `view` large.
+pub fn sheet(text: &str, base: &str, view: (f64, f64)) -> Vec<Item> {
+    let mut reader = Reader {
+        base,
+        view,
+        items: Vec::new(),
+    };
+    let mut input = Parser::new(text);
+    for _ in StyleSheetParser::new(&mut input, &mut reader) {}
+    reader.items
+}
+
+/// Whether what has this in its `media` is for the page.
+pub fn is_for(text: &str, view: (f64, f64)) -> bool {
+    media(&mut Parser::new(text), view)
+}
+
+/// Reads the `style` of an element.
+pub fn declarations(text: &str) -> Vec<Declaration> {
+    body(&mut Parser::new(text))
+}
+
+fn body(input: &mut Parser) -> Vec<Declaration> {
+    let mut reader = Body;
+    let found = RuleBodyParser::new(input, &mut reader);
+    found.flatten().flatten().collect()
+}
+
+struct Reader<'a> {
+    base: &'a str,
+    view: (f64, f64),
+    items: Vec<Item>,
+}
+
+enum At {
+    Import(String),
+    /// With whether it is for this page.
+    Media(bool),
+    Font,
+    Ignored,
+    Unsupported(String),
+}
+
+impl<'i> AtRuleParser<'i> for Reader<'_> {
+    type Prelude = At;
+    type AtRule = ();
+    type Error = ();
+
+    fn parse_prelude(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i>) -> Parsed<At> {
+        let name = name.to_ascii_lowercase();
+        Ok(match name.as_str() {
+            "import" => {
+                let url = input.expect_url_or_string()?;
+                match media(input, self.view) {
+                    true => At::Import(url.as_ref().to_owned()),
+                    false => At::Ignored,
+                }
+            }
+            "media" => At::Media(media(input, self.view)),
+            "font-face" => At::Font,
+            // None of them is for a page that does not move and is not printed.
+            "charset"
+            | "counter-style"
+            | "font-feature-values"
+            | "keyframes"
+            | "namespace"
+            | "page"
+            | "-webkit-keyframes" => {
+                rest(input);
+                At::Ignored
+            }
+            "container" | "layer" | "scope" | "supports" => {
+                rest(input);
+                At::Unsupported(name)
+            }
+            _ => return Err(input.new_error_for_next_token()),
+        })
+    }
+
+    fn rule_without_block(&mut self, prelude: At, _: &ParserState) -> Result<(), ()> {
+        match prelude {
+            At::Import(url) => self.items.push(Item::Import(url)),
+            At::Unsupported(name) => self.items.push(Item::Unsupported(name)),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn parse_block(&mut self, prelude: At, _: &ParserState, input: &mut Parser<'i>) -> Parsed<()> {
+        match prelude {
+            At::Media(true) => for _ in StyleSheetParser::new(input, self) {},
+            At::Font => {
+                let mut face = Face::default();
+                for _ in RuleBodyParser::new(input, &mut face) {}
+                if let Some(family) = face.family {
+                    self.items.push(Item::Font(FontFace {
+                        family,
+                        sources: face.sources,
+                        weight: face.weight,
+                        style: face.style,
+                        base: self.base.to_owned(),
+                    }));
+                }
+            }
+            At::Unsupported(name) => {
+                rest(input);
+                self.items.push(Item::Unsupported(name));
+            }
+            At::Import(_) | At::Media(false) | At::Ignored => rest(input),
+        }
+        Ok(())
+    }
+}
+
+impl<'i> QualifiedRuleParser<'i> for Reader<'_> {
+    type Prelude = Vec<Selector>;
+    type QualifiedRule = ();
+    type Error = ();
+
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Parsed<Vec<Selector>> {
+        input.parse_comma_separated(selector)
+    }
+
+    fn parse_block(
+        &mut self,
+        selectors: Vec<Selector>,
+        _: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Parsed<()> {
+        self.items.push(Item::Rule(Rule {
+            selectors,
+            declarations: body(input),
+            origin: 1,
+        }));
+        Ok(())
+    }
+}
+
+fn rest(input: &mut Parser) {
+    while input.next().is_ok() {}
+}
+
+/// Whether a media query fits a page that is shown on a screen, in light colors.
+fn media(input: &mut Parser, view: (f64, f64)) -> bool {
+    if input.is_exhausted() {
+        return true;
+    }
+    let fits = input.parse_comma_separated_ignoring_errors(|input| {
+        let fits = query(input, view);
+        // One that is not understood is for no page.
+        if fits.is_err() {
+            rest(input);
+        }
+        Ok::<_, ParseError<()>>(fits.unwrap_or(false))
+    });
+    fits.contains(&true)
+}
+
+fn query(input: &mut Parser, view: (f64, f64)) -> Parsed<bool> {
+    let not = input
+        .try_parse(|input| input.expect_ident_matching("not"))
+        .is_ok();
+    let _ = input.try_parse(|input| input.expect_ident_matching("only"));
+    let mut fits = match input.try_parse(|input| input.expect_ident_cloned()) {
+        Ok(kind) => {
+            let screen = ["all", "screen"];
+            let fits = screen.iter().any(|one| kind.eq_ignore_ascii_case(one));
+            if !input.is_exhausted() {
+                input.expect_ident_matching("and")?;
+            }
+            fits
+        }
+        Err(_) => true,
+    };
+    while !input.is_exhausted() {
+        input.expect_parenthesis_block()?;
+        fits &= input.parse_nested_block(|input| feature(input, view))?;
+        if !input.is_exhausted() {
+            input.expect_ident_matching("and")?;
+        }
+    }
+    Ok(fits != not)
+}
+
+fn feature(input: &mut Parser, (width, height): (f64, f64)) -> Parsed<bool> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    if input.is_exhausted() {
+        return Ok(matches!(name.as_str(), "width" | "height" | "color"));
+    }
+    input.expect_colon()?;
+    match name.as_str() {
+        "orientation" | "prefers-color-scheme" => {
+            let word = input.expect_ident()?.to_ascii_lowercase();
+            Ok(match word.as_str() {
+                "light" => true,
+                "portrait" => height >= width,
+                "landscape" => width > height,
+                _ => false,
+            })
+        }
+        _ => {
+            let length = length(input)?;
+            // In the size of text that is there without a rule.
+            let value = match length.unit {
+                Unit::Px => length.value,
+                Unit::Em | Unit::Rem => length.value * crate::style::MEDIUM,
+                _ => return Err(input.new_error_for_next_token()),
+            };
+            Ok(match name.as_str() {
+                "width" => width == value,
+                "min-width" => width >= value,
+                "max-width" => width <= value,
+                "height" => height == value,
+                "min-height" => height >= value,
+                "max-height" => height <= value,
+                _ => return Err(input.new_error_for_next_token()),
+            })
+        }
+    }
+}
+
+/// What is between the braces of `@font-face`.
+struct Face {
+    family: Option<String>,
+    sources: Vec<Source>,
+    weight: (u16, u16),
+    style: FontStyle,
+}
+
+impl Default for Face {
+    fn default() -> Self {
+        Self {
+            family: None,
+            sources: Vec::new(),
+            weight: (400, 400),
+            style: FontStyle::Normal,
+        }
+    }
+}
+
+impl<'i> DeclarationParser<'i> for Face {
+    type Declaration = ();
+    type Error = ();
+
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _: &ParserState,
+    ) -> Parsed<()> {
+        match name.to_ascii_lowercase().as_str() {
+            "font-family" => self.family = Some(family(input)?),
+            "font-weight" => {
+                let first = weight(input)?;
+                let second = input.try_parse(weight).unwrap_or(first);
+                self.weight = (first.min(second), first.max(second));
+            }
+            "font-style" => self.style = word(input, FontStyle::parse)?,
+            "src" => {
+                let sources = input.parse_comma_separated(|input| {
+                    let source = match input.try_parse(|input| input.expect_url()) {
+                        Ok(url) => Source::Url(url.as_ref().to_owned()),
+                        Err(_) => {
+                            input.expect_function_matching("local")?;
+                            Source::Local(input.parse_nested_block(family)?)
+                        }
+                    };
+                    // Such as `format("opentype")`. What the file has in it says that too.
+                    rest(input);
+                    Ok(source)
+                })?;
+                self.sources = sources;
+            }
+            _ => rest(input),
+        }
+        Ok(())
+    }
+}
+
+/// What is between the braces of a rule.
+struct Body;
+
+/// Neither has rules inside of its braces.
+macro_rules! only_declarations {
+    ($($name:ident $item:ty;)+) => {$(
+        impl AtRuleParser<'_> for $name {
+            type Prelude = ();
+            type AtRule = $item;
+            type Error = ();
+        }
+
+        impl QualifiedRuleParser<'_> for $name {
+            type Prelude = ();
+            type QualifiedRule = $item;
+            type Error = ();
+        }
+
+        impl RuleBodyItemParser<'_, $item, ()> for $name {
+            fn parse_declarations(&self) -> bool {
+                true
+            }
+
+            fn parse_qualified(&self) -> bool {
+                false
+            }
+        }
+    )+};
+}
+
+only_declarations! {
+    Face ();
+    Body Vec<Declaration>;
+}
+
+impl<'i> DeclarationParser<'i> for Body {
+    type Declaration = Vec<Declaration>;
+    type Error = ();
+
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _: &ParserState,
+    ) -> Parsed<Vec<Declaration>> {
+        let name = name.to_ascii_lowercase();
+        let name = match name
+            .strip_prefix("-webkit-")
+            .or(name.strip_prefix("-epub-"))
+        {
+            // Its old names.
+            Some("text-combine" | "text-combine-horizontal") => "text-combine-upright",
+            Some(plain) if PREFIXED.contains(&plain) => plain,
+            // Of another browser, or a variable.
+            _ if name.starts_with('-') => {
+                rest(input);
+                return Ok(Vec::new());
+            }
+            _ if name == "word-wrap" => "overflow-wrap",
+            _ => name.as_str(),
+        };
+
+        let start = input.position();
+        let found = input.try_parse(|input| {
+            let actions = input.parse_until_before(Delimiter::Bang, |input| value(name, input))?;
+            let important = input.try_parse(parse_important).is_ok();
+            input.expect_exhausted()?;
+            Ok::<_, ParseError<()>>((actions, important))
+        });
+        let (actions, important) = match found {
+            Ok(found) => found,
+            Err(error) => {
+                rest(input);
+                let text = input.slice_from(start).trim().to_owned();
+                let (text, important) = split_important(&text);
+                match later(name, text) {
+                    Some(action) => (vec![(name.to_owned(), action)], important),
+                    None => return Err(error),
+                }
+            }
+        };
+        let all = actions.into_iter().map(|(name, action)| Declaration {
+            name,
+            action,
+            important,
+        });
+        Ok(all.collect())
+    }
+}
+
+fn split_important(text: &str) -> (&str, bool) {
+    match text.rsplit_once('!') {
+        Some((before, word)) if word.trim().eq_ignore_ascii_case("important") => {
+            (before.trim(), true)
+        }
+        _ => (text, false),
+    }
+}
+
+/// What a value that was not understood is: valid for a browser, or a mistake in the book.
+fn later(name: &str, text: &str) -> Option<Action> {
+    let lower = text.to_ascii_lowercase();
+    let unsupported = || Some(Action::Unsupported(text.to_owned()));
+    if let Some((_, nothing)) = UNSUPPORTED.iter().find(|(one, _)| *one == name) {
+        let wide = ["initial", "unset", "revert", "revert-layer"].contains(&lower.as_str());
+        return match lower.as_str() {
+            "" => None,
+            _ if wide || nothing.contains(&lower.as_str()) => Some(Action::Nothing),
+            _ => unsupported(),
+        };
+    }
+    let known = Property::find(name).is_some() || !longhands(name).is_empty();
+    if !known {
+        return None;
+    }
+    let functions = [
+        "calc(",
+        "clamp(",
+        "color(",
+        "color-mix(",
+        "env(",
+        "gradient(",
+        "hsl(",
+        "hsla(",
+        "hwb(",
+        "lab(",
+        "lch(",
+        "matrix3d(",
+        "max(",
+        "min(",
+        "oklab(",
+        "oklch(",
+        "rotate3d(",
+        "url(",
+        "var(",
+    ];
+    if functions.iter().any(|one| lower.contains(one)) || lower.starts_with("revert") {
+        return unsupported();
+    }
+    let mut words = lower.split_ascii_whitespace();
+    let has = |words: &[&str]| lower.split_ascii_whitespace().any(|w| words.contains(&w));
+    let valid = match name {
+        "display" => words.all(|word| {
+            let parts = [
+                "block",
+                "contents",
+                "flex",
+                "flow",
+                "flow-root",
+                "grid",
+                "inline",
+            ];
+            word.starts_with("table") || word.starts_with("ruby") || {
+                let word = word.strip_prefix("inline-").unwrap_or(word);
+                word == "table" || parts.contains(&word)
+            }
+        }),
+        "position" => has(&["fixed", "sticky"]),
+        "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
+        "white-space" => has(&["break-spaces"]),
+        "text-transform" => has(&["full-width", "full-size-kana", "-epub-fullwidth"]),
+        "text-align" => has(&["match-parent"]),
+        "text-decoration" | "text-decoration-line" => {
+            has(&["dashed", "dotted", "double", "wavy", "from-font"]) || has(&["blink"])
+        }
+        _ if name.starts_with("border") => {
+            let styles = [
+                "dashed", "dotted", "double", "groove", "inset", "outset", "ridge",
+            ];
+            has(&styles)
+        }
+        // Words for a size, such as `fit-content`.
+        _ if name.ends_with("width") || name.ends_with("height") => {
+            has(&["fit-content", "max-content", "min-content", "stretch"])
+        }
+        _ => false,
+    };
+    // Units that a browser knows, but that nothing here has a size for.
+    let units = [
+        "ch", "cap", "ic", "lh", "rlh", "vb", "vi", "vmax", "vmin", "ex",
+    ];
+    let odd = lower.split([' ', ',', '(', ')']).any(|part| {
+        let unit = part.trim_start_matches(|c: char| c.is_ascii_digit() || "+-.".contains(c));
+        unit.len() < part.len() && units.contains(&unit)
+    });
+    if valid || odd { unsupported() } else { None }
+}
+
+/// The properties that one is short for, which all take the same kind of value.
+fn longhands(name: &str) -> Vec<String> {
+    let sides = |before: &str, after: &str| {
+        let one = |side| format!("{before}-{side}{after}");
+        SIDES.map(one).to_vec()
+    };
+    match name {
+        "margin" | "padding" => sides(name, ""),
+        "border-width" => sides("border", "-width"),
+        "border-style" => sides("border", "-style"),
+        "border-color" => sides("border", "-color"),
+        "border" => [
+            sides("border", "-width"),
+            sides("border", "-style"),
+            sides("border", "-color"),
+        ]
+        .concat(),
+        "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let one = |part| format!("{name}-{part}");
+            ["width", "style", "color"].map(one).to_vec()
+        }
+        "background" => vec!["background-color".into(), "background-image".into()],
+        "list-style" => vec!["list-style-type".into()],
+        "text-decoration" => vec!["text-decoration-line".into()],
+        "font" => [
+            "font-style",
+            "font-weight",
+            "font-size",
+            "line-height",
+            "font-family",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// The properties that a declaration sets, by the names of the longer ones.
+fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
+    let all = longhands(name);
+    let names = if all.is_empty() {
+        vec![name.to_owned()]
+    } else {
+        all
+    };
+    let wide = input.try_parse(|input| {
+        let word = input.expect_ident()?.to_ascii_lowercase();
+        Ok(match word.as_str() {
+            "inherit" => Wide::Inherit,
+            "initial" => Wide::Initial,
+            "unset" => Wide::Unset,
+            _ => return Err(input.new_error_for_next_token::<()>()),
+        })
+    });
+    if let Ok(wide) = wide {
+        let one = |name: String| {
+            let action = match Property::find(&name) {
+                Some(property) => Action::Wide(property, wide),
+                None if wide == Wide::Inherit => return None,
+                None => Action::Nothing,
+            };
+            Some((name, action))
+        };
+        let found: Vec<_> = names.into_iter().filter_map(one).collect();
+        return match found.is_empty() {
+            true => Err(input.new_error_for_next_token()),
+            false => Ok(found),
+        };
+    }
+
+    let one = |set: Set| (set.property().name().to_owned(), Action::Set(set));
+    match name {
+        "margin" => {
+            let all = four(input, auto)?;
+            let sides = [
+                Set::MarginTop as fn(_) -> _,
+                Set::MarginRight,
+                Set::MarginBottom,
+                Set::MarginLeft,
+            ];
+            Ok(sides.iter().zip(all).map(|(set, v)| one(set(v))).collect())
+        }
+        "padding" => {
+            let all = four(input, not_negative)?;
+            let sides = [
+                Set::PaddingTop as fn(_) -> _,
+                Set::PaddingRight,
+                Set::PaddingBottom,
+                Set::PaddingLeft,
+            ];
+            Ok(sides.iter().zip(all).map(|(set, v)| one(set(v))).collect())
+        }
+        "border-width" => Ok(border_widths(four(input, border_width)?).map(one).to_vec()),
+        "border-style" => {
+            let all = four(input, |input| word(input, BorderStyle::parse))?;
+            Ok(border_styles(all).map(one).to_vec())
+        }
+        "border-color" => Ok(border_colors(four(input, color)?).map(one).to_vec()),
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let (mut wide, mut style, mut shade) = (None, None, None);
+            while !input.is_exhausted() {
+                if wide.is_none()
+                    && let Ok(found) = input.try_parse(border_width)
+                {
+                    wide = Some(found);
+                } else if style.is_none()
+                    && let Ok(found) = input.try_parse(|input| word(input, BorderStyle::parse))
+                {
+                    style = Some(found);
+                } else if shade.is_none()
+                    && let Ok(found) = input.try_parse(color)
+                {
+                    shade = Some(found);
+                } else {
+                    break;
+                }
+            }
+            if (wide, style, shade) == (None, None, None) {
+                return Err(input.new_error_for_next_token());
+            }
+            let all = border_widths([wide.unwrap_or(px(3.0)); 4])
+                .into_iter()
+                .chain(border_styles([style.unwrap_or(BorderStyle::None); 4]))
+                .chain(border_colors([shade.unwrap_or(Color::Current); 4]))
+                .map(one);
+            // The names say which side it is.
+            Ok(all.filter(|(name, _)| names.contains(name)).collect())
+        }
+        "background" => {
+            let mut shade = None;
+            while !input.is_exhausted() {
+                if shade.is_none()
+                    && let Ok(found) = input.try_parse(color)
+                {
+                    shade = Some(found);
+                    continue;
+                }
+                // Where an image would be and how, which does nothing without one.
+                let place = |word: &str| BACKGROUND.contains(&word).then_some(());
+                let nothing = |input: &mut Parser| {
+                    let word = input.try_parse(|input| word(input, place));
+                    let slash = |input: &mut Parser| input.expect_delim('/');
+                    word.or_else(|_| Ok(input.try_parse(slash)?))
+                        .or_else(|_: ParseError<()>| length(input).map(|_| ()))
+                };
+                nothing(input)?;
+            }
+            let shade = shade.unwrap_or(Color::Rgba([0; 4]));
+            let image = ("background-image".to_owned(), Action::Nothing);
+            Ok(vec![one(Set::BackgroundColor(shade)), image])
+        }
+        "font" => font(input).map(|all| all.map(one).to_vec()),
+        "text-decoration" => {
+            let lines = lines(input)?;
+            Ok(vec![one(Set::TextDecoration(lines))])
+        }
+        "list-style" => {
+            let mut style = ListStyle::Marker;
+            while let Ok(word) = input.try_parse(|input| input.expect_ident_cloned()) {
+                if word.eq_ignore_ascii_case("none") {
+                    style = ListStyle::None;
+                }
+            }
+            Ok(vec![one(Set::ListStyle(style))])
+        }
+        _ => Ok(vec![one(longhand(name, input)?)]),
+    }
+}
+
+fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
+    Ok(match name {
+        "display" => Set::Display(word(input, Display::parse)?),
+        "position" => Set::Position(word(input, Position::parse)?),
+        "top" => Set::Top(auto(input)?),
+        "right" => Set::Right(auto(input)?),
+        "bottom" => Set::Bottom(auto(input)?),
+        "left" => Set::Left(auto(input)?),
+        "z-index" => Set::ZIndex(match input.try_parse(|input| input.expect_integer()) {
+            Ok(number) => Some(number),
+            Err(_) => {
+                input.expect_ident_matching("auto")?;
+                None
+            }
+        }),
+        "width" => Set::Width(size(input, "auto")?),
+        "height" => Set::Height(size(input, "auto")?),
+        "min-width" => Set::MinWidth(size(input, "auto")?),
+        "min-height" => Set::MinHeight(size(input, "auto")?),
+        "max-width" => Set::MaxWidth(size(input, "none")?),
+        "max-height" => Set::MaxHeight(size(input, "none")?),
+        "box-sizing" => Set::BoxSizing(word(input, BoxSizing::parse)?),
+        "margin-top" => Set::MarginTop(auto(input)?),
+        "margin-right" => Set::MarginRight(auto(input)?),
+        "margin-bottom" => Set::MarginBottom(auto(input)?),
+        "margin-left" => Set::MarginLeft(auto(input)?),
+        "padding-top" => Set::PaddingTop(not_negative(input)?),
+        "padding-right" => Set::PaddingRight(not_negative(input)?),
+        "padding-bottom" => Set::PaddingBottom(not_negative(input)?),
+        "padding-left" => Set::PaddingLeft(not_negative(input)?),
+        "border-top-width" => Set::BorderTopWidth(border_width(input)?),
+        "border-right-width" => Set::BorderRightWidth(border_width(input)?),
+        "border-bottom-width" => Set::BorderBottomWidth(border_width(input)?),
+        "border-left-width" => Set::BorderLeftWidth(border_width(input)?),
+        "border-top-style" => Set::BorderTopStyle(word(input, BorderStyle::parse)?),
+        "border-right-style" => Set::BorderRightStyle(word(input, BorderStyle::parse)?),
+        "border-bottom-style" => Set::BorderBottomStyle(word(input, BorderStyle::parse)?),
+        "border-left-style" => Set::BorderLeftStyle(word(input, BorderStyle::parse)?),
+        "border-top-color" => Set::BorderTopColor(color(input)?),
+        "border-right-color" => Set::BorderRightColor(color(input)?),
+        "border-bottom-color" => Set::BorderBottomColor(color(input)?),
+        "border-left-color" => Set::BorderLeftColor(color(input)?),
+        "background-color" => Set::BackgroundColor(color(input)?),
+        "overflow" => Set::Overflow(word(input, Overflow::parse)?),
+        "opacity" => {
+            let value = match input.try_parse(|input| input.expect_percentage()) {
+                Ok(part) => part,
+                Err(_) => input.expect_number()?,
+            };
+            Set::Opacity(f64::from(value).clamp(0.0, 1.0))
+        }
+        "visibility" => Set::Visibility(word(input, Visibility::parse)?),
+        "transform" => Set::Transform(transform(input)?),
+        "transform-origin" => Set::TransformOrigin(origin(input)?),
+        "object-fit" => Set::ObjectFit(word(input, ObjectFit::parse)?),
+        "color" => match color(input)? {
+            // Its own color is that of the element around it, and black at the top.
+            Color::Current => return Err(input.new_error_for_next_token()),
+            color => Set::Color(color),
+        },
+        "font-family" => Set::FontFamily(families(input)?),
+        "font-size" => Set::FontSize(font_size(input)?),
+        "font-weight" => Set::FontWeight(weight(input)?),
+        "font-style" => Set::FontStyle(word(input, FontStyle::parse)?),
+        "line-height" => Set::LineHeight(line_height(input)?),
+        "letter-spacing" => Set::LetterSpacing(spacing(input)?),
+        "word-spacing" => Set::WordSpacing(spacing(input)?),
+        "white-space" => Set::WhiteSpace(word(input, WhiteSpace::parse)?),
+        "overflow-wrap" => Set::OverflowWrap(word(input, OverflowWrap::parse)?),
+        "text-align" => Set::TextAlign(word(input, TextAlign::parse)?),
+        "text-indent" => Set::TextIndent(length(input)?),
+        "text-transform" => Set::TextTransform(word(input, TextTransform::parse)?),
+        "text-decoration-line" => Set::TextDecoration(lines(input)?),
+        "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
+        "list-style-type" => {
+            let none = input.expect_ident_or_string()?.eq_ignore_ascii_case("none");
+            Set::ListStyle(if none {
+                ListStyle::None
+            } else {
+                ListStyle::Marker
+            })
+        }
+        _ => return Err(input.new_error_for_next_token()),
+    })
+}
+
+fn border_widths([top, right, bottom, left]: [Length; 4]) -> [Set; 4] {
+    [
+        Set::BorderTopWidth(top),
+        Set::BorderRightWidth(right),
+        Set::BorderBottomWidth(bottom),
+        Set::BorderLeftWidth(left),
+    ]
+}
+
+fn border_styles([top, right, bottom, left]: [BorderStyle; 4]) -> [Set; 4] {
+    [
+        Set::BorderTopStyle(top),
+        Set::BorderRightStyle(right),
+        Set::BorderBottomStyle(bottom),
+        Set::BorderLeftStyle(left),
+    ]
+}
+
+fn border_colors([top, right, bottom, left]: [Color; 4]) -> [Set; 4] {
+    [
+        Set::BorderTopColor(top),
+        Set::BorderRightColor(right),
+        Set::BorderBottomColor(bottom),
+        Set::BorderLeftColor(left),
+    ]
+}
+
+fn word<T>(input: &mut Parser, parse: impl Fn(&str) -> Option<T>) -> Parsed<T> {
+    let word = input.expect_ident()?.to_ascii_lowercase();
+    parse(&word).ok_or_else(|| input.new_error_for_next_token())
+}
+
+/// One to four values, as the top, right, bottom and left.
+fn four<T: Copy>(input: &mut Parser, parse: impl Fn(&mut Parser) -> Parsed<T>) -> Parsed<[T; 4]> {
+    let top = parse(input)?;
+    let right = input.try_parse(&parse).unwrap_or(top);
+    let bottom = input.try_parse(&parse).unwrap_or(top);
+    let left = input.try_parse(&parse).unwrap_or(right);
+    Ok([top, right, bottom, left])
+}
+
+fn length(input: &mut Parser) -> Parsed<Length> {
+    let found = match *input.next()? {
+        Token::Number { value: 0.0, .. } => Some(px(0.0)),
+        Token::Percentage { unit_value, .. } => Some(Length {
+            value: f64::from(unit_value),
+            unit: Unit::Percent,
+        }),
+        Token::Dimension {
+            value, ref unit, ..
+        } => {
+            let (unit, times) = match unit.to_ascii_lowercase().as_str() {
+                "px" => (Unit::Px, 1.0),
+                "pt" => (Unit::Px, 96.0 / 72.0),
+                "pc" => (Unit::Px, 16.0),
+                "in" => (Unit::Px, 96.0),
+                "cm" => (Unit::Px, 96.0 / 2.54),
+                "mm" => (Unit::Px, 96.0 / 25.4),
+                "q" => (Unit::Px, 96.0 / 101.6),
+                "em" => (Unit::Em, 1.0),
+                "rem" => (Unit::Rem, 1.0),
+                "vw" => (Unit::Vw, 1.0),
+                "vh" => (Unit::Vh, 1.0),
+                _ => return Err(input.new_error_for_next_token()),
+            };
+            Some(Length {
+                value: f64::from(value) * times,
+                unit,
+            })
+        }
+        _ => None,
+    };
+    found
+        .filter(|length| length.value.is_finite())
+        .ok_or_else(|| input.new_error_for_next_token())
+}
+
+fn not_negative(input: &mut Parser) -> Parsed<Length> {
+    match length(input)? {
+        length if length.value >= 0.0 => Ok(length),
+        _ => Err(input.new_error_for_next_token()),
+    }
+}
+
+fn auto(input: &mut Parser) -> Parsed<Auto> {
+    match input.try_parse(length) {
+        Ok(length) => Ok(Some(length)),
+        Err(_) => Ok(input.expect_ident_matching("auto").map(|()| None)?),
+    }
+}
+
+fn size(input: &mut Parser, nothing: &str) -> Parsed<Auto> {
+    match input.try_parse(not_negative) {
+        Ok(length) => Ok(Some(length)),
+        Err(_) => Ok(input.expect_ident_matching(nothing).map(|()| None)?),
+    }
+}
+
+fn spacing(input: &mut Parser) -> Parsed<Length> {
+    match input.try_parse(|input| input.expect_ident_matching("normal")) {
+        Ok(()) => Ok(px(0.0)),
+        Err(_) => match length(input)? {
+            // Of the width of a space, which nothing here needs yet.
+            Length {
+                unit: Unit::Percent,
+                ..
+            } => Err(input.new_error_for_next_token()),
+            length => Ok(length),
+        },
+    }
+}
+
+fn border_width(input: &mut Parser) -> Parsed<Length> {
+    let named = |name: &str| match name {
+        "thin" => Some(px(1.0)),
+        "medium" => Some(px(3.0)),
+        "thick" => Some(px(5.0)),
+        _ => None,
+    };
+    match input.try_parse(|input| word(input, named)) {
+        Ok(width) => Ok(width),
+        Err(_) => not_negative(input),
+    }
+}
+
+fn color(input: &mut Parser) -> Parsed<Color> {
+    let named = |name: &str| match name {
+        "transparent" => Some(Color::Rgba([0; 4])),
+        "currentcolor" => Some(Color::Current),
+        _ => {
+            let (r, g, b) = parse_named_color(name).ok()?;
+            Some(Color::Rgba([r, g, b, 255]))
+        }
+    };
+    if let Ok(color) = input.try_parse(|input| word(input, named)) {
+        return Ok(color);
+    }
+    let alpha = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    match input.next()?.clone() {
+        Token::Hash(digits) | Token::IDHash(digits) => {
+            let (r, g, b, a) = parse_hash_color(digits.as_bytes())
+                .map_err(|()| input.new_error_for_next_token())?;
+            Ok(Color::Rgba([r, g, b, alpha(a)]))
+        }
+        Token::Function(name)
+            if name.eq_ignore_ascii_case("rgb") || name.eq_ignore_ascii_case("rgba") =>
+        {
+            input.parse_nested_block(|input| {
+                let mut color = [0, 0, 0, 255];
+                for side in &mut color[..3] {
+                    let value = match *input.next()? {
+                        Token::Number { value, .. } => value,
+                        Token::Percentage { unit_value, .. } => unit_value * 255.0,
+                        _ => return Err(input.new_error_for_next_token()),
+                    };
+                    *side = value.round().clamp(0.0, 255.0) as u8;
+                    let _ = input.try_parse(|input| input.expect_comma());
+                }
+                let _ = input.try_parse(|input| input.expect_delim('/'));
+                if !input.is_exhausted() {
+                    color[3] = match *input.next()? {
+                        Token::Number { value, .. } => alpha(value),
+                        Token::Percentage { unit_value, .. } => alpha(unit_value),
+                        _ => return Err(input.new_error_for_next_token()),
+                    };
+                }
+                Ok(Color::Rgba(color))
+            })
+        }
+        _ => Err(input.new_error_for_next_token()),
+    }
+}
+
+fn lines(input: &mut Parser) -> Parsed<[bool; 3]> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok([false; 3]);
+    }
+    let mut lines = [false; 3];
+    while !input.is_exhausted() {
+        let at = word(input, |word| match word {
+            "underline" => Some(Some(0)),
+            "overline" => Some(Some(1)),
+            "line-through" => Some(Some(2)),
+            "solid" => Some(None),
+            _ => None,
+        });
+        match at {
+            Ok(Some(at)) => lines[at] = true,
+            Ok(None) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    match lines.contains(&true) {
+        true => Ok(lines),
+        false => Err(input.new_error_for_next_token()),
+    }
+}
+
+/// The name of a font, which can have spaces without quotes around it.
+fn family(input: &mut Parser) -> Parsed<String> {
+    if let Ok(name) = input.try_parse(|input| input.expect_string_cloned()) {
+        return Ok(name.as_ref().to_owned());
+    }
+    let mut name = input.expect_ident()?.as_ref().to_owned();
+    while let Ok(more) = input.try_parse(|input| input.expect_ident_cloned()) {
+        name.push(' ');
+        name.push_str(&more);
+    }
+    Ok(name)
+}
+
+fn families(input: &mut Parser) -> Parsed<Rc<[String]>> {
+    Ok(input.parse_comma_separated(family)?.into())
+}
+
+fn weight(input: &mut Parser) -> Parsed<u16> {
+    let named = |name: &str| match name {
+        "normal" => Some(400),
+        "bold" | "bolder" => Some(700),
+        "lighter" => Some(300),
+        _ => None,
+    };
+    match input.try_parse(|input| word(input, named)) {
+        Ok(weight) => Ok(weight),
+        Err(_) => match input.expect_number()? {
+            weight if (1.0..=1000.0).contains(&weight) => Ok(weight as u16),
+            _ => Err(input.new_error_for_next_token()),
+        },
+    }
+}
+
+fn font_size(input: &mut Parser) -> Parsed<Length> {
+    let em = |value| Length {
+        value,
+        unit: Unit::Em,
+    };
+    let named = |name: &str| {
+        Some(match name {
+            "xx-small" => px(9.0),
+            "x-small" => px(10.0),
+            "small" => px(13.0),
+            "medium" => px(16.0),
+            "large" => px(18.0),
+            "x-large" => px(24.0),
+            "xx-large" => px(32.0),
+            "xxx-large" => px(48.0),
+            "smaller" => em(1.0 / 1.2),
+            "larger" => em(1.2),
+            _ => return None,
+        })
+    };
+    match input.try_parse(|input| word(input, named)) {
+        Ok(size) => Ok(size),
+        Err(_) => not_negative(input),
+    }
+}
+
+fn line_height(input: &mut Parser) -> Parsed<LineHeight> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(LineHeight::Normal);
+    }
+    if let Ok(times) = input.try_parse(|input| input.expect_number()) {
+        return match times >= 0.0 {
+            true => Ok(LineHeight::Times(f64::from(times))),
+            false => Err(input.new_error_for_next_token()),
+        };
+    }
+    not_negative(input).map(LineHeight::Is)
+}
+
+fn font(input: &mut Parser) -> Parsed<[Set; 5]> {
+    let (mut style, mut bold) = (FontStyle::Normal, 400);
+    loop {
+        let normal = |input: &mut Parser| input.expect_ident_matching("normal");
+        if input.try_parse(normal).is_ok() {
+        } else if let Ok(found) = input.try_parse(|input| word(input, FontStyle::parse)) {
+            style = found;
+        } else if let Ok(found) = input.try_parse(weight) {
+            bold = found;
+        } else {
+            break;
+        }
+    }
+    let size = font_size(input)?;
+    let height = match input.try_parse(|input| input.expect_delim('/')) {
+        Ok(()) => line_height(input)?,
+        Err(_) => LineHeight::Normal,
+    };
+    Ok([
+        Set::FontStyle(style),
+        Set::FontWeight(bold),
+        Set::FontSize(size),
+        Set::LineHeight(height),
+        Set::FontFamily(families(input)?),
+    ])
+}
+
+fn vertical_align(input: &mut Parser) -> Parsed<VerticalAlign> {
+    let named = |name: &str| {
+        Some(match name {
+            "baseline" => VerticalAlign::Baseline,
+            "sub" => VerticalAlign::Sub,
+            "super" => VerticalAlign::Super,
+            "text-top" => VerticalAlign::TextTop,
+            "text-bottom" => VerticalAlign::TextBottom,
+            "middle" => VerticalAlign::Middle,
+            "top" => VerticalAlign::Top,
+            "bottom" => VerticalAlign::Bottom,
+            _ => return None,
+        })
+    };
+    match input.try_parse(|input| word(input, named)) {
+        Ok(align) => Ok(align),
+        Err(_) => length(input).map(VerticalAlign::By),
+    }
+}
+
+/// Radians.
+fn angle(input: &mut Parser) -> Parsed<f64> {
+    let found = match *input.next()? {
+        Token::Number { value: 0.0, .. } => Some(0.0),
+        Token::Dimension {
+            value, ref unit, ..
+        } => {
+            let value = f64::from(value);
+            match unit.to_ascii_lowercase().as_str() {
+                "deg" => Some(value.to_radians()),
+                "grad" => Some((value * 0.9).to_radians()),
+                "rad" => Some(value),
+                "turn" => Some((value * 360.0).to_radians()),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    found.ok_or_else(|| input.new_error_for_next_token())
+}
+
+fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Rc::new([]));
+    }
+    let mut all = Vec::new();
+    while let Ok(name) = input.try_parse(|input| input.expect_function().cloned()) {
+        let name = name.to_ascii_lowercase();
+        let one = input.parse_nested_block(|input| {
+            let second = |input: &mut Parser| input.try_parse(|input| input.expect_comma()).is_ok();
+            let matrix = |a: f64, b: f64, c: f64, d: f64| Transform::Matrix([a, b, c, d, 0.0, 0.0]);
+            Ok(match name.as_str() {
+                "translate" => {
+                    let x = length(input)?;
+                    let y = if second(input) {
+                        length(input)?
+                    } else {
+                        px(0.0)
+                    };
+                    Transform::Translate(x, y)
+                }
+                "translatex" => Transform::Translate(length(input)?, px(0.0)),
+                "translatey" => Transform::Translate(px(0.0), length(input)?),
+                "scale" => {
+                    let x = f64::from(input.expect_number()?);
+                    let y = if second(input) {
+                        f64::from(input.expect_number()?)
+                    } else {
+                        x
+                    };
+                    matrix(x, 0.0, 0.0, y)
+                }
+                "scalex" => matrix(f64::from(input.expect_number()?), 0.0, 0.0, 1.0),
+                "scaley" => matrix(1.0, 0.0, 0.0, f64::from(input.expect_number()?)),
+                "rotate" => {
+                    let (sin, cos) = angle(input)?.sin_cos();
+                    matrix(cos, sin, -sin, cos)
+                }
+                "skew" => {
+                    let x = angle(input)?.tan();
+                    let y = if second(input) {
+                        angle(input)?.tan()
+                    } else {
+                        0.0
+                    };
+                    matrix(1.0, y, x, 1.0)
+                }
+                "skewx" => matrix(1.0, 0.0, angle(input)?.tan(), 1.0),
+                "skewy" => matrix(1.0, angle(input)?.tan(), 0.0, 1.0),
+                "matrix" => {
+                    let mut all = [0.0; 6];
+                    for (at, one) in all.iter_mut().enumerate() {
+                        if at > 0 {
+                            input.expect_comma()?;
+                        }
+                        *one = f64::from(input.expect_number()?);
+                    }
+                    Transform::Matrix(all)
+                }
+                _ => return Err(input.new_error_for_next_token()),
+            })
+        })?;
+        all.push(one);
+    }
+    match all.is_empty() {
+        true => Err(input.new_error_for_next_token()),
+        false => Ok(all.into()),
+    }
+}
+
+fn origin(input: &mut Parser) -> Parsed<[Length; 2]> {
+    let part = |value| Length {
+        value,
+        unit: Unit::Percent,
+    };
+    // Whether the word is for the side that is not its place, and where that is.
+    let side = |input: &mut Parser| {
+        let named = |name: &str| {
+            Some(match name {
+                "left" => (Some(0), part(0.0)),
+                "right" => (Some(0), part(1.0)),
+                "top" => (Some(1), part(0.0)),
+                "bottom" => (Some(1), part(1.0)),
+                "center" => (None, part(0.5)),
+                _ => return None,
+            })
+        };
+        match input.try_parse(|input| word(input, named)) {
+            Ok(found) => Ok(found),
+            Err(_) => length(input).map(|length| (None, length)),
+        }
+    };
+    let first = side(input)?;
+    let second = input.try_parse(side).unwrap_or((None, part(0.5)));
+    // A third one is for depth, which a page does not have.
+    let _ = input.try_parse(length);
+    Ok(match (first.0, second.0) {
+        (Some(1), _) | (_, Some(0)) => [second.1, first.1],
+        _ => [first.1, second.1],
+    })
+}
+
+/// Which elements a rule is for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Selector {
+    /// From the last one to the first, each with how it relates to the one before it here.
+    parts: Vec<(Relation, Vec<Simple>)>,
+    /// How many names, classes and tags it has, as more of them win.
+    pub weight: (u32, u32, u32),
+    /// A part that is valid, but that nothing here can tell about an element.
+    pub unsupported: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Relation {
+    /// The element itself.
+    Same,
+    Inside,
+    Child,
+    Next,
+    After,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Simple {
+    Any,
+    Tag(String),
+    Class(String),
+    Id(String),
+    /// The sign before `=` or a space without one, and the value.
+    Attribute(String, char, String),
+    HasAttribute(String),
+    First,
+    Last,
+    Root,
+    Link,
+    /// Such as `:hover`, which a page that nobody touches does not have.
+    Never,
+    Not(Vec<Simple>),
+}
+
+impl Selector {
+    pub fn matches(&self, document: &Document, at: usize) -> bool {
+        self.matches_from(document, at, 0)
+    }
+
+    fn matches_from(&self, document: &Document, at: usize, part: usize) -> bool {
+        let Some((_, simple)) = self.parts.get(part) else {
+            return true;
+        };
+        if !simple.iter().all(|one| one.matches(document, at)) {
+            return false;
+        }
+        let Some((relation, _)) = self.parts.get(part + 1) else {
+            return true;
+        };
+        let mut next = at;
+        loop {
+            let found = match relation {
+                Relation::Inside | Relation::Child => document.nodes[next].parent,
+                Relation::Next | Relation::After | Relation::Same => before(document, next),
+            };
+            let Some(found) = found else {
+                return false;
+            };
+            if self.matches_from(document, found, part + 1) {
+                return true;
+            }
+            if matches!(relation, Relation::Child | Relation::Next) {
+                return false;
+            }
+            next = found;
+        }
+    }
+}
+
+/// The elements next to one, with itself.
+fn siblings(document: &Document, at: usize) -> impl DoubleEndedIterator<Item = usize> {
+    let parent = document.nodes[at].parent;
+    let all = parent.map_or(&[][..], |parent| &document.nodes[parent].children);
+    let all = all.iter().copied();
+    all.filter(|&one| document.element(one).is_some())
+}
+
+fn before(document: &Document, at: usize) -> Option<usize> {
+    siblings(document, at).take_while(|&one| one != at).last()
+}
+
+impl Simple {
+    fn matches(&self, document: &Document, at: usize) -> bool {
+        let Some(element) = document.element(at) else {
+            return false;
+        };
+        let get = |name: &str| get(element, name);
+        match self {
+            Self::Any => true,
+            Self::Tag(name) => element.name == *name,
+            Self::Class(name) => {
+                get("class").is_some_and(|all| all.split_ascii_whitespace().any(|one| one == name))
+            }
+            Self::Id(name) => get("id") == Some(name),
+            Self::HasAttribute(name) => get(name).is_some(),
+            Self::Attribute(name, sign, value) => get(name).is_some_and(|found| match sign {
+                '~' => found.split_ascii_whitespace().any(|one| one == value),
+                '|' => found
+                    .strip_prefix(value.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+                '^' => !value.is_empty() && found.starts_with(value.as_str()),
+                '$' => !value.is_empty() && found.ends_with(value.as_str()),
+                '*' => !value.is_empty() && found.contains(value.as_str()),
+                _ => found == value,
+            }),
+            Self::First => siblings(document, at).next() == Some(at),
+            Self::Last => siblings(document, at).next_back() == Some(at),
+            Self::Root => document.nodes[at].parent.is_none(),
+            Self::Link => element.name == "a" && get("href").is_some(),
+            Self::Never => false,
+            Self::Not(all) => !all.iter().all(|one| one.matches(document, at)),
+        }
+    }
+
+    fn weight(&self) -> (u32, u32, u32) {
+        match self {
+            Self::Any => (0, 0, 0),
+            Self::Tag(_) => (0, 0, 1),
+            Self::Id(_) => (1, 0, 0),
+            Self::Not(all) => all.iter().map(Self::weight).fold((0, 0, 0), add),
+            _ => (0, 1, 0),
+        }
+    }
+}
+
+/// `epub|type` in a style sheet is `epub:type` in a document, and may be written with another prefix.
+fn get<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+    element.get(name).or_else(|| {
+        let suffix = format!(":{}", name.strip_prefix('|')?);
+        let mut all = element.attributes.iter();
+        let found = all.find(|(key, _)| key.ends_with(&suffix));
+        found.map(|(_, value)| value.as_str())
+    })
+}
+
+fn add(a: (u32, u32, u32), b: (u32, u32, u32)) -> (u32, u32, u32) {
+    (a.0 + b.0, a.1 + b.1, a.2 + b.2)
+}
+
+fn selector(input: &mut Parser) -> Parsed<Selector> {
+    let mut parts: Vec<(Relation, Vec<Simple>)> = Vec::new();
+    let mut unsupported = None;
+    let mut relation = Relation::Same;
+    input.skip_whitespace();
+    loop {
+        let compound = compound(input, &mut unsupported)?;
+        // The relation is kept with the element on its left, which is where the search goes next.
+        if let Some(last) = parts.last_mut() {
+            last.0 = relation;
+        }
+        parts.push((Relation::Same, compound));
+
+        let space = input.try_parse(|input| input.expect_whitespace().map(|_| ()));
+        input.skip_whitespace();
+        let sign = input.try_parse(|input| match input.next()? {
+            Token::Delim('>') => Ok(Relation::Child),
+            Token::Delim('+') => Ok(Relation::Next),
+            Token::Delim('~') => Ok(Relation::After),
+            _ => Err(input.new_error_for_next_token::<()>()),
+        });
+        relation = match (sign, space) {
+            (Ok(relation), _) => relation,
+            _ if input.is_exhausted() => break,
+            (_, Ok(())) => Relation::Inside,
+            _ => return Err(input.new_error_for_next_token()),
+        };
+        input.skip_whitespace();
+    }
+    let weights = parts.iter().flat_map(|(_, all)| all).map(Simple::weight);
+    let weight = weights.fold((0, 0, 0), add);
+    parts.reverse();
+    Ok(Selector {
+        parts,
+        weight,
+        unsupported,
+    })
+}
+
+fn compound(input: &mut Parser, unsupported: &mut Option<String>) -> Parsed<Vec<Simple>> {
+    let mut all = Vec::new();
+    loop {
+        let start = input.state();
+        let Ok(token) = input.next_including_whitespace().cloned() else {
+            break;
+        };
+        let one = match token {
+            Token::Ident(name) if all.is_empty() => Simple::Tag(name.as_ref().to_owned()),
+            Token::Delim('*') if all.is_empty() => Simple::Any,
+            // A tag with the prefix of `@namespace`, which only counts without it.
+            Token::Delim('|') if all.len() == 1 => {
+                all.clear();
+                continue;
+            }
+            Token::IDHash(name) => Simple::Id(name.as_ref().to_owned()),
+            Token::Delim('.') => Simple::Class(input.expect_ident()?.as_ref().to_owned()),
+            Token::SquareBracketBlock => input.parse_nested_block(attribute)?,
+            Token::Colon => {
+                let start = input.position();
+                let double = input.try_parse(|input| input.expect_colon()).is_ok();
+                let found = pseudo(input, double)?;
+                found.unwrap_or_else(|| {
+                    *unsupported = Some(format!(":{}", input.slice_from(start)));
+                    Simple::Any
+                })
+            }
+            _ => {
+                input.reset(&start);
+                break;
+            }
+        };
+        all.push(one);
+    }
+    match all.is_empty() {
+        true => Err(input.new_error_for_next_token()),
+        false => Ok(all),
+    }
+}
+
+/// `None` for one that a browser knows and nothing here does.
+fn pseudo(input: &mut Parser, double: bool) -> Parsed<Option<Simple>> {
+    let (name, function) = match input.next_including_whitespace()? {
+        Token::Ident(name) => (name.to_ascii_lowercase(), false),
+        Token::Function(name) => (name.to_ascii_lowercase(), true),
+        _ => return Err(input.new_error_for_next_token()),
+    };
+    if function {
+        return input.parse_nested_block(|input| {
+            if name != "not" {
+                rest(input);
+                return Ok(None);
+            }
+            input.skip_whitespace();
+            let mut unsupported = None;
+            let inside = compound(input, &mut unsupported)?;
+            // More than one selector, or one with a relation.
+            if !input.is_exhausted() || unsupported.is_some() {
+                rest(input);
+                return Ok(None);
+            }
+            Ok(Some(Simple::Not(inside)))
+        });
+    }
+    Ok(match (name.as_str(), double) {
+        ("before" | "after" | "first-letter" | "first-line" | "marker", _) => None,
+        ("first-child", false) => Some(Simple::First),
+        ("last-child", false) => Some(Simple::Last),
+        ("root", false) => Some(Simple::Root),
+        ("link" | "any-link", false) => Some(Simple::Link),
+        (
+            "active" | "focus" | "focus-visible" | "focus-within" | "hover" | "target" | "visited",
+            false,
+        ) => Some(Simple::Never),
+        (
+            "empty" | "first-of-type" | "last-of-type" | "only-child" | "only-of-type" | "checked"
+            | "disabled" | "enabled",
+            false,
+        ) => None,
+        // Such as `::selection`.
+        (_, true) => Some(Simple::Never),
+        _ => return Err(input.new_error_for_next_token()),
+    })
+}
+
+fn attribute(input: &mut Parser) -> Parsed<Simple> {
+    let mut name = input.expect_ident()?.as_ref().to_owned();
+    if input.try_parse(|input| input.expect_delim('|')).is_ok() {
+        name = format!("|{}", input.expect_ident()?.as_ref());
+    }
+    if input.is_exhausted() {
+        return Ok(Simple::HasAttribute(name));
+    }
+    let sign = match input.next()? {
+        Token::Delim('=') => '=',
+        Token::IncludeMatch => '~',
+        Token::DashMatch => '|',
+        Token::PrefixMatch => '^',
+        Token::SuffixMatch => '$',
+        Token::SubstringMatch => '*',
+        _ => return Err(input.new_error_for_next_token()),
+    };
+    let value = input.expect_ident_or_string()?.as_ref().to_owned();
+    Ok(Simple::Attribute(name, sign, value))
+}
