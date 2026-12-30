@@ -492,7 +492,7 @@ fn bg_box(
     let [bt, br, bb, bl] = border;
     let [pt, pr, pb, pl] = style.padding((whole.width() - bl - br).max(0.0));
     let [t, r, b, l] = match kind {
-        BgBox::Border => [0.0; 4],
+        BgBox::Border | BgBox::Text => [0.0; 4],
         BgBox::Padding => [bt, br, bb, bl],
         BgBox::Content => [bt + pt, br + pr, bb + pb, bl + pl],
     };
@@ -588,11 +588,39 @@ impl Collect<'_> {
         };
         let is_drawn = self.canvas == Some(std::ptr::from_ref(fragment));
         let border = fragment.style.border();
-        look(
+        let state = if fragment.style.background_clip == BgBox::Text && !is_drawn {
+            let mut path = BezPath::new();
+            text_clip_path(fragment, Affine::IDENTITY, &mut path);
+            if !path.elements().is_empty() {
+                let mut clips = (*state.clips).clone();
+                clips.push((state.place, Clip::Path(path)));
+                let clipped = State {
+                    place: state.place,
+                    clips: Rc::new(clips),
+                };
+                look_inner(
+                    &fragment.style,
+                    rect,
+                    border,
+                    true,
+                    false,
+                    &clipped,
+                    self.images,
+                    self.bg_images,
+                    out,
+                );
+            }
+            state
+        } else {
+            state
+        };
+        let fill = !is_drawn && fragment.style.background_clip != BgBox::Text;
+        look_inner(
             &fragment.style,
             rect,
             border,
-            !is_drawn,
+            fill,
+            true,
             state,
             self.images,
             self.bg_images,
@@ -780,12 +808,52 @@ fn enter(fragment: &Fragment, state: State) -> State {
     State { place, ..state }
 }
 
+fn text_clip_path(fragment: &Fragment, place: Affine, out: &mut BezPath) {
+    for piece in &fragment.pieces {
+        match piece {
+            Piece::Text(text) if text.style.visibility == Visibility::Visible => {
+                let mut path = BezPath::new();
+                for &(glyph, x, y) in &text.glyphs {
+                    text.face
+                        .outline(glyph, text.size, (x, y), text.stand, &mut path);
+                }
+                if place != Affine::IDENTITY {
+                    path.apply_affine(place);
+                }
+                out.extend(path);
+            }
+            Piece::Block(child) | Piece::Atom(child) => {
+                let next = place * Affine::translate((child.rect.x, child.rect.y));
+                text_clip_path(child, next, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn look<'a>(
     style: &Style,
     rect: Rect,
     border: [f64; 4],
     fill: bool,
+    state: &State,
+    images: &[(String, Image)],
+    bg_images: &BgMap,
+    out: &mut Vec<Op<'a>>,
+) {
+    look_inner(
+        style, rect, border, fill, true, state, images, bg_images, out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn look_inner<'a>(
+    style: &Style,
+    rect: Rect,
+    border: [f64; 4],
+    fill: bool,
+    draw_chrome: bool,
     state: &State,
     images: &[(String, Image)],
     bg_images: &BgMap,
@@ -802,7 +870,7 @@ fn look<'a>(
     let color = background(style);
     let round = style.corners((rect.width, rect.height));
     let is_round = style.is_round();
-    if fill {
+    if fill && draw_chrome {
         for shadow in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             let spread = shadow.spread.value;
             let (ox, oy) = (shadow.x.value, shadow.y.value);
@@ -837,7 +905,7 @@ fn look<'a>(
         let shape = rounded(clip_area, clip_round);
         tiles(style, origin_area, &shape, images, bg_images).for_each(&mut add);
     }
-    if fill {
+    if fill && draw_chrome {
         let (padding_area, padding_round) = bg_box(BgBox::Padding, whole, border, round, style);
         for shadow in style.box_shadow.iter().rev().filter(|s| s.inset) {
             let spread = shadow.spread.value;
@@ -861,7 +929,7 @@ fn look<'a>(
             });
         }
     }
-    if border == [0.0; 4] {
+    if !draw_chrome || border == [0.0; 4] {
         return;
     }
     // What is left of a box without a part of its borders, from its outside.

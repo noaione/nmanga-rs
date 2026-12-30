@@ -2982,11 +2982,23 @@ fn background_image_clip_origin_and_shorthand_work() {
         &[(5, 5, WHITE), (15, 15, RED), (35, 35, WHITE)],
     );
 
-    // `background-clip: text` is still refused.
-    let err = draw("p { background-clip: text }", "<p>a</p>")
-        .err()
-        .map(|error| error.to_string());
-    assert!(err.is_some_and(|error| error.contains("background-clip")));
+    // `background-clip: text` clips the background to glyph outlines.
+    let img = draw(
+        "body { margin: 0 } p { margin: 0; font-family: 'f'; font-size: 60px; color: transparent; background: red; background-clip: text } @font-face { font-family: 'f'; src: url('font.ttf') }",
+        "<p>O</p>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (width, height)) = codec::rgb8(&img).unwrap();
+    let red_count = (0..height as usize)
+        .flat_map(|y| (0..width as usize).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = (y * width as usize + x) * 3;
+            pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50
+        })
+        .count();
+    assert!(red_count > 100 && red_count < 4000, "red_count={red_count}");
 }
 
 #[test]

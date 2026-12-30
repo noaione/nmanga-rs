@@ -1052,7 +1052,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
-        "background-clip" => has(&["text"]),
         "ruby-position" => has(&["inter-character"]),
         _ => false,
     };

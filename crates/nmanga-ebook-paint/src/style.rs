@@ -646,6 +646,7 @@ words! {
         "border-box" Border,
         "padding-box" Padding,
         "content-box" Content,
+        "text" Text,
     }
 }
 
