@@ -565,11 +565,13 @@ All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` c
   2544 px to 320 px); SVG backgrounds (`bg-svg`).
 - **`::first-line`, `initial-letter`, and font stretch:** full line-1 shaping, line-height, `text-transform`,
   `letter-spacing`, `word-spacing`, `font-weight`, `text-decoration`, `var(...)`, and `div::first-line` propagation
-  (`fl`, `fl-size`, `fl-lh`, `fl-upper`, `fl-space`, `fl-wspace`, `fl-bold`, `fl-color`, `fl-vars`, `fl-nested`,
-  `fl-indent`, `fl-just`, `vfl`); `initial-letter` raise shifts line 1 down instead of negative `margin-top`,
-  fractional drop avoids unwanted raising, inherited `text-indent` is cleared on `::first-letter`, and leading float
-  `::first-letter` receives `text-indent` (`drop-ind` 0 px; `il-raise`, `il-32`, `il-25`, `il-2`, `il-3`, `il-drop`
-  sharply reduced); static `font-stretch` families (`ff-stretch` 0 px).
+  (`fl`, `fl-size`, `fl-lh`, `fl-upper`, `fl-space`, `fl-wspace`, `fl-bold`, `fl-color`, `fl-nested`,
+  `fl-indent`, `fl-just`, `vfl`, `fl-vars` 18 px); `initial-letter` uses actual `FontUnit::Line` height and vertical
+  CJK em ratio (`il-v` 3332 → 1367 px / 1 word, `il-2` 610 → 183 px, `il-25` 1567 → 969 px, `il-3`/`il-drop`
+  2457 → 1623 px, `il-32` 1944 → 1311 px, `il-raise` 1433 → 994 px), shifts line 1 down instead of negative
+  `margin-top`, clears inherited `text-indent` on `::first-letter`, and consumes `text-indent` once it moves an
+  `initial-letter` float (`drop-ind` 0 px; Chrome 147 double-indents `il-ind` by `2em`); static `font-stretch` families
+  (`ff-stretch` 0 px).
 - **Text, inlines, and chrome:** `box-decoration-break: clone` reserves leading/trailing edges and wrap width (`clone`,
   `vclone`); `position: relative` and `vertical-align` shift open multi-line inline backgrounds (`breaks/relative`);
   wrapped inline backgrounds slice horizontally across lines (`bg-inline` 17 px / 0 words); `position: relative` inline
@@ -588,10 +590,11 @@ All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` c
 
 | what | pages |
 | --- | --- |
-| `initial-letter` minor ~1 px cap-height/width difference vs Georgia (`il-*`, `il-v`), and small-caps height/width differences (`fl-caps`, `fl2`, `ff-petite`, `ff-allsmall`). | `il-*`, `fl2`, `fl-caps`, `ff-petite`, `ff-allsmall` |
-| Ruby vertical headroom differs from Chrome 147 by ~6 px on `line-height: normal` paragraphs (`ru-*`, kept as-is to preserve the 99.7% real-novel match), `ruby-position: inter-character` differs because Chrome 147 lacks it, and `ruby-merge` does not visually merge yet. | `ru-*` |
+| `initial-letter` `il-ind` (Chrome 147 double-indents `T` by `2em` while ours indents by `1em` per CSS Inline 3 §2.5), ~0.7 px cap-height/width difference on `il-*`, and `il-v` bounding box (`縦` only). | `il-*`, `il-v` |
+| Small-caps height/width differences (`fl2`, `fl-caps`, `ff-petite` 285 px, `ff-allsmall` 853 px). | `fl2`, `fl-caps`, `ff-petite`, `ff-allsmall` |
+| Ruby vertical headroom differs from Chrome 147 by ~6 px on `line-height: normal` paragraphs (`ru-*`, kept as-is to preserve the 99.7% real-novel match), `ru-v` obeys `ruby-overhang: none` while Chrome 147 ignores it (wrapping `字` to column 2), `ruby-position: inter-character` is unsupported in Chrome 147, and `ruby-merge` does not visually merge yet. | `ru-*`, `ru-v` |
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
-| `rel-inline` is off by +8.9 px (`right: 0` on multi-line `position: relative` inline), `sh-inline` has a small 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
+| `rel-inline` is off by +8.9 px (Chrome 147 anchors `right: 0` to `b`'s unshifted line-1 end instead of its `left: 10px`-shifted padding box), `sh-inline` has a 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
 | `box-shadow` clipping across cut edges on page breaks (`shadow`, `vertical-novel`). | `shadow`, `vertical-novel` |
 | `<details>` default `"Details"` label (intentionally omitted per `closed_details_hides_its_content`), `balance` (751 px; UA-defined), `shape-inset` (490 px), and `wm-table` (vertical `display: table-cell` still refused per `a_page_says_what_it_cannot_draw`). | `details`, `balance`, `shape-inset`, `wm-table` |
 

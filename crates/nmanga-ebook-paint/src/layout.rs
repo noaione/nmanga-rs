@@ -3396,6 +3396,7 @@ impl<'a> Layout<'a> {
         };
         let (flow_x, flow_y) = (self.flow.0 + place.0, self.flow.1 + place.1);
         let mut float_indent = 0.0;
+        let mut il_consumes_indent = false;
         // If line 1 begins with a floating `::first-letter`, apply `text-indent` to the float
         // (matching Chrome) and shift line 1 down for `initial-letter` raise instead of using
         // negative `margin-top`.
@@ -3420,6 +3421,8 @@ impl<'a> Layout<'a> {
             let (strut, _) = self.heights(container, container)?;
             let line_h = strut.ascent + strut.descent;
             if let Some((size, sink)) = first_style.initial_letter {
+                // Consume `text-indent` once it moves the `initial-letter` float (CSS Inline 3 §2.5).
+                il_consumes_indent = float_indent != 0.0;
                 let raise = (size.floor() - f64::from(sink)).max(0.0);
                 let mut adjusted = atom;
                 adjusted.fragment.rect.x += float_indent;
@@ -3477,7 +3480,11 @@ impl<'a> Layout<'a> {
             if !affects_layout {
                 // Paint-only `::first-line` rules (e.g., `text-decoration: underline`) still need
                 // `self.style(node)` overrides while drawing row 0, without re-shaping.
-                let indent = style.text_indent.of(width);
+                let indent = if il_consumes_indent {
+                    0.0
+                } else {
+                    style.text_indent.of(width)
+                };
                 let is_edge = |unit: &Unit| matches!(unit, Unit::Open(_) | Unit::Close(_));
                 let first_ne = units.all.iter().position(|unit| !is_edge(unit));
                 if let Some(f) = first_ne
@@ -3622,7 +3629,11 @@ impl<'a> Layout<'a> {
                         Unit::Break(_) | Unit::Free(_) | Unit::Float(_) | Unit::Text(..) => 0.0,
                     })
                     .collect();
-                let indent = style.text_indent.of(width);
+                let indent = if il_consumes_indent {
+                    0.0
+                } else {
+                    style.text_indent.of(width)
+                };
                 let is_edge = |unit: &Unit| matches!(unit, Unit::Open(_) | Unit::Close(_));
                 let first_ne = fl_units.all.iter().position(|unit| !is_edge(unit));
                 if let Some(f) = first_ne
@@ -3742,7 +3753,7 @@ impl<'a> Layout<'a> {
             }
         }
         while start < units.all.len() {
-            let indent = if start == 0 {
+            let indent = if start == 0 && !il_consumes_indent {
                 style.text_indent.of(width)
             } else {
                 0.0

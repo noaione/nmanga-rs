@@ -1702,13 +1702,10 @@ pub fn styles(
             (style.width, style.min_width, style.max_width) = (None, None, None);
             (style.height, style.min_height, style.max_height) = (None, None, None);
             if let Some((size, _sink)) = style.initial_letter {
-                let line_h = match around.line_height {
-                    LineHeight::Times(t) => around.em() * t,
-                    LineHeight::Is(l) => l.value,
-                    LineHeight::Normal => around.em() * 1.2,
-                };
-                // Approximate cap-height (~0.7em) so `size` lines span cap-top of line 1 to baseline of line `size`.
-                let cap_ratio = 0.7;
+                let line_h = measure(document, at, FontUnit::Line, &around).max(1.0);
+                // Match Chrome's initial-letter sizing: use actual font line-height (not hardcoded
+                // 1.2em) and CJK em height ratio for vertical text.
+                let cap_ratio = if around.is_vertical() { 0.85 } else { 0.7 };
                 let cap_h = (size - 1.0) * line_h + around.em() * cap_ratio;
                 style.font_size = px((cap_h / cap_ratio).max(1.0));
                 style.line_height = LineHeight::Times(0.9);
