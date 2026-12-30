@@ -737,26 +737,7 @@ impl<'a> Layout<'a> {
 
     /// The number of a part of a list, as text.
     fn number(&self, node: usize, kind: ListStyle) -> String {
-        let is_part = |&one: &usize| self.style(one).display == Display::ListItem;
-        let value = |one: usize, name: &str| {
-            let element = self.document.element(one)?;
-            element.get(name)?.trim().parse::<i64>().ok()
-        };
-        let mut number = 1;
-        if let Some(list) = self.document.nodes[node].parent {
-            let parts: Vec<usize> = self.children_of(list).into_iter().filter(is_part).collect();
-            let back = self.document.element(list);
-            let back = back.is_some_and(|list| list.get("reversed").is_some());
-            let step = if back { -1 } else { 1 };
-            let first = if back { parts.len() as i64 } else { 1 };
-            number = value(list, "start").unwrap_or(first) - step;
-            for part in parts {
-                number = value(part, "value").unwrap_or(number.saturating_add(step));
-                if part == node {
-                    break;
-                }
-            }
-        }
+        let number = self.document.nodes[node].number;
         let after = match kind {
             ListStyle::Hiragana
             | ListStyle::HiraganaIroha

@@ -332,6 +332,7 @@ impl Painter {
             document = document.split(letters);
             styles = style::styles(&document, &sheets.rules, view, &measure)?;
         }
+        style::lift(&mut document, &mut styles);
         let document = &document;
         if self.fix_black {
             style::fix_black(&mut styles);

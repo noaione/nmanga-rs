@@ -700,7 +700,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "display" => words.all(|word| {
             let parts = [
                 "block",
-                "contents",
                 "flex",
                 "flow",
                 "flow-root",
@@ -716,10 +715,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "content" => ["counter(", "counters("]
             .iter()
             .any(|one| lower.contains(one)),
-        // The numbers of lists are not one of the counters here.
-        "counter-reset" | "counter-increment" | "counter-set" => {
-            lower.contains("list-item") || lower.contains("reversed(")
-        }
+        "counter-reset" => lower.contains("reversed("),
         "position" => has(&["fixed", "sticky"]),
         "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
         "white-space" => has(&["break-spaces"]),
@@ -1663,7 +1659,7 @@ fn content(input: &mut Parser) -> Parsed<Option<Rc<[Say]>>> {
 fn counter(input: &mut Parser) -> Parsed<Rc<str>> {
     let name = input.expect_ident_cloned()?;
     match name.as_ref() {
-        "none" | "list-item" => Err(input.new_error_for_next_token()),
+        "none" => Err(input.new_error_for_next_token()),
         name => Ok(name.into()),
     }
 }

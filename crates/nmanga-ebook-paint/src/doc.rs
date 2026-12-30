@@ -21,6 +21,8 @@ pub struct Node {
     pub kind: Kind,
     /// The element that a `::first-letter` is for, which is not always the one that it is in.
     pub owner: Option<usize>,
+    /// Of a part of a list, see `style::say`.
+    pub number: i64,
 }
 
 /// The first letter of `owner`, which is the start of one of its texts.
@@ -176,7 +178,8 @@ impl Document {
             let (text, letter) = match (node.kind, letters.next_if(|one| one.text == at)) {
                 (Kind::Text(text), Some(letter)) => (text, letter),
                 (kind, _) => {
-                    add(&mut nodes, parent.as_ref(), kind);
+                    let at = add(&mut nodes, parent.as_ref(), kind);
+                    nodes[at].number = node.number;
                     continue;
                 }
             };
@@ -193,6 +196,33 @@ impl Document {
             }
         }
         Self { nodes }
+    }
+
+    /// Puts what is in some elements next to them, which are those that `is_gone` is for. Only a text still has
+    /// such an element around it, as that says how it looks.
+    pub fn lift(&mut self, is_gone: impl Fn(usize) -> bool) {
+        // Those further in are first, so that what is in them goes all the way up.
+        for at in (1..self.nodes.len()).rev().filter(|&at| is_gone(at)) {
+            let Some(parent) = self.nodes[at].parent else {
+                continue;
+            };
+            let children = std::mem::take(&mut self.nodes[at].children);
+            let language = self.language(at).map(str::to_owned);
+            for &child in &children {
+                let Kind::Element(element) = &mut self.nodes[child].kind else {
+                    continue;
+                };
+                let is_said = element.get("lang").or(element.get("xml:lang")).is_some();
+                if let Some(language) = language.clone().filter(|_| !is_said) {
+                    element.attributes.push(("lang".to_owned(), language));
+                }
+                self.nodes[child].parent = Some(parent);
+            }
+            let around = &mut self.nodes[parent].children;
+            if let Some(place) = around.iter().position(|&one| one == at) {
+                around.splice(place..=place, children);
+            }
+        }
     }
 
     /// The element that one is for if only a style sheet has it, and else the one that it is in.
@@ -247,6 +277,7 @@ fn add(nodes: &mut Vec<Node>, parent: Option<&usize>, kind: Kind) -> usize {
         children: Vec::new(),
         kind,
         owner: None,
+        number: 0,
     });
     at
 }

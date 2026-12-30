@@ -419,14 +419,9 @@ fn a_page_says_what_it_cannot_draw() {
             "in `::first-letter` of <p>",
         ),
         (
-            "p::before { content: counter(list-item) }",
-            "<p class=\"a\"/>",
-            "`content: counter(list-item)` in `::before` of <p class=\"a\">",
-        ),
-        (
-            "p { counter-reset: list-item 4 }",
+            "p { counter-reset: reversed(a) 4 }",
             "<p/>",
-            "`counter-reset: list-item 4` in <p>",
+            "`counter-reset: reversed(a) 4` in <p>",
         ),
         (
             "@supports (x: y) { p { color: red } }",
@@ -1417,6 +1412,57 @@ fn an_image_can_be_there_a_whole_number_of_times() {
         (98, 5, blue),
     ];
     check(&format!("{css} round }}"), "", &places);
+}
+
+#[test]
+fn an_element_can_be_only_what_is_in_it() {
+    let css = "p { height: auto } .c { display: contents; padding: 20px; width: 5px; color: red } \
+               .c > .up { float: right }";
+    let plain = places(css, "<p>一二</p><p>三</p>四");
+    assert_eq!(
+        places(
+            css,
+            "<div class='c'><p>一<b class='c'>二</b></p><p>三</p>四</div>"
+        ),
+        plain
+    );
+    // A child of one is a child of what is around that.
+    let body = "<p><i class='c'>一<b class='up'>二</b></i>三</p>";
+    assert_eq!(
+        places(css, body),
+        places(css, "<p>一<b style='float: right'>二</b>三</p>")
+    );
+    let table = |row: &str| {
+        format!("<table><tr><td>一</td></tr><tbody {row}><tr><td>二</td></tr></tbody></table>")
+    };
+    assert_eq!(places(css, &table("class='c'")), places(css, &table("")));
+}
+
+#[test]
+fn a_list_has_a_counter() {
+    let numbers = |body: &str| {
+        let css = format!("{JAPANESE} li::before {{ content: counters(list-item, 'x') }}");
+        let page = draw(&css, body).unwrap();
+        let words = page.words.iter().map(|word| word.text.as_str());
+        words
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        numbers("<ol><li/><li/><li value='7'/><li/></ol>"),
+        "1 2 7 8"
+    );
+    assert_eq!(
+        numbers("<ol><li/><li><ol><li/></ol></li><li/></ol>"),
+        "1 2 2x1 3"
+    );
+    assert_eq!(numbers("<ol start='4'><div><li/></div><li/></ol>"), "4 5");
+    assert_eq!(numbers("<ol reversed='reversed'><li/><li/></ol>"), "2 1");
+    let more = "<ol><li/><li style='counter-increment: list-item 5'/><li/></ol>";
+    assert_eq!(numbers(more), "1 6 7");
+    // Without a list it goes on.
+    assert_eq!(numbers("<ol><li/></ol><div><li/><li/></div>"), "1 2 3");
 }
 
 #[test]

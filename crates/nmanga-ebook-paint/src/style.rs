@@ -217,6 +217,7 @@ words! {
         "ruby-text" RubyText,
         "table" Table,
         "inline-table" InlineTable,
+        "contents" Contents,
         "table-row-group" Rows,
         "table-header-group" Header,
         "table-footer-group" Footer,
@@ -1293,7 +1294,10 @@ pub fn styles(
             && !is_letter
             && style.content.is_none()
             && !unsupported.contains_key("content");
-        if style.display == Display::None || is_empty {
+        // Such an element has nothing in it that could be there without it.
+        let is_whole = matches!(element.name.as_str(), "img" | "svg" | "br" | "hr" | "wbr");
+        let is_gone = style.display == Display::Contents && is_whole;
+        if style.display == Display::None || is_empty || is_gone {
             all.push(None);
             continue;
         }
@@ -1358,6 +1362,7 @@ pub fn styles(
         let units = units(&line);
         style.compute(&units);
         // What is out of the flow is a block, and so is the root.
+        let has_box = style.display != Display::Contents || node.parent.is_none();
         let is_free = style.position == Position::Absolute || node.parent.is_none();
         if is_free {
             style.float = Float::None;
@@ -1365,6 +1370,7 @@ pub fn styles(
         let is_free = is_free || style.float != Float::None;
         let is_image = matches!(element.name.as_str(), "img" | "svg");
         style.display = match style.display {
+            other if !has_box => other,
             Display::Table | Display::InlineTable if is_free && !is_image => Display::Table,
             Display::ListItem if is_free => Display::ListItem,
             Display::Ruby | Display::RubyText if is_free => style.display,
@@ -1401,6 +1407,30 @@ fn filled<'a, T: Copy>(
         .iter()
         .map(|&(order, all)| (order, one(all)))
         .collect()
+}
+
+/// Takes the elements with `display: contents` out of a document, with what is in them in their place.
+pub fn lift(document: &mut Document, styles: &mut Styles) {
+    let is_gone: Vec<bool> = (0..styles.len())
+        .map(|at| {
+            let style = styles[at].as_ref();
+            document.element(at).is_some()
+                && style.is_some_and(|style| style.display == Display::Contents)
+        })
+        .collect();
+    if !is_gone.contains(&true) {
+        return;
+    }
+    // Their own look only goes on to what is in them.
+    for at in 0..styles.len() {
+        let parent = document.nodes[at].parent.filter(|&parent| is_gone[parent]);
+        if is_gone[at] {
+            styles[at] = styles[at].as_ref().map(|style| Rc::new(style.inside()));
+        } else if let Some(parent) = parent.filter(|_| document.element(at).is_none()) {
+            styles[at] = styles[parent].clone();
+        }
+    }
+    document.lift(|at| is_gone[at]);
 }
 
 /// Adds what only `rules` have to a document, with no text yet.
@@ -1521,6 +1551,9 @@ fn letter_in(text: &str) -> Option<usize> {
     Some(text.len() - rest[size..].trim_start_matches(is_mark).len())
 }
 
+/// The counter with the numbers of lists.
+const LIST_ITEM: &str = "list-item";
+
 /// A number that a style sheet counts.
 struct Counter {
     /// It is there in this element, and `None` is the whole document.
@@ -1558,6 +1591,82 @@ impl Counting {
         });
     }
 
+    /// The numbers of a list are a counter too, which each list and each part of one has without a rule.
+    fn count_list(&mut self, document: &Document, styles: &Styles, at: usize) -> i64 {
+        let (Some(element), Some(style)) = (document.element(at), &styles[at]) else {
+            return 0;
+        };
+        let name: Rc<str> = LIST_ITEM.into();
+        let value = |at: usize, name: &str| {
+            let found = document.element(at)?.get(name)?;
+            found.trim().parse::<i64>().ok()
+        };
+        let is_list = |at: usize| {
+            let element = document.element(at);
+            element.is_some_and(|one| matches!(&*one.name, "ol" | "ul" | "menu" | "dir"))
+        };
+        let is_back = |at: usize| {
+            document
+                .element(at)
+                .is_some_and(|one| one.get("reversed").is_some())
+        };
+        let is_part = |at: usize| {
+            let style = styles[at]
+                .as_ref()
+                .filter(|_| document.element(at).is_some());
+            style.is_some_and(|style| style.display == Display::ListItem)
+        };
+        let list_of = |at: usize| {
+            let mut around =
+                std::iter::successors(document.nodes[at].parent, |&at| document.nodes[at].parent);
+            around.find(|&at| is_list(at))
+        };
+        let says = |all: &Counters| all.iter().any(|(one, _)| **one == *name);
+        if is_list(at) && !says(&style.counter_reset) {
+            self.start(document, at, &name);
+            let first = value(at, "start").unwrap_or_else(|| match is_back(at) {
+                true => {
+                    let parts = (at + 1..document.nodes.len())
+                        .take_while(|&one| document.nodes[one].parent >= Some(at));
+                    parts
+                        .filter(|&one| is_part(one) && list_of(one) == Some(at))
+                        .count() as i64
+                }
+                false => 1,
+            });
+            if let Some(one) = self.all(document, at, &name).last_mut() {
+                one.number = first.saturating_sub(if is_back(at) { -1 } else { 1 });
+            }
+        }
+        if !is_part(at) {
+            return 0;
+        }
+        if self.all(document, at, &name).is_empty() {
+            self.start(document, at, &name);
+        }
+        let list = list_of(at);
+        let step = if list.is_some_and(is_back) { -1 } else { 1 };
+        let value = value(at, "value").filter(|_| element.name == "li");
+        let mut number = 0;
+        if let Some(one) = self.all(document, at, &name).last_mut() {
+            if !says(&style.counter_increment) && !says(&style.counter_set) {
+                one.number = one.number.saturating_add(step);
+            }
+            if let Some(value) = value.filter(|_| !says(&style.counter_set)) {
+                one.number = value;
+            }
+            number = one.number;
+        }
+        if list.is_some() {
+            return number;
+        }
+        // Without a list the counter goes on, but what is in front of the text starts again in each element.
+        let parent = document.nodes[at].parent;
+        let around = parent.map_or(&[][..], |parent| &document.nodes[parent].children);
+        let before = around.iter().rev().find(|&&one| one < at && is_part(one));
+        value.unwrap_or_else(|| before.map_or(0, |&one| document.nodes[one].number) + 1)
+    }
+
     fn count(&mut self, document: &Document, at: usize, style: &Style) {
         for (all, is_new, is_more) in [
             (&style.counter_reset, true, false),
@@ -1587,6 +1696,7 @@ pub fn say(document: &mut Document, styles: &Styles, language: &str) {
         // A text has the look of its element, which has counted already.
         if document.element(at).is_some() {
             counting.count(document, at, style);
+            document.nodes[at].number = counting.count_list(document, styles, at);
         }
         let (Some(parent), Some(all)) = (document.nodes[at].parent, &style.content) else {
             continue;
