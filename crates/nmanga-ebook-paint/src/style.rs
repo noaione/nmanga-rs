@@ -13,7 +13,7 @@ use taffy::{AlignContent, AlignItems, FlexDirection, FlexWrap, GridAutoFlow, Gri
 use crate::PaintError;
 use crate::boxes::{Areas, Track, Tracks};
 use crate::calc::Calc;
-use crate::css::{Action, Declaration, Rule, Selector, Wide};
+use crate::css::{Action, Declaration, Rule, Selector, SelectorCache, Wide};
 use crate::doc::{Document, Element, Kind, Letter};
 use crate::layout::counted;
 use crate::vars::Variables;
@@ -1535,6 +1535,7 @@ pub fn styles(
     // Whether the size of the text comes from a rule that says how many pixels it is.
     let mut fixed: Vec<bool> = Vec::with_capacity(document.nodes.len());
     let mut variables: Vec<Variables> = Vec::with_capacity(document.nodes.len());
+    let mut cache = SelectorCache::default();
     for (at, node) in document.nodes.iter().enumerate() {
         let around = node.parent.map(|parent| all[parent].clone());
         fixed.push(node.parent.is_some_and(|parent| fixed[parent]));
@@ -1594,7 +1595,7 @@ pub fn styles(
             let matching = rule
                 .selectors
                 .iter()
-                .filter(|one| one.matches(document, at));
+                .filter(|one| one.matches_cached(document, at, &mut cache));
             let Some(best) = matching.max_by_key(|one| one.weight) else {
                 continue;
             };

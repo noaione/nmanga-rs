@@ -394,9 +394,13 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
         let style: &mut Style = Rc::make_mut(&mut style);
         if above {
             style.border_top_style = BorderStyle::None;
+            style.top_left = [crate::style::px(0.0); 2];
+            style.top_right = [crate::style::px(0.0); 2];
         }
         if below {
             style.border_bottom_style = BorderStyle::None;
+            style.bottom_left = [crate::style::px(0.0); 2];
+            style.bottom_right = [crate::style::px(0.0); 2];
         }
     }
     Some(Fragment {

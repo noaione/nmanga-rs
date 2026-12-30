@@ -872,7 +872,7 @@ fn look_inner<'a>(
     let is_round = style.is_round();
     if fill && draw_chrome {
         for shadow in style.box_shadow.iter().rev().filter(|s| !s.inset) {
-            let spread = shadow.spread.value;
+            let spread = shadow.spread.value.clamp(-512.0, 512.0);
             let (ox, oy) = (shadow.x.value, shadow.y.value);
             let shifted = Area::new(
                 whole.x0 + ox - spread,
@@ -908,7 +908,7 @@ fn look_inner<'a>(
     if fill && draw_chrome {
         let (padding_area, padding_round) = bg_box(BgBox::Padding, whole, border, round, style);
         for shadow in style.box_shadow.iter().rev().filter(|s| s.inset) {
-            let spread = shadow.spread.value;
+            let spread = shadow.spread.value.clamp(-512.0, 512.0);
             let (ox, oy) = (shadow.x.value, shadow.y.value);
             let inner = Area::new(
                 padding_area.x0 + ox + spread,
@@ -1328,10 +1328,10 @@ fn render_ops(
                     continue;
                 }
                 context.set_paint(paint(*color));
-                let std_dev = (*blur * 0.5) as f32;
+                let std_dev = (*blur * 0.5).clamp(0.0, 256.0) as f32;
                 if *inset {
                     context.push_clip_path(&rounded(*outer, *outer_round));
-                    let pad = (*blur * 3.0).max(2.0);
+                    let pad = (f64::from(std_dev) * 3.0).clamp(2.0, 512.0);
                     let mut path = rounded(outer.inflate(pad, pad), *outer_round);
                     if inner.width() > 0.0 && inner.height() > 0.0 {
                         path.extend(rounded(*inner, *inner_round).reverse_subpaths());
@@ -1661,7 +1661,7 @@ fn render_text(context: &mut RenderContext, text: &Text) {
             continue;
         }
         let shifted = Affine::translate((shadow.x.value, shadow.y.value)) * path.clone();
-        let std_dev = (shadow.blur.value * 0.5) as f32;
+        let std_dev = (shadow.blur.value * 0.5).clamp(0.0, 256.0) as f32;
         context.set_paint(paint(color));
         if std_dev > 0.0 {
             let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(
@@ -1680,7 +1680,9 @@ fn render_text(context: &mut RenderContext, text: &Text) {
     context.fill_path(&path);
     if text.style.text_stroke_width.value > 0.0 {
         context.set_paint(paint(text.style.rgba(text.style.text_stroke_color)));
-        context.set_stroke(Stroke::new(text.style.text_stroke_width.value));
+        context.set_stroke(Stroke::new(
+            text.style.text_stroke_width.value.clamp(0.0, 512.0),
+        ));
         context.stroke_path(&path);
     }
     if let Some(thick) = text.face.bolder(text.size) {

@@ -1420,6 +1420,14 @@ impl<'a> Layout<'a> {
             width: rect.width,
             height: inside.rect.width,
         };
+        if self.book.flows
+            && (inside_box.height > self.view.1 + TINY || inside_box.width > self.view.0 + TINY)
+        {
+            return Err(self.unsupported(
+                node,
+                "a block with another writing mode that does not fit on a page",
+            ));
+        }
         let inside = Fragment {
             rect: Rect {
                 x: 0.0,
@@ -3115,14 +3123,19 @@ impl<'a> Layout<'a> {
             if let Unit::Letters(letters) = &units[at]
                 && let Some(stop) = letters.tab_stop
             {
-                let step = if stop > 0.0 {
+                let step = if stop > 0.0 && stop.is_finite() {
                     let next = ((wide + 0.5) / stop).floor() * stop + stop;
-                    next - wide
+                    (next - wide).max(0.0)
                 } else {
                     0.0
                 };
+                if at > start && has_letters && self.can_break(lines, at) && wide > width + TINY {
+                    return (at, false);
+                }
                 wide += step;
-                last = Some(at);
+                if at > start && has_letters && self.can_break(lines, at) && wide <= width + TINY {
+                    last = Some(at);
+                }
                 has_letters = true;
                 continue;
             }

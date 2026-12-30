@@ -1,6 +1,7 @@
 //! Reads style sheets. What CSS says is not valid is skipped, as a browser does, and what is valid
 //! but not drawn is kept as [`Action::Unsupported`].
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::str::FromStr;
 
@@ -408,7 +409,7 @@ impl<'i> QualifiedRuleParser<'i> for Reader<'_> {
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
         let mut nest = Nest {
-            parent: &selectors,
+            parent: Rc::from(selectors),
             base: self.base,
             view: self.view,
             layer: self.current_layer,
@@ -425,7 +426,7 @@ impl<'i> QualifiedRuleParser<'i> for Reader<'_> {
 const MAX_NEST_DEPTH: usize = 16;
 
 struct Nest<'a> {
-    parent: &'a [Selector],
+    parent: Rc<[Selector]>,
     base: &'a str,
     view: (f64, f64),
     layer: u32,
@@ -443,7 +444,7 @@ impl Nest<'_> {
 
     fn recurse(
         &mut self,
-        parent: &[Selector],
+        parent: Rc<[Selector]>,
         containers: &[(Option<String>, String)],
         input: &mut Parser,
     ) {
@@ -498,7 +499,7 @@ impl<'i> QualifiedRuleParser<'i> for Nest<'_> {
         if self.depth >= MAX_NEST_DEPTH {
             return Err(input.new_error_for_next_token());
         }
-        let parent = self.parent;
+        let parent = &self.parent;
         input.parse_comma_separated(|input| nested_selector(input, parent))
     }
 
@@ -509,7 +510,7 @@ impl<'i> QualifiedRuleParser<'i> for Nest<'_> {
         input: &mut Parser<'i>,
     ) -> Parsed<()> {
         self.flush();
-        self.recurse(&selectors, self.containers, input);
+        self.recurse(Rc::from(selectors), self.containers, input);
         Ok(())
     }
 }
@@ -547,13 +548,13 @@ impl<'i> AtRuleParser<'i> for Nest<'_> {
         match prelude {
             At::Media(true) | At::Supports(true) => {
                 self.flush();
-                self.recurse(self.parent, self.containers, input);
+                self.recurse(Rc::clone(&self.parent), self.containers, input);
             }
             At::Container(name, query) => {
                 self.flush();
                 let mut nested = self.containers.to_vec();
                 nested.push((name, query));
-                self.recurse(self.parent, &nested, input);
+                self.recurse(Rc::clone(&self.parent), &nested, input);
             }
             At::Unsupported(name) => {
                 rest(input);
@@ -3426,7 +3427,7 @@ enum Simple {
         b: i32,
         from_end: bool,
         of_type: bool,
-        filter: Option<Vec<Selector>>,
+        filter: Option<Rc<[Selector]>>,
     },
     Empty,
     Root,
@@ -3438,15 +3439,27 @@ enum Simple {
     Generated(&'static str),
     /// Such as `:hover`, which a page that nobody touches does not have.
     Never,
-    Not(Vec<Selector>),
-    Is(Vec<Selector>),
-    Where(Vec<Selector>),
-    Has(Vec<Selector>),
+    Not(Rc<[Selector]>),
+    Is(Rc<[Selector]>),
+    Where(Rc<[Selector]>),
+    Has(Rc<[Selector]>),
+}
+
+/// Memoizes expensive nested selector checks (`:is`, `:where`, `:not`, `:nth-child(... of ...)`).
+#[derive(Default)]
+pub struct SelectorCache {
+    lists: HashMap<(usize, usize, usize), bool>,
+    nth: HashMap<(usize, usize), Vec<usize>>,
 }
 
 impl Selector {
-    pub fn matches(&self, document: &Document, at: usize) -> bool {
-        self.matches_from(document, at, 0, None)
+    pub fn matches_cached(
+        &self,
+        document: &Document,
+        at: usize,
+        cache: &mut SelectorCache,
+    ) -> bool {
+        self.matches_from(document, at, 0, None, cache)
     }
 
     /// Whether it is for something with this name that is only in the style sheet.
@@ -3457,7 +3470,8 @@ impl Selector {
 
     /// Whether it is for that in this element.
     pub fn generates(&self, document: &Document, at: usize, name: &str) -> bool {
-        self.is_for(name) && self.matches_from(document, at, 1, None)
+        let mut cache = SelectorCache::default();
+        self.is_for(name) && self.matches_from(document, at, 1, None, &mut cache)
     }
 
     fn matches_from(
@@ -3466,11 +3480,15 @@ impl Selector {
         at: usize,
         part: usize,
         scope: Option<usize>,
+        cache: &mut SelectorCache,
     ) -> bool {
         let Some((_, simple)) = self.parts.get(part) else {
             return true;
         };
-        if !simple.iter().all(|one| one.matches(document, at, scope)) {
+        if !simple
+            .iter()
+            .all(|one| one.matches(document, at, scope, cache))
+        {
             return false;
         }
         let Some((relation, _)) = self.parts.get(part + 1) else {
@@ -3485,7 +3503,7 @@ impl Selector {
             let Some(found) = found else {
                 return false;
             };
-            if self.matches_from(document, found, part + 1, scope) {
+            if self.matches_from(document, found, part + 1, scope, cache) {
                 return true;
             }
             if matches!(relation, Relation::Child | Relation::Next) {
@@ -3577,7 +3595,13 @@ fn matches_lang(language: &str, range: &str) -> bool {
 }
 
 impl Simple {
-    fn matches(&self, document: &Document, at: usize, scope: Option<usize>) -> bool {
+    fn matches(
+        &self,
+        document: &Document,
+        at: usize,
+        scope: Option<usize>,
+        cache: &mut SelectorCache,
+    ) -> bool {
         let Some(element) = document.element(at) else {
             return false;
         };
@@ -3619,27 +3643,41 @@ impl Simple {
                 of_type,
                 filter,
             } => {
-                if let Some(filter) = filter
-                    && !filter.iter().any(|one| one.matches(document, at))
-                {
-                    return false;
-                }
-                let matched = |one: &usize| {
-                    let same_type = !*of_type
-                        || document
-                            .element(*one)
-                            .is_some_and(|other| other.name == element.name);
-                    let in_filter = filter
-                        .as_ref()
-                        .is_none_or(|list| list.iter().any(|sel| sel.matches(document, *one)));
-                    same_type && in_filter
-                };
-                let pos = match from_end {
-                    false => siblings(document, at).filter(matched).position(|x| x == at),
-                    true => siblings(document, at)
-                        .rev()
-                        .filter(matched)
-                        .position(|x| x == at),
+                let pos = if let Some(filter) = filter {
+                    let parent = document.nodes[at].parent.unwrap_or(usize::MAX);
+                    let key = (parent, Rc::as_ptr(filter) as *const () as usize);
+                    if !cache.nth.contains_key(&key) {
+                        let list: Vec<usize> = siblings(document, at)
+                            .filter(|&one| {
+                                (!*of_type
+                                    || document
+                                        .element(one)
+                                        .is_some_and(|other| other.name == element.name))
+                                    && list_matches(filter, document, one, None, cache)
+                            })
+                            .collect();
+                        cache.nth.insert(key, list);
+                    }
+                    let list = &cache.nth[&key];
+                    match list.binary_search(&at) {
+                        Ok(idx) if *from_end => Some(list.len() - 1 - idx),
+                        Ok(idx) => Some(idx),
+                        Err(_) => return false,
+                    }
+                } else {
+                    let matched = |one: &usize| {
+                        !*of_type
+                            || document
+                                .element(*one)
+                                .is_some_and(|other| other.name == element.name)
+                    };
+                    match from_end {
+                        false => siblings(document, at).filter(matched).position(|x| x == at),
+                        true => siblings(document, at)
+                            .rev()
+                            .filter(matched)
+                            .position(|x| x == at),
+                    }
                 };
                 pos.is_some_and(|pos| matches_nth(*a, *b, pos + 1))
             }
@@ -3660,12 +3698,8 @@ impl Simple {
                 .language(at)
                 .is_some_and(|lang| ranges.iter().any(|range| matches_lang(lang, range))),
             Self::Generated(_) | Self::Never => false,
-            Self::Not(all) => !all
-                .iter()
-                .any(|one| one.matches_from(document, at, 0, scope)),
-            Self::Is(all) | Self::Where(all) => all
-                .iter()
-                .any(|one| one.matches_from(document, at, 0, scope)),
+            Self::Not(all) => !list_matches(all, document, at, scope, cache),
+            Self::Is(all) | Self::Where(all) => list_matches(all, document, at, scope, cache),
             Self::Has(all) => all.iter().any(|sel| {
                 let first_rel = sel
                     .parts
@@ -3710,7 +3744,7 @@ impl Simple {
                 }
                 candidates
                     .into_iter()
-                    .any(|candidate| sel.matches_from(document, candidate, 0, Some(at)))
+                    .any(|candidate| sel.matches_from(document, candidate, 0, Some(at), cache))
             }),
         }
     }
@@ -3750,7 +3784,29 @@ fn selector(input: &mut Parser) -> Parsed<Selector> {
     selector_at(input, 0, false)
 }
 
-fn nested_selector(input: &mut Parser, parent: &[Selector]) -> Parsed<Selector> {
+fn list_matches(
+    all: &Rc<[Selector]>,
+    document: &Document,
+    at: usize,
+    scope: Option<usize>,
+    cache: &mut SelectorCache,
+) -> bool {
+    let key = (
+        at,
+        scope.unwrap_or(usize::MAX),
+        Rc::as_ptr(all) as *const () as usize,
+    );
+    if let Some(&hit) = cache.lists.get(&key) {
+        return hit;
+    }
+    let matched = all
+        .iter()
+        .any(|one| one.matches_from(document, at, 0, scope, cache));
+    cache.lists.insert(key, matched);
+    matched
+}
+
+fn nested_selector(input: &mut Parser, parent: &Rc<[Selector]>) -> Parsed<Selector> {
     input.skip_whitespace();
     let leading = input.try_parse(|input| {
         let state = input.state();
@@ -3769,7 +3825,7 @@ fn nested_selector(input: &mut Parser, parent: &[Selector]) -> Parsed<Selector> 
         if let Some((_, last)) = sel.parts.last_mut() {
             for one in last {
                 if matches!(one, Simple::Scope) {
-                    *one = Simple::Is(parent.to_vec());
+                    *one = Simple::Is(Rc::clone(parent));
                     had_nest = true;
                 }
             }
@@ -3777,7 +3833,7 @@ fn nested_selector(input: &mut Parser, parent: &[Selector]) -> Parsed<Selector> 
     }
     if !had_nest {
         sel.parts
-            .push((Relation::Inside, vec![Simple::Is(parent.to_vec())]));
+            .push((Relation::Inside, vec![Simple::Is(Rc::clone(parent))]));
     }
     sel.weight = sel
         .parts
@@ -3788,26 +3844,50 @@ fn nested_selector(input: &mut Parser, parent: &[Selector]) -> Parsed<Selector> 
     Ok(sel)
 }
 
-fn replace_nest(selector: &mut Selector, parent: &[Selector]) -> bool {
+fn has_nest(selector: &Selector) -> bool {
+    selector.parts.iter().any(|(_, simple)| {
+        simple.iter().any(|one| match one {
+            Simple::Nest => true,
+            Simple::Not(list) | Simple::Is(list) | Simple::Where(list) | Simple::Has(list) => {
+                list.iter().any(has_nest)
+            }
+            Simple::Nth {
+                filter: Some(list), ..
+            } => list.iter().any(has_nest),
+            _ => false,
+        })
+    })
+}
+
+fn replace_nest(selector: &mut Selector, parent: &Rc<[Selector]>) -> bool {
+    if !has_nest(selector) {
+        return false;
+    }
     let mut found = false;
     for (_, simple) in &mut selector.parts {
         for one in simple {
             match one {
                 Simple::Nest => {
-                    *one = Simple::Is(parent.to_vec());
+                    *one = Simple::Is(Rc::clone(parent));
                     found = true;
                 }
                 Simple::Not(list) | Simple::Is(list) | Simple::Where(list) | Simple::Has(list) => {
-                    for inner in list {
-                        found |= replace_nest(inner, parent);
+                    if list.iter().any(has_nest) {
+                        let mut owned: Vec<Selector> = list.iter().cloned().collect();
+                        for inner in &mut owned {
+                            found |= replace_nest(inner, parent);
+                        }
+                        *list = Rc::from(owned);
                     }
                 }
                 Simple::Nth {
                     filter: Some(list), ..
-                } => {
-                    for inner in list {
+                } if list.iter().any(has_nest) => {
+                    let mut owned: Vec<Selector> = list.iter().cloned().collect();
+                    for inner in &mut owned {
                         found |= replace_nest(inner, parent);
                     }
+                    *list = Rc::from(owned);
                 }
                 _ => {}
             }
@@ -3956,7 +4036,7 @@ fn pseudo(
                 if let Some(bad) = all.iter().find_map(|one| one.unsupported.clone()) {
                     *unsupported = Some(bad);
                 }
-                all
+                Rc::from(all)
             };
             match name.as_str() {
                 "not" => Ok(Some(Simple::Not(take(list(input, false)?, unsupported)))),
