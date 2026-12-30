@@ -2009,9 +2009,47 @@ pub fn first_lines(
             continue;
         }
         found.sort_by_key(|(order, _)| *order);
+        let mut chain = Vec::new();
+        let mut cur = Some(owner);
+        while let Some(id) = cur {
+            chain.push(id);
+            cur = document.nodes[id].parent;
+        }
+        let mut vars = Variables::default();
+        let mut cache = SelectorCache::default();
+        for id in chain.into_iter().rev() {
+            let mut named_pairs = Vec::new();
+            for rule in rules {
+                if !rule.containers.is_empty()
+                    && !containers_match(document, id, styles, containers, &rule.containers)
+                {
+                    continue;
+                }
+                if rule.selectors.iter().any(|one| {
+                    !one.is_for("::first-line") && one.matches_cached(document, id, &mut cache)
+                }) {
+                    for decl in &rule.declarations {
+                        if let Action::Named(val) = &decl.action {
+                            named_pairs.push((decl.name.as_str(), val.as_str()));
+                        }
+                    }
+                }
+            }
+            if !named_pairs.is_empty() {
+                vars = crate::vars::variables(&vars, named_pairs.into_iter());
+            }
+        }
+        let fl_named = found.iter().filter_map(|(_, one)| match &one.action {
+            Action::Named(value) => Some((one.name.as_str(), value.as_str())),
+            _ => None,
+        });
+        vars = crate::vars::variables(&vars, fl_named);
+        let filled = filled(&found, &vars);
         let mut style = Style::clone(base);
-        for (_, decl) in found {
-            style = style.with(&decl.action, decl.flows, base, &first);
+        for (_, decls) in &filled {
+            for decl in decls.iter() {
+                style = style.with(&decl.action, decl.flows, base, &first);
+            }
         }
         let vertical = style.is_vertical();
         let font = |unit, is_root| match is_root {
@@ -2043,7 +2081,139 @@ pub fn first_lines(
         });
         out.insert(owner, Rc::new(style));
     }
+    // CSS Pseudo-Elements 4 §2.2: `::first-line` on a block container propagates to the first
+    // formatted line of its first in-flow block-level child (recursively).
+    let mut queue: Vec<(usize, Rc<Style>, Rc<Style>)> = out
+        .iter()
+        .filter_map(|(&owner, fl)| Some((owner, Rc::clone(styles[owner].as_ref()?), Rc::clone(fl))))
+        .collect();
+    let mut seen: std::collections::HashSet<usize> = queue.iter().map(|(o, _, _)| *o).collect();
+    while let Some((owner, owner_base, owner_fl)) = queue.pop() {
+        let first_child = document.nodes[owner].children.iter().copied().find(|&c| {
+            let Some(cs) = &styles[c] else {
+                return false;
+            };
+            if document.element(c).is_some() {
+                !cs.is_out() && cs.display != Display::None
+            } else {
+                !document.text(c).trim().is_empty()
+            }
+        });
+        let Some(child) = first_child else {
+            continue;
+        };
+        let (Some(child_base), Some(_)) = (&styles[child], document.element(child)) else {
+            continue;
+        };
+        let is_block = !child_base.is_out()
+            && matches!(
+                child_base.display,
+                Display::Block | Display::FlowRoot | Display::ListItem
+            );
+        if !is_block {
+            continue;
+        }
+        let merged = merge_first_line(child_base, &owner_fl, &owner_base);
+        let next_fl = match out.get(&child) {
+            Some(existing) => Rc::new(merge_first_line(&merged, existing, child_base)),
+            None => Rc::new(merged),
+        };
+        out.insert(child, Rc::clone(&next_fl));
+        if seen.insert(child) {
+            queue.push((child, Rc::clone(child_base), next_fl));
+        }
+    }
     out
+}
+
+/// Copies only the `::first-line` properties that differ between `fl` and `base` onto `target`.
+pub fn merge_first_line(target: &Style, fl: &Style, base: &Style) -> Style {
+    let mut merged = target.clone();
+    if fl.color != base.color {
+        merged.color = fl.color;
+    }
+    if fl.text_fill_color != base.text_fill_color {
+        merged.text_fill_color = fl.text_fill_color;
+    }
+    if fl.text_shadow != base.text_shadow {
+        merged.text_shadow = fl.text_shadow.clone();
+    }
+    if fl.text_stroke_width != base.text_stroke_width {
+        merged.text_stroke_width = fl.text_stroke_width;
+    }
+    if fl.text_stroke_color != base.text_stroke_color {
+        merged.text_stroke_color = fl.text_stroke_color;
+    }
+    if fl.text_decoration != base.text_decoration {
+        merged.text_decoration = fl.text_decoration;
+    }
+    if fl.decoration_color != base.decoration_color {
+        merged.decoration_color = fl.decoration_color;
+    }
+    if fl.decoration_style != base.decoration_style {
+        merged.decoration_style = fl.decoration_style;
+    }
+    if fl.decoration_thickness != base.decoration_thickness {
+        merged.decoration_thickness = fl.decoration_thickness;
+    }
+    if fl.font_size != base.font_size {
+        merged.font_size = fl.font_size;
+    }
+    if fl.line_height != base.line_height {
+        merged.line_height = fl.line_height;
+    }
+    if fl.font_weight != base.font_weight {
+        merged.font_weight = fl.font_weight;
+    }
+    if fl.font_style != base.font_style {
+        merged.font_style = fl.font_style;
+    }
+    if fl.font_family != base.font_family {
+        merged.font_family = fl.font_family.clone();
+    }
+    if fl.font_stretch != base.font_stretch {
+        merged.font_stretch = fl.font_stretch;
+    }
+    if fl.font_size_adjust != base.font_size_adjust {
+        merged.font_size_adjust = fl.font_size_adjust;
+    }
+    if fl.caps != base.caps {
+        merged.caps = fl.caps;
+    }
+    if fl.font_feature_settings != base.font_feature_settings {
+        merged.font_feature_settings = fl.font_feature_settings.clone();
+    }
+    if fl.font_kerning != base.font_kerning {
+        merged.font_kerning = fl.font_kerning;
+    }
+    if fl.font_variant_ligatures != base.font_variant_ligatures {
+        merged.font_variant_ligatures = fl.font_variant_ligatures.clone();
+    }
+    if fl.font_variant_numeric != base.font_variant_numeric {
+        merged.font_variant_numeric = fl.font_variant_numeric.clone();
+    }
+    if fl.font_variant_east_asian != base.font_variant_east_asian {
+        merged.font_variant_east_asian = fl.font_variant_east_asian.clone();
+    }
+    if fl.font_variant_position != base.font_variant_position {
+        merged.font_variant_position = fl.font_variant_position.clone();
+    }
+    if fl.font_variation_settings != base.font_variation_settings {
+        merged.font_variation_settings = fl.font_variation_settings.clone();
+    }
+    if fl.text_transform != base.text_transform {
+        merged.text_transform = fl.text_transform;
+    }
+    if fl.letter_spacing != base.letter_spacing {
+        merged.letter_spacing = fl.letter_spacing;
+    }
+    if fl.word_spacing != base.word_spacing {
+        merged.word_spacing = fl.word_spacing;
+    }
+    if fl.vertical_align != base.vertical_align {
+        merged.vertical_align = fl.vertical_align;
+    }
+    merged
 }
 
 /// The first letters that `rules` have a look for.

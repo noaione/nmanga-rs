@@ -486,6 +486,13 @@ pub struct Layout<'a> {
     flow: (f64, f64),
     /// How many boxes around are laid out again as they are not where they were expected.
     again: usize,
+    /// Temporary style and font-stack overrides active while laying out line 1 of a `::first-line`.
+    fl_overrides: Option<FlOverrides>,
+}
+
+struct FlOverrides {
+    styles: HashMap<usize, Rc<Style>>,
+    stacks: HashMap<usize, Rc<Stack>>,
 }
 
 /// The mark next to each character of a text.
@@ -524,6 +531,7 @@ impl<'a> Layout<'a> {
             floats: Vec::new(),
             flow: (0.0, 0.0),
             again: 0,
+            fl_overrides: None,
         }
     }
 
@@ -623,6 +631,11 @@ impl<'a> Layout<'a> {
     }
 
     fn style(&self, node: usize) -> Rc<Style> {
+        if let Some(ov) = &self.fl_overrides
+            && let Some(style) = ov.styles.get(&node)
+        {
+            return Rc::clone(style);
+        }
         self.styles[node].clone().unwrap_or_default()
     }
 
@@ -2156,6 +2169,21 @@ impl<'a> Layout<'a> {
     }
 
     fn stack(&mut self, node: usize) -> Result<Rc<Stack>, PaintError> {
+        if let Some(ov) = &self.fl_overrides {
+            if let Some(stack) = ov.stacks.get(&node) {
+                return Ok(Rc::clone(stack));
+            }
+            let (style, kind) = (self.style(node), self.text_kind(node));
+            let stack = self
+                .book
+                .fonts
+                .stack(&style, kind, self.book.faces, self.book.files)?;
+            let stack = Rc::new(stack);
+            if let Some(ov) = &mut self.fl_overrides {
+                ov.stacks.insert(node, Rc::clone(&stack));
+            }
+            return Ok(stack);
+        }
         if let Some(stack) = self.stacks.get(&node) {
             return Ok(Rc::clone(stack));
         }
@@ -2186,6 +2214,7 @@ impl<'a> Layout<'a> {
     ) -> Result<Rc<Units>, PaintError> {
         let first = nodes.first().copied().unwrap_or(container);
         if splits.is_empty()
+            && self.fl_overrides.is_none()
             && let Some(units) = self.units.get(&first)
         {
             return Ok(Rc::clone(units));
@@ -2250,7 +2279,7 @@ impl<'a> Layout<'a> {
             all: units,
             splits: splits.to_vec(),
         });
-        if splits.is_empty() {
+        if splits.is_empty() && self.fl_overrides.is_none() {
             self.units.insert(first, Rc::clone(&units));
         }
         Ok(units)
@@ -3107,16 +3136,54 @@ impl<'a> Layout<'a> {
                 atoms.insert(node, self.atom(node, width, height)?);
             }
         }
-        self.rows(container, &units, atoms, width, place, before)
+        self.rows(
+            container, nodes, splits, &units, atoms, width, height, place, before,
+        )
+    }
+
+    fn collect_fl_overrides(
+        &self,
+        container: usize,
+        nodes: &[usize],
+        fl: &Style,
+        base: &Style,
+    ) -> HashMap<usize, Rc<Style>> {
+        let mut map = HashMap::new();
+        map.insert(
+            container,
+            Rc::new(crate::style::merge_first_line(base, fl, base)),
+        );
+        let mut stack: Vec<usize> = nodes.to_vec();
+        while let Some(node) = stack.pop() {
+            if let Some(element) = self.document.element(node) {
+                if element.name == "::first-letter" {
+                    continue;
+                }
+                let node_style = self.styles[node].as_deref().unwrap_or(base);
+                if node_style.is_out() || self.is_float(node) || self.is_block(node) {
+                    continue;
+                }
+                map.insert(
+                    node,
+                    Rc::new(crate::style::merge_first_line(node_style, fl, base)),
+                );
+                stack.extend(self.children_of(node));
+            }
+        }
+        map
     }
 
     /// The rest of [`Self::lines`], which is apart from it for the same reason as [`Self::in_line`].
+    #[allow(clippy::too_many_arguments)]
     fn rows(
         &mut self,
         container: usize,
+        nodes: &[usize],
+        splits: &[Split],
         units: &Units,
         mut atoms: HashMap<usize, Placed>,
         width: f64,
+        height: Option<f64>,
         place: (f64, f64),
         before: Option<(f64, f64)>,
     ) -> Result<Content, PaintError> {
@@ -3222,6 +3289,298 @@ impl<'a> Layout<'a> {
             false => 0.0,
         };
         let (flow_x, flow_y) = (self.flow.0 + place.0, self.flow.1 + place.1);
+        // Handle `::first-line` with its own shaped units for line 1 when layout properties change.
+        if before.is_none()
+            && let Some(fl) = self.book.first_lines.get(&container).cloned()
+        {
+            let base = self.styles[container].clone().unwrap_or_default();
+            let affects_layout = fl.font_size != base.font_size
+                || fl.font_weight != base.font_weight
+                || fl.font_style != base.font_style
+                || fl.font_family != base.font_family
+                || fl.font_stretch != base.font_stretch
+                || fl.font_size_adjust != base.font_size_adjust
+                || fl.caps != base.caps
+                || fl.font_feature_settings != base.font_feature_settings
+                || fl.font_kerning != base.font_kerning
+                || fl.font_variant_ligatures != base.font_variant_ligatures
+                || fl.font_variant_numeric != base.font_variant_numeric
+                || fl.font_variant_east_asian != base.font_variant_east_asian
+                || fl.font_variant_position != base.font_variant_position
+                || fl.font_variation_settings != base.font_variation_settings
+                || fl.text_transform != base.text_transform
+                || fl.letter_spacing != base.letter_spacing
+                || fl.word_spacing != base.word_spacing
+                || fl.line_height != base.line_height;
+            let _ = height;
+            let overrides = self.collect_fl_overrides(container, nodes, &fl, &base);
+            if !affects_layout {
+                // Paint-only `::first-line` rules (e.g., `text-decoration: underline`) still need
+                // `self.style(node)` overrides while drawing row 0, without re-shaping.
+                let indent = style.text_indent.of(width);
+                let is_edge = |unit: &Unit| matches!(unit, Unit::Open(_) | Unit::Close(_));
+                let first_ne = units.all.iter().position(|unit| !is_edge(unit));
+                if let Some(f) = first_ne
+                    && matches!(units.all[f], Unit::Noted(_))
+                {
+                    sizes[f] = 0.0;
+                }
+                let is_shown = |unit: &Unit| matches!(unit, Unit::Letters(one) if !one.space);
+                if let Some(f) = units.all.iter().position(is_shown)
+                    && let Unit::Letters(letters) = &units.all[f]
+                {
+                    sizes[f] = letters.width + letters.cut;
+                }
+                let mut later = Vec::new();
+                let (room, end, forced) = loop {
+                    let room = self.beside(flow_y + y, high, flow_x, wrap_width);
+                    let (end, forced) = self.line_end(units, &sizes, 0, room.1 - indent);
+                    if !has_floats && self.floats.is_empty() {
+                        break (room, end, forced);
+                    }
+                    let used = |end: usize| -> f64 {
+                        let shown = |at: &usize| match &units.all[*at] {
+                            Unit::Letters(letters) => !letters.space,
+                            Unit::Atom(_) | Unit::Picture(_) => true,
+                            _ => false,
+                        };
+                        let last = (0..end).rfind(shown);
+                        last.map_or(0.0, |last| sizes[0..=last].iter().sum())
+                    };
+                    let mut next = units.all[..end].iter().enumerate().skip(floated);
+                    let next = next.find_map(|(at, unit)| match unit {
+                        Unit::Float(node) => Some((at, *node)),
+                        _ => None,
+                    });
+                    if let Some((at, node)) = next {
+                        floated = at + 1;
+                        if let Some(atom) = atoms.remove(&node) {
+                            let used = used(at);
+                            let wide_f = self.atom_width(node, &atom, width);
+                            if used == 0.0
+                                || later.is_empty() && used + wide_f <= room.1 - indent + TINY
+                            {
+                                self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
+                            } else {
+                                later.push((node, atom));
+                            }
+                        }
+                        continue;
+                    }
+                    match room.2 {
+                        Some(next) if used(end) > room.1 - indent + TINY => y = next - flow_y,
+                        _ => break (room, end, forced),
+                    }
+                };
+                let last = units.all[..end].iter().rposition(|u| !is_edge(u));
+                if let Some(l) = last
+                    && matches!(units.all[l], Unit::Note(_))
+                {
+                    sizes[l] = 0.0;
+                }
+                let line = Row {
+                    container,
+                    units: &units.all[..end],
+                    sizes: &sizes[..end],
+                    splits: &units.splits,
+                    width,
+                    room: if has_floats || !self.floats.is_empty() {
+                        room.1
+                    } else {
+                        width
+                    },
+                    indent,
+                    last: forced || end == units.all.len(),
+                    place: (room.0 - self.flow.0, place.1 + y),
+                    before: None,
+                };
+                self.fl_overrides = Some(FlOverrides {
+                    styles: overrides,
+                    stacks: HashMap::new(),
+                });
+                y += self.row(&line, &mut atoms, &mut open, &mut out)?;
+                self.fl_overrides = None;
+                for (node, atom) in later {
+                    self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
+                }
+                if let Some(Unit::Break(sides)) = units.all[..end].last() {
+                    y = y.max(self.floats_end(*sides) - flow_y);
+                }
+                start = end;
+            } else {
+                self.fl_overrides = Some(FlOverrides {
+                    styles: overrides,
+                    stacks: HashMap::new(),
+                });
+                let fl_units = self.units(container, nodes, splits)?;
+                let mut fl_sizes: Vec<f64> = fl_units
+                    .all
+                    .iter()
+                    .map(|unit| match unit {
+                        Unit::Open(node) => {
+                            let show = self.style(*node).box_decoration_break
+                                == BoxDecorationBreak::Clone
+                                || fl_units
+                                    .splits
+                                    .iter()
+                                    .find(|s| s.node == *node)
+                                    .is_none_or(|s| s.first);
+                            if show {
+                                self.side(*node, width, true)
+                            } else {
+                                0.0
+                            }
+                        }
+                        Unit::Close(node) => {
+                            let show = self.style(*node).box_decoration_break
+                                == BoxDecorationBreak::Clone
+                                || fl_units
+                                    .splits
+                                    .iter()
+                                    .find(|s| s.node == *node)
+                                    .is_none_or(|s| s.last);
+                            if show {
+                                self.side(*node, width, false)
+                            } else {
+                                0.0
+                            }
+                        }
+                        Unit::Letters(letters) => letters.width,
+                        Unit::Atom(node) => atoms
+                            .get(node)
+                            .map_or(0.0, |atom| self.atom_width(*node, atom, width)),
+                        Unit::Picture(pic) => pic.width,
+                        Unit::Noted(size) => *size,
+                        Unit::Note(note) => {
+                            let note_style = self.style(note.node);
+                            if note_style.ruby_position == RubyPosition::InterCharacter {
+                                note_style.em()
+                            } else {
+                                -note.less
+                            }
+                        }
+                        Unit::Break(_) | Unit::Free(_) | Unit::Float(_) | Unit::Text(..) => 0.0,
+                    })
+                    .collect();
+                let indent = style.text_indent.of(width);
+                let is_edge = |unit: &Unit| matches!(unit, Unit::Open(_) | Unit::Close(_));
+                let first_ne = fl_units.all.iter().position(|unit| !is_edge(unit));
+                if let Some(f) = first_ne
+                    && matches!(fl_units.all[f], Unit::Noted(_))
+                {
+                    fl_sizes[f] = 0.0;
+                }
+                let is_shown = |unit: &Unit| matches!(unit, Unit::Letters(one) if !one.space);
+                if let Some(f) = fl_units.all.iter().position(is_shown)
+                    && let Unit::Letters(letters) = &fl_units.all[f]
+                {
+                    fl_sizes[f] = letters.width + letters.cut;
+                }
+                let mut later = Vec::new();
+                let fl_high = match has_floats || !self.floats.is_empty() {
+                    true => {
+                        let (strut, _) = self.heights(container, container)?;
+                        strut.ascent + strut.descent
+                    }
+                    false => 0.0,
+                };
+                let (room, fl_end, forced) = loop {
+                    let room = self.beside(flow_y + y, fl_high, flow_x, wrap_width);
+                    let (end, forced) = self.line_end(&fl_units, &fl_sizes, 0, room.1 - indent);
+                    if !has_floats && self.floats.is_empty() {
+                        break (room, end, forced);
+                    }
+                    let used = |end: usize| -> f64 {
+                        let shown = |at: &usize| match &fl_units.all[*at] {
+                            Unit::Letters(letters) => !letters.space,
+                            Unit::Atom(_) | Unit::Picture(_) => true,
+                            _ => false,
+                        };
+                        let last = (0..end).rfind(shown);
+                        last.map_or(0.0, |last| fl_sizes[0..=last].iter().sum())
+                    };
+                    let mut next = fl_units.all[..end].iter().enumerate().skip(floated);
+                    let next = next.find_map(|(at, unit)| match unit {
+                        Unit::Float(node) => Some((at, *node)),
+                        _ => None,
+                    });
+                    if let Some((at, node)) = next {
+                        floated = at + 1;
+                        if let Some(atom) = atoms.remove(&node) {
+                            let used = used(at);
+                            let wide_f = self.atom_width(node, &atom, width);
+                            if used == 0.0
+                                || later.is_empty() && used + wide_f <= room.1 - indent + TINY
+                            {
+                                self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
+                            } else {
+                                later.push((node, atom));
+                            }
+                        }
+                        continue;
+                    }
+                    match room.2 {
+                        Some(next) if used(end) > room.1 - indent + TINY => y = next - flow_y,
+                        _ => break (room, end, forced),
+                    }
+                };
+                let last = fl_units.all[..fl_end].iter().rposition(|u| !is_edge(u));
+                if let Some(l) = last
+                    && matches!(fl_units.all[l], Unit::Note(_))
+                {
+                    fl_sizes[l] = 0.0;
+                }
+                let line = Row {
+                    container,
+                    units: &fl_units.all[..fl_end],
+                    sizes: &fl_sizes[..fl_end],
+                    splits: &fl_units.splits,
+                    width,
+                    room: if has_floats || !self.floats.is_empty() {
+                        room.1
+                    } else {
+                        width
+                    },
+                    indent,
+                    last: forced || fl_end == fl_units.all.len(),
+                    place: (room.0 - self.flow.0, place.1 + y),
+                    before: None,
+                };
+                y += self.row(&line, &mut atoms, &mut open, &mut out)?;
+                self.fl_overrides = None;
+                for (node, atom) in later {
+                    self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
+                }
+                if let Some(Unit::Break(sides)) = fl_units.all[..fl_end].last() {
+                    y = y.max(self.floats_end(*sides) - flow_y);
+                }
+                start = if fl_units.all.len() == units.all.len() {
+                    fl_end
+                } else {
+                    let is_tok = |u: &Unit| {
+                        matches!(
+                            u,
+                            Unit::Letters(_)
+                                | Unit::Atom(_)
+                                | Unit::Picture(_)
+                                | Unit::Float(_)
+                                | Unit::Break(_)
+                                | Unit::Free(_)
+                        )
+                    };
+                    let want = fl_units.all[..fl_end].iter().filter(|u| is_tok(u)).count();
+                    let mut seen = 0;
+                    let mut pos = 0;
+                    while pos < units.all.len() && seen < want {
+                        if is_tok(&units.all[pos]) {
+                            seen += 1;
+                        }
+                        pos += 1;
+                    }
+                    pos
+                };
+            }
+        }
         while start < units.all.len() {
             let indent = if start == 0 {
                 style.text_indent.of(width)
@@ -3955,22 +4314,16 @@ impl<'a> Layout<'a> {
                     let (dx, dy) = rel_shift(open);
                     let place = (row.place.0 + x + dx, baseline - height.shift - vshift + dy);
                     let style = if out.first.is_none()
+                        && self.fl_overrides.is_none()
                         && let Some(fl) = self.book.first_lines.get(&row.container)
                     {
+                        let base = self.style(row.container);
                         Rc::clone(fl_cache.entry(letters.node).or_insert_with(|| {
-                            let mut merged = Style::clone(&self.style(letters.node));
-                            merged.color = fl.color;
-                            merged.text_fill_color = fl.text_fill_color;
-                            merged.text_shadow = fl.text_shadow.clone();
-                            merged.text_stroke_width = fl.text_stroke_width;
-                            merged.text_stroke_color = fl.text_stroke_color;
-                            merged.text_decoration = fl.text_decoration;
-                            merged.decoration_color = fl.decoration_color;
-                            merged.decoration_style = fl.decoration_style;
-                            merged.decoration_thickness = fl.decoration_thickness;
-                            merged.font_weight = fl.font_weight;
-                            merged.font_style = fl.font_style;
-                            Rc::new(merged)
+                            Rc::new(crate::style::merge_first_line(
+                                &self.style(letters.node),
+                                fl,
+                                &base,
+                            ))
                         }))
                     } else {
                         self.style(letters.node)
