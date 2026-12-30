@@ -185,6 +185,8 @@ struct Notes {
     above: f64,
     /// Less than 0 if there is room that others can use.
     below: f64,
+    /// Whether the first line is in a box in this one. It does not get the room of the line before.
+    is_deep: bool,
 }
 
 /// Where a small text next to another one is, from the baseline of that.
@@ -357,6 +359,8 @@ pub struct Layout<'a> {
     widths: HashMap<usize, (f64, f64)>,
     /// What the marks next to the text of an element look like.
     marks: HashMap<usize, Rc<Mark>>,
+    /// How far the notes before the next block go down, and the margin after them.
+    near: (f64, Margin),
 }
 
 /// The mark next to each character of a text.
@@ -386,6 +390,7 @@ impl<'a> Layout<'a> {
             stacks: HashMap::new(),
             widths: HashMap::new(),
             marks: HashMap::new(),
+            near: Default::default(),
         }
     }
 
@@ -555,6 +560,7 @@ impl<'a> Layout<'a> {
         width: f64,
         height: Option<f64>,
     ) -> Result<Placed, PaintError> {
+        let (below, margin) = std::mem::take(&mut self.near);
         let style = self.style(node);
         let [_, right, _, left] = style.margin();
         let edges = Edges::of(&style, width);
@@ -597,7 +603,14 @@ impl<'a> Layout<'a> {
         );
         let mut content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
-            None => self.content(node, inside, own, &edges, collapse)?,
+            None => {
+                // What is before a border is not next to the first line.
+                let near = match edges.border[0] == 0.0 && !apart {
+                    true => (below.min(0.0), margin.and(Margin::of(margin_top))),
+                    false => Default::default(),
+                };
+                self.content(node, inside, own, &edges, collapse, near)?
+            }
         };
         if style.display == Display::ListItem {
             self.mark(node, &edges, &mut content)?;
@@ -605,6 +618,11 @@ impl<'a> Layout<'a> {
         let tall = own.filter(|_| !is_table).unwrap_or(content.height);
         let tall = self.limit_height(&style, &edges, tall, height);
         let empty = content.empty && !apart && tall == 0.0 && edges.high() == 0.0;
+        if apart {
+            content.notes.below = 0.0;
+        } else if content.notes.below < 0.0 {
+            content.notes.below = (content.notes.below - (tall - content.height)).min(0.0);
+        }
 
         let mut rect = Rect {
             x,
@@ -841,7 +859,14 @@ impl<'a> Layout<'a> {
         let own = own.or(between);
         let mut content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
-            None => self.content(node, inside, own, &edges, (false, false))?,
+            None => self.content(
+                node,
+                inside,
+                own,
+                &edges,
+                (false, false),
+                Default::default(),
+            )?,
         };
         let tall = own.filter(|_| !is_table).unwrap_or(content.height);
         let tall = self.limit_height(&style, &edges, tall, height);
@@ -915,7 +940,14 @@ impl<'a> Layout<'a> {
         let own = replaced.map(|(_, height)| height).or(own);
         let content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
-            None => self.content(node, inside, own, &edges, (false, false))?,
+            None => self.content(
+                node,
+                inside,
+                own,
+                &edges,
+                (false, false),
+                Default::default(),
+            )?,
         };
         self.in_line(node, (width, height), &edges, (inside, own), content)
     }
@@ -1067,7 +1099,8 @@ impl<'a> Layout<'a> {
     }
 
     /// Everything in a box whose inside is `width` wide. `collapse` is whether the margins of the first
-    /// and last box in it go outside of it.
+    /// and last box in it go outside of it. `near` is the room of the notes before it, which is less than
+    /// 0, and the margin.
     fn content(
         &mut self,
         node: usize,
@@ -1075,6 +1108,7 @@ impl<'a> Layout<'a> {
         height: Option<f64>,
         edges: &Edges,
         collapse: (bool, bool),
+        near: (f64, Margin),
     ) -> Result<Content, PaintError> {
         let style = self.style(node);
         if style.clips() && style.is_round() {
@@ -1091,23 +1125,37 @@ impl<'a> Layout<'a> {
         let mut y = 0.0;
         let mut margin = Margin::default();
         // How far the notes of the last line go down.
-        let mut below = 0.0;
+        let mut below: f64 = 0.0;
+        let mut is_lines = true;
+        // An empty box has no room, and hides that of the line before.
+        let mut has_room = true;
         for child in self.children(node)? {
             match child {
                 Child::Block(child) => {
+                    is_lines = false;
+                    self.near = match (out.empty, collapse.0) {
+                        (true, true) => (0.0, near.1.and(margin)),
+                        (true, false) => Default::default(),
+                        (false, _) => (below, margin),
+                    };
                     let mut placed = match is_table(self.style(child).display) {
                         true => self.table_block(child, width, height),
                         false => self.block(child, width, height),
                     }?;
                     let start = margin.and(placed.top);
+                    has_room = !placed.empty;
                     if placed.empty {
                         margin = start.and(placed.bottom);
                     } else {
                         if out.empty && collapse.0 {
                             out.top = start;
                             out.notes.above = placed.notes.above;
+                            out.notes.is_deep = true;
                         } else {
                             let room = start.sum();
+                            if placed.notes.is_deep {
+                                below = below.max(0.0);
+                            }
                             y += room + pushed(below, room, placed.notes.above);
                         }
                         out.empty = false;
@@ -1151,8 +1199,11 @@ impl<'a> Layout<'a> {
                     } else {
                         margin.sum()
                     };
-                    let gap = start + if out.empty { edges.padding[0] } else { 0.0 };
-                    let before = (!out.empty || !collapse.0).then_some((below, gap));
+                    let before = match (out.empty, collapse.0) {
+                        (true, true) => None,
+                        (true, false) => Some((near.0, near.1.sum() + start + edges.padding[0])),
+                        (false, _) => Some((below, start)),
+                    };
                     let place = (left, top + y + start);
                     let lines = self.lines(node, &nodes, (width, height), place, before)?;
                     out.free.extend(lines.free);
@@ -1164,6 +1215,7 @@ impl<'a> Layout<'a> {
                         out.notes.above = lines.notes.above;
                     }
                     below = lines.notes.below;
+                    has_room = true;
                     y += start + lines.height;
                     margin = Margin::default();
                     out.empty = false;
@@ -1177,12 +1229,21 @@ impl<'a> Layout<'a> {
             out.top = margin;
         } else if collapse.1 {
             out.bottom = margin;
-            // The room in a box with an edge is only for what is in it.
-            let is_open = edges.high() == 0.0;
-            out.notes.below = if is_open { below } else { below.max(0.0) };
+            out.notes.below = below;
+            if below < 0.0 {
+                out.notes.below = if has_room {
+                    (below + edges.top()).min(0.0)
+                } else {
+                    0.0
+                };
+            }
         } else {
-            let room = margin.sum();
-            y += room + (below - edges.padding[2]).max(0.0);
+            let (room, padding) = (margin.sum(), edges.padding[2]);
+            // Notes only go into the padding if there are just lines in the box.
+            y += room + (below - if is_lines { padding } else { 0.0 }).max(0.0);
+            if below <= 0.0 && has_room && edges.border[2] == 0.0 {
+                out.notes.below = (below - room - padding + edges.top()).min(0.0);
+            }
         }
         out.height = y.max(0.0);
         Ok(out)

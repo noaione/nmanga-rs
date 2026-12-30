@@ -1173,6 +1173,34 @@ fn notes_are_next_to_their_text() {
         places("", &body),
         "一 0,1; 二 0,16; い 2.5,11 5x5; 三 0,28; う 2.5,38 5x5; 四 0,43"
     );
+    // What is free between two lines is for them too, if nothing is between that. All as in Chromium.
+    let above = note("二", "い");
+    let below = note("二", "い").replace("<ruby", "<ruby style='ruby-position: under'");
+    for (body, expected) in [
+        (format!("<p class='a'>一</p><p>{above}</p>"), 20),
+        (format!("<p class='a'>一</p><div><p>{above}</p></div>"), 25),
+        (
+            format!("<p class='a'>一</p><div class='b'>{above}</div>"),
+            22,
+        ),
+        (
+            format!("<p class='a'>一</p><div class='b'><p>{above}</p></div>"),
+            27,
+        ),
+        (format!("<p class='a c'>一</p><p>{above}</p>"), 25),
+        (format!("<div class='b'>一</div><p>{above}</p>"), 19),
+        (format!("<div class='b'>{below}</div><p>三</p>"), 17),
+        (format!("<div class='b'><p>{below}</p></div><p>三</p>"), 19),
+    ] {
+        let css = "p { height: auto } body { line-height: 10px } .a { line-height: 20px } \
+            .b { padding: 2px 0 } .c { overflow: hidden }";
+        let all = places(css, &body);
+        let last = if body.contains('三') { "三" } else { "二" };
+        assert!(
+            all.contains(&format!("{last} 0,{expected}")),
+            "{body}: {all}"
+        );
+    }
     // A large letter does not.
     let body = "<p>一<br/><span style='font-size: 20px; line-height: 10px'>二</span><br/>三</p>";
     assert_eq!(places("", body), "一 0,5; 二 0,16 20x20; 三 0,45");

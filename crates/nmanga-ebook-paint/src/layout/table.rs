@@ -849,7 +849,14 @@ impl Layout<'_> {
         let edges = Edges::of(&style, 0.0);
         let own = self.own_height(&style, &edges, None);
         let inside = (width - edges.wide()).max(0.0);
-        let content = self.content(cell.node, inside, own, &edges, (false, false))?;
+        let content = self.content(
+            cell.node,
+            inside,
+            own,
+            &edges,
+            (false, false),
+            Default::default(),
+        )?;
         let tall = own.unwrap_or(0.0).max(content.height);
         let tall = self
             .limit_height(&style, &edges, tall, None)
