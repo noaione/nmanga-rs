@@ -734,7 +734,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
             .iter()
             .any(|one| lower.contains(one)),
         "counter-reset" => lower.contains("reversed("),
-        "position" => has(&["sticky"]),
         "align-items" | "align-self" | "justify-items" | "justify-self" | "place-items"
         | "place-self" => has(&["last", "anchor-center"]),
         "grid" | "grid-template" | "grid-template-columns" | "grid-template-rows" => {
@@ -1080,7 +1079,9 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "counter-increment" => Set::CounterIncrement(counters(input, 1)?),
         "counter-set" => Set::CounterTo(counters(input, 0)?),
         "quotes" => Set::Quotes(quotes(input)?),
-        "position" => Set::Position(word(input, Position::parse)?),
+        "position" => Set::Position(word(input, |word| {
+            Position::parse(word.strip_prefix("-webkit-").unwrap_or(word))
+        })?),
         // Text only goes from the left to the right.
         "float" => Set::Float(word(input, |word| match word {
             "inline-start" => Some(Float::Left),

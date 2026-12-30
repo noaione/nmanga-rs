@@ -3,6 +3,7 @@
 //! All sizes are in CSS pixels, and each place is from the corner of the box around it.
 
 mod flex;
+mod sticky;
 pub mod table;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -521,6 +522,7 @@ impl<'a> Layout<'a> {
             page.pieces.push(Piece::Block(placed));
             free.extend(more);
         }
+        self.stick(&mut page)?;
         Ok(page)
     }
 
@@ -1789,6 +1791,11 @@ impl<'a> Layout<'a> {
             let (x, y) = moved(&style, 0.0, None);
             if style.position == Position::Relative && (x, y) != (0.0, 0.0) {
                 return Err(self.unsupported(node, "`position: relative` in a line"));
+            }
+            let sides = [style.top, style.right, style.bottom, style.left];
+            let is_moved = sides.into_iter().any(|side| side.is_some());
+            if style.position == Position::Sticky && is_moved && !self.book.flows {
+                return Err(self.unsupported(node, "`position: sticky` in a line"));
             }
             units.push(Unit::Open(node));
             if style.display == Display::Ruby {

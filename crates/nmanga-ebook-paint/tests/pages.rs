@@ -2428,3 +2428,44 @@ fn pages_end_between_rows_of_flex() {
         .map(|error| error.to_string());
     assert!(error.is_some_and(|error| error.contains("`flex` or `grid` is higher")));
 }
+
+#[test]
+fn sticky_boxes_keep_away_from_the_edges_of_a_page() {
+    let css = "p { height: auto; position: sticky } div { height: 40px }";
+    for (style, expected) in [
+        ("", "あ 0,5; い 0,45"),
+        ("top: 10px", "あ 0,15; い 0,45"),
+        ("top: 10px; left: 30px; width: 10px", "あ 30,15; い 30,45"),
+        // It stays in the box around it.
+        ("top: 90px", "あ 0,25; い 0,65"),
+        ("bottom: 50px", "あ 0,5; い 0,45"),
+        ("position: -webkit-sticky; top: 10px", "あ 0,15; い 0,45"),
+    ] {
+        let body = "<div><p>あ</p></div><div><p>い</p></div>";
+        assert_eq!(
+            places(&format!("{css} p {{ {style} }}"), body),
+            expected,
+            "{style}"
+        );
+    }
+    let body = "<div style='height: 60px'>あ<br/>い<p style='bottom: 60px'>う</p></div>";
+    assert_eq!(places(css, body), "あ 0,5; い 0,25; う 0,25");
+    let body =
+        "<div style='display: flex; justify-content: end'><p style='right: 20px'>あ</p></div>";
+    assert_eq!(places(css, body), "あ 70,5");
+    // Only what scrolls is a page for what is in it.
+    let body = "<div/><div style='overflow: hidden'><p style='top: 10px'>あ<i>い</i></p></div>";
+    let moved = format!("{css} i {{ position: absolute; bottom: 0; right: 0 }}");
+    assert_eq!(places(&moved, body), "あ 0,55; い 90,55");
+
+    // Nobody scrolls a novel.
+    let pages = flow(
+        "p { position: sticky; top: 50px }",
+        "<p>a <b style='position: sticky; top: 1px'>b</b></p>",
+    );
+    let first = &pages.unwrap()[0].words[0];
+    assert_eq!((first.text.as_str(), first.y), ("a", 25.0));
+    let error = draw("", "<p>a <b style='position: sticky; top: 1px'>b</b></p>").err();
+    let error = error.map(|error| error.to_string());
+    assert!(error.is_some_and(|error| error.contains("`position: sticky` in a line")));
+}

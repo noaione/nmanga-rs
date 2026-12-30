@@ -251,7 +251,7 @@ words! {
     TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
     /// `alternate` only does something for a second one.
     RubyPosition { "over" Over, "alternate" Alternate, "under" Under }
-    Position { "static" Static, "relative" Relative, "absolute" Absolute, "fixed" Fixed }
+    Position { "static" Static, "relative" Relative, "absolute" Absolute, "fixed" Fixed, "sticky" Sticky }
     BoxSizing { "content-box" Content, "border-box" Border }
     /// A page does not scroll, so everything that is not visible is only cut off.
     Overflow { "visible" Visible, "hidden" Hidden, "clip" Clip, "auto" Auto, "scroll" Scroll }
