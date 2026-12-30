@@ -433,6 +433,8 @@ pub enum Say {
     },
     /// The number of a counter, or those of all with that name and a text between them.
     Counter(Rc<str>, Option<Rc<str>>, ListStyle),
+    /// An image from `url(...)`.
+    Image(BgImage),
 }
 
 impl Compute for Rc<[Say]> {}
@@ -902,6 +904,7 @@ properties! {
     "hyphens" Hyphens hyphens: Hyphens = Hyphens::Manual, true;
     "list-style-type" ListStyle list_style: ListStyle = ListStyle::Disc, true;
     "list-style-position" ListPlace list_place: ListPlace = ListPlace::Outside, true;
+    "list-style-image" ListStyleImage list_style_image: Option<BgImage> = None, true;
     "border-collapse" BorderCollapse border_collapse: Collapse = Collapse::Separate, true;
     "border-spacing" BorderSpacing border_spacing: [Length; 2] = [ZERO; 2], true;
     "caption-side" CaptionSide caption_side: CaptionSide = CaptionSide::Top, true;
@@ -1475,6 +1478,7 @@ pub fn styles(
             }
         }
         let is_letter = element.name == "::first-letter";
+        let is_marker = element.name == "::marker";
         if is_letter {
             // Only `float` makes it more than a part of its line.
             style.display = Display::Inline;
@@ -1484,6 +1488,7 @@ pub fn styles(
         }
         let is_empty = element.is_generated()
             && !is_letter
+            && !is_marker
             && style.content.is_none()
             && !unsupported.contains_key("content");
         // Such an element has nothing in it that could be there without it.
@@ -1656,6 +1661,90 @@ pub fn generate(document: Document, rules: &[Rule]) -> Document {
         let mut all = rules.iter().flat_map(|rule| &rule.selectors);
         !is_drawing && all.any(|one| one.generates(document, at, name)) && !inside_svg(document, at)
     })
+}
+
+/// The `::first-line` style of each block element that has a matching rule.
+pub fn first_lines(
+    document: &Document,
+    rules: &[Rule],
+    styles: &Styles,
+    view: (f64, f64),
+    measure: &Measure,
+) -> HashMap<usize, Rc<Style>> {
+    let mut out = HashMap::new();
+    let fl_rules: Vec<_> = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| rule.selectors.iter().any(|one| one.is_for("::first-line")))
+        .collect();
+    if fl_rules.is_empty() {
+        return out;
+    }
+    let first = Style::default();
+    let root = styles[0].as_deref().unwrap_or(&first);
+    let rem = root.em();
+    for (owner, base) in styles.iter().enumerate().take(document.nodes.len()) {
+        let (Some(base), Some(element)) = (base, document.element(owner)) else {
+            continue;
+        };
+        if element.is_generated() {
+            continue;
+        }
+        let mut found: Vec<(_, &Declaration)> = Vec::new();
+        for &(order, rule) in &fl_rules {
+            let matching = rule
+                .selectors
+                .iter()
+                .filter(|one| one.generates(document, owner, "::first-line"));
+            let Some(best) = matching.max_by_key(|one| one.weight) else {
+                continue;
+            };
+            for one in &rule.declarations {
+                let layer = if one.important {
+                    u32::MAX - rule.layer
+                } else {
+                    rule.layer
+                };
+                found.push(((one.important, rule.origin, layer, best.weight, order), one));
+            }
+        }
+        if found.is_empty() {
+            continue;
+        }
+        found.sort_by_key(|(order, _)| *order);
+        let mut style = Style::clone(base);
+        for (_, decl) in found {
+            style = style.with(&decl.action, decl.flows, base, &first);
+        }
+        let vertical = style.is_vertical();
+        let font = |unit, is_root| match is_root {
+            true => measure(document, 0, unit, root),
+            false => measure(document, owner, unit, base),
+        };
+        let units = Units {
+            em: base.em(),
+            rem,
+            view,
+            vertical,
+            font: &font,
+        };
+        let size = Length::compute(style.font_size, &units).of(base.em());
+        style.font_size = px(size.clamp(0.0, 10_000.0));
+        let own = style.clone();
+        let line = |unit, is_root| match is_root {
+            true => font(unit, true),
+            false => measure(document, owner, unit, &own),
+        };
+        style.compute(&Units {
+            em: own.em(),
+            rem,
+            view,
+            vertical,
+            font: &line,
+        });
+        out.insert(owner, Rc::new(style));
+    }
+    out
 }
 
 /// The first letters that `rules` have a look for.
@@ -1972,6 +2061,7 @@ pub fn say(document: &mut Document, styles: &Styles, language: &str) {
                     }
                     depth = if *open { depth + 1 } else { inside };
                 }
+                Say::Image(_) => {}
             }
         }
         let child = document.nodes[at].children[0];

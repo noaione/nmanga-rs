@@ -55,7 +55,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("font-variation-settings", &["normal"]),
     ("hanging-punctuation", &["none"]),
     ("initial-letter", &["normal"]),
-    ("list-style-image", &["none"]),
     ("mask", &["none"]),
     ("mask-image", &["none"]),
     ("mix-blend-mode", &["normal"]),
@@ -1427,11 +1426,15 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
             ])
         }
         "list-style" => {
-            let (mut style, mut place) = (None, None);
+            let (mut style, mut place, mut image) = (None, None, None);
             while !input.is_exhausted() {
                 // `none` is also what an image can be.
                 if let Ok(found) = input.try_parse(|input| word(input, ListPlace::parse)) {
                     place = Some(found);
+                } else if image.is_none()
+                    && let Ok(found) = input.try_parse(|input| bg_image(input, base))
+                {
+                    image = Some(Some(found));
                 } else {
                     let found = word(input, ListStyle::parse)?;
                     style = style.filter(|&one| one != ListStyle::None).or(Some(found));
@@ -1439,7 +1442,7 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
             }
             let style = one(Set::ListStyle(style.unwrap_or(ListStyle::Disc)));
             let place = one(Set::ListPlace(place.unwrap_or(ListPlace::Outside)));
-            let image = ("list-style-image".to_owned(), Action::Nothing);
+            let image = one(Set::ListStyleImage(image.flatten()));
             Ok(vec![style, place, image])
         }
         _ => Ok(vec![one(longhand(name, input, base)?)]),
@@ -1459,7 +1462,7 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         }
         "caption-side" => Set::CaptionSide(word(input, CaptionSide::parse)?),
         "table-layout" => Set::TableLayout(word(input, TableLayout::parse)?),
-        "content" => Set::Content(content(input)?),
+        "content" => Set::Content(content(input, base)?),
         "counter-reset" => Set::CounterReset(counters(input, 0)?),
         "counter-increment" => Set::CounterIncrement(counters(input, 1)?),
         "counter-set" => Set::CounterTo(counters(input, 0)?),
@@ -1589,6 +1592,13 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
         "list-style-type" => Set::ListStyle(word(input, ListStyle::parse)?),
         "list-style-position" => Set::ListPlace(word(input, ListPlace::parse)?),
+        "list-style-image" => {
+            let none = input.try_parse(|input| input.expect_ident_matching("none"));
+            Set::ListStyleImage(match none {
+                Ok(()) => None,
+                Err(_) => Some(bg_image(input, base)?),
+            })
+        }
         "text-align-last" => {
             let auto = input.try_parse(|input| input.expect_ident_matching("auto"));
             Set::TextAlignLast(match auto {
@@ -2021,7 +2031,7 @@ fn mixed(input: &mut Parser) -> Parsed<Color> {
     Ok(Color::Rgba(found.to_rgba8().to_u8_array()))
 }
 
-fn content(input: &mut Parser) -> Parsed<Option<Rc<[Say]>>> {
+fn content(input: &mut Parser, base: &str) -> Parsed<Option<Rc<[Say]>>> {
     let nothing = |word: &str| matches!(word, "normal" | "none").then_some(());
     if input.try_parse(|input| word(input, nothing)).is_ok() {
         return Ok(None);
@@ -2035,6 +2045,17 @@ fn content(input: &mut Parser) -> Parsed<Option<Rc<[Say]>>> {
         }
         all.push(match input.next()?.clone() {
             Token::QuotedString(text) => Say::Text(text.as_ref().into()),
+            Token::UnquotedUrl(url) => Say::Image(BgImage::Url {
+                link: Rc::from(url.as_ref()),
+                base: Rc::from(base),
+            }),
+            Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+                let url = input.parse_nested_block(|input| Ok(input.expect_string_cloned()?))?;
+                Say::Image(BgImage::Url {
+                    link: Rc::from(url.as_ref()),
+                    base: Rc::from(base),
+                })
+            }
             Token::Function(name) if name.eq_ignore_ascii_case("attr") => {
                 let name = input.parse_nested_block(|input| Ok(input.expect_ident_cloned()?))?;
                 Say::Attribute(name.as_ref().into())
@@ -3336,7 +3357,8 @@ fn pseudo(
         ("before", _) => Some(Simple::Generated("::before")),
         ("after", _) => Some(Simple::Generated("::after")),
         ("first-letter", _) => Some(Simple::Generated("::first-letter")),
-        ("first-line" | "marker", _) => None,
+        ("first-line", _) => Some(Simple::Generated("::first-line")),
+        ("marker", _) => Some(Simple::Generated("::marker")),
         ("first-child", false) => Some(Simple::First),
         ("last-child", false) => Some(Simple::Last),
         ("first-of-type", false) => Some(Simple::Nth {

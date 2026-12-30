@@ -397,7 +397,6 @@ fn a_page_says_what_it_cannot_draw() {
             "<p/>",
             "`linear-gradient` behind vertical text in <p>",
         ),
-        ("p::first-line { color: red }", "<p/>", "the selector"),
         (
             "p::first-letter { rotate: 3deg }",
             "<p>x</p>",
@@ -2550,6 +2549,61 @@ fn block_inside_styled_inline_splits_cleanly() {
         before.x >= 4.0 && after.x < 1.0,
         "before={before:?} after={after:?}"
     );
+}
+
+#[test]
+fn first_line_marker_and_content_images_draw() {
+    // `::first-line` colors only the first line red.
+    let img = draw(
+        "body { margin: 0 } p { margin: 0; width: 45px; font-family: 'f'; font-size: 20px; color: black } p::first-line { background: red } @font-face { font-family: 'f'; src: url('font.ttf') }",
+        "<p>one two three</p>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let red_rows: Vec<usize> = (0..100).filter(|&y| color(&img, 2, y) == RED).collect();
+    assert!(
+        !red_rows.is_empty() && *red_rows.last().unwrap() < 40,
+        "{red_rows:?}"
+    );
+
+    // `::marker` overrides marker text and color.
+    let img = draw(
+        "body { margin: 0 } ul { margin: 0; padding-left: 40px } li { font-family: 'f'; font-size: 20px } li::marker { content: 'X'; color: red } @font-face { font-family: 'f'; src: url('font.ttf') }",
+        "<ul><li>item</li></ul>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (width, height)) = codec::rgb8(&img).unwrap();
+    let has_red_marker = (0..height as usize).any(|y| {
+        (0..40).any(|x| {
+            let at = (y * width as usize + x) * 3;
+            pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50
+        })
+    });
+    assert!(has_red_marker, "custom ::marker did not draw red");
+
+    // `list-style-image` draws an image marker left of the item.
+    let img = draw(
+        "body { margin: 0 } ul { margin: 0; padding-left: 60px } li { list-style-image: url('a.png') }",
+        "<ul><li>item</li></ul>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let has_marker_px = (0..100).any(|y| (0..52).any(|x| color(&img, x, y) != WHITE));
+    assert!(has_marker_px, "list-style-image did not draw");
+
+    // `content: url(...)` draws an image on `::before`.
+    let img = draw(
+        "body { margin: 0 } p { margin: 0 } p::before { content: url('a.png') }",
+        "<p/>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    assert_ne!(color(&img, 20, 30), WHITE);
 }
 
 #[test]

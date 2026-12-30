@@ -352,6 +352,7 @@ impl Painter {
             style::fix_black(&mut styles);
         }
         let vertical = style::turn(document, &mut styles)?;
+        let first_lines = style::first_lines(document, &sheets.rules, &styles, room, &measure);
         let tables = layout::table::tables(document, &mut styles)?;
         let book = Around {
             faces: &sheets.faces,
@@ -361,6 +362,7 @@ impl Painter {
             path,
             language: &self.language,
             flows: inside.is_some(),
+            first_lines: &first_lines,
         };
         let (width, height) = room;
         let view = if vertical {

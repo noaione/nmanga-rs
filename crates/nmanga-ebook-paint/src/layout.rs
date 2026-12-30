@@ -23,7 +23,7 @@ use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
     Auto, BgImage, BoxSizing, Caps, Case, Clear, Color, Display, Float, Hyphens, Length, LineBreak,
     LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition,
-    SkipInk, Style, Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit,
+    Say, SkipInk, Style, Styles, TextAlign, TextCombine, TextOrientation, Unit as LengthUnit,
     VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
@@ -421,6 +421,8 @@ pub struct Around<'a> {
     pub language: &'a str,
     /// Whether the text goes on as many pages as it needs, so the document has no size.
     pub flows: bool,
+    /// `::first-line` styles keyed by block element node.
+    pub first_lines: &'a HashMap<usize, Rc<Style>>,
 }
 
 /// What a file that is an image has in it.
@@ -553,6 +555,9 @@ impl<'a> Layout<'a> {
                     needed.push((node, Rc::clone(base), Rc::clone(link)));
                 }
             }
+            if let Some(BgImage::Url { link, base }) = &style.list_style_image {
+                needed.push((node, Rc::clone(base), Rc::clone(link)));
+            }
         }
         for (node, base, link) in needed {
             let key = (base.to_string(), link.to_string());
@@ -592,8 +597,20 @@ impl<'a> Layout<'a> {
         }
     }
 
+    fn content_image(&self, node: usize) -> Option<(Rc<str>, Rc<str>)> {
+        let element = self.document.element(node)?;
+        if !element.is_generated() {
+            return None;
+        }
+        let content = self.style(node).content.clone()?;
+        match content.as_ref() {
+            [Say::Image(BgImage::Url { link, base })] => Some((Rc::clone(base), Rc::clone(link))),
+            _ => None,
+        }
+    }
+
     fn is_replaced(&self, node: usize) -> bool {
-        matches!(self.name(node), "img" | "svg")
+        matches!(self.name(node), "img" | "svg") || self.content_image(node).is_some()
     }
 
     fn is_float(&self, node: usize) -> bool {
@@ -641,7 +658,14 @@ impl<'a> Layout<'a> {
     /// The children that are there.
     fn children_of(&self, node: usize) -> Vec<usize> {
         let all = self.document.nodes[node].children.iter().copied();
-        all.filter(|&child| self.styles[child].is_some()).collect()
+        all.filter(|&child| {
+            self.styles[child].is_some()
+                && self
+                    .document
+                    .element(child)
+                    .is_none_or(|one| one.name != "::marker")
+        })
+        .collect()
     }
 
     fn is_blank(&self, node: usize) -> bool {
@@ -870,9 +894,24 @@ impl<'a> Layout<'a> {
         edges: &Edges,
         content: &mut Content,
     ) -> Result<(), PaintError> {
-        let style = self.style(node);
+        let marker_node = self.document.nodes[node]
+            .children
+            .iter()
+            .copied()
+            .find(|&child| {
+                self.styles[child].is_some()
+                    && self
+                        .document
+                        .element(child)
+                        .is_some_and(|one| one.name == "::marker")
+            });
+        let style = marker_node.map_or_else(|| self.style(node), |m| self.style(m));
         let kind = style.list_style;
-        if kind == ListStyle::None {
+        let custom_text = marker_node
+            .filter(|&m| self.style(m).content.is_some())
+            .map(|m| self.document.text(m));
+        let custom_image = style.list_style_image.clone();
+        if kind == ListStyle::None && custom_text.is_none() && custom_image.is_none() {
             return Ok(());
         }
         if style.list_place == ListPlace::Inside {
@@ -881,7 +920,7 @@ impl<'a> Layout<'a> {
                 _ => Err(self.unsupported(node, "a marker inside of a list with no line")),
             };
         }
-        let metrics = self.metrics(node)?;
+        let metrics = self.metrics(marker_node.unwrap_or(node))?;
         let (above, below) = leaded(&style, metrics);
         let line = *content.first.get_or_insert(Baseline {
             y: edges.top() + above,
@@ -898,12 +937,38 @@ impl<'a> Layout<'a> {
             content.empty = false;
             content.height = above + below;
         }
-        if matches!(
-            kind,
-            ListStyle::Disc | ListStyle::Circle | ListStyle::Square
-        ) {
+        if let Some(BgImage::Url { link, base }) = custom_image {
+            let from = if base.is_empty() {
+                self.book.path
+            } else {
+                &*base
+            };
+            if let Source::Pixels(image) = self.image_from(node, from, &link)? {
+                let (w, h) = self.size(image);
+                let rect = Rect {
+                    x: left - w - 8.0,
+                    y: baseline - h,
+                    width: w,
+                    height: h,
+                };
+                let pic = Piece::Picture(Picture {
+                    image,
+                    rect,
+                    clip: None,
+                });
+                return self.put_marker(&style, vec![pic], line, content);
+            }
+        }
+        if custom_text.is_none()
+            && matches!(
+                kind,
+                ListStyle::Disc | ListStyle::Circle | ListStyle::Square
+            )
+        {
             // The sizes are those of Chromium.
-            let ascent = self.stack(node)?[0].metrics(style.em()).ascent;
+            let ascent = self.stack(marker_node.unwrap_or(node))?[0]
+                .metrics(style.em())
+                .ascent;
             let part = (ascent * 2.0 / 3.0).floor();
             let side = ((part + 1.0) / 2.0).floor();
             let rect = Rect {
@@ -915,7 +980,9 @@ impl<'a> Layout<'a> {
             let dot = Piece::Dot(Rc::clone(&style), kind, rect);
             return self.put_marker(&style, vec![dot], line, content);
         }
-        let units = self.shaped(vec![Unit::Text(node, self.number(node, kind))])?;
+        let owner = marker_node.unwrap_or(node);
+        let label = custom_text.unwrap_or_else(|| self.number(node, kind));
+        let units = self.shaped(vec![Unit::Text(owner, label)])?;
         let letters = units.iter().filter_map(|unit| match unit {
             Unit::Letters(letters) => Some(letters),
             _ => None,
@@ -924,7 +991,7 @@ impl<'a> Layout<'a> {
         let mut marker = Vec::new();
         let mut x = left - letters.clone().map(|one| one.width).sum::<f64>();
         for one in letters {
-            self.write(node, one, &style, (x, baseline), &mut marker)?;
+            self.write(owner, one, &style, (x, baseline), &mut marker)?;
             x += one.width;
         }
         // It is not a part of the text of the book.
@@ -3239,7 +3306,25 @@ impl<'a> Layout<'a> {
                     }
                     let (dx, dy) = rel_shift(open);
                     let place = (row.place.0 + x + dx, baseline - height.shift - vshift + dy);
-                    let style = self.style(letters.node);
+                    let style = if out.first.is_none()
+                        && let Some(fl) = self.book.first_lines.get(&row.container)
+                    {
+                        let mut merged = Style::clone(&self.style(letters.node));
+                        merged.color = fl.color;
+                        merged.text_fill_color = fl.text_fill_color;
+                        merged.text_shadow = fl.text_shadow.clone();
+                        merged.text_stroke_width = fl.text_stroke_width;
+                        merged.text_stroke_color = fl.text_stroke_color;
+                        merged.text_decoration = fl.text_decoration;
+                        merged.decoration_color = fl.decoration_color;
+                        merged.decoration_style = fl.decoration_style;
+                        merged.decoration_thickness = fl.decoration_thickness;
+                        merged.font_weight = fl.font_weight;
+                        merged.font_style = fl.font_style;
+                        Rc::new(merged)
+                    } else {
+                        self.style(letters.node)
+                    };
                     if let Some(sticky) = sticky_node(open) {
                         let mut own = Vec::new();
                         self.write(row.container, letters, &style, place, &mut own)?;
@@ -3316,6 +3401,19 @@ impl<'a> Layout<'a> {
             end + below.max(0.0),
             line.middle,
         ));
+        if out.first.is_none()
+            && let Some(fl) = self.book.first_lines.get(&row.container)
+            && fl.has_background()
+        {
+            let rect = Rect {
+                x: row.place.0 + row.indent,
+                y: start,
+                width: (x - row.indent).max(0.0),
+                height: top + bottom,
+            };
+            out.pieces
+                .push(Piece::Inline(Rc::clone(fl), rect, [0.0; 4]));
+        }
         // The outer elements are behind the inner ones, which end first.
         out.pieces.extend(back.into_iter().rev().flatten());
         out.pieces.extend(front);
@@ -3980,6 +4078,20 @@ impl<'a> Layout<'a> {
         let Some(element) = self.document.element(node) else {
             return Ok((None, None, None));
         };
+        if let Some((base, link)) = self.content_image(node) {
+            let from = if base.is_empty() {
+                self.book.path
+            } else {
+                &*base
+            };
+            return Ok(match self.image_from(node, from, &link)? {
+                Source::Pixels(at) => {
+                    let (width, height) = self.size(at);
+                    (Some(width), Some(height), Some(width / height))
+                }
+                Source::Svg(found) => svg::natural(&found),
+            });
+        }
         if element.name == "img" {
             let link = element.get("src").unwrap_or_default();
             return Ok(match self.image(node, link)? {
@@ -4106,7 +4218,27 @@ impl<'a> Layout<'a> {
             false => place,
         };
         let mut pieces = Vec::new();
-        if let Some(element) = self.document.element(node) {
+        if let Some((base, link)) = self.content_image(node) {
+            let from = if base.is_empty() {
+                self.book.path
+            } else {
+                &*base
+            };
+            let fit = self.style(node).object_fit;
+            match self.image_from(node, from, &link)? {
+                Source::Pixels(image) => {
+                    let rect = fitted(self.size(image), area, fit);
+                    let clip = (fit != ObjectFit::Fill).then_some(area);
+                    pieces.push(Piece::Picture(Picture { image, rect, clip }));
+                }
+                Source::Svg(found) => {
+                    let rect = fitted(svg::size_of(&found), area, fit);
+                    let size = (rect.width, rect.height);
+                    let drawing = Svg::of_file(&found, &link, size, self.svg_book(node))?;
+                    pieces.push(Piece::Svg(Rc::new(drawing), rect, area));
+                }
+            }
+        } else if let Some(element) = self.document.element(node) {
             if element.name == "img" {
                 let link = element.get("src").unwrap_or_default();
                 let fit = self.style(node).object_fit;

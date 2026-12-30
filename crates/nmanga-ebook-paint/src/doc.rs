@@ -123,12 +123,15 @@ impl Document {
         }
     }
 
-    /// Adds a `::before` and `::after` with a text to each element that `wants` one.
+    /// Adds a `::marker`, `::before` and `::after` with a text to each element that `wants` one.
     pub fn generate(self, wants: impl Fn(&Self, usize, &str) -> bool) -> Self {
-        let mut all: Vec<[bool; 2]> = Vec::with_capacity(self.nodes.len());
+        let mut all: Vec<[bool; 3]> = Vec::with_capacity(self.nodes.len());
         for at in 0..self.nodes.len() {
             let is_element = self.element(at).is_some();
-            all.push(["::before", "::after"].map(|name| is_element && wants(&self, at, name)));
+            all.push(
+                ["::marker", "::before", "::after"]
+                    .map(|name| is_element && wants(&self, at, name)),
+            );
         }
         if !all.iter().flatten().any(|&one| one) {
             return self;
@@ -148,7 +151,7 @@ impl Document {
         };
         for (at, node) in self.nodes.into_iter().enumerate() {
             while let Some(last) = open.pop_if(|last| Some(*last) != node.parent) {
-                if all[last][1] {
+                if all[last][2] {
                     add_one(&mut nodes, places[last], "::after");
                 }
             }
@@ -156,11 +159,14 @@ impl Document {
             places[at] = add(&mut nodes, parent.as_ref(), node.kind);
             open.push(at);
             if all[at][0] {
+                add_one(&mut nodes, places[at], "::marker");
+            }
+            if all[at][1] {
                 add_one(&mut nodes, places[at], "::before");
             }
         }
         while let Some(last) = open.pop() {
-            if all[last][1] {
+            if all[last][2] {
                 add_one(&mut nodes, places[last], "::after");
             }
         }
