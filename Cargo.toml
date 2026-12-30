@@ -52,7 +52,7 @@ gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
 gambaran-kerangka = { git = "https://github.com/noaione/gambaran-python.git" }
 
 # Encoding and optimizing
-lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "6c7a19b" }
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "f61ab88" }
 # What `lukisan` optimizes a PNG with, to say how many threads it may use
 rayon = "1.12.0"
 
@@ -95,7 +95,7 @@ lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", 
 ## Ebooks
 # MIT or Apache-2.0. Writes PDF files again as qpdf does, without anything in C
 # From git, as the released one needs older versions of what `gambaran` uses
-hayro = { git = "https://github.com/LaurenzV/hayro.git", rev = "670292085ab2c33b8e568b285e3cdc9f87a54e25" }
+hayro = { git = "https://github.com/LaurenzV/hayro.git", rev = "30599df09303341fbcb008687b4539b39fc54c3a" }
 flpdf = { git = "https://github.com/fulgur-rs/flpdf.git", rev = "909263522de8e7ef9cb628b2c0bba7cb2c7b1012" }
 # MIT. Finds installed fonts for those that a PDF does not have in it
 fontdb = { version = "0.24.0", default-features = false, features = ["fontconfig", "fs", "memmap", "std"] }
@@ -197,5 +197,5 @@ debug = false
 # implementation. `winit` pins 0.52, whose handles and COM types the latest one changed.
 windows-sys-0_61 = { package = "windows-sys", path = "compat/windows-sys-0.61" }
 png = { git = "https://github.com/image-rs/image-png.git", rev = "6f79aaacd121e63c31290917a93052df807c29ac" }
-zune-core = { git = "https://github.com/etemesi254/zune-image.git", rev = "c9c46325a7621b1c79086ca4acc7b8ce5f3752d4" }
-zune-jpeg = { git = "https://github.com/etemesi254/zune-image.git", rev = "c9c46325a7621b1c79086ca4acc7b8ce5f3752d4" }
+zune-core = { git = "https://github.com/etemesi254/zune-image.git", rev = "2f08eca3f221b7531711b75f10f2c9a086dbd5c0" }
+zune-jpeg = { git = "https://github.com/etemesi254/zune-image.git", rev = "2f08eca3f221b7531711b75f10f2c9a086dbd5c0" }

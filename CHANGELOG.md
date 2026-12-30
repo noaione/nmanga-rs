@@ -58,6 +58,8 @@ release now is a zip that has `nmanga-gui`.
   because of its tags. It warns if the end of one is missing.
 - `pdf render` draws A3 pages with 1200 DPI, and says to use a lower `--max-dpi` for larger ones only if that
   helps. Before, it said so even with one.
+- `pdf render` draws letters whose name has a suffix, such as `h.smcp`, in fonts that are not in the PDF, and
+  reads more PDF files with an unusual table of objects.
 - `pdf render` no longer makes a page larger for a sharper image that is hidden or mostly cut off, or for text in
   a PDF whose pages are as large as posters, as they have one point for each pixel.
 
