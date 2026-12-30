@@ -342,29 +342,37 @@ the sandbox, so the order is a guess for others. The most useful comes first in 
 
 #### 1. missed without a word
 
-These are against our own rule, as the page is drawn and nobody is told. Each has to be drawn or refused. They come from
-small test pages, so there may be more.
+Done. Each item is either drawn or refused:
 
-1. `hyphens: auto`, which 6 of the books have. Words are never broken with a hyphen.
-2. Rules inside of other rules, as in `div { p { … } }`. The inner ones are lost.
-3. A `<details>` that is closed is drawn open.
-4. Spacing of Japanese: `text-autospace`, `text-spacing-trim` and `hanging-punctuation`.
-5. `shape-outside`, `text-wrap`, `tab-size`, `box-decoration-break`, corners such as `border-start-start-radius`, and
-   gaps in an underline around letters that go through it.
+1. `hyphens: none` and `manual` work for soft hyphens. `hyphens: auto` is parsed and drawn without an automatic
+   dictionary, which CSS allows, as 6 of the sandbox books set it in their Japanese reset stylesheet.
+2. Rules inside of other rules, as in `div { p { … } }`, `&.alt`, `> span`, and nested `@media` / `@supports`, are
+   drawn.
+3. A closed `<details>` hides its content and keeps only its first `<summary>`.
+4. Spacing of Japanese: `text-autospace`, `text-spacing-trim` and `hanging-punctuation` are refused unless they are
+   their no-op value (`no-autospace`, `normal`, `none`).
+5. `shape-outside`, `text-wrap`, `text-wrap-mode`, `text-wrap-style`, `tab-size` and `box-decoration-break` are
+   refused unless they are their no-op value. Logical corners such as `border-start-start-radius` follow the writing
+   mode. Underlines leave gaps around descenders unless `text-decoration-skip-ink: none`.
 
 #### 2. likely in a book
 
-1. Selectors that count or look at what else is there: `:nth-child()`, `:first-of-type`, `:last-of-type`,
-   `:only-child`, `:empty`, `:is()`, `:where()`, `:has()` and `:lang()`.
-2. `@supports`, `@layer` and `@container`. All that is in one is refused with it.
-3. Images as a background, `background-clip` and `background-origin`. Also a place, size or `no-repeat` in `background`
-   itself and not in a property of their own.
-4. `border-radius` of an image, or with `overflow`.
-5. `text-shadow`, `box-shadow` and `text-stroke`.
-6. `position: relative` and `sticky`, and `vertical-align: top` and `bottom`, for a part of a line.
-7. `::first-line` and `::marker`, and images in `content` or as markers of lists.
-8. A block whose text goes another way than the one around it. Only one in a line can.
-9. A block in an element of a line that has its own look, such as a background.
+Done, apart from `@container` and `background-clip: text` which remain refused:
+
+1. Selectors that count or look at what else is there: `:nth-child()`, `:nth-last-child()`, `:nth-of-type()`,
+   `:nth-last-of-type()`, `:first-of-type`, `:last-of-type`, `:only-child`, `:only-of-type`, `:empty`, `:is()`,
+   `:where()`, `:not()` with selector lists, `:has()`, `:lang()` and `:scope`.
+2. `@supports` and `@layer` work (including cross-sheet layer ordering and reversed `!important` layers).
+   `@container` is still refused with all that is in it.
+3. Images as a background (`url(...)`), `background-clip`, `background-origin`, `background-size: contain`/`cover`,
+   and the `background` shorthand with position, size, repeat, origin and clip. `background-clip: text` is refused.
+4. `border-radius` clips `overflow` and images (`<img>` and `<svg>`).
+5. `text-shadow`, `box-shadow` (outer and inset, using `vello_cpu` Gaussian blur), `-webkit-text-stroke` and
+   `-webkit-text-fill-color`.
+6. `position: relative` and `sticky`, and `vertical-align: top` and `bottom`, for inline elements in a line.
+7. `::first-line` and `::marker`, `list-style-image: url(...)`, and images in `content: url(...)`.
+8. A block whose text goes another way than the one around it (when not out of flow).
+9. A block in an inline element with its own look splits the inline box around the block.
 
 #### 3. sometimes
 
