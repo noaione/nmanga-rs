@@ -45,7 +45,7 @@ use super::jpeg::{self, Jpeg, is_srgb};
 use super::marks::has_marks;
 use super::{PdfError, PdfFile, number};
 
-/// For a page without images in a book that has none at all.
+/// The least for a page without images. Text is all there is on it, and has no pixels of its own.
 const DEFAULT_DPI: f64 = 600.0;
 /// Text and lines are drawn with at least this, also on top of an image that has less.
 const TEXT_DPI: f64 = 300.0;
@@ -668,8 +668,8 @@ impl Renderer {
                 dots.is_finite().then_some(dots * times)
             });
             let dots = image.unwrap_or_else(|| {
-                let text = text_dpi(width, height);
-                let dpi = self.dpi.unwrap_or(DEFAULT_DPI / TEXT_DPI * text).max(text);
+                let least = DEFAULT_DPI / TEXT_DPI * text_dpi(width, height);
+                let dpi = self.dpi.map_or(least, |dpi| dpi.max(least));
                 dpi.min(self.options.most.unwrap_or(f64::MAX)) / 72.0
             });
             Grid {

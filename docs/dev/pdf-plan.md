@@ -59,9 +59,9 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
 3. A page with text or shapes on an image below 300 DPI gets a multiple of the pixels of that image. Crop
    marks, clipped shapes and invisible text do not count. `hayro` tells where they are, as only a font says
    how wide text is.
-4. A page without images gets the DPI that is in the middle of the book, but at least 300, or 600 if the
-   book has no images. If the page is larger than A2, its size says nothing, as some files have one point
-   for each pixel. Text is drawn as if it was A5 then, here and in 3.
+4. A page without images gets the DPI that is in the middle of the book, but at least 600, as its text can be
+   that sharp also if the images of the book are not. If the page is larger than A2, its size says nothing,
+   as some files have one point for each pixel. Text is drawn as if it was A5 then, here and in 3.
 5. `--max-dpi` makes a page smaller after it was drawn.
 
 Annotations are left out on purpose.

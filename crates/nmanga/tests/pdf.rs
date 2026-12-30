@@ -729,7 +729,7 @@ fn render_copies_a_jpeg_and_draws_the_rest() {
     let (drawn, width) = pixels(&lines);
     assert_eq!(drawn[299 * width], [0; 3]);
     let ink = open(5);
-    assert_eq!((ink.mode(), ink.size()), ("L", (166, 250)));
+    assert_eq!((ink.mode(), ink.size()), ("L", (333, 500)));
     assert_eq!(pixels(&ink).0[0], [0; 3]);
 
     let run = pdf(&dir, "render", "-o paper -p 5 --no-fix-black");
@@ -936,7 +936,7 @@ fn hidden_images_do_not_make_pages_larger() {
         page(8, ""),
         page(9, ""),
         page(10, ""),
-        // One point for each pixel is not a page of 60x90 cm.
+        // One point for each pixel is not a page of 60x90 cm. It gets the pixels of A5 with 600 DPI.
         page(11, "/MediaBox [0 0 1700 2550]"),
     ];
     let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
@@ -950,7 +950,7 @@ fn hidden_images_do_not_make_pages_larger() {
         codec::open(&path).unwrap().size()
     });
     let sizes: Vec<(u32, u32)> = sizes.collect();
-    assert_eq!(sizes, [(40, 60), (40, 60), (80, 120), (1700, 2550)]);
+    assert_eq!(sizes, [(40, 60), (40, 60), (80, 120), (3305, 4958)]);
 }
 
 /// Files for a printer have marks around the page, drawn after its image.
