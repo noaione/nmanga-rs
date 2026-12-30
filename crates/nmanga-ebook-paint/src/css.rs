@@ -20,11 +20,11 @@ use crate::style::{
     CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis, Float,
     FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient, HangingPunctuation,
     Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
-    Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyPosition, Say, Set,
-    Shadow, Shape, ShapeOutside, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace,
-    TextCombine, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle,
-    Thickness, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
-    WritingMode, px,
+    Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyAlign, RubyMerge,
+    RubyOverhang, RubyPosition, Say, Set, Shadow, Shape, ShapeOutside, SkipInk, TabSize,
+    TableLayout, TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim,
+    TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform, Unit, VerticalAlign,
+    Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -45,16 +45,12 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("direction", &["ltr"]),
     ("empty-cells", &["show"]),
     ("filter", &["none"]),
-    ("initial-letter", &["normal"]),
     ("mask", &["none"]),
     ("mask-image", &["none"]),
     ("mix-blend-mode", &["normal"]),
     ("offset-path", &["none"]),
     ("perspective", &["none"]),
     ("rotate", &["none"]),
-    ("ruby-align", &["space-around"]),
-    ("ruby-merge", &["separate"]),
-    ("ruby-overhang", &["auto"]),
     ("scale", &["none"]),
     ("text-wrap", &["wrap", "auto"]),
     ("unicode-bidi", &["normal"]),
@@ -1267,7 +1263,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "word-break" => has(&["auto-phrase"]),
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
-        "ruby-position" => has(&["inter-character"]),
         _ => false,
     };
     if valid { unsupported() } else { None }
@@ -1951,6 +1946,10 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
             "after" => Some(RubyPosition::Under),
             _ => RubyPosition::parse(word),
         })?),
+        "ruby-align" => Set::RubyAlign(word(input, RubyAlign::parse)?),
+        "ruby-merge" => Set::RubyMerge(word(input, RubyMerge::parse)?),
+        "ruby-overhang" => Set::RubyOverhang(word(input, RubyOverhang::parse)?),
+        "initial-letter" => Set::InitialLetter(initial_letter(input)?),
         "orphans" | "widows" => {
             let lines = input.expect_integer()?;
             if lines < 1 {
@@ -2330,6 +2329,25 @@ fn font_size_adjust(input: &mut Parser) -> Parsed<Option<f64>> {
         return Err(input.new_error_for_next_token());
     }
     Ok(Some(n))
+}
+
+fn initial_letter(input: &mut Parser) -> Parsed<Option<(f64, i32)>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("normal"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let size = f64::from(input.expect_number()?);
+    if size < 1.0 || !size.is_finite() {
+        return Err(input.new_error_for_next_token());
+    }
+    let sink = match input.try_parse(|input| input.expect_integer()) {
+        Ok(n) if n >= 1 => n,
+        Ok(_) => return Err(input.new_error_for_next_token()),
+        Err(_) => size.floor().max(1.0) as i32,
+    };
+    Ok(Some((size, sink)))
 }
 
 fn aspect_ratio(input: &mut Parser) -> Parsed<Option<f64>> {

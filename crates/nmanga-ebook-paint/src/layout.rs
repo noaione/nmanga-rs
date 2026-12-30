@@ -23,9 +23,10 @@ use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
     Auto, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display, Float,
     Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
-    OverflowWrap, Position, RubyPosition, Say, ShapeOutside, SkipInk, Style, Styles, TabSize,
-    TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextWrapMode,
-    TextWrapStyle, Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
+    OverflowWrap, Position, RubyAlign, RubyOverhang, RubyPosition, Say, ShapeOutside, SkipInk,
+    Style, Styles, TabSize, TextAlign, TextAutospace, TextCombine, TextOrientation,
+    TextSpacingTrim, TextWrapMode, TextWrapStyle, Unit as LengthUnit, VerticalAlign, WhiteSpace,
+    WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -2208,17 +2209,23 @@ impl<'a> Layout<'a> {
     fn make_room(&self, units: &mut [Unit]) {
         let mut start = None;
         for at in 0..units.len() {
-            let (from, (width, em)) = match (&units[at], start) {
+            let (from, (width, note_style)) = match (&units[at], start) {
                 (Unit::Noted(_), _) => {
                     start = Some(at);
                     continue;
                 }
                 (Unit::Note(note), Some(from)) => {
+                    let note_style = self.style(note.node);
+                    if note_style.ruby_position == RubyPosition::InterCharacter {
+                        start = None;
+                        continue;
+                    }
                     let width = note.letters.iter().map(|one| one.width).sum::<f64>();
-                    (from, (width, self.style(note.node).em()))
+                    (from, (width, note_style))
                 }
                 _ => continue,
             };
+            let em = note_style.em();
             start = None;
             let mut base: Vec<&mut Letters> = Vec::new();
             for unit in &mut units[from..at] {
@@ -2245,7 +2252,11 @@ impl<'a> Layout<'a> {
                     rest / 2.0
                 }
             };
-            let less = side.min(em / 2.0);
+            let less = if note_style.ruby_overhang == RubyOverhang::None {
+                0.0
+            } else {
+                side.min(em / 2.0)
+            };
             let is_edge = |unit: &&Unit| matches!(unit, Unit::Open(_) | Unit::Close(_));
             let is_text = |unit: Option<&Unit>| matches!(unit, Some(Unit::Letters(_)));
             let before = is_text(units[..from].iter().rev().find(|unit| !is_edge(unit)));
@@ -2917,7 +2928,13 @@ impl<'a> Layout<'a> {
                 .get(node)
                 .map_or(0.0, |atom| self.atom_width(*node, atom, width)),
             Unit::Noted(size) => *size,
-            Unit::Note(note) => -note.less,
+            Unit::Note(note) => {
+                if self.style(note.node).ruby_position == RubyPosition::InterCharacter {
+                    note.letters.iter().map(|one| one.width).sum()
+                } else {
+                    -note.less
+                }
+            }
             Unit::Break(_) | Unit::Free(_) | Unit::Float(_) | Unit::Text(..) => 0.0,
         };
         let mut sizes: Vec<f64> = units.all.iter().map(wide).collect();
@@ -3470,6 +3487,9 @@ impl<'a> Layout<'a> {
             let (mut height, own) = self.heights(row.container, node)?;
             let far = match unit {
                 Unit::Note(note) => {
+                    if self.style(note.node).ruby_position == RubyPosition::InterCharacter {
+                        continue;
+                    }
                     height.shift = 0.0;
                     Some(self.note(row.container, note, &row.units[..at])?)
                 }
@@ -3538,10 +3558,26 @@ impl<'a> Layout<'a> {
                     noted = x;
                 }
                 Unit::Note(note) => {
-                    let far = self.note(row.container, note, &row.units[..at])?;
+                    let note_style = self.style(note.node);
                     let (dx, dy) = rel_shift(open);
-                    let place = (row.place.0 + noted + dx, baseline + far.baseline + dy);
-                    self.annotate(row.container, note, place, x - wider - noted, &mut front)?;
+                    if note_style.ruby_position == RubyPosition::InterCharacter {
+                        let mut nx = row.place.0 + x - wider + dx;
+                        for one in &note.letters {
+                            let one_style = self.style(one.node);
+                            self.write(
+                                row.container,
+                                one,
+                                &one_style,
+                                (nx, baseline + dy),
+                                &mut front,
+                            )?;
+                            nx += one.width;
+                        }
+                    } else {
+                        let far = self.note(row.container, note, &row.units[..at])?;
+                        let place = (row.place.0 + noted + dx, baseline + far.baseline + dy);
+                        self.annotate(row.container, note, place, x - wider - noted, &mut front)?;
+                    }
                     x += row.sizes[at];
                 }
                 Unit::Open(node) => {
@@ -3769,12 +3805,23 @@ impl<'a> Layout<'a> {
     ) -> Result<(), PaintError> {
         let used: f64 = note.letters.iter().map(|one| one.width).sum();
         let rest = (width - used).max(0.0);
-        let (before, between) = match note.letters.iter().all(|one| is_wide_text(&one.text)) {
-            true => {
-                let one = rest / note.letters.len() as f64;
-                (one / 2.0, one)
+        let align = self.style(note.node).ruby_align;
+        let (before, between) = match align {
+            RubyAlign::Start => (0.0, 0.0),
+            RubyAlign::Center => (rest / 2.0, 0.0),
+            RubyAlign::SpaceBetween if note.letters.len() > 1 => {
+                (0.0, rest / (note.letters.len() - 1) as f64)
             }
-            false => (rest / 2.0, 0.0),
+            RubyAlign::SpaceBetween => (rest / 2.0, 0.0),
+            RubyAlign::SpaceAround => {
+                match note.letters.iter().all(|one| is_wide_text(&one.text)) {
+                    true => {
+                        let one = rest / note.letters.len() as f64;
+                        (one / 2.0, one)
+                    }
+                    false => (rest / 2.0, 0.0),
+                }
+            }
         };
         let mut x = x + before;
         for one in &note.letters {
@@ -4304,7 +4351,13 @@ impl<'a> Layout<'a> {
         for at in 0..units.all.len() {
             let size = match &units.all[at] {
                 Unit::Noted(size) => *size,
-                Unit::Note(note) => -note.less,
+                Unit::Note(note) => {
+                    if self.style(note.node).ruby_position == RubyPosition::InterCharacter {
+                        note.letters.iter().map(|one| one.width).sum()
+                    } else {
+                        -note.less
+                    }
+                }
                 Unit::Open(node) => self.side(*node, 0.0, true),
                 Unit::Close(node) => self.side(*node, 0.0, false),
                 Unit::Letters(letters) if letters.space => {

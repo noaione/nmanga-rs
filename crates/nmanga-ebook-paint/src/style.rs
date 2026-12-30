@@ -250,7 +250,27 @@ words! {
     }
     TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
     /// `alternate` only does something for a second one.
-    RubyPosition { "over" Over, "alternate" Alternate, "under" Under }
+    RubyPosition {
+        "over" Over,
+        "alternate" Alternate,
+        "under" Under,
+        "inter-character" InterCharacter,
+    }
+    RubyAlign {
+        "space-around" SpaceAround,
+        "space-between" SpaceBetween,
+        "start" Start,
+        "center" Center,
+    }
+    RubyMerge {
+        "separate" Separate,
+        "collapse" Collapse,
+        "auto" Auto,
+    }
+    RubyOverhang {
+        "auto" Auto,
+        "none" None,
+    }
     Position { "static" Static, "relative" Relative, "absolute" Absolute, "fixed" Fixed, "sticky" Sticky }
     BoxSizing { "content-box" Content, "border-box" Border }
     /// A page does not scroll, so everything that is not visible is only cut off.
@@ -579,6 +599,7 @@ pub type FontVariations = Rc<[([u8; 4], f64)]>;
 impl Compute for Rc<str> {}
 impl Compute for FontFeatures {}
 impl Compute for FontVariations {}
+impl Compute for (f64, i32) {}
 
 impl Compute for Length {
     fn compute(&mut self, units: &Units) {
@@ -1091,6 +1112,10 @@ properties! {
     "text-emphasis-position" EmphasisPlace emphasis_place: Place = Place { under: false, right: None }, true;
     "text-underline-position" UnderlinePlace underline_place: Place = Place { under: false, right: None }, true;
     "ruby-position" RubyPosition ruby_position: RubyPosition = RubyPosition::Alternate, true;
+    "ruby-align" RubyAlign ruby_align: RubyAlign = RubyAlign::SpaceAround, true;
+    "ruby-merge" RubyMerge ruby_merge: RubyMerge = RubyMerge::Separate, true;
+    "ruby-overhang" RubyOverhang ruby_overhang: RubyOverhang = RubyOverhang::Auto, true;
+    "initial-letter" InitialLetter initial_letter: Option<(f64, i32)> = None, false;
 }
 
 impl Style {
@@ -1653,6 +1678,22 @@ pub fn styles(
             style.position = Position::Static;
             (style.width, style.min_width, style.max_width) = (None, None, None);
             (style.height, style.min_height, style.max_height) = (None, None, None);
+            if let Some((size, sink)) = style.initial_letter {
+                let line_h = match around.line_height {
+                    LineHeight::Times(t) => around.em() * t,
+                    LineHeight::Is(l) => l.value,
+                    LineHeight::Normal => around.em() * 1.2,
+                };
+                style.font_size = px((line_h * size).max(1.0));
+                style.line_height = LineHeight::Times(1.0);
+                if style.float == Float::None {
+                    style.float = Float::Left;
+                }
+                let raise = size - f64::from(sink);
+                if raise > 0.0 {
+                    style.margin_top = Some(px(-raise * line_h));
+                }
+            }
         }
         let is_empty = element.is_generated()
             && !is_letter

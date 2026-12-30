@@ -3030,6 +3030,34 @@ fn supports_and_layer_work() {
 }
 
 #[test]
+fn initial_letter_and_ruby_properties_work() {
+    // initial-letter scales and floats the ::first-letter drop cap.
+    let normal = draw("p { margin: 0; font-size: 12px }", "<p>Hello world</p>")
+        .unwrap()
+        .words;
+    let drop_cap = draw(
+        "p { margin: 0; font-size: 12px } p::first-letter { initial-letter: 3 }",
+        "<p>Hello world</p>",
+    )
+    .unwrap()
+    .words;
+    assert!(drop_cap[0].width > normal[0].width || drop_cap.len() > normal.len());
+    assert_eq!(drop_cap[0].text, "H");
+    assert!(drop_cap[1].x > drop_cap[0].x);
+
+    // ruby-align, ruby-merge, ruby-overhang, and ruby-position: inter-character are accepted and laid out.
+    let css = "p { margin: 0; font-size: 16px } \
+               ruby { ruby-align: space-between; ruby-merge: collapse; ruby-overhang: none; ruby-position: inter-character } \
+               rt { font-size: 8px }";
+    let page = draw(css, "<p><ruby>漢<rt>か</rt></ruby></p>").unwrap();
+    assert!(page.words.iter().any(|w| w.text == "漢"));
+    assert!(page.words.iter().any(|w| w.text == "か"));
+    let base = page.words.iter().find(|w| w.text == "漢").unwrap();
+    let rt = page.words.iter().find(|w| w.text == "か").unwrap();
+    assert!(rt.x > base.x);
+}
+
+#[test]
 fn font_features_and_variants_are_accepted_and_shape() {
     let css = "p { margin: 0; font-size: 20px; font-kerning: none; \
                font-variant-ligatures: no-common-ligatures; \
