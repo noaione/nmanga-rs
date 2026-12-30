@@ -1308,6 +1308,46 @@ fn a_box_can_be_as_large_as_what_is_in_it() {
 }
 
 #[test]
+fn a_line_with_text_has_a_style() {
+    // Without ink, so that there are only the lines. The baseline of the first one is at 15.
+    let body = "<p>　　<b>　　</b><ruby>　<rt>　</rt></ruby></p>";
+    let rows = |css: &str, x: usize| {
+        let css = format!(
+            "{JAPANESE} b {{ font-weight: 400; font-size: 20px }} p {{ color: red; {css} }}"
+        );
+        let page = draw(&css, body).unwrap().image().unwrap();
+        let is_line = |&y: &usize| color(&page, x, y) != WHITE;
+        (0..100).filter(is_line).collect::<Vec<_>>()
+    };
+    let first = rows("text-decoration: underline", 5);
+    assert_eq!(first.len(), 1);
+    let top = first[0];
+    // It is one line for all of the text, and not next to a note.
+    assert_eq!(rows("text-decoration: underline", 25), first);
+    assert_eq!(rows("text-decoration: underline", 65), first);
+    assert_eq!(
+        rows("text-decoration: underline 3px", 5),
+        [top + 1, top + 2, top + 3]
+    );
+    assert_eq!(rows("text-decoration: underline double", 5), [top, top + 2]);
+    assert_eq!(
+        rows("text-decoration: underline; text-underline-offset: 5px", 5),
+        [top + 4]
+    );
+    assert!(rows("text-decoration: underline transparent", 5).is_empty());
+    let many = |css: &str| (0..20).map(|x| rows(css, x)).collect::<Vec<_>>();
+    // A dash is as long as three of its height, and then there is a gap.
+    let dashed = many("text-decoration: underline dashed");
+    assert!(dashed.contains(&vec![]) && dashed[0] == first && dashed[2] == first);
+    let dotted = many("text-decoration: dotted underline 3px");
+    assert!(dotted[0].len() == 3 && dotted[4].is_empty());
+    let wavy = many("text-decoration: underline; text-decoration-style: wavy");
+    assert!(wavy.iter().any(|rows| *rows != wavy[0]));
+    // What is not valid changes nothing.
+    assert!(rows("text-decoration: underline underline", 5).is_empty());
+}
+
+#[test]
 fn a_rule_can_go_back_to_what_is_there_without_it() {
     let css = "p { height: auto; margin: 9px; display: inline }";
     let revert = |more: &str| places(&format!("{css} {more}"), "<p>一</p><p>二</p>");

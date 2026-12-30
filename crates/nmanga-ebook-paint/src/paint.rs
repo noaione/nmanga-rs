@@ -14,7 +14,7 @@ use vello_cpu::peniko::{ColorStop, Extend, Gradient, ImageAlphaType, ImageQualit
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
-use crate::style::{BorderStyle, ListStyle, Style, Transform, Visibility, WritingMode};
+use crate::style::{BorderStyle, LineStyle, ListStyle, Style, Transform, Visibility, WritingMode};
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
 
@@ -1038,6 +1038,64 @@ fn render_tiles(
     Ok(())
 }
 
+/// A wave around `middle`, with a whole one at its start.
+fn wave(left: f64, right: f64, middle: f64, thickness: f64) -> BezPath {
+    let middle = middle + 0.5;
+    let step = (thickness * 2.0 + 0.5).round() + 0.5;
+    let far = (thickness * 3.0 + 0.5).round() + 0.5;
+    let mut path = BezPath::new();
+    path.move_to((left, middle));
+    let mut x = left;
+    while x < right {
+        let half = x + step;
+        x = half + step;
+        path.curve_to((half, middle + far), (half, middle - far), (x, middle));
+    }
+    path
+}
+
+/// The lines that go through the letters, or those around them.
+fn render_lines(context: &mut RenderContext, text: &Text, through: bool) {
+    let lines = text.lines.iter().filter(|line| line.0.through == through);
+    for (line, color) in lines {
+        let (left, right) = (text.x, text.x + text.width);
+        // The numbers for all of these are those of Chrome.
+        let thickness = line.thickness.floor();
+        let top = text.baseline + line.top;
+        let rect = |top: f64| Area::new(left, top, right, top + thickness);
+        context.set_paint(paint(*color));
+        match line.style {
+            LineStyle::Solid => context.fill_rect(&rect(top)),
+            LineStyle::Double => {
+                context.fill_rect(&rect(top));
+                context.fill_rect(&rect(top + line.second));
+            }
+            style @ (LineStyle::Dotted | LineStyle::Dashed) => {
+                let style = match style {
+                    LineStyle::Dotted => BorderStyle::Dotted,
+                    _ => BorderStyle::Dashed,
+                };
+                let thickness = line.thickness.round();
+                let middle = (top + line.thickness / 2.0).floor() + thickness % 2.0 / 2.0;
+                // Large dots are round, from their middle.
+                let is_round = style == BorderStyle::Dotted && thickness > 3.0;
+                let inset = if is_round { thickness / 2.0 } else { 0.0 };
+                let mut line = BezPath::new();
+                line.move_to((left + inset, middle));
+                line.line_to(((right - inset).max(left + inset), middle));
+                context.fill_path(&dashed(&line, thickness, style));
+            }
+            LineStyle::Wavy => {
+                context
+                    .push_clip_path(&Area::new(left, 0.0, right, f64::from(u16::MAX)).to_path(0.1));
+                context.set_stroke(Stroke::new(line.thickness));
+                context.stroke_path(&wave(left, right, top + line.second, line.thickness));
+                context.pop_clip();
+            }
+        }
+    }
+}
+
 fn render_text(context: &mut RenderContext, text: &Text) {
     if text.style.visibility != Visibility::Visible || text.opacity == 0.0 {
         return;
@@ -1045,6 +1103,7 @@ fn render_text(context: &mut RenderContext, text: &Text) {
     if text.opacity < 1.0 {
         context.push_opacity_layer(text.opacity as f32);
     }
+    render_lines(context, text, false);
     let mut path = BezPath::new();
     for &(glyph, x, y) in &text.glyphs {
         text.face
@@ -1058,16 +1117,7 @@ fn render_text(context: &mut RenderContext, text: &Text) {
         context.set_stroke(Stroke::new(thick));
         context.stroke_path(&path);
     }
-    for (line, color) in &text.lines {
-        let top = text.baseline + line.top;
-        context.set_paint(paint(*color));
-        context.fill_rect(&Area::new(
-            text.x,
-            top,
-            text.x + text.width,
-            top + line.thickness,
-        ));
-    }
+    render_lines(context, text, true);
     if text.opacity < 1.0 {
         context.pop_layer();
     }

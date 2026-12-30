@@ -14,7 +14,7 @@ use usvg::{FontData, FontFamily, FontKey, FontResolver};
 use vello_cpu::kurbo::BezPath;
 
 use crate::css::{FontFace, Source};
-use crate::style::{FontStyle, FontUnit, LineHeight, Style};
+use crate::style::{FontStyle, FontUnit, LineHeight, LineStyle, Style, Thickness};
 use crate::{Files, PaintError, open};
 
 /// What has the characters that text fonts do not, such as arrows and stars.
@@ -56,9 +56,8 @@ pub struct Face {
     /// How far lines are apart, as parts of the size of the text: above and below the baseline, and
     /// what is between them.
     line: [f64; 3],
-    /// Where a line under the text is, and how thick.
-    underline: (f64, f64),
-    strike: (f64, f64),
+    /// How thick the font wants a line under the text to be.
+    underline: Option<f64>,
     x_height: f64,
     cap_height: Option<f64>,
 }
@@ -119,7 +118,13 @@ impl Metrics {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Line {
     pub top: f64,
+    /// Not in whole pixels yet.
     pub thickness: f64,
+    pub style: LineStyle,
+    /// How far below its top that of the second one of a double line is, or the middle of a wave.
+    pub second: f64,
+    /// Whether it goes through the text, and so is on top of it.
+    pub through: bool,
 }
 
 /// A glyph from where the last one ended, in pixels, with y going up.
@@ -148,14 +153,10 @@ impl Face {
         let line = hhea.or_else(|| metrics.h_line())?;
         let of = |value: f64| value / em;
         let style = font.style_metrics();
-        let decoration = |found: Option<(f64, f64)>, first| match found {
-            Some((position, thickness)) if thickness > 0.0 => (of(position), of(thickness)),
-            _ => first,
-        };
-        let underline = style.underline.as_ref();
-        let underline = underline.map(|one| (one.position.to_f64(), one.thickness.to_f64()));
-        let strike = style.strike_through.as_ref();
-        let strike = strike.map(|one| (one.position.to_f64(), one.thickness.to_f64()));
+        let underline = style
+            .underline
+            .as_ref()
+            .map(|one| of(one.thickness.to_f64()));
         let x_height = metrics.x_height.map(|x| x.to_f64()).filter(|&x| x > 0.0);
         Some(Self {
             line: [
@@ -163,8 +164,7 @@ impl Face {
                 -of(line.descender.to_f64()),
                 of(line.line_gap.to_f64()),
             ],
-            underline: decoration(underline, (-0.1, 0.05)),
-            strike: decoration(strike, (0.3, 0.05)),
+            underline: underline.filter(|&thickness| thickness > 0.0),
             x_height: x_height.map_or(0.5, of),
             cap_height: metrics
                 .cap_height
@@ -255,19 +255,14 @@ impl Face {
         }
     }
 
-    pub fn underline(&self, size: f64) -> Line {
-        Self::line((self.underline.0 * size, self.underline.1 * size))
-    }
-
-    pub fn strike(&self, size: f64) -> Line {
-        Self::line((self.strike.0 * size, self.strike.1 * size))
-    }
-
-    fn line((position, thickness): (f64, f64)) -> Line {
-        Line {
-            top: -position,
-            thickness: thickness.max(1.0),
-        }
+    /// How thick a line next to text of this size is, as browsers have it.
+    pub fn thickness(&self, thickness: Thickness, size: f64) -> f64 {
+        let found = match thickness {
+            Thickness::Auto => size / 10.0,
+            Thickness::Font => self.underline.unwrap_or(0.1) * size,
+            Thickness::Is(length) => length.value.round(),
+        };
+        found.max(1.0)
     }
 
     pub fn has(&self, letter: char) -> bool {

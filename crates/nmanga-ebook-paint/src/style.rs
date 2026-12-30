@@ -592,6 +592,32 @@ impl Compute for Rc<[Transform]> {
 /// Which lines a text has: under it, over it and through it.
 pub type Lines = [bool; 3];
 
+words! {
+    LineStyle {
+        "solid" Solid,
+        "double" Double,
+        "dotted" Dotted,
+        "dashed" Dashed,
+        "wavy" Wavy,
+    }
+}
+
+/// How thick such a line is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Thickness {
+    Auto,
+    Font,
+    Is(Length),
+}
+
+impl Compute for Thickness {
+    fn compute(&mut self, units: &Units) {
+        if let Self::Is(length) = self {
+            *length = px(Length::compute(*length, units).of(units.em));
+        }
+    }
+}
+
 impl Compute for bool {}
 impl Compute for f64 {}
 impl Compute for u16 {}
@@ -742,6 +768,10 @@ properties! {
     "text-transform" TextTransform text_transform: TextTransform =
         TextTransform { case: Case::None, wide: false, kana: false }, true;
     "text-decoration-line" TextDecoration text_decoration: Lines = [false; 3], false;
+    "text-decoration-style" DecorationStyle decoration_style: LineStyle = LineStyle::Solid, false;
+    "text-decoration-color" DecorationColor decoration_color: Color = Color::Current, false;
+    "text-decoration-thickness" DecorationThickness decoration_thickness: Thickness = Thickness::Auto, false;
+    "text-underline-offset" UnderlineOffset underline_offset: Auto = None, true;
     "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::Baseline, false;
     "word-break" WordBreak word_break: WordBreak = WordBreak::Normal, true;
     "line-break" LineBreak line_break: LineBreak = LineBreak::Auto, true;
@@ -1011,6 +1041,7 @@ impl Style {
             &mut self.border_bottom_color,
             &mut self.border_left_color,
             &mut self.emphasis_color,
+            &mut self.decoration_color,
         ] {
             if let Color::Rgba([r, g, b, _]) = color
                 && is_press_black([*r, *g, *b])

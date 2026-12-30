@@ -16,10 +16,10 @@ use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Counters,
     Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Layers, Length, LineBreak, LineHeight,
-    ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes,
-    RubyPosition, Say, Set, Shape, TableLayout, TextAlign, TextCombine, TextOrientation,
-    TextTransform, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
-    WritingMode, px,
+    LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
+    Quotes, RubyPosition, Say, Set, Shape, TableLayout, TextAlign, TextCombine, TextOrientation,
+    TextTransform, Thickness, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak, WritingMode, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -71,14 +71,10 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("ruby-merge", &["separate"]),
     ("ruby-overhang", &["auto"]),
     ("scale", &["none"]),
-    ("text-decoration-color", &["currentcolor"]),
-    ("text-decoration-style", &["solid"]),
-    ("text-decoration-thickness", &["auto"]),
     ("text-fill-color", &["currentcolor"]),
     ("text-shadow", &["none"]),
     ("text-stroke", &["0", "0px"]),
     ("text-stroke-width", &["0", "0px"]),
-    ("text-underline-offset", &["auto"]),
     ("translate", &["none"]),
     ("unicode-bidi", &["normal"]),
     ("zoom", &["1", "normal", "100%"]),
@@ -110,6 +106,10 @@ const PREFIXED: &[&str] = &[
     "opacity",
     "text-align-last",
     "text-combine-upright",
+    "text-decoration",
+    "text-decoration-color",
+    "text-decoration-line",
+    "text-decoration-style",
     "ruby-position",
     "text-emphasis",
     "text-emphasis-color",
@@ -705,9 +705,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "list-style-type" | "list-style" => words.next().is_some(),
         "text-combine-upright" => has(&["digits"]),
         "ruby-position" => has(&["inter-character"]),
-        "text-decoration" | "text-decoration-line" => {
-            has(&["dashed", "dotted", "double", "wavy", "from-font"])
-        }
         _ => false,
     };
     if valid { unsupported() } else { None }
@@ -774,7 +771,9 @@ fn longhands(name: &str) -> Vec<String> {
         "list-style" => ["list-style-type", "list-style-position", "list-style-image"]
             .map(str::to_owned)
             .to_vec(),
-        "text-decoration" => vec!["text-decoration-line".into()],
+        "text-decoration" => ["line", "style", "color", "thickness"]
+            .map(|part| format!("text-decoration-{part}"))
+            .to_vec(),
         "text-emphasis" => vec!["text-emphasis-style".into(), "text-emphasis-color".into()],
         "font" => [
             "font-style",
@@ -947,8 +946,32 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
         }
         "font" => font(input).map(|all| all.map(one).to_vec()),
         "text-decoration" => {
-            let lines = lines(input)?;
-            Ok(vec![one(Set::TextDecoration(lines))])
+            let (mut all, mut style, mut shade, mut thick) = (None, None, None, None);
+            while !input.is_exhausted() {
+                if all.is_none()
+                    && let Ok(found) = input.try_parse(lines)
+                {
+                    all = Some(found);
+                } else if style.is_none()
+                    && let Ok(found) = input.try_parse(|input| word(input, LineStyle::parse))
+                {
+                    style = Some(found);
+                } else if thick.is_none()
+                    && let Ok(found) = input.try_parse(thickness)
+                {
+                    thick = Some(found);
+                } else if shade.is_none() {
+                    shade = Some(color(input)?);
+                } else {
+                    return Err(input.new_error_for_next_token());
+                }
+            }
+            Ok(vec![
+                one(Set::TextDecoration(all.unwrap_or_default())),
+                one(Set::DecorationStyle(style.unwrap_or(LineStyle::Solid))),
+                one(Set::DecorationColor(shade.unwrap_or(Color::Current))),
+                one(Set::DecorationThickness(thick.unwrap_or(Thickness::Auto))),
+            ])
         }
         "text-emphasis" => {
             let (mut style, mut shade) = (None, None);
@@ -1125,6 +1148,10 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "text-indent" => Set::TextIndent(length(input)?),
         "text-transform" => Set::TextTransform(text_transform(input)?),
         "text-decoration-line" => Set::TextDecoration(lines(input)?),
+        "text-decoration-style" => Set::DecorationStyle(word(input, LineStyle::parse)?),
+        "text-decoration-color" => Set::DecorationColor(color(input)?),
+        "text-decoration-thickness" => Set::DecorationThickness(thickness(input)?),
+        "text-underline-offset" => Set::UnderlineOffset(auto(input)?),
         "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
         "list-style-type" => Set::ListStyle(word(input, ListStyle::parse)?),
         "list-style-position" => Set::ListPlace(word(input, ListPlace::parse)?),
@@ -1627,27 +1654,38 @@ fn lines(input: &mut Parser) -> Parsed<[bool; 3]> {
     {
         return Ok([false; 3]);
     }
+    let named = |word: &str| match word {
+        "underline" => Some(Some(0)),
+        "overline" => Some(Some(1)),
+        "line-through" => Some(Some(2)),
+        // No browser does it.
+        "blink" => Some(None),
+        _ => None,
+    };
     let mut lines = [false; 3];
-    let mut any = false;
-    while !input.is_exhausted() {
-        any = true;
-        let at = word(input, |word| match word {
-            "underline" => Some(Some(0)),
-            "overline" => Some(Some(1)),
-            "line-through" => Some(Some(2)),
-            // No browser does the second one.
-            "solid" | "blink" => Some(None),
-            _ => None,
-        });
-        match at {
-            Ok(Some(at)) => lines[at] = true,
-            Ok(None) => {}
-            Err(error) => return Err(error),
+    let mut next = Ok(word(input, named)?);
+    while let Ok(at) = next {
+        if let Some(at) = at {
+            // Each can only be there once.
+            if lines[at] {
+                return Err(input.new_error_for_next_token());
+            }
+            lines[at] = true;
         }
+        next = input.try_parse(|input| word(input, named));
     }
-    match any {
-        true => Ok(lines),
-        false => Err(input.new_error_for_next_token()),
+    Ok(lines)
+}
+
+fn thickness(input: &mut Parser) -> Parsed<Thickness> {
+    let named = |name: &str| match name {
+        "auto" => Some(Thickness::Auto),
+        "from-font" => Some(Thickness::Font),
+        _ => None,
+    };
+    match input.try_parse(|input| word(input, named)) {
+        Ok(found) => Ok(found),
+        Err(_) => length(input).map(Thickness::Is),
     }
 }
 

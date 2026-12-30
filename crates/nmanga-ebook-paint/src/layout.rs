@@ -19,9 +19,10 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Case, Clear, Color, Display, Float, Length, LineBreak, LineHeight, ListPlace,
-    ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition, Style, Styles, TextAlign,
-    TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WordBreak, WritingMode, px,
+    Auto, BoxSizing, Case, Clear, Color, Display, Float, Length, LineBreak, LineHeight, LineStyle,
+    ListPlace, ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition, Style, Styles,
+    TextAlign, TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WordBreak,
+    WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -832,7 +833,7 @@ impl<'a> Layout<'a> {
         let mut marker = Vec::new();
         let mut x = left - letters.clone().map(|one| one.width).sum::<f64>();
         for one in letters {
-            self.write(node, one, &style, (x, baseline), &mut marker);
+            self.write(node, one, &style, (x, baseline), &mut marker)?;
             x += one.width;
         }
         // It is not a part of the text of the book.
@@ -2785,7 +2786,7 @@ impl<'a> Layout<'a> {
                 Unit::Note(note) => {
                     let far = self.note(row.container, note, &row.units[..at])?;
                     let place = (row.place.0 + noted, baseline + far.baseline);
-                    self.annotate(row.container, note, place, x - wider - noted, &mut front);
+                    self.annotate(row.container, note, place, x - wider - noted, &mut front)?;
                     x += row.sizes[at];
                 }
                 Unit::Open(node) => {
@@ -2816,7 +2817,7 @@ impl<'a> Layout<'a> {
                     }
                     let place = (row.place.0 + x, baseline - height.shift);
                     let style = self.style(letters.node);
-                    self.write(row.container, letters, &style, place, &mut front);
+                    self.write(row.container, letters, &style, place, &mut front)?;
                     self.emphasize(row.container, letters, place, &mut front)?;
                     wider = if gaps.contains(&at) { gap } else { 0.0 };
                     x += letters.width + wider;
@@ -2893,13 +2894,13 @@ impl<'a> Layout<'a> {
 
     /// Puts a note next to its text, which starts at `place` and is `width` long.
     fn annotate(
-        &self,
+        &mut self,
         container: usize,
         note: &Note,
         (x, baseline): (f64, f64),
         width: f64,
         out: &mut Vec<Piece>,
-    ) {
+    ) -> Result<(), PaintError> {
         let used: f64 = note.letters.iter().map(|one| one.width).sum();
         let rest = (width - used).max(0.0);
         let (before, between) = match note.letters.iter().all(|one| is_wide_text(&one.text)) {
@@ -2912,9 +2913,10 @@ impl<'a> Layout<'a> {
         let mut x = x + before;
         for one in &note.letters {
             let style = self.style(one.node);
-            self.write(container, one, &style, (x, baseline), out);
+            self.write(container, one, &style, (x, baseline), out)?;
             x += one.width + between;
         }
+        Ok(())
     }
 
     /// Where a note is from the line. Its text is at the end of `before`.
@@ -3039,7 +3041,7 @@ impl<'a> Layout<'a> {
                 &mark.style,
                 (x, baseline + far.baseline),
                 out,
-            );
+            )?;
             x += one.width;
         }
         // It is not a part of the text of the book.
@@ -3137,68 +3139,120 @@ impl<'a> Layout<'a> {
     }
 
     /// The lines that go with a text, which all elements around it can say.
-    fn decorations(&self, node: usize, face: &Face, size: f64) -> Vec<(Line, [u8; 4])> {
+    fn decorations(
+        &mut self,
+        container: usize,
+        node: usize,
+        face: &Face,
+        size: f64,
+    ) -> Result<Vec<(Line, [u8; 4])>, PaintError> {
         let mut all = Vec::new();
         let mut around = Some(node);
+        let mut is_inside = true;
         while let Some(one) = around {
             let style = self.style(one);
-            let [under, over, through] = style.text_decoration;
-            let color = style.rgba(style.color);
-            if self.stands() {
-                let line = face.underline(size);
-                let own = self.around(face.metrics(size));
-                let language = self.text_kind(one).language;
-                let is_right = style
-                    .underline_place
-                    .right
-                    .unwrap_or(matches!(language.get(..2), Some("ja" | "ko")));
-                // An overline is on the other side of an underline.
-                let left = own.descent + 1.0;
-                let right = -own.ascent - line.thickness;
-                let tops = match is_right {
-                    true => [right - 1.0, left],
-                    false => [left, right],
-                };
-                let ascent = face.metrics(size).ascent;
-                let middle = (ascent * 2.0 / 3.0 - line.thickness / 2.0).round() - own.ascent;
-                let lines = [(under, tops[0]), (over, tops[1]), (through, middle)];
-                let lines = lines.into_iter().filter(|line| line.0);
-                all.extend(lines.map(|(_, top)| (Line { top, ..line }, color)));
-            } else {
-                if under {
-                    let mut line = face.underline(size);
-                    if style.underline_place.under {
-                        line.top = face.metrics(size).descent + 1.0;
-                    }
-                    all.push((line, color));
-                }
-                if over {
-                    let line = face.underline(size);
-                    let top = -face.metrics(size).ascent;
-                    all.push((Line { top, ..line }, color));
-                }
-                if through {
-                    all.push((face.strike(size), color));
-                }
+            if style.text_decoration != [false; 3] && self.stands() {
+                // The baseline is in the middle of the letters, so one line would go through larger ones.
+                all.extend(self.decorate(one, (face, size), 0.0, (face, size)));
+            } else if style.text_decoration != [false; 3] {
+                // One that is not in a line has the line itself.
+                let line = if is_inside { one } else { container };
+                // Its baseline is below the one of a text that is higher.
+                let shift = self.heights(container, node)?.0.shift;
+                let shift = shift - self.heights(container, line)?.0.shift;
+                let from = Arc::clone(&self.stack(line)?[0]);
+                let em = self.style(line).em();
+                all.extend(self.decorate(one, (&from, em), shift, (face, size)));
             }
             let is_out = style.position == Position::Absolute || self.is_float(one);
-            if is_out || style.display == Display::InlineBlock {
+            // Browsers have no lines next to a note.
+            if is_out || matches!(style.display, Display::InlineBlock | Display::RubyText) {
                 break;
             }
+            is_inside &= one != container;
             around = self.document.nodes[one].parent;
         }
-        all
+        // Those of the inner elements are on top.
+        all.reverse();
+        Ok(all)
+    }
+
+    /// The lines of the element `one` for letters in `face`. An underline is one line for all that is in the
+    /// element, so it goes with the font `from`, which has its baseline `shift` below that of the letters.
+    fn decorate(
+        &self,
+        one: usize,
+        (from, em): (&Face, f64),
+        shift: f64,
+        (face, size): (&Face, f64),
+    ) -> impl Iterator<Item = (Line, [u8; 4])> + use<> {
+        let style = self.style(one);
+        let [under, over, through] = style.text_decoration;
+        let color = style.rgba(style.decoration_color);
+        let exact = from.thickness(style.decoration_thickness, em);
+        let thickness = exact.floor();
+        // Below and above the element, and the text.
+        let whole = self.around(from.metrics(em));
+        let own = self.around(face.metrics(size));
+        let far = style.underline_offset.map_or(0.0, |far| far.of(em));
+        let below = |metrics: Metrics| metrics.descent + 1.0;
+        let above = |metrics: Metrics| -metrics.ascent - thickness;
+        let mut is_above = false;
+        let first = match style.underline_offset {
+            _ if self.stands() => {
+                let language = self.text_kind(one).language;
+                let is_right = style.underline_place.right;
+                is_above = is_right.unwrap_or(matches!(language.get(..2), Some("ja" | "ko")));
+                match is_above {
+                    true => above(whole) - 1.0 - far,
+                    false => below(whole) + far,
+                }
+            }
+            _ if style.underline_place.under => below(whole) + far,
+            Some(_) => far,
+            // A part of the size is not always exact.
+            None => (exact / 2.0 - 1e-6).ceil().max(1.0),
+        };
+        // An overline is on the other side of an underline.
+        let other = if is_above { below(own) } else { above(own) };
+        let ascent = face.metrics(size).ascent;
+        let from_top = if self.stands() { own.ascent } else { ascent };
+        let middle = (ascent * 2.0 / 3.0 - exact / 2.0).round() - from_top;
+        // The second line of two is further away.
+        let is_wave = style.decoration_style == LineStyle::Wavy;
+        let next = exact + 1.0;
+        let (next, next_middle) = match is_wave {
+            true => (next, 0.0),
+            false => (next.round(), next.floor()),
+        };
+        let side = |is_above: bool| if is_above { -next } else { next };
+        let lines = [
+            (under, first + shift, side(is_above), false),
+            (over, other, side(!is_above), false),
+            (through, middle, next_middle, true),
+        ];
+        let lines = lines.into_iter().filter(|line| line.0);
+        lines.map(move |(_, top, second, through)| {
+            let line = Line {
+                top,
+                thickness: exact,
+                style: style.decoration_style,
+                second,
+                through,
+            };
+            (line, color)
+        })
     }
 
     /// Adds letters to the text before them, or as a new one.
     fn write(
-        &self,
+        &mut self,
         container: usize,
         letters: &Letters,
         style: &Rc<Style>,
         (x, baseline): (f64, f64),
         out: &mut Vec<Piece>,
-    ) {
+    ) -> Result<(), PaintError> {
         let fits = |piece: &Piece| {
             matches!(piece, Piece::Text(text) if Rc::ptr_eq(&text.style, style)
                 && Arc::ptr_eq(&text.face, &letters.face)
@@ -3221,14 +3275,14 @@ impl<'a> Layout<'a> {
                 width: 0.0,
                 baseline,
                 metrics: self.around(letters.face.metrics(size)),
-                lines: self.decorations(letters.node, &letters.face, size),
+                lines: self.decorations(container, letters.node, &letters.face, size)?,
                 words: Vec::new(),
                 opacity: own * self.opacity(container, letters.node),
                 style: Rc::clone(style),
             }));
         }
         let Some(Piece::Text(text)) = out.last_mut() else {
-            return;
+            return Ok(());
         };
         let glyphs = letters.glyphs.iter();
         text.glyphs
@@ -3263,6 +3317,7 @@ impl<'a> Layout<'a> {
             });
         }
         text.width = end - text.x;
+        Ok(())
     }
 
     /// The narrowest and widest that the inside of a box gets.
