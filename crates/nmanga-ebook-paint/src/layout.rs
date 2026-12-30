@@ -3154,7 +3154,24 @@ impl<'a> Layout<'a> {
             // again with its own height if a book has that.
             let (room, end, forced) = loop {
                 let room = self.beside(flow_y + y, high, flow_x, wrap_width);
-                let (end, forced) = self.line_end(units, &sizes, start, room.1 - indent);
+                let clone_pad: f64 = open
+                    .iter()
+                    .filter(|&&n| self.style(n).box_decoration_break == BoxDecorationBreak::Clone)
+                    .map(|&n| {
+                        // `Unit::Close` already counts the trailing edge if the span closes on this line.
+                        let closes = units.all[start..]
+                            .iter()
+                            .any(|u| matches!(u, Unit::Close(c) if *c == n));
+                        let left = self.side(n, width, true);
+                        if closes {
+                            left
+                        } else {
+                            left + self.side(n, width, false)
+                        }
+                    })
+                    .sum();
+                let (end, forced) =
+                    self.line_end(units, &sizes, start, room.1 - indent - clone_pad);
                 if !has_floats && self.floats.is_empty() {
                     break (room, end, forced);
                 }
@@ -3354,8 +3371,12 @@ impl<'a> Layout<'a> {
     }
 
     fn metrics(&mut self, node: usize) -> Result<Metrics, PaintError> {
-        let size = self.style(node).em();
-        let metrics = self.stack(node)?[0].metrics(size);
+        let style = self.style(node);
+        let stack = self.stack(node)?;
+        let size = style.font_size_adjust.map_or(style.em(), |want| {
+            (style.em() * want / stack[0].x_height()).max(0.0)
+        });
+        let metrics = stack[0].metrics(size);
         Ok(self.around(metrics))
     }
 
@@ -3913,7 +3934,13 @@ impl<'a> Layout<'a> {
             } else {
                 (first && split.is_none_or(|s| s.first), false)
             };
-            back.push(self.behind(row, node, (start, x), baseline, sides)?);
+            let end = if clone {
+                x += self.side(node, row.width, false);
+                x
+            } else {
+                x
+            };
+            back.push(self.behind(row, node, (start, end), baseline, sides)?);
         }
         if !is_real {
             return Ok(0.0);
