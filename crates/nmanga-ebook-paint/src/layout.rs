@@ -339,6 +339,7 @@ struct Note {
     less: f64,
 }
 
+#[derive(Clone)]
 struct Letters {
     /// The element that the text is in.
     node: usize,
@@ -2247,18 +2248,33 @@ impl<'a> Layout<'a> {
             }
             let side = match base.len() {
                 0 => 0.0,
-                count if base.iter().all(|one| is_wide_text(&one.text)) => {
-                    let side = rest / count as f64 / 2.0;
-                    for one in base {
-                        one.widen(side, side);
+                count => match note_style.ruby_align {
+                    RubyAlign::Start => {
+                        base[count - 1].widen(0.0, rest);
+                        0.0
                     }
-                    side
-                }
-                count => {
-                    base[0].widen(rest / 2.0, 0.0);
-                    base[count - 1].widen(0.0, rest / 2.0);
-                    rest / 2.0
-                }
+                    RubyAlign::SpaceBetween if count > 1 => {
+                        let gap = rest / (count - 1) as f64;
+                        for (idx, one) in base.iter_mut().enumerate() {
+                            if idx > 0 {
+                                one.widen(gap, 0.0);
+                            }
+                        }
+                        0.0
+                    }
+                    RubyAlign::SpaceAround if base.iter().all(|one| is_wide_text(&one.text)) => {
+                        let side = rest / count as f64 / 2.0;
+                        for one in base {
+                            one.widen(side, side);
+                        }
+                        side
+                    }
+                    _ => {
+                        base[0].widen(rest / 2.0, 0.0);
+                        base[count - 1].widen(0.0, rest / 2.0);
+                        rest / 2.0
+                    }
+                },
             };
             let less = if note_style.ruby_overhang == RubyOverhang::None {
                 0.0
@@ -2654,6 +2670,20 @@ impl<'a> Layout<'a> {
                         TextSpacingTrim::TrimStart | TextSpacingTrim::TrimBoth if at == 0 => {
                             one.widen(-em / 2.0, 0.0);
                         }
+                        TextSpacingTrim::Normal
+                        | TextSpacingTrim::TrimStart
+                        | TextSpacingTrim::TrimBoth
+                            if before.is_some_and(|before| before != Punctuation::None) =>
+                        {
+                            one.widen(-em / 2.0, 0.0);
+                            one.cut = em / 2.0;
+                        }
+                        TextSpacingTrim::TrimStart | TextSpacingTrim::TrimBoth => {
+                            one.cut = em / 2.0;
+                        }
+                        TextSpacingTrim::SpaceFirst if at > 0 => {
+                            one.cut = em / 2.0;
+                        }
                         _ if before.is_some_and(|before| before != Punctuation::None) => {
                             one.widen(-em / 2.0, 0.0);
                             one.cut = em / 2.0;
@@ -2964,14 +2994,14 @@ impl<'a> Layout<'a> {
                     }
                     at = end;
                     n += 1;
-                    if n > 6 {
+                    if n > 10 {
                         break;
                     }
                 }
                 n
             };
             let target = count_lines(width);
-            if (2..=6).contains(&target) {
+            if (2..=10).contains(&target) {
                 let (mut lo, mut hi) = (0.0_f64, width);
                 for _ in 0..16 {
                     let mid = (lo + hi) / 2.0;
@@ -3566,6 +3596,9 @@ impl<'a> Layout<'a> {
                 .find(|&node| style_of(node).position == Position::Sticky)
         };
         let mut sticky_runs: Vec<(usize, f64, f64, Vec<Piece>)> = Vec::new();
+        // Cache merged `::first-line` styles per node so `write()` keeps consecutive letters
+        // in the same `Piece::Text` run (`Rc::ptr_eq`).
+        let mut fl_cache: HashMap<usize, Rc<Style>> = HashMap::new();
         // Where a text with a note started, and how much wider the last letter got.
         let (mut noted, mut wider) = (x, 0.0);
         for (at, unit) in row.units.iter().enumerate() {
@@ -3579,16 +3612,33 @@ impl<'a> Layout<'a> {
                     let (dx, dy) = rel_shift(open);
                     if note_style.ruby_position == RubyPosition::InterCharacter {
                         let mut nx = row.place.0 + x - wider + dx;
+                        let note_em = note_style.em();
                         for one in &note.letters {
                             let one_style = self.style(one.node);
-                            self.write(
-                                row.container,
-                                one,
-                                &one_style,
-                                (nx, baseline + dy),
-                                &mut front,
-                            )?;
-                            nx += one.width;
+                            let count = one.text.chars().count().max(1);
+                            let total_h = count as f64 * note_em;
+                            let mut ny = baseline - total_h / 2.0 + note_em * 0.8 + dy;
+                            let mut max_w = 0.0_f64;
+                            for ch in one.text.chars() {
+                                let s = ch.to_string();
+                                let glyph = one.face.shape(&s, note_em, false)?;
+                                let gw: f64 = glyph.iter().map(|g| g.advance).sum();
+                                max_w = max_w.max(gw);
+                                let mut stacked = one.clone();
+                                stacked.text = s;
+                                stacked.width = gw;
+                                stacked.glyphs =
+                                    glyph.into_iter().map(|g| (g.id, g.x, -g.y)).collect();
+                                self.write(
+                                    row.container,
+                                    &stacked,
+                                    &one_style,
+                                    (nx, ny),
+                                    &mut front,
+                                )?;
+                                ny += note_em;
+                            }
+                            nx += max_w;
                         }
                     } else {
                         let far = self.note(row.container, note, &row.units[..at])?;
@@ -3671,19 +3721,21 @@ impl<'a> Layout<'a> {
                     let style = if out.first.is_none()
                         && let Some(fl) = self.book.first_lines.get(&row.container)
                     {
-                        let mut merged = Style::clone(&self.style(letters.node));
-                        merged.color = fl.color;
-                        merged.text_fill_color = fl.text_fill_color;
-                        merged.text_shadow = fl.text_shadow.clone();
-                        merged.text_stroke_width = fl.text_stroke_width;
-                        merged.text_stroke_color = fl.text_stroke_color;
-                        merged.text_decoration = fl.text_decoration;
-                        merged.decoration_color = fl.decoration_color;
-                        merged.decoration_style = fl.decoration_style;
-                        merged.decoration_thickness = fl.decoration_thickness;
-                        merged.font_weight = fl.font_weight;
-                        merged.font_style = fl.font_style;
-                        Rc::new(merged)
+                        Rc::clone(fl_cache.entry(letters.node).or_insert_with(|| {
+                            let mut merged = Style::clone(&self.style(letters.node));
+                            merged.color = fl.color;
+                            merged.text_fill_color = fl.text_fill_color;
+                            merged.text_shadow = fl.text_shadow.clone();
+                            merged.text_stroke_width = fl.text_stroke_width;
+                            merged.text_stroke_color = fl.text_stroke_color;
+                            merged.text_decoration = fl.text_decoration;
+                            merged.decoration_color = fl.decoration_color;
+                            merged.decoration_style = fl.decoration_style;
+                            merged.decoration_thickness = fl.decoration_thickness;
+                            merged.font_weight = fl.font_weight;
+                            merged.font_style = fl.font_style;
+                            Rc::new(merged)
+                        }))
                     } else {
                         self.style(letters.node)
                     };

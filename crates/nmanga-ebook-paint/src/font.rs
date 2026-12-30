@@ -185,7 +185,17 @@ impl Face {
         let has = |tag: &[u8; 4]| axes.get_by_tag(Tag::new(tag)).is_some();
         let set = |tag: &[u8; 4], value| Variation::new(Tag::new(tag), value);
         let size = has(b"opsz").then(|| set(b"opsz", size as f32));
-        let weight = has(b"wght").then(|| set(b"wght", f32::from(want.weight)));
+        // Only map CSS 100..900 weights onto fonts whose `wght` axis uses that scale
+        // (Skia uses ~0.48..3.2 with default 1.0, so passing 400 clamped it to ultra-bold).
+        let weight = axes
+            .get_by_tag(Tag::new(b"wght"))
+            .filter(|axis| axis.max_value() > 10.0)
+            .map(|axis| {
+                set(
+                    b"wght",
+                    f32::from(want.weight).clamp(axis.min_value(), axis.max_value()),
+                )
+            });
         let fake = Fake {
             bold: want.weight >= BOLD && look.weight < BOLD && weight.is_none(),
             slanted: want.slanted && !look.slanted,

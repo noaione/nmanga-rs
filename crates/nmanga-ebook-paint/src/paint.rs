@@ -898,7 +898,13 @@ fn look_inner<'a>(
                 whole.x1 + ox + spread,
                 whole.y1 + oy + spread,
             );
-            let s_round = round.map(|(rx, ry)| ((rx + spread).max(0.0), (ry + spread).max(0.0)));
+            let s_round = round.map(|(rx, ry)| {
+                if rx <= 0.0 && ry <= 0.0 {
+                    (0.0, 0.0)
+                } else {
+                    ((rx + spread).max(0.0), (ry + spread).max(0.0))
+                }
+            });
             add(What::BoxShadow {
                 outer: shifted,
                 outer_round: s_round,
@@ -1392,7 +1398,7 @@ fn render_ops(
                 context.set_paint(paint(*color));
                 let std_dev = (*blur * 0.5).clamp(0.0, 256.0) as f32;
                 if *inset {
-                    context.push_clip_path(&rounded(*outer, *outer_round));
+                    context.push_clip_layer(&rounded(*outer, *outer_round));
                     let pad = (f64::from(std_dev) * 3.0).clamp(2.0, 512.0);
                     let mut path = rounded(outer.inflate(pad, pad), *outer_round);
                     if inner.width() > 0.0 && inner.height() > 0.0 {
@@ -1409,12 +1415,12 @@ fn render_ops(
                     } else {
                         context.fill_path(&path);
                     }
-                    context.pop_clip();
+                    context.pop_layer();
                 } else {
                     let pad = (f64::from(std_dev) * 3.0).clamp(2.0, 512.0);
                     let mut cutout = outer.inflate(pad, pad).to_path(0.1);
                     cutout.extend(rounded(*inner, *inner_round).reverse_subpaths());
-                    context.push_clip_path(&cutout);
+                    context.push_clip_layer(&cutout);
                     let uniform = outer_round[0].0;
                     let is_uniform = outer_round
                         .iter()
@@ -1432,7 +1438,7 @@ fn render_ops(
                     } else {
                         context.fill_path(&rounded(*outer, *outer_round));
                     }
-                    context.pop_clip();
+                    context.pop_layer();
                 }
             }
             What::Ring(path, color) => {
@@ -1722,12 +1728,22 @@ fn render_text(context: &mut RenderContext, text: &Text) {
             .outline(glyph, text.size, (x, y), text.stand, &mut path);
     }
     render_lines(context, text, &path, false);
+    let is_vertical = text.style.is_vertical();
     for shadow in text.style.text_shadow.iter().rev() {
         let color = text.style.rgba(shadow.color);
         if color[3] == 0 {
             continue;
         }
-        let shifted = Affine::translate((shadow.x.value, shadow.y.value)) * path.clone();
+        let (ox, oy) = if is_vertical {
+            match text.style.writing_mode {
+                WritingMode::VerticalLeft => (shadow.y.value, shadow.x.value),
+                WritingMode::SidewaysLeft => (-shadow.y.value, shadow.x.value),
+                _ => (shadow.y.value, -shadow.x.value),
+            }
+        } else {
+            (shadow.x.value, shadow.y.value)
+        };
+        let shifted = Affine::translate((ox, oy)) * path.clone();
         let std_dev = (shadow.blur.value * 0.5).clamp(0.0, 256.0) as f32;
         context.set_paint(paint(color));
         if std_dev > 0.0 {
