@@ -1902,6 +1902,12 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "background-position" => Set::BackgroundPosition(layers(input, position)?),
         "background-repeat" => Set::BackgroundRepeat(layers(input, bg_repeat)?),
         "background-clip" => Set::BackgroundClip(word(input, BgBox::parse)?),
+        "background-attachment" => Set::BackgroundAttachment(word(input, |w| match w {
+            "fixed" => Some(true),
+            "scroll" | "local" => Some(false),
+            _ => None,
+        })?),
+        "paint-order" => Set::PaintOrder(paint_order(input)?),
         "background-origin" => Set::BackgroundOrigin(word(input, BgBox::parse)?),
         "box-shadow" => {
             let none = input.try_parse(|input| input.expect_ident_matching("none"));
@@ -2410,6 +2416,9 @@ fn font_size_adjust(input: &mut Parser) -> Parsed<Option<f64>> {
     if input
         .try_parse(|input| input.expect_ident_matching("none"))
         .is_ok()
+        || input
+            .try_parse(|input| input.expect_ident_matching("from-font"))
+            .is_ok()
     {
         return Ok(None);
     }
@@ -2418,6 +2427,20 @@ fn font_size_adjust(input: &mut Parser) -> Parsed<Option<f64>> {
         return Err(input.new_error_for_next_token());
     }
     Ok(Some(n))
+}
+
+fn paint_order(input: &mut Parser) -> Parsed<bool> {
+    let mut first = None;
+    while !input.is_exhausted() {
+        let word = input.expect_ident()?.to_ascii_lowercase();
+        if !matches!(word.as_str(), "normal" | "fill" | "stroke" | "markers") {
+            return Err(input.new_error_for_next_token());
+        }
+        if first.is_none() {
+            first = Some(word);
+        }
+    }
+    Ok(first.as_deref() == Some("stroke"))
 }
 
 fn initial_letter(input: &mut Parser) -> Parsed<Option<(f64, i32)>> {

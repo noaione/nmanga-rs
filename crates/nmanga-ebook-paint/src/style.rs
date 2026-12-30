@@ -1029,6 +1029,8 @@ properties! {
     "text-stroke-width" TextStrokeWidth text_stroke_width: Length = ZERO, true;
     "text-stroke-color" TextStrokeColor text_stroke_color: Color = Color::Current, true;
     "text-fill-color" TextFillColor text_fill_color: Option<Color> = None, true;
+    "paint-order" PaintOrder paint_order_stroke: bool = false, true;
+    "background-attachment" BackgroundAttachment background_fixed: bool = false, false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;

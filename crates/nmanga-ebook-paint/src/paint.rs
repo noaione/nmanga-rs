@@ -925,8 +925,17 @@ fn look_inner<'a>(
     }
     let mut vbg_ops: Vec<(Affine, What<'a>)> = Vec::new();
     if fill && !style.background_image.is_empty() {
-        let (origin_area, _) = bg_box(style.background_origin, whole, border, round, style);
+        let (mut origin_area, _) = bg_box(style.background_origin, whole, border, round, style);
         let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
+        if style.background_fixed {
+            let page_origin = state.place.inverse() * Point::ZERO;
+            origin_area = Area::new(
+                page_origin.x,
+                page_origin.y,
+                page_origin.x + origin_area.width().max(rect.width),
+                page_origin.y + origin_area.height().max(rect.height),
+            );
+        }
         let shape = rounded(clip_area, clip_round);
         if style.is_vertical() {
             let whole_rect = Rect {
@@ -1759,14 +1768,25 @@ fn render_text(context: &mut RenderContext, text: &Text) {
         }
     }
     let fill_color = text.style.text_fill_color.unwrap_or(text.style.color);
-    context.set_paint(paint(text.style.rgba(fill_color)));
-    context.fill_path(&path);
-    if text.style.text_stroke_width.value > 0.0 {
-        context.set_paint(paint(text.style.rgba(text.style.text_stroke_color)));
-        context.set_stroke(Stroke::new(
-            text.style.text_stroke_width.value.clamp(0.0, 512.0),
-        ));
-        context.stroke_path(&path);
+    let draw_fill = |context: &mut RenderContext| {
+        context.set_paint(paint(text.style.rgba(fill_color)));
+        context.fill_path(&path);
+    };
+    let draw_stroke = |context: &mut RenderContext| {
+        if text.style.text_stroke_width.value > 0.0 {
+            context.set_paint(paint(text.style.rgba(text.style.text_stroke_color)));
+            context.set_stroke(Stroke::new(
+                text.style.text_stroke_width.value.clamp(0.0, 512.0),
+            ));
+            context.stroke_path(&path);
+        }
+    };
+    if text.style.paint_order_stroke {
+        draw_stroke(context);
+        draw_fill(context);
+    } else {
+        draw_fill(context);
+        draw_stroke(context);
     }
     if let Some(thick) = text.face.bolder(text.size) {
         // shortcut: text that can be seen through is darker where the two meet, use a layer if a book

@@ -732,6 +732,11 @@ impl<'a> Layout<'a> {
                 let plain = Style::default();
                 let looks = style.has_background()
                     || style.border() != [0.0; 4]
+                    || !matches!(
+                        style.outline_style,
+                        crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden
+                    )
+                    || !style.box_shadow.is_empty()
                     || style.padding(0.0) != [0.0; 4]
                     || style.margin() != plain.margin()
                     || style.opacity < 1.0
@@ -3024,11 +3029,12 @@ impl<'a> Layout<'a> {
         let style = self.style(container);
         let wide = |unit: &Unit| match unit {
             Unit::Open(node) => {
-                let show = units
-                    .splits
-                    .iter()
-                    .find(|s| s.node == *node)
-                    .is_none_or(|s| s.first);
+                let show = self.style(*node).box_decoration_break == BoxDecorationBreak::Clone
+                    || units
+                        .splits
+                        .iter()
+                        .find(|s| s.node == *node)
+                        .is_none_or(|s| s.first);
                 if show {
                     self.side(*node, width, true)
                 } else {
@@ -3036,11 +3042,12 @@ impl<'a> Layout<'a> {
                 }
             }
             Unit::Close(node) => {
-                let show = units
-                    .splits
-                    .iter()
-                    .find(|s| s.node == *node)
-                    .is_none_or(|s| s.last);
+                let show = self.style(*node).box_decoration_break == BoxDecorationBreak::Clone
+                    || units
+                        .splits
+                        .iter()
+                        .find(|s| s.node == *node)
+                        .is_none_or(|s| s.last);
                 if show {
                     self.side(*node, width, false)
                 } else {
@@ -3659,8 +3666,14 @@ impl<'a> Layout<'a> {
         let mut back = Vec::new();
         let mut front: Vec<Piece> = Vec::new();
         // Where each element that is open started, and whether that was in this line.
-        let mut started: Vec<(usize, f64, bool)> =
-            open.iter().map(|&node| (node, x, false)).collect();
+        let mut started: Vec<(usize, f64, bool)> = Vec::new();
+        for &node in open.iter() {
+            let start = x;
+            if self.style(node).box_decoration_break == BoxDecorationBreak::Clone {
+                x += self.side(node, row.width, true);
+            }
+            started.push((node, start, false));
+        }
         let rel_shift = |open: &[usize]| -> (f64, f64) {
             let mut sum = (0.0, 0.0);
             for &node in open {
@@ -4188,7 +4201,15 @@ impl<'a> Layout<'a> {
     ) -> Result<Option<Piece>, PaintError> {
         let style = self.style(node);
         let edges = Edges::of(&style, row.width);
-        if !style.has_background() && edges.border == [0.0; 4] {
+        let has_outline = !matches!(
+            style.outline_style,
+            crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden
+        ) && style.outline_width.value > 0.0;
+        if !style.has_background()
+            && edges.border == [0.0; 4]
+            && !has_outline
+            && style.box_shadow.is_empty()
+        {
             return Ok(None);
         }
         let (height, metrics) = self.heights(row.container, node)?;
