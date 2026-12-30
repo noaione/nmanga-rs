@@ -708,10 +708,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "text-decoration" | "text-decoration-line" => {
             has(&["dashed", "dotted", "double", "wavy", "from-font"])
         }
-        // Words for a size, such as `fit-content`.
-        _ if name.ends_with("width") || name.ends_with("height") => {
-            has(&["fit-content", "max-content", "min-content", "stretch"])
-        }
         _ => false,
     };
     if valid { unsupported() } else { None }
@@ -1361,6 +1357,20 @@ fn auto(input: &mut Parser) -> Parsed<Auto> {
 }
 
 fn size(input: &mut Parser, nothing: &str) -> Parsed<Auto> {
+    let named = |name: &str| {
+        let unit = match name.strip_prefix("-webkit-").unwrap_or(name) {
+            "min-content" => Unit::Least,
+            "max-content" => Unit::Most,
+            "fit-content" => Unit::Fit,
+            "stretch" if name == "stretch" => Unit::Fill,
+            "fill-available" if name != "fill-available" => Unit::Fill,
+            _ => return None,
+        };
+        Some(Length { value: 0.0, unit })
+    };
+    if let Ok(length) = input.try_parse(|input| word(input, named)) {
+        return Ok(Some(length));
+    }
     match input.try_parse(not_negative) {
         Ok(length) => Ok(Some(length)),
         Err(_) => Ok(input.expect_ident_matching(nothing).map(|()| None)?),

@@ -1266,6 +1266,48 @@ fn a_length_can_be_from_the_font() {
 }
 
 #[test]
+fn a_box_can_be_as_large_as_what_is_in_it() {
+    let text = "<p>一二 三四五<b>六</b></p>";
+    let at = |css: &str| {
+        places(
+            &format!("p {{ height: auto; {css} }} b {{ float: right }}"),
+            text,
+        )
+    };
+    assert_eq!(
+        at("word-break: keep-all; width: min-content"),
+        "六 20,45; 一 0,5; 二 10,5; 三 0,25; 四 10,25; 五 20,25"
+    );
+    assert_eq!(
+        at("width: max-content"),
+        "六 55,5; 一 0,5; 二 10,5; 三 25,5; 四 35,5; 五 45,5"
+    );
+    assert_eq!(at("width: fit-content"), at("width: max-content"));
+    assert_eq!(at("width: stretch"), at("width: auto"));
+    assert_eq!(
+        at("width: 20px; min-width: max-content"),
+        at("width: max-content")
+    );
+    assert_eq!(at("max-width: max-content"), at("width: max-content"));
+    // The second one shows how high the first is.
+    let next = |css: &str| {
+        places(
+            &format!("p {{ height: auto }} .a {{ {css} }}"),
+            "<p class='a'/><p>一</p>",
+        )
+    };
+    assert_eq!(next("height: 30px; max-height: min-content"), "一 0,5");
+    let next = |css: &str| {
+        let body = "<div><p class='a'>一</p></div><p>二</p>";
+        places(
+            &format!("div {{ height: 50px }} p {{ height: auto }} .a {{ {css} }}"),
+            body,
+        )
+    };
+    assert_eq!(next("height: stretch"), "一 0,5; 二 0,55");
+}
+
+#[test]
 fn a_rule_can_go_back_to_what_is_there_without_it() {
     let css = "p { height: auto; margin: 9px; display: inline }";
     let revert = |more: &str| places(&format!("{css} {more}"), "<p>一</p><p>二</p>");

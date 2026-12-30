@@ -855,7 +855,7 @@ impl Layout<'_> {
         let content = self.alone(cell.node, inside, own, &edges)?;
         let tall = own.unwrap_or(0.0).max(content.height);
         let tall = self
-            .limit_height(&style, &edges, tall, None)
+            .limit_height(&style, &edges, (tall, content.height), None)
             .max(content.height);
         let is_apart = matches!(
             style.vertical_align,

@@ -19,9 +19,9 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Case, Clear, Color, Display, Float, LineBreak, LineHeight, ListPlace,
+    Auto, BoxSizing, Case, Clear, Color, Display, Float, Length, LineBreak, LineHeight, ListPlace,
     ListStyle, ObjectFit, OverflowWrap, Position, RubyPosition, Style, Styles, TextAlign,
-    TextCombine, TextOrientation, VerticalAlign, WordBreak, WritingMode, px,
+    TextCombine, TextOrientation, Unit as LengthUnit, VerticalAlign, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -636,7 +636,7 @@ impl<'a> Layout<'a> {
         height: Option<f64>,
     ) -> Result<Placed, PaintError> {
         let (below, margin) = std::mem::take(&mut self.near);
-        let style = self.style(node);
+        let style = self.sized(node, (width, height), (0.0, 0.0))?;
         let [_, right, _, left] = style.margin();
         let edges = Edges::of(&style, width);
         let of = |margin: Auto| margin.map_or(0.0, |margin| margin.of(width));
@@ -694,7 +694,7 @@ impl<'a> Layout<'a> {
             self.mark(node, floats, &edges, &mut content)?;
         }
         let tall = own.filter(|_| !is_table).unwrap_or(content.height);
-        let tall = self.limit_height(&style, &edges, tall, height);
+        let tall = self.limit_height(&style, &edges, (tall, content.height), height);
         let empty = content.empty && !apart && tall == 0.0 && edges.high() == 0.0;
         if apart {
             content.notes.below = 0.0;
@@ -917,6 +917,13 @@ impl<'a> Layout<'a> {
         let margins = left.unwrap_or(0.0) + right.unwrap_or(0.0);
         let sides = from_left.unwrap_or(0.0) + from_right.unwrap_or(0.0);
         let room = (area.width - sides - margins).max(0.0);
+        // One that has no side starts where it would have been.
+        let taken = match (from_left, from_right) {
+            (None, None) => free.x - area.x,
+            _ => sides,
+        };
+        let taken_down = from_top.unwrap_or(0.0) + from_bottom.unwrap_or(0.0);
+        let style = self.sized(node, (area.width, height), (taken, taken_down))?;
 
         let replaced = match self.is_replaced(node) {
             true => Some(self.replaced(node, area.width, height, room)?),
@@ -958,7 +965,7 @@ impl<'a> Layout<'a> {
             None => self.alone(node, inside, own, &edges)?,
         };
         let tall = own.filter(|_| !is_table).unwrap_or(content.height);
-        let tall = self.limit_height(&style, &edges, tall, height);
+        let tall = self.limit_height(&style, &edges, (tall, content.height), height);
 
         let (width, height) = (inside + edges.wide(), tall + edges.high());
         // Along one side: from the start, from the end, and how the rest is shared.
@@ -1008,6 +1015,7 @@ impl<'a> Layout<'a> {
         if is_other && (self.vertical && !self.stands() || style.is_sideways()) {
             return Err(self.unsupported(node, "`sideways` text in other vertical text"));
         }
+        let style = self.sized(node, (width, height), (0.0, 0.0))?;
         let edges = Edges::of(&style, width);
         let replaced = match self.is_replaced(node) {
             true => Some(self.replaced(node, width, height, width)?),
@@ -1058,7 +1066,7 @@ impl<'a> Layout<'a> {
         }
         let own = own.filter(|_| !is_table(style.display));
         let tall = own.unwrap_or(content.height);
-        let tall = self.limit_height(&style, edges, tall, height);
+        let tall = self.limit_height(&style, edges, (tall, content.height), height);
         let inner = std::mem::take(&mut content.free);
         let mut fragment = Fragment {
             node: Some(node),
@@ -1173,18 +1181,62 @@ impl<'a> Layout<'a> {
         })
     }
 
+    /// The look of a box with pixels for words such as `fit-content`. `around` is the box that it is in, and
+    /// `taken` is what it cannot have of that.
+    fn sized(
+        &mut self,
+        node: usize,
+        around: (f64, Option<f64>),
+        taken: (f64, f64),
+    ) -> Result<Rc<Style>, PaintError> {
+        let style = self.style(node);
+        let widths = [style.width, style.min_width, style.max_width];
+        let heights = [style.height, style.min_height, style.max_height];
+        let has_word = |all: [Auto; 3]| all.into_iter().flatten().any(Length::is_word);
+        if !has_word(widths) && !has_word(heights) {
+            return Ok(style);
+        }
+        let inside = match has_word(widths) && !self.is_replaced(node) {
+            true => Some(self.inside_widths(node)?),
+            false => None,
+        };
+        let mut taken = taken;
+        if self.is_block(node) && !self.is_float(node) {
+            // A margin that goes out of the box around is not in the room there.
+            let parent = self.document.nodes[node].parent.unwrap_or(0);
+            let edges = Edges::of(&self.style(parent), 0.0);
+            let is_open = |edge: f64| edge == 0.0 && !self.is_apart(parent);
+            let [top, _, bottom, _] = style.margin();
+            for (margin, edge) in [(top, edges.top()), (bottom, edges.bottom())] {
+                let margin = margin.map_or(0.0, |margin| margin.of(around.0));
+                taken.1 -= if is_open(edge) { margin } else { 0.0 };
+            }
+        }
+        Ok(without_words(&style, inside, around, taken))
+    }
+
     fn limit_width(&self, style: &Style, edges: &Edges, width: f64, around: f64) -> f64 {
         let of = |side: Auto| side.map(|side| edges.inside(style, side.of(around)));
         let most = of(style.max_width).unwrap_or(f64::INFINITY);
         width.min(most).max(of(style.min_width).unwrap_or(0.0))
     }
 
-    fn limit_height(&self, style: &Style, edges: &Edges, height: f64, around: Option<f64>) -> f64 {
+    /// `content` is how high it is without a rule for it.
+    fn limit_height(
+        &self,
+        style: &Style,
+        edges: &Edges,
+        (height, content): (f64, f64),
+        around: Option<f64>,
+    ) -> f64 {
         let less = match style.box_sizing {
             BoxSizing::Content => 0.0,
             BoxSizing::Border => edges.high(),
         };
-        let of = |side| resolve(side, around).map(|side| (side - less).max(0.0));
+        let of = |side: Auto| match side?.is_word() {
+            true => Some(content),
+            false => resolve(side, around).map(|side| (side - less).max(0.0)),
+        };
         let most = of(style.max_height).unwrap_or(f64::INFINITY);
         height.min(most).max(of(style.min_height).unwrap_or(0.0))
     }
@@ -1534,7 +1586,7 @@ impl<'a> Layout<'a> {
     /// How wide a box has to be with its margins, and whether it says that itself.
     fn least_width(&mut self, node: usize, width: f64) -> Result<(f64, bool), PaintError> {
         let style = self.style(node);
-        let Some(own) = style.width else {
+        let Some(own) = style.width.filter(|own| !own.is_word()) else {
             return Ok((self.outside_widths(node)?.0, false));
         };
         let edges = Edges::of(&style, width);
@@ -3259,7 +3311,18 @@ impl<'a> Layout<'a> {
         // A part of a width that is not known yet is nothing.
         let fixed = |side: Auto| side.and_then(|side| resolve(Some(side), None));
         let own = fixed(style.width).map(|own| edges.inside(&style, own));
-        let (least, most) = match own {
+        let sides = [style.width, style.min_width, style.max_width];
+        let has_word = sides.into_iter().flatten().any(Length::is_word);
+        let inside = match has_word && !self.is_replaced(node) {
+            true => Some(self.inside_widths(node)?),
+            false => None,
+        };
+        let by_word = |side: Auto| match (side?.unit, inside?) {
+            (LengthUnit::Least, (least, _)) => Some(least),
+            (LengthUnit::Most, (_, most)) => Some(most),
+            _ => None,
+        };
+        let (least, most) = match own.or(by_word(style.width)) {
             Some(own) => (own, own),
             None if self.is_replaced(node) => {
                 let (width, _) = self.replaced(node, f64::INFINITY, None, f64::INFINITY)?;
@@ -3267,7 +3330,10 @@ impl<'a> Layout<'a> {
             }
             None => self.inside_widths(node)?,
         };
-        let of = |side: Auto| fixed(side).map(|side| edges.inside(&style, side));
+        let of = |side: Auto| {
+            let known = fixed(side).map(|side| edges.inside(&style, side));
+            known.or(by_word(side))
+        };
         let limit = |width: f64| {
             let most = of(style.max_width).unwrap_or(f64::INFINITY);
             width.min(most).max(of(style.min_width).unwrap_or(0.0))
@@ -3407,7 +3473,7 @@ impl<'a> Layout<'a> {
         height: Option<f64>,
         room: f64,
     ) -> Result<(f64, f64), PaintError> {
-        let style = self.style(node);
+        let style = self.sized(node, (width, height), (0.0, 0.0))?;
         let around = if width.is_finite() { width } else { 0.0 };
         let edges = Edges::of(&style, around);
         let (natural_width, natural_height, ratio) = self.natural_along(node)?;
@@ -3440,7 +3506,7 @@ impl<'a> Layout<'a> {
                 high = wide / ratio;
             }
         }
-        let limited = self.limit_height(&style, &edges, high, height);
+        let limited = self.limit_height(&style, &edges, (high, high), height);
         if limited != high {
             high = limited;
             if let (None, Some(ratio)) = (own_width, ratio) {
@@ -3800,9 +3866,55 @@ fn number(text: &str, whole: f64) -> Option<f64> {
     Some(found).filter(|found: &f64| found.is_finite())
 }
 
+/// `inside` is how wide its content is at least and at most, for one that is not an image. What has no size is
+/// as if it was not there.
+fn without_words(
+    style: &Style,
+    inside: Option<(f64, f64)>,
+    around: (f64, Option<f64>),
+    taken: (f64, f64),
+) -> Rc<Style> {
+    let mut style = style.clone();
+    let edges = Edges::of(&style, around.0);
+    let [top, right, bottom, left] = style
+        .margin()
+        .map(|one| one.map_or(0.0, |one| one.of(around.0)));
+    let (wide, high) = match style.box_sizing {
+        BoxSizing::Content => (0.0, 0.0),
+        BoxSizing::Border => (edges.wide(), edges.high()),
+    };
+    let room = (around.0 - taken.0 - left - right - edges.wide()).max(0.0);
+    for side in [&mut style.width, &mut style.min_width, &mut style.max_width] {
+        let Some(length) = side.filter(|side| side.is_word()) else {
+            continue;
+        };
+        let size = match (length.unit, inside) {
+            (LengthUnit::Fill, _) => Some(room).filter(|room| room.is_finite()),
+            (LengthUnit::Least, Some((least, _))) => Some(least),
+            (LengthUnit::Most, Some((_, most))) => Some(most),
+            (_, Some((least, most))) => Some(most.min(room.max(least))),
+            (_, None) => None,
+        };
+        *side = size.map(|size| px(size + wide));
+    }
+    let room = around.1;
+    let room = room.map(|room| (room - taken.1 - top - bottom - edges.high()).max(0.0));
+    for side in [
+        &mut style.height,
+        &mut style.min_height,
+        &mut style.max_height,
+    ] {
+        // Those from its content are only known after that.
+        if side.is_some_and(|side| side.unit == LengthUnit::Fill) {
+            *side = room.map(|size| px(size + high));
+        }
+    }
+    Rc::new(style)
+}
+
 /// A size, or none for a part of something that has none.
 fn resolve(size: Auto, whole: Option<f64>) -> Option<f64> {
-    let size = size?;
+    let size = size.filter(|size| !size.is_word())?;
     match whole {
         None if size.has_part() => None,
         _ => Some(size.of(whole.unwrap_or(0.0))),

@@ -37,6 +37,11 @@ pub enum Unit {
     /// From the font of the element, or of the root element.
     Font(FontUnit),
     RootFont(FontUnit),
+    /// The words for a size, which have no number: `min-content`, `max-content`, `fit-content` and `stretch`.
+    Least,
+    Most,
+    Fit,
+    Fill,
     /// More than one of them, and not with a number.
     Calc(&'static Calc),
 }
@@ -83,7 +88,12 @@ impl Length {
 
     /// Whether it needs to know what it is a part of.
     pub fn has_part(self) -> bool {
-        matches!(self.unit, Unit::Percent | Unit::Calc(_))
+        matches!(self.unit, Unit::Percent | Unit::Calc(_)) || self.is_word()
+    }
+
+    /// Whether what is in the box or around it decides.
+    pub fn is_word(self) -> bool {
+        matches!(self.unit, Unit::Least | Unit::Most | Unit::Fit | Unit::Fill)
     }
 
     /// Only a percentage is left after this.
@@ -91,7 +101,7 @@ impl Length {
         px(self.value
             * match self.unit {
                 Unit::Px => 1.0,
-                Unit::Percent => return self,
+                Unit::Percent | Unit::Least | Unit::Most | Unit::Fit | Unit::Fill => return self,
                 Unit::Calc(calc) => return calc.compute(units).length(),
                 Unit::Em => units.em,
                 Unit::Rem => units.rem,
