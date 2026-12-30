@@ -766,6 +766,16 @@ fn later(name: &str, text: &str) -> Option<Action> {
 /// The property that is the same as one with `block` or `inline` if the text is horizontal, such as
 /// `margin-top` for `margin-block-start`, and a second one if it is for both sides.
 fn flowing(name: &str) -> Option<(String, Option<String>)> {
+    let corner = match name {
+        "border-start-start-radius" => Some("border-top-left-radius"),
+        "border-start-end-radius" => Some("border-top-right-radius"),
+        "border-end-start-radius" => Some("border-bottom-left-radius"),
+        "border-end-end-radius" => Some("border-bottom-right-radius"),
+        _ => None,
+    };
+    if let Some(corner) = corner {
+        return Some((corner.to_owned(), None));
+    }
     if let Some(size) = name.strip_suffix("inline-size") {
         return Some((format!("{size}width"), None));
     }

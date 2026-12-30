@@ -2574,3 +2574,22 @@ fn closed_details_hides_its_content() {
         ["one"]
     );
 }
+
+#[test]
+fn logical_border_radius_follows_writing_mode() {
+    let css = "div { width: 40px; height: 40px; background: red; border-start-start-radius: 20px }";
+    // Horizontal: top-left corner is round (so 1,1 is white).
+    check(css, "<div/>", &[(1, 1, WHITE), (38, 1, RED), (1, 38, RED)]);
+    // Vertical-rl: start-start is top-right.
+    check(
+        &format!("body {{ writing-mode: vertical-rl }} {css}"),
+        "<div/>",
+        &[(98, 1, WHITE), (61, 1, RED), (98, 38, RED)],
+    );
+    // Vertical-lr: start-start is top-left.
+    check(
+        &format!("body {{ writing-mode: vertical-lr }} {css}"),
+        "<div/>",
+        &[(1, 1, WHITE), (38, 1, RED), (1, 38, RED)],
+    );
+}
