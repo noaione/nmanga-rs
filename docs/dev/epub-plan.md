@@ -1,0 +1,310 @@
+# epub plan
+
+For 0.3.0: `epub render` draws the pages itself, in a new crate `nmanga-book-paint`, and no longer needs a browser.
+Nothing of this is built yet. The target is [EPUB 3.4](#the-target).
+
+## why
+
+- A browser has to be found or downloaded, which is about 100 MB. It has its own crashes, and is different on each
+  computer.
+- It only draws what is on top of the largest image of a page. A page without an image becomes white, so a novel
+  has no text at all.
+- Most of what drawing needs is in the build already, for PDF files and the window.
+
+## what is thrown away
+
+There is no way back to the browser. What the crate cannot draw, it says.
+
+- `epub/chromium.rs`, the parts of `epub/render.rs` that talk to it, and `commands/browser.rs`.
+- `chromey_cdp`, `chromey_types`, `tungstenite`, `base64` and the feature `epub-render`. All builds can draw then.
+- The browser in the settings of the window, in `setup.md`, and in the workflows for the CI and releases.
+
+This is the last step, once the [tests of the W3C](#the-tests-of-the-w3c) for all steps before it pass. Until then
+the browser stays, as there has to be something to compare with.
+
+## what books need
+
+From 17 books in `sandbox/our-epub`, of 12 publishers, most of them from Kobo:
+
+| books | pages | what they use |
+| --- | --- | --- |
+| 9 comics, one of them a magazine with 585 pages | fixed | one image for each page, which is copied and not drawn |
+| Sora & Haena! v01 | fixed | 193 of 211 pages have text with a place in `px`, in 43 fonts of the book, some turned or skewed |
+| 4 novels in English | flowing | paragraphs, headings, images, lists, `em` and `pt` |
+| 3 novels in Japanese | flowing | vertical text, furigana, numbers that stand upright in it, and the names `serif-ja` and `sans-serif-ja` |
+
+None has a roll, as that is too new. The books of the W3C have four, and our own tests get some.
+
+- The Japanese novels have about 2000 rules each, from a template that both of their publishers use, and few of the
+  rules match anything. No novel uses `float`, tables or marks next to text, though the template has rules for them.
+  So only a rule that matches something on the page can make it fail.
+- None of the novels has a font. All rely on the ones of the reader.
+- Kobo adds a script to each page and a `span` around each sentence. Neither changes how a page looks.
+- None needs a script.
+
+## the target
+
+[EPUB 3.4](https://www.w3.org/TR/epub-34/) and what it asks of
+[reading systems](https://www.w3.org/TR/epub-rs-34/). In December 2026 both are drafts of a candidate
+recommendation, so look at their change logs again before 0.3.0. Most books are older, and what 3.4 calls outdated is
+still in them.
+
+"Must" and "should" are the words of the specification for a reading system. nmanga is not one: it makes images. So
+the target is all that can be seen on a page, and not to be conforming.
+
+| what | 3.4 | step |
+| --- | --- | --- |
+| AVIF and JPEG XL images, new in 3.4 | must | `nmanga-image` opens them already |
+| GIF, JPEG, PNG and WebP images | must | the same |
+| roll layouts, new in 3.4: pages of the same width below each other without a gap, as webtoons are | should | 1 |
+| one page for each document of a fixed layout, and nothing drawn outside of its size | must | 1 |
+| the size of a page from `viewport`, also if it is not quite valid, or from the `viewBox` of an SVG | must | 1 |
+| documents that are an SVG | must | 1, with [what it has](#1-fixed-pages) |
+| images that are a page on their own, with a document as the `fallback` | may | 1 |
+| a layout for each document, as `rendition:layout-pre-paginated` in a flowing book | must | 1 |
+| fonts as TrueType, OpenType, WOFF and WOFF2 | must | 1 |
+| scrambled fonts, outdated | should | 1 |
+| flowing layouts | must | 2 |
+| `-epub-` names of properties, outdated | should | with the property |
+| vertical text, furigana and marks next to text | should | 3 |
+| MathML | must | later |
+| all of CSS that browsers have | should | only what books use |
+| scripts, sound and video | should | never |
+
+Older webtoons from Japan have `rendition:flow` as `scrolled-continuous` with fixed pages. They are rolls too.
+
+Few devices support much of this, so books use little of it. That is why the list of CSS for each step comes from
+books, and not from the specification.
+
+## the crate
+
+`nmanga-book-paint` takes one document of a book and gives pages as pixels. It does not unpack books, find pages,
+write files or use the network. What it needs, it asks the caller for by the name in the book. So a book that is not
+trusted cannot reach anything else, and a test does not need an EPUB.
+
+- In: the document, a way to read the other files of the book, the size of the page, and the fonts to use for those
+  that are missing.
+- Out: the pages, and what could not be drawn.
+
+`nmanga-ebook` keeps reading the package and its order of pages, copying pages that are only an image, and saving.
+An example in the crate, `cargo run -p nmanga-book-paint --example draw -- page.xhtml`, draws one page for a look at
+it.
+
+It works in five steps, and each can be tested without the next one:
+
+1. **Read** the document into a tree.
+2. **Style**: read the CSS, and find what each element gets.
+3. **Shape**: fonts, and the glyphs of each piece of text.
+4. **Lay out**: a place for each box and line, and for flowing books, pages.
+5. **Paint** boxes, images and glyphs.
+
+### what it is made of
+
+| part | crate | in the build already |
+| --- | --- | --- |
+| documents | `quick-xml` | yes |
+| CSS | `cssparser`, MPL-2.0 | no |
+| which rule is for an element | our own, as the selectors are simple | |
+| finding fonts | `fontdb` | yes |
+| outlines of glyphs | `skrifa` | yes, from `hayro` |
+| placing glyphs | `harfrust` | only with the window |
+| layout | our own | |
+| painting | `vello_cpu` and `kurbo` | yes, from `hayro` |
+| images | `nmanga-image` | yes |
+| WOFF and WOFF2 | such as `wuff`, MIT | no |
+
+Use the versions that `hayro` has. With the window there are two of `skrifa` and `vello_cpu` already, and there should
+not be a third. `blitz` does all of this, but is a beta and has `stylo`, the whole CSS engine of Firefox.
+`taffy` is for flexbox and grid, which no book here has.
+
+## when something is not supported
+
+A page that looks nearly right is worse than none, as nobody finds it among 200. Each property is one of these:
+
+- **Drawn**.
+- **Without a look**, such as `cursor`. It is left out and not told.
+- **Not supported**. The page fails, and the message has the property, its value and the element. This only counts
+  if it is on an element that can be seen, and would change something.
+
+What CSS says is not valid is skipped, as a browser does. `width:1468` without a unit is in each page from Kobo. The
+same goes for `-o-transform`, while `-webkit-transform` is another name for `transform`.
+
+A font that is missing or broken is told too. For fixed pages, text in another font does not fit into its place.
+
+The other pages of the book are still drawn, and the command ends with an error, as it does now.
+
+## steps
+
+### 1. fixed pages
+
+All that the book from Kobo has:
+
+- `position`, `top`, `left`, `width`, `height`, `margin`, `overflow` and `z-index`
+- `display` as `block`, `inline`, `inline-block` and `none`
+- `font-family` with `@font-face`, `font-size`, `color`, `opacity`, `letter-spacing`, `word-spacing` and
+  `white-space`
+- `transform` with `rotate` and `skewX`
+- `img`, `svg` with an `image`, and colors behind them
+
+And what the specification has around it:
+
+- Rolls. The specification only asks for one strip without gaps, and says nothing about files, as it is about
+  screens. So all documents are drawn as wide as the widest one, and are saved as one image each. Put below each
+  other they are the strip, with no row missing or twice. One that is higher than 16384 is cut there, which is the
+  largest page that `epub render` takes now.
+- The layout of the book and of each document, which `read_package` does not read yet, and images in the spine.
+- WOFF, WOFF2 and scrambled fonts. Unscrambling needs SHA-1 of the identifier of the book.
+
+The page is drawn on the pixels of its largest image, as now, so the image keeps every pixel that has no text on it.
+Making the text black also stays, but can use its color from the CSS and does not have to guess it from the pixels.
+
+It is done when all 193 pages are drawn, and each word is at most one pixel of the page away from where the browser
+has it.
+
+### 2. novels
+
+- Paragraphs, headings, lists, simple tables, and images between text
+- `text-align` with `justify`, `text-indent`, `line-height`, bold and italic
+- Where a line may break, which needs a crate such as `icu_segmenter`
+- Pages: their size and margins, what stays together, `orphans` and `widows`, and breaks before a chapter
+
+#### the size of a page
+
+No EPUB says how large the page of a flowing book is, not even in 3.4. A reader decides that. So nmanga takes the
+first of these:
+
+1. What the user says.
+2. The size that most pages have that are only an image and are not wide. All of those in The Fearsome Witch are 1400
+   pixels wide and 1965 to 1991 high. At least half of them have to be within 2% of each other.
+3. Nothing. Then it asks for the size, as `--default-w` and `--default-h` do now.
+
+All seven novels end up at 2. A publisher whose images all have other sizes ends up at 3. Yen Press is said to be like
+that in its novels, and there is none to test with yet.
+
+Text needs to know how large a pixel is. That is 300 DPI if the user does not say another one, so 12 pt are 50 pixels,
+and 1400x1965 is a page of 4.7 by 6.6 inches. Fixed pages do not need it, as they are drawn on their image. One without
+an image is as much larger than its `viewport` as most of the others in the book.
+
+#### what the book does not say
+
+A book that says something else wins, except for the margins.
+
+| what | default |
+| --- | --- |
+| margins | 8% of the width of the page, on all four sides |
+| size of text | 12 pt, which is the 16 px of browsers |
+| height of a line | `normal`, so what the font says |
+| side of the text | `start`, so not justified |
+| colors | black on white |
+
+At 1424x2000, 8% leaves 25 lines of about 57 letters in Times with the `line-height` of 140% that one of the books has.
+At 1307x1920, it leaves 12 vertical lines of 34 characters with 175%. 6% looks cramped, and 10% loses a line.
+
+- The margins are added by nmanga, as readers do. Those in `@page` are not used, as they are 0 in the two books that
+  have one, and the text would touch the edge. Those of `body` come on top, but not the 8 px that browsers have.
+- A page that is only an image has no margins.
+- `hyphens: auto` is drawn without hyphens, which CSS allows. All Japanese novels have it.
+
+Pages are counted through the whole book, so the names stay `i_0001` and so on. A document that fails takes one number.
+
+#### fonts
+
+As browsers do, for each character: the fonts in `font-family` in their order, then those of the system for the
+language of the text, then any that has the character. If there is none, the page fails and names the character.
+
+| name | font | without it, such as on Linux |
+| --- | --- | --- |
+| `serif`, `cursive`, and no name at all | Times New Roman | Liberation Serif, then what fontconfig says |
+| `sans-serif` | Arial | Liberation Sans, then the same |
+| `monospace` | Courier New | Liberation Mono, then the same |
+| `fantasy` | Impact | as `sans-serif` |
+
+These are what Chrome Headless Shell 159 takes on a Mac, except for `monospace`, which is Menlo there. All of them come
+with macOS and Windows, and the letters of Liberation have the same widths, so the lines of a book in English break at
+the same places on all three. A name that is not installed is skipped.
+
+- Text in Japanese, Chinese and Korean takes the lists that `pdf/fonts.rs` has, with Hiragino, Yu, Noto and others. They
+  move to where both can use them. The language is the `lang` of the text, or that of the book. For Japanese and Korean
+  the browser takes the first ones of the lists too, but it draws Chinese with a Japanese font.
+- `serif-ja`, `serif-ja-v`, `sans-serif-ja` and `sans-serif-ja-v` are names for the Japanese lists, not fonts.
+- Text in those languages still differs between systems. So `epub render` says which fonts it took, and an option for
+  each of `serif`, `sans-serif` and `monospace` takes another one.
+
+It is done when no text of a book is missing or cut off, also between two pages. A test compares the text of the
+pages with that of the book.
+
+### 3. Japanese
+
+- Vertical text with `writing-mode`, `text-orientation` and `text-combine-upright`
+- Furigana with `ruby`, and `text-emphasis`
+- Which characters may not start or end a line
+
+It is done when the three Japanese novels are drawn, checked as those in step 2.
+
+### 4. without the browser
+
+Remove [all of it](#what-is-thrown-away), and update the guides and `CHANGELOG.md`.
+
+### later
+
+- MathML
+- `float`, and larger tables
+- Hyphens where a word is broken
+- Shapes and text in an SVG
+
+Until then they are not supported, and a page with them says so.
+
+## tests
+
+### the tests of the W3C
+
+[`w3c/epub-tests`](https://github.com/w3c/epub-tests) has 206 small books for 3.4, each for one sentence of the
+specification. They are not in git. To have them:
+
+```sh
+git clone --depth 1 https://github.com/w3c/epub-tests.git sandbox/epub-tests
+```
+
+`epub render` takes the folders in `tests` as they are. 87 of them are about something that can be seen, and the rest is
+about links, sound, scripts, and what a library shows. This is what the browser made of the 87 on 2026-12-30, with
+commit `dbbe050`:
+
+| result | tests |
+| --- | --- |
+| all pages are white | 59 |
+| some pages are white | 4 |
+| something is on each page | 17 |
+| a page failed | 7 |
+
+White is what a page without an image becomes. That something is drawn does not mean that a test passes, as text next
+to an image is missing. Of those that failed:
+
+- Two have to, as their XML is broken.
+- Two have an SVG file as their image, and one has its image in a `data:` address, which nmanga cannot read.
+- Two have something in the spine that is no page. One of them has a page as its `fallback`, which is not looked at.
+
+The text of a test says when it passes, and there are no pictures to compare with. So someone has to look at each one
+once. After that, a list in the crate has the result, and what the page looked like. A page that changes is shown
+again.
+
+Chrome Headless Shell 159 and Vivaldi gave the same for all 87.
+
+For how text flows, there is something to compare with. Chrome prints a document to a PDF with `Page.printToPDF` and a
+size and margins in `@page`, and `pdf render` draws that. A chapter of an English novel became 32 pages, and one of a
+Japanese novel 65, with furigana and the frame around its title.
+
+### our own
+
+- Small pages in the crate, each for one thing, with a font that has a free licence. Books stay in
+  `sandbox`, which is not in git.
+- For each one, the place of every word as the browser has it, saved as numbers. That is done once, while the
+  browser is still there, so tests never need it.
+- Pixels are not compared with the browser. The sides of letters are never the same. A changed picture of our own is
+  shown instead, to look at.
+- Broken input: documents that are cut off, circles of links, fonts and images that are damaged, and huge sizes. None
+  may panic, hang or need more memory than the largest page allows.
+
+## open questions
+
+- Does the rule for the size of a page work for a novel of Yen Press?
+- Are there other fixed books with text? Only one of the ten has some.
