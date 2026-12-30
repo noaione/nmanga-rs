@@ -19,7 +19,7 @@ glyphs |= {"open": (1000, OPEN), "close": (1000, CLOSE)}
 glyphs |= {"open.vert": (1000, LOWER), "close.vert": (1000, UPPER)}
 letters = {0x20: "space", 0x3000: "wide"}
 letters |= dict.fromkeys(map(ord, "abcdefghijklmnopqrstuvwxyz0123456789!?"), "half")
-letters |= dict.fromkeys(map(ord, "一二三四五あいうっょー…●"), "square")
+letters |= dict.fromkeys(map(ord, "一二三四五六七八九十あいうえしやつゃっょォオカケツヶ１ＡＢー…●"), "square")
 letters |= dict.fromkeys(map(ord, "「（"), "open") | dict.fromkeys(map(ord, "」）、。"), "close")
 
 
