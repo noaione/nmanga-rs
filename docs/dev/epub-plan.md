@@ -1,6 +1,6 @@
 # epub plan
 
-For 0.3.0: `epub render` draws the pages itself, in a new crate `nmanga-book-paint`, and no longer needs a browser.
+For 0.3.0: `epub render` draws the pages itself, in a new crate `nmanga-ebook-paint`, and no longer needs a browser.
 Nothing of this is built yet. The target is [EPUB 3.4](#the-target).
 
 ## why
@@ -78,7 +78,7 @@ books, and not from the specification.
 
 ## the crate
 
-`nmanga-book-paint` takes one document of a book and gives pages as pixels. It does not unpack books, find pages,
+`nmanga-ebook-paint` takes one document of a book and gives pages as pixels. It does not unpack books, find pages,
 write files or use the network. What it needs, it asks the caller for by the name in the book. So a book that is not
 trusted cannot reach anything else, and a test does not need an EPUB.
 
@@ -87,7 +87,7 @@ trusted cannot reach anything else, and a test does not need an EPUB.
 - Out: the pages, and what could not be drawn.
 
 `nmanga-ebook` keeps reading the package and its order of pages, copying pages that are only an image, and saving.
-An example in the crate, `cargo run -p nmanga-book-paint --example draw -- page.xhtml`, draws one page for a look at
+An example in the crate, `cargo run -p nmanga-ebook-paint --example draw -- page.xhtml`, draws one page for a look at
 it.
 
 It works in five steps, and each can be tested without the next one:
@@ -250,7 +250,8 @@ Remove [all of it](#what-is-thrown-away), and update the guides and `CHANGELOG.m
 - MathML
 - `float`, and larger tables
 - Hyphens where a word is broken
-- Shapes and text in an SVG
+- Shapes and text in an SVG, and SVG files as images. `resvg` may do that, from the people who make `vello_cpu`. Look at
+  what it brings with it first.
 
 Until then they are not supported, and a page with them says so.
 
