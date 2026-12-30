@@ -4,11 +4,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fontdb::{Database, FaceInfo, ID, Source as Place};
+use harfrust::font::Source as Bytes;
 use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use harfrust::font::metrics::LineBox;
 use harfrust::font::variation::Variation;
 use harfrust::{Buffer, Direction, Feature, Font, GlyphId, ShapeOptions, ShaperFont, Tag, shape};
 use nmanga_core::fonts::{JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL, of_language};
+use usvg::{FontData, FontFamily, FontKey, FontResolver};
 use vello_cpu::kurbo::BezPath;
 
 use crate::css::{FontFace, Source};
@@ -45,6 +47,8 @@ const BOLD: u16 = 600;
 #[derive(Clone)]
 pub struct Face {
     font: Font,
+    /// Its number in the file.
+    index: u32,
     /// For a font of the system.
     name: String,
     /// What the font does not have itself, and is made from its normal letters.
@@ -163,6 +167,7 @@ impl Face {
             x_height: x_height.map_or(0.5, of),
             fake: Fake::default(),
             name: String::new(),
+            index: 0,
             font,
         })
     }
@@ -186,7 +191,16 @@ impl Face {
         Self {
             fake,
             name: self.name.clone(),
+            index: self.index,
             ..found.unwrap_or_else(|| self.clone())
+        }
+    }
+
+    /// Where its file is in memory, which no other one has.
+    fn bytes(&self) -> Option<*const u8> {
+        match self.font.source() {
+            Bytes::Blob(data) => Some(data.as_ref().as_ptr()),
+            Bytes::TableFunction(_) => None,
         }
     }
 
@@ -636,6 +650,128 @@ impl Fonts {
     }
 }
 
+/// The fonts for the text of an SVG, which are those that the same text would have on a page.
+pub struct Chosen<'a> {
+    fonts: &'a Fonts,
+    faces: &'a [FontFace],
+    files: &'a Files<'a>,
+    text: TextKind<'a>,
+    /// By their keys.
+    all: Mutex<Vec<Arc<Face>>>,
+    /// `usvg` leaves out a text without a font, which a page has to say.
+    problem: Mutex<Option<PaintError>>,
+}
+
+impl<'a> Chosen<'a> {
+    pub fn new(
+        fonts: &'a Fonts,
+        faces: &'a [FontFace],
+        files: &'a Files<'a>,
+        text: TextKind<'a>,
+    ) -> Self {
+        Self {
+            fonts,
+            faces,
+            files,
+            text,
+            all: Mutex::default(),
+            problem: Mutex::default(),
+        }
+    }
+
+    pub fn problem(self) -> Option<PaintError> {
+        self.problem
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn say(&self, error: PaintError) {
+        lock(&self.problem).get_or_insert(error);
+    }
+
+    fn key(&self, face: Arc<Face>) -> FontKey {
+        if face.fake != Fake::default() {
+            self.say(PaintError::Unsupported {
+                what: "bold or slanted text with a font that has no such letters".into(),
+                element: "an SVG".into(),
+            });
+        }
+        let mut all = lock(&self.all);
+        let is_same = |one: &Arc<Face>| one.index == face.index && one.bytes() == face.bytes();
+        let at = all.iter().position(is_same).unwrap_or_else(|| {
+            all.push(face);
+            all.len() - 1
+        });
+        FontKey(at as u64)
+    }
+
+    fn face(&self, key: FontKey) -> Option<Arc<Face>> {
+        lock(&self.all).get(key.0 as usize).cloned()
+    }
+
+    fn stack(&self, style: &Style) -> Stack {
+        let found = self.fonts.stack(style, self.text, self.faces, self.files);
+        found.unwrap_or_else(|error| {
+            self.say(error);
+            Stack::new()
+        })
+    }
+}
+
+impl FontResolver for Chosen<'_> {
+    fn select_font(&self, font: &usvg::Font) -> Option<FontKey> {
+        let first = self.stack(&style_of(font)).into_iter().next()?;
+        Some(self.key(first))
+    }
+
+    fn select_fallback(&self, letter: char, font: &usvg::Font, _: &[FontKey]) -> Option<FontKey> {
+        let style = style_of(font);
+        let stack = self.stack(&style).into_iter();
+        let mut stack = stack.filter(|face| face.has(letter));
+        let other = || self.fonts.other(letter, &style, self.text);
+        if let Some(found) = stack.next().or_else(other) {
+            return Some(self.key(found));
+        }
+        if !letter.is_whitespace() && !letter.is_control() {
+            self.say(PaintError::Font(format!(
+                "no font has `{letter}` (U+{:04X}) in an SVG",
+                u32::from(letter)
+            )));
+        }
+        None
+    }
+
+    fn load(&self, key: FontKey) -> Option<FontData> {
+        let face = self.face(key)?;
+        match face.font.source() {
+            Bytes::Blob(data) => Some(FontData::new(data.clone(), face.index)),
+            Bytes::TableFunction(_) => None,
+        }
+    }
+}
+
+/// What the font of a text in an SVG is on a page.
+fn style_of(font: &usvg::Font) -> Style {
+    let name = |family: &FontFamily| match family {
+        FontFamily::Serif => "serif".to_owned(),
+        FontFamily::SansSerif => "sans-serif".to_owned(),
+        FontFamily::Cursive => "cursive".to_owned(),
+        FontFamily::Fantasy => "fantasy".to_owned(),
+        FontFamily::Monospace => "monospace".to_owned(),
+        FontFamily::Named(name) => name.clone(),
+    };
+    Style {
+        font_family: font.families().iter().map(name).collect(),
+        font_weight: font.weight(),
+        font_style: match font.style() {
+            usvg::FontStyle::Normal => FontStyle::Normal,
+            usvg::FontStyle::Italic => FontStyle::Italic,
+            usvg::FontStyle::Oblique => FontStyle::Oblique,
+        },
+        ..Style::default()
+    }
+}
+
 /// The fonts for a name that stands for a kind of font, in the language of the text.
 fn generic_names(family: &str, language: &str) -> Option<Vec<&'static str>> {
     let lower = family.to_ascii_lowercase();
@@ -706,6 +842,7 @@ fn read(system: &Database, face: &FaceInfo) -> Option<Arc<Face>> {
     let found = Face::new(Font::new(data, face.index)?)?;
     Some(Arc::new(Face {
         name: name.unwrap_or_default(),
+        index: face.index,
         ..found
     }))
 }

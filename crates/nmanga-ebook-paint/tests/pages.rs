@@ -328,8 +328,23 @@ fn a_page_says_what_it_cannot_draw() {
         ),
         (
             "",
-            "<svg viewBox=\"0 0 1 1\"><text>x</text></svg>",
-            "text in an SVG in <text>",
+            "<svg viewBox=\"0 0 1 1\"><foreignObject/></svg>",
+            "a part of an SVG that is not one in <foreignObject>",
+        ),
+        (
+            "text { font-variant: small-caps }",
+            "<svg viewBox=\"0 0 9 9\"><text>x</text></svg>",
+            "`font-variant: small-caps` in an SVG",
+        ),
+        (
+            "",
+            "<svg viewBox=\"0 0 9 9\"><text font-family=\"None of These\">x</text></svg>",
+            "`None of These` is not in the book",
+        ),
+        (
+            "@font-face { font-family: S; src: url(square.ttf) } text { font: bold 9px S }",
+            "<svg viewBox=\"0 0 9 9\"><text>一</text></svg>",
+            "bold or slanted text with a font that has no such letters in an SVG",
         ),
         ("", "<video/>", "the element in <video>"),
         ("", "<img src=\"none.png\"/>", "the image none.png"),
@@ -419,6 +434,38 @@ fn shapes_are_drawn_from_an_svg() {
     let page = draw("", body).unwrap().image().unwrap();
     assert_eq!(color(&page, 5, 5), RED);
     assert!(color(&page, 60, 30)[0].abs_diff(60) < 4);
+}
+
+#[test]
+fn an_svg_has_text() {
+    let face = "@font-face { font-family: S; src: url(square.ttf) } svg { display: block }";
+    // The font and the color are those of the page around it, and a rule or an attribute is first.
+    let css = format!("{face} body {{ font: 20px S; color: red }} .other {{ fill: blue }}");
+    let body = "<svg viewBox=\"0 0 100 100\"><g fill=\"currentColor\">\
+                <text x=\"10\" y=\"40\">一<tspan class=\"other\">二</tspan></text>\
+                <text x=\"90\" y=\"80\" text-anchor=\"end\" font-size=\"40\" fill=\"lime\">三</text>\
+                </g></svg>";
+    let expected = [
+        (5, 32, WHITE),
+        (20, 32, RED),
+        (40, 32, BLUE),
+        (60, 32, WHITE),
+        (45, 65, WHITE),
+        (70, 65, GREEN),
+    ];
+    check(&css, body, &expected);
+    // One in a file has only what is in it.
+    let link = format!(
+        "<img src=\"data:image/svg+xml,&lt;svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>\
+         &lt;style>{} text {{ font: 20px S; fill: blue }}&lt;/style>\
+         &lt;text x='10' y='40'>一&lt;/text>&lt;/svg>\"/>",
+        &face[..face.find(" svg").unwrap()]
+    );
+    check(
+        "img { display: block }",
+        &link,
+        &[(20, 32, BLUE), (40, 32, WHITE)],
+    );
 }
 
 #[test]

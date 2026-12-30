@@ -114,7 +114,7 @@ It works in five steps, and each can be tested without the next one:
 | painting | `vello_cpu` and `kurbo` | yes, from `hayro` |
 | images | `nmanga-image` | yes |
 | WOFF and WOFF2 | `wuff`, MIT | no |
-| shapes of SVG | `usvg`, painted by our own | no |
+| shapes and text of SVG | `usvg`, painted by our own | no |
 | `data:` links | `data-url` | no |
 | where a line may break | `icu_segmenter` | no |
 | which characters stand upright in vertical text | `icu_properties` | yes |
@@ -145,7 +145,7 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
 its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
-`epub render` uses it with `--engine nmanga`. With what came later, it draws 67 of the 87 books of the W3C that show
+`epub render` uses it with `--engine nmanga`. With what came later, it draws 70 of the 87 books of the W3C that show
 something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
@@ -306,7 +306,8 @@ Novels cannot be compared, as the browser way makes their text white pages.
 - MathML
 - `float`, and tables
 - Hyphens where a word is broken
-- Text and filters in an SVG. `usvg` can do the text, but brings a second version of `harfrust`.
+- Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
+  two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.
 - Gradients as a background.
 
 Until then they are not supported, and a page with them says so.

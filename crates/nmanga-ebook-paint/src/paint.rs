@@ -777,7 +777,7 @@ fn render_ops(
             What::Svg(drawing, rect, clip) => {
                 context.push_clip_path(&clip.to_path(0.1));
                 let place = Affine::translate(rect.origin().to_vec2());
-                drawing.draw(context, book.1, view * op.place * place)?;
+                drawing.draw(context, view * op.place * place)?;
                 context.pop_clip();
             }
             What::Text(text) => render_text(context, text),

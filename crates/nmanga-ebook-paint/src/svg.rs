@@ -14,8 +14,11 @@ use vello_cpu::peniko::{
 };
 use vello_cpu::{Image as Brush, ImageSource, Mask, Pixmap, RenderContext, Resources};
 
+use crate::css::{self, FontFace, Item};
 use crate::doc::{Document, Kind};
+use crate::font::{Chosen, Fonts, TextKind};
 use crate::paint::pixmap;
+use crate::style::{FontStyle, Style};
 use crate::{Files, PaintError, open};
 
 /// How deep an SVG can have others as images.
@@ -24,54 +27,110 @@ const MAX_NESTED: usize = 4;
 /// How large the tile of a pattern can be, in pixels.
 const MAX_TILE: f64 = 4096.0;
 
-/// An SVG as text, with a size that fits where it is.
-pub struct Svg {
-    text: String,
-    /// The rules of the document that it is in.
-    css: String,
-    /// What its links start from.
-    base: String,
+/// An SVG that is ready to be painted, with a size that fits where it is.
+pub struct Svg(Tree);
+
+/// What an SVG can use.
+#[derive(Clone, Copy)]
+pub struct Book<'a> {
+    pub files: &'a Files<'a>,
+    pub fonts: &'a Fonts,
+    pub text: TextKind<'a>,
 }
 
 impl Svg {
-    /// The `svg` at `node`, drawn `width` by `height` large.
-    pub fn new(
-        document: &Document,
-        node: usize,
-        (width, height): (f64, f64),
-        css: &str,
-        base: &str,
+    /// The `svg` at `node` in a document at `path`, drawn `width` by `height` large. It gets the font
+    /// and color of the text around it, which is `style`, and `css` and `faces` are for it too.
+    pub fn of_page(
+        (document, node, path): (&Document, usize, &str),
+        size: (f64, f64),
+        style: &Style,
+        (css, faces): (&str, &[FontFace]),
+        book: Book,
     ) -> Result<Self, PaintError> {
         let mut text = String::new();
-        write_node(document, node, Some((width, height)), &mut text)?;
-        Ok(Self {
-            text,
-            css: css.to_owned(),
-            base: base.to_owned(),
-        })
+        write_node(document, node, Some((size, inherited(style))), &mut text)?;
+        read(&text, (css, faces), path, book, 0).map(Self)
+    }
+
+    /// The document at `path`, which is an SVG of its own.
+    pub fn of_file(
+        document: &Document,
+        path: &str,
+        size: (f64, f64),
+        book: Book,
+    ) -> Result<Self, PaintError> {
+        of_file(document, path, size, book, 0).map(Self)
     }
 
     /// Draws it with its corner at the start of `place`.
-    pub fn draw(
-        &self,
-        context: &mut RenderContext,
-        files: &Files,
-        place: Affine,
-    ) -> Result<(), PaintError> {
-        let tree = read(&self.text, &self.css, &self.base, files, 0)?;
-        group(context, tree.root(), place)
+    pub fn draw(&self, context: &mut RenderContext, place: Affine) -> Result<(), PaintError> {
+        group(context, self.0.root(), place)
     }
 }
 
-/// Without this, `usvg` would leave the text out and nobody would know.
-fn is_undrawn(name: &str) -> bool {
-    matches!(name, "foreignObject" | "text")
+fn of_file(
+    document: &Document,
+    path: &str,
+    size: (f64, f64),
+    book: Book,
+    depth: usize,
+) -> Result<Tree, PaintError> {
+    let mut text = String::new();
+    write_node(document, 0, Some((size, Vec::new())), &mut text)?;
+    // `usvg` reads the rules in it, but not the ones for fonts.
+    let mut faces = Vec::new();
+    for at in 0..document.nodes.len() {
+        if document.element(at).is_some_and(|one| one.name == "style") {
+            let items = css::sheet(&document.text(at), path, size).into_iter();
+            faces.extend(items.filter_map(|item| match item {
+                Item::Font(face) => Some(face),
+                _ => None,
+            }));
+        }
+    }
+    read(&text, ("", &faces), path, book, depth)
 }
+
+/// What an `svg` has from the elements around it, as its attributes.
+fn inherited(style: &Style) -> Vec<(&'static str, String)> {
+    let [r, g, b, a] = style.rgba(style.color);
+    let families = style.font_family.iter();
+    let families: Vec<String> = families
+        .map(|name| format!("'{}'", name.replace('\'', "")))
+        .collect();
+    let italic = match style.font_style {
+        FontStyle::Normal => "normal",
+        FontStyle::Italic => "italic",
+        FontStyle::Oblique => "oblique",
+    };
+    let mut all = vec![
+        (
+            "color",
+            format!("rgba({r},{g},{b},{})", f64::from(a) / 255.0),
+        ),
+        ("font-size", format!("{}px", style.em())),
+        ("font-weight", style.font_weight.to_string()),
+        ("font-style", italic.to_owned()),
+        (
+            "letter-spacing",
+            format!("{}px", style.letter_spacing.value),
+        ),
+        ("word-spacing", format!("{}px", style.word_spacing.value)),
+    ];
+    if !families.is_empty() {
+        all.push(("font-family", families.join(", ")));
+    }
+    all
+}
+
+/// The size of the outer `svg`, and the attributes that it gets if it does not have them.
+type First = ((f64, f64), Vec<(&'static str, String)>);
 
 fn write_node(
     document: &Document,
     node: usize,
-    size: Option<(f64, f64)>,
+    first: Option<First>,
     out: &mut String,
 ) -> Result<(), PaintError> {
     let element = match &document.nodes[node].kind {
@@ -81,23 +140,30 @@ fn write_node(
             return Ok(());
         }
     };
-    if is_undrawn(&element.name) {
+    // Without this, `usvg` would leave it out and nobody would know.
+    if element.name == "foreignObject" {
         return Err(PaintError::Unsupported {
-            what: "text in an SVG".into(),
+            what: "a part of an SVG that is not one".into(),
             element: document.tag(node),
         });
     }
     let _ = write!(out, "<{}", element.name);
-    if let Some((width, height)) = size {
+    let is_first = first.is_some();
+    if let Some(((width, height), more)) = first {
         let _ = write!(
             out,
             " xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\""
         );
+        for (name, value) in more {
+            if element.get(name).is_none() {
+                let _ = write!(out, " {name}=\"{}\"", quick_xml::escape::escape(&value));
+            }
+        }
     }
     for (name, value) in &element.attributes {
         // The size is that of its box, and nothing with another prefix changes how it looks.
         let name = match name.as_str() {
-            "width" | "height" if size.is_some() => continue,
+            "width" | "height" if is_first => continue,
             "xmlns" => continue,
             "xlink:href" if element.get("href").is_none() => "href",
             "xml:space" => "xml:space",
@@ -117,9 +183,9 @@ fn write_node(
 
 fn read(
     text: &str,
-    css: &str,
+    (css, faces): (&str, &[FontFace]),
     base: &str,
-    files: &Files,
+    book: Book,
     depth: usize,
 ) -> Result<Tree, PaintError> {
     // `usvg` leaves out an image that it cannot read, which a page has to say.
@@ -128,10 +194,11 @@ fn read(
         let mut problem = problem.lock().unwrap_or_else(PoisonError::into_inner);
         problem.get_or_insert(error);
     };
+    let chosen = Chosen::new(book.fonts, faces, book.files, book.text);
     // Not the ones that `usvg` has, as those read files of the computer.
     let mut resolvers = Resolvers::default();
     resolvers.image_href.resolve_string = Box::new(|link, _, _| {
-        image(link, base, files, depth).map_or_else(
+        image(link, base, book, depth).map_or_else(
             |error| {
                 say(error);
                 None
@@ -141,7 +208,7 @@ fn read(
     });
     resolvers.image_href.resolve_data = Box::new(|kind, data, _, _| {
         let found = match kind {
-            "image/svg+xml" => nested(&data, base, files, depth),
+            "image/svg+xml" => nested(&data, base, book, depth),
             _ => raster(&data, "a `data:` link"),
         };
         found.map_or_else(
@@ -152,7 +219,11 @@ fn read(
             Some,
         )
     });
+    resolvers.font = &chosen;
     let options = Options {
+        // As text on a page without a rule.
+        font_family: "serif".into(),
+        font_size: 16.0,
         style_sheet: (!css.is_empty()).then(|| css.to_owned()),
         ..Options::default()
     };
@@ -161,14 +232,17 @@ fn read(
     if let Some(problem) = problem.into_inner().unwrap_or_else(PoisonError::into_inner) {
         return Err(problem);
     }
+    if let Some(problem) = chosen.problem() {
+        return Err(problem);
+    }
     tree.map_err(|error| PaintError::Svg(error.to_string()))
 }
 
-fn image(link: &str, base: &str, files: &Files, depth: usize) -> Result<ImageKind, PaintError> {
+fn image(link: &str, base: &str, book: Book, depth: usize) -> Result<ImageKind, PaintError> {
     let missing = || PaintError::File(format!("the image {link} cannot be read"));
-    let file = open(files, base, link).ok_or_else(missing)?;
+    let file = open(book.files, base, link).ok_or_else(missing)?;
     match is_svg(&file.data) {
-        true => nested(&file.data, &file.path, files, depth),
+        true => nested(&file.data, &file.path, book, depth),
         false => raster(&file.data, &file.path),
     }
 }
@@ -183,17 +257,14 @@ fn raster(data: &[u8], path: &str) -> Result<ImageKind, PaintError> {
     Ok(ImageKind::PNG(Arc::new(png)))
 }
 
-fn nested(data: &[u8], base: &str, files: &Files, depth: usize) -> Result<ImageKind, PaintError> {
+fn nested(data: &[u8], base: &str, book: Book, depth: usize) -> Result<ImageKind, PaintError> {
     if depth >= MAX_NESTED {
         return Err(PaintError::Svg(format!(
             "{base} has too many in each other"
         )));
     }
     let document = Document::read(&String::from_utf8_lossy(data))?;
-    let (width, height) = size_of(&document);
-    let mut text = String::new();
-    write_node(&document, 0, Some((width, height)), &mut text)?;
-    read(&text, "", base, files, depth + 1).map(ImageKind::SVG)
+    of_file(&document, base, size_of(&document), book, depth + 1).map(ImageKind::SVG)
 }
 
 /// Whether a file is an SVG and not an image with pixels.
@@ -283,14 +354,44 @@ fn group(context: &mut RenderContext, found: &Group, place: Affine) -> Result<()
             Node::Group(child) => group(context, child, place)?,
             Node::Path(child) => path(context, child, place)?,
             Node::Image(child) if child.is_visible() => image_node(context, child, place)?,
-            // There is none, as `write_node` does not let one through.
-            Node::Image(_) | Node::Text(_) => {}
+            Node::Image(_) => {}
+            Node::Text(child) => {
+                check(child)?;
+                // Its letters as shapes.
+                group(context, child.flattened(), place)?;
+            }
         }
     }
     for _ in 0..layers {
         context.pop_layer();
     }
     Ok(())
+}
+
+/// Says what `usvg` could not do in a text, as it does not.
+fn check(text: &usvg::Text) -> Result<(), PaintError> {
+    let mut spans = text.chunks().iter().flat_map(|chunk| chunk.spans());
+    if spans.any(|span| span.small_caps()) {
+        return Err(PaintError::Unsupported {
+            what: "`font-variant: small-caps`".into(),
+            element: "an SVG".into(),
+        });
+    }
+    let mut glyphs = text
+        .layouted()
+        .iter()
+        .flat_map(|span| &span.positioned_glyphs);
+    let is_shown = |text: &str| {
+        text.chars()
+            .any(|one| !one.is_whitespace() && !one.is_control())
+    };
+    match glyphs.find(|glyph| glyph.id.0 == 0 && is_shown(&glyph.text)) {
+        Some(glyph) => Err(PaintError::Font(format!(
+            "no font has `{}` in an SVG with all of its text",
+            glyph.text
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Draws on a page of its own with the same size.

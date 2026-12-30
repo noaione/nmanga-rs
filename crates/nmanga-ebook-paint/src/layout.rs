@@ -2762,6 +2762,14 @@ impl<'a> Layout<'a> {
         Ok((wide, high))
     }
 
+    fn svg_book(&self, node: usize) -> svg::Book<'a> {
+        svg::Book {
+            files: self.book.files,
+            fonts: self.book.fonts,
+            text: self.text_kind(node),
+        }
+    }
+
     /// What is in an `img` or `svg`.
     fn picture(
         &mut self,
@@ -2802,14 +2810,16 @@ impl<'a> Layout<'a> {
                     Source::Svg(found) => {
                         let rect = fitted(svg::size_of(&found), area, fit);
                         let size = (rect.width, rect.height);
-                        let drawing = Svg::new(&found, 0, size, "", link)?;
+                        let drawing = Svg::of_file(&found, link, size, self.svg_book(node))?;
                         pieces.push(Piece::Svg(Rc::new(drawing), rect, area));
                     }
                 }
             } else if !self.is_only_images(node)? {
                 let size = (area.width, area.height);
-                let (css, path) = (self.book.css, self.book.path);
-                let drawing = Svg::new(self.document, node, size, css, path)?;
+                let place = (self.document, node, self.book.path);
+                let rules = (self.book.css, self.book.faces);
+                let (style, book) = (self.style(node), self.svg_book(node));
+                let drawing = Svg::of_page(place, size, &style, rules, book)?;
                 pieces.push(Piece::Svg(Rc::new(drawing), area, area));
             } else {
                 let align = element.get("preserveAspectRatio");
