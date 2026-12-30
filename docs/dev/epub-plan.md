@@ -288,6 +288,19 @@ Not supported:
 
 Remove [all of it](#what-is-thrown-away), and update the guides and `CHANGELOG.md`.
 
+Both on an M-series Mac on 2026-12-30, with the 211 pages of Sora & Haena!, of which 193 have text on their image. The
+time is the middle one of three runs:
+
+| | browser | nmanga |
+| --- | --- | --- |
+| time | 15.6 s | 9.4 s |
+| most memory, with the processes of the browser | 616 MB | 423 MB |
+| size of all pages | 447 MB | 448 MB |
+| what it needs next to nmanga | 206 MB | nothing |
+
+The size is that of the art, which both keep as it is. Most of the time that is left goes into compressing the PNGs.
+Novels cannot be compared, as the browser way makes their text white pages.
+
 ### later
 
 - MathML
