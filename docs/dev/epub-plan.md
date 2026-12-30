@@ -1,7 +1,7 @@
 # epub plan
 
 For 0.3.0: `epub render` draws the pages itself, in a new crate `nmanga-ebook-paint`, and no longer needs a browser.
-[Steps](#steps) 1 and 2 are done. The target is [EPUB 3.4](#the-target).
+[Steps](#steps) 1, 2 and 3 are done. The target is [EPUB 3.4](#the-target).
 
 ## why
 
@@ -33,7 +33,8 @@ From the first 17 books in `sandbox/our-epub`, of 12 publishers, most of them fr
 | 4 novels in English | flowing | paragraphs, headings, images, lists, `em` and `pt` |
 | 3 novels in Japanese | flowing | vertical text, furigana, numbers that stand upright in it, and the names `serif-ja` and `sans-serif-ja` |
 
-Four more novels came later, all from Yen Press, one of them from BookWalker.
+Four more novels came later, all from Yen Press, one of them from BookWalker, and two webtoons from Kadokawa, whose
+pages are all one image.
 
 None has a roll, as that is too new. The books of the W3C have four, and our own tests get some.
 
@@ -116,6 +117,7 @@ It works in five steps, and each can be tested without the next one:
 | shapes of SVG | `usvg`, painted by our own | no |
 | `data:` links | `data-url` | no |
 | where a line may break | `icu_segmenter` | no |
+| which characters stand upright in vertical text | `icu_properties` | yes |
 
 Use the versions that `hayro` has. With the window there are two of `skrifa` and `vello_cpu` already, and there should
 not be a third. `blitz` does all of this, but is a beta and has `stylo`, the whole CSS engine of Firefox.
@@ -143,7 +145,7 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
 its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
-`epub render` uses it with `--engine nmanga`. With what step 2 added, it draws 63 of the 87 books of the W3C that show
+`epub render` uses it with `--engine nmanga`. With what came later, it draws 67 of the 87 books of the W3C that show
 something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
@@ -254,11 +256,33 @@ pages with that of the book.
 
 ### 3. Japanese
 
+Done, apart from what is told below. All pages of the three novels in Japanese are drawn, in about 4 seconds for each.
+Of their 401,000 characters, 99.7% are less than a pixel from where Chromium 159 has them, and 14 lines end somewhere
+else.
+
 - Vertical text with `writing-mode`, `text-orientation` and `text-combine-upright`
 - Furigana with `ruby`, and `text-emphasis`
 - Which characters may not start or end a line
+- Names of sides that go with the text, such as `margin-block-start`
 
-It is done when the three Japanese novels are drawn, checked as those in step 2.
+Vertical text is laid out as if its lines went from left to right, with the sides of each box turned, and only the
+drawing turns it back. So there is one layout for both.
+
+As in Chromium:
+
+- Brackets and stops next to each other lose their empty half, and so does a bracket that would not fit at the end of
+  a line.
+- Furigana that is longer than its text goes over the text around by up to half of its size, and moves lines apart that
+  have no room for it.
+
+Chromium does not know `-epub-text-underline-position`, but the template of the Japanese novels uses it to have its
+lines on the right side of the text, so it counts here.
+
+Not supported:
+
+- `vertical-lr` and `sideways-*`, which none of the novels has.
+- A paragraph with lines that go another way than those of the page. Something in a line can have them, as the template
+  puts images in the middle of the page with that.
 
 ### 4. without the browser
 
