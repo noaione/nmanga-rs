@@ -155,6 +155,38 @@ only image of a page is a gray or black-and-white scan below all else, its pixel
   1.3% darker and twice as large.
 - Colors, blend modes, masks, clips and several images in gray, or anything below the scan are left to `hayro`.
 
+## making it faster
+
+Nearly all of the time is for saving the PNG, and not for drawing. This is one page at 600 DPI with one thread
+on an M4, from 5 to 32 pages of each kind:
+
+| page | CPU time | for `optimize` |
+| --- | --- | --- |
+| scan, 1200 DPI | 0.26 s | 53% |
+| turned scan, 1200 DPI | 0.33 s | 44% |
+| scan, 1050 DPI | 0.71 s | 66% |
+| gray with photos | 0.31 s | 59% |
+| color | 0.62 s | 61% |
+| text, letter size | 0.59 s | 85% |
+| novel | 0.11 s | 84% |
+
+`oxipng` compresses each page with two filters at level 0, `None` and `MinSum`, and again for each way to store
+its colors. It keeps the smallest one. The compression alone is 34 to 57% of the time.
+
+The [open issues](#open-issues) come first, as they change what is saved. Then, in this order:
+
+1. **Only try `None` for pages with few shades.** It was the smaller one for all 29 scans, and the time went down
+   by 26 to 32%. For text that was 45%, with files that are up to 0.4% larger. A page has few shades if the
+   five most common ones are on 90% of it. Of 92 mixed pages, none of those got more than 4% larger. Pages with
+   photos still need both filters, as `None` alone made some a third larger.
+2. **Copy the rows of turned scans.** Placing each pixel is a quarter of the time for them.
+3. **Do not encode twice.** The page is saved as a fast PNG that `oxipng` has to read again, which is 5 to 10%.
+   `lukisan` has to take pixels for that.
+4. **Find out what needs the memory.** One page in color took 1.7 GB, and one of text 1.4 GB.
+
+Choosing the shades is only 6% for 1050 DPI, and not worth a change. The filter for smaller files with
+`nmanga optimize` is not a part of this, as it is meant to take longer.
+
 ## open issues
 
 Findings from reviewing the `hayro` rendering and B&W scan changes:
