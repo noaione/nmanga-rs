@@ -3518,6 +3518,7 @@ dependencies = [
  "nmanga-core",
  "nmanga-image",
  "quick-xml 0.43.0",
+ "taffy",
  "thiserror 2.0.27",
  "usvg",
  "vello_cpu 0.5.0",
@@ -5401,6 +5402,17 @@ dependencies = [
  "pkg-config",
  "toml",
  "version-compare",
+]
+
+[[package]]
+name = "taffy"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53d148f24fdaab91dc43a46c92c0f7e5723ed36d5a6b1f3c7bda93203420a574"
+dependencies = [
+ "serde",
+ "slotmap",
+ "smallvec",
 ]
 
 [[package]]

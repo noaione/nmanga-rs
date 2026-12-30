@@ -21,6 +21,7 @@ icu_segmenter.workspace = true
 nmanga-core.workspace = true
 nmanga-image.workspace = true
 quick-xml.workspace = true
+taffy.workspace = true
 thiserror.workspace = true
 usvg.workspace = true
 vello_cpu.workspace = true

@@ -8,7 +8,10 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::GeneralCategory;
 use icu_segmenter::GraphemeClusterSegmenter;
 
+use taffy::{AlignContent, AlignItems, FlexDirection, FlexWrap, GridAutoFlow, GridPlacement};
+
 use crate::PaintError;
+use crate::boxes::{Areas, Track, Tracks};
 use crate::calc::Calc;
 use crate::css::{Action, Declaration, Rule, Selector, Wide};
 use crate::doc::{Document, Element, Kind, Letter};
@@ -201,7 +204,7 @@ macro_rules! words {
 }
 
 /// What turns the units of a value into pixels.
-trait Compute {
+pub trait Compute {
     fn compute(&mut self, _units: &Units) {}
 }
 
@@ -218,6 +221,10 @@ words! {
         "table" Table,
         "inline-table" InlineTable,
         "contents" Contents,
+        "flex" Flex,
+        "inline-flex" InlineFlex,
+        "grid" Grid,
+        "inline-grid" InlineGrid,
         "table-row-group" Rows,
         "table-header-group" Header,
         "table-footer-group" Footer,
@@ -434,6 +441,16 @@ impl Compute for Counters {}
 pub type Quotes = Rc<[[Rc<str>; 2]]>;
 
 impl Compute for Quotes {}
+
+impl Display {
+    /// Whether what is in it are boxes that `flex` or `grid` puts next to each other.
+    pub fn has_boxes(self) -> bool {
+        matches!(
+            self,
+            Self::Flex | Self::InlineFlex | Self::Grid | Self::InlineGrid
+        )
+    }
+}
 
 impl WhiteSpace {
     pub fn wraps(self) -> bool {
@@ -686,7 +703,7 @@ macro_rules! properties {
 
         impl Style {
             /// What an element has that no rule is for.
-            fn inside(&self) -> Self {
+            pub fn inside(&self) -> Self {
                 let first = Self::default();
                 Self { $($field: if $inherited { self.$field.clone() } else { first.$field }),+ }
             }
@@ -807,6 +824,30 @@ properties! {
     "border-collapse" BorderCollapse border_collapse: Collapse = Collapse::Separate, true;
     "border-spacing" BorderSpacing border_spacing: [Length; 2] = [ZERO; 2], true;
     "caption-side" CaptionSide caption_side: CaptionSide = CaptionSide::Top, true;
+    "flex-direction" FlexDirection flex_direction: FlexDirection = FlexDirection::Row, false;
+    "flex-wrap" FlexWrap flex_wrap: FlexWrap = FlexWrap::NoWrap, false;
+    "flex-grow" FlexGrow flex_grow: f64 = 0.0, false;
+    "flex-shrink" FlexShrink flex_shrink: f64 = 1.0, false;
+    "flex-basis" FlexBasis flex_basis: Auto = None, false;
+    "order" Order order: i32 = 0, false;
+    "align-content" AlignContent align_content: AlignContent = AlignContent::NORMAL, false;
+    "justify-content" JustifyContent justify_content: AlignContent = AlignContent::NORMAL, false;
+    "align-items" AlignItems align_items: AlignItems = AlignItems::NORMAL, false;
+    "justify-items" JustifyItems justify_items: AlignItems = AlignItems::NORMAL, false;
+    "align-self" AlignSelf align_self: Option<AlignItems> = None, false;
+    "justify-self" JustifySelf justify_self: Option<AlignItems> = None, false;
+    "row-gap" RowGap row_gap: Length = ZERO, false;
+    "column-gap" ColumnGap column_gap: Length = ZERO, false;
+    "grid-template-rows" GridRows grid_rows: Rc<Tracks> = Rc::default(), false;
+    "grid-template-columns" GridColumns grid_columns: Rc<Tracks> = Rc::default(), false;
+    "grid-template-areas" GridAreas grid_areas: Option<Rc<Areas>> = None, false;
+    "grid-auto-rows" GridAutoRows grid_auto_rows: Rc<[Track]> = Rc::default(), false;
+    "grid-auto-columns" GridAutoColumns grid_auto_columns: Rc<[Track]> = Rc::default(), false;
+    "grid-auto-flow" GridAutoFlow grid_auto_flow: GridAutoFlow = GridAutoFlow::Row, false;
+    "grid-row-start" GridRowStart grid_row_start: GridPlacement<String> = GridPlacement::Auto, false;
+    "grid-row-end" GridRowEnd grid_row_end: GridPlacement<String> = GridPlacement::Auto, false;
+    "grid-column-start" GridColumnStart grid_column_start: GridPlacement<String> = GridPlacement::Auto, false;
+    "grid-column-end" GridColumnEnd grid_column_end: GridPlacement<String> = GridPlacement::Auto, false;
     "table-layout" TableLayout table_layout: TableLayout = TableLayout::Auto, false;
     "break-before" BreakBefore break_before: Break = Break::Auto, false;
     "break-after" BreakAfter break_after: Break = Break::Auto, false;
@@ -1382,6 +1423,24 @@ pub fn styles(
         // What is out of the flow is a block, and so is the root.
         let has_box = style.display != Display::Contents || node.parent.is_none();
         let is_free = style.is_out() || node.parent.is_none();
+        // What is in a box with `flex` or `grid` is a block too, and has its place from that box.
+        let around = std::iter::successors(node.parent, |&at| document.nodes[at].parent)
+            .filter_map(|at| all[at].as_deref())
+            .find(|around| around.display != Display::Contents);
+        let is_item = has_box
+            && !is_free
+            && element.name != "br"
+            && around.is_some_and(|around: &Style| around.display.has_boxes());
+        if is_item {
+            style.clear = Clear::None;
+            if style.position == Position::Static && style.z_index.is_some() {
+                // shortcut: `z-index` is for these without a position too, but what is `absolute` in one
+                // has its place around it then. Give it a mark of its own if a book has that.
+                style.position = Position::Relative;
+                (style.top, style.right, style.bottom, style.left) = (None, None, None, None);
+            }
+        }
+        let is_free = is_free || is_item;
         if is_free {
             style.float = Float::None;
         }
@@ -1392,6 +1451,11 @@ pub fn styles(
             Display::Table | Display::InlineTable if is_free && !is_image => Display::Table,
             Display::ListItem if is_free => Display::ListItem,
             Display::Ruby | Display::RubyText if is_free => style.display,
+            // An image has no boxes in it.
+            Display::Flex | Display::Grid if is_image => Display::Block,
+            Display::InlineFlex | Display::InlineGrid if is_image && !is_free => Display::Inline,
+            Display::Flex | Display::InlineFlex if is_free && !is_image => Display::Flex,
+            Display::Grid | Display::InlineGrid if is_free && !is_image => Display::Grid,
             _ if is_free => Display::Block,
             // An image is not a part of a table.
             Display::Table if is_image => Display::Block,
@@ -1536,7 +1600,8 @@ fn first_letter(document: &Document, styles: &Styles, owner: usize) -> Option<Le
         } else if matches!(
             style.display,
             Display::InlineBlock | Display::InlineTable | Display::Table
-        ) || is_drawing && style.display == Display::Inline
+        ) || style.display.has_boxes()
+            || is_drawing && style.display == Display::Inline
         {
             return None;
         } else if is_drawing {

@@ -257,7 +257,7 @@ fn the_right_rule_wins() {
         ("p, p:nonsense { background: red }", BLUE),
         // Not in the way if another one wins.
         (
-            "p { display: flex } p.one { display: block; background: red }",
+            "p { display: -webkit-box } p.one { display: block; background: red }",
             RED,
         ),
         ("section { color: red } p { background: currentColor }", RED),
@@ -367,9 +367,9 @@ fn a_style_sheet_can_add_text_and_boxes() {
 fn a_page_says_what_it_cannot_draw() {
     for (css, body, message) in [
         (
-            "p { display: flex }",
+            "p { display: -webkit-box }",
             "<p class=\"a\">x</p>",
-            "`display: flex` in <p class=\"a\">",
+            "`display: -webkit-box` in <p class=\"a\">",
         ),
         (
             "p { z-index: calc(1 + 2) }",
@@ -481,7 +481,7 @@ fn a_page_says_what_it_cannot_draw() {
         ),
         ("p { display: none; float: left }", "<p><video/></p>"),
         (
-            "p.none { display: flex } p.none::before { content: 'x' }",
+            "p.none { display: -webkit-box } p.none::before { content: 'x' }",
             "<p/>",
         ),
         (
@@ -809,6 +809,20 @@ fn odd_pages_do_not_take_all_of_the_stack_or_memory() {
         let error = nested(300).err().map(|error| error.to_string());
         assert!(error.is_some_and(|error| error.contains("inside of each other")));
     }
+    for style in [
+        "display: flex",
+        "display: flex; flex-direction: column; align-items: baseline",
+        "display: grid",
+        "display: inline-flex",
+    ] {
+        let nested = |depth: usize| {
+            let open = format!("<div style=\"{style}\">").repeat(depth);
+            draw("", &format!("{open}x{}", "</div>".repeat(depth)))
+        };
+        assert!(nested(40).is_ok(), "{style}");
+        let error = nested(41).err().map(|error| error.to_string());
+        assert!(error.is_some_and(|error| error.contains("in each other")));
+    }
     let tables = format!(
         "{}{}",
         "<table><tr><td>".repeat(38),
@@ -1021,7 +1035,9 @@ fn rows_stay_whole_on_pages() {
     assert_eq!(count(&body), ["l0", "l10"]);
     let body = format!("<table><tr><td>{lines}</td><td/></tr></table>");
     let error = flow(css, &body).err().map(|error| error.to_string());
-    assert!(error.is_some_and(|error| error.contains("a row of a table is higher")));
+    assert!(
+        error.is_some_and(|error| error.contains("a row of a table, `flex` or `grid` is higher"))
+    );
 
     // The line between two rows is on both pages, and that at the end only on the last one.
     let css = "table { border-collapse: collapse } td { border: 2px solid red; padding: 0 }";
@@ -2076,4 +2092,339 @@ fn vertical_text_goes_on_to_the_next_page() {
         assert_eq!((first.x, first.y), (30.0, 25.0));
         assert_eq!((eleventh.x, eleventh.y), (50.0, 25.0));
     }
+}
+
+#[test]
+fn flex_puts_boxes_next_to_each_other() {
+    let three = "<p>あ</p><p>いい</p><p>う</p>";
+    for (style, expected) in [
+        ("", "あ 0,5; い 10,5; い 20,5; う 30,5"),
+        (
+            "justify-content: center",
+            "あ 30,5; い 40,5; い 50,5; う 60,5",
+        ),
+        (
+            "justify-content: space-between",
+            "あ 0,5; い 40,5; い 50,5; う 90,5",
+        ),
+        (
+            "flex-direction: row-reverse",
+            "あ 90,5; い 70,5; い 80,5; う 60,5",
+        ),
+        (
+            "flex-direction: column",
+            "あ 0,5; い 0,25; い 10,25; う 0,45",
+        ),
+        (
+            "flex-flow: column; align-items: end",
+            "あ 90,5; い 80,25; い 90,25; う 90,45",
+        ),
+        (
+            "height: 60px; align-items: center",
+            "あ 0,25; い 10,25; い 20,25; う 30,25",
+        ),
+        ("gap: 5px", "あ 0,5; い 15,5; い 25,5; う 40,5"),
+        (
+            "width: 30px; flex-wrap: wrap",
+            "あ 0,5; い 10,5; い 20,5; う 0,25",
+        ),
+        (
+            "width: 30px; flex-wrap: wrap; row-gap: 10%",
+            "あ 0,5; い 10,5; い 20,5; う 0,25",
+        ),
+        (
+            "display: inline-flex; margin-left: 5px",
+            "あ 5,5; い 15,5; い 25,5; う 35,5",
+        ),
+        (
+            "display: -webkit-flex; -webkit-justify-content: flex-end",
+            "あ 60,5; い 70,5; い 80,5; う 90,5",
+        ),
+    ] {
+        let css = format!("p {{ height: auto }} div {{ display: flex; {style} }}");
+        assert_eq!(
+            places(&css, &format!("<div>{three}</div>")),
+            expected,
+            "{style}"
+        );
+    }
+    for (style, expected) in [
+        (
+            "p { flex: 1 } p:last-child { flex: 2 }",
+            "あ 0,5; い 25,5; い 35,5; う 50,5",
+        ),
+        (
+            "p { flex: none } p + p { margin-left: auto }",
+            "あ 0,5; い 40,5; い 50,5; う 90,5",
+        ),
+        (
+            "p:last-child { order: -1 }",
+            "う 0,5; あ 10,5; い 20,5; い 30,5",
+        ),
+        ("p { flex: 0 0 40% }", "あ 0,5; い 40,5; い 50,5; う 80,5"),
+        (
+            "p { padding-left: 10% }",
+            "あ 10,5; い 30,5; い 40,5; う 60,5",
+        ),
+        (
+            "p { width: 80px; flex-shrink: 0 } p + p { flex-shrink: 1 }",
+            "あ 0,5; い 80,5; い 80,25; う 90,5",
+        ),
+        (
+            "p { float: right; clear: both }",
+            "あ 0,5; い 10,5; い 20,5; う 30,5",
+        ),
+    ] {
+        let found = places(
+            &format!("p {{ height: auto }} div {{ display: flex }} {style}"),
+            &format!("<div>{three}</div>"),
+        );
+        assert_eq!(found, expected, "{style}");
+    }
+}
+
+#[test]
+fn flex_takes_all_that_can_be_in_a_box() {
+    let css = "p { height: auto } div { display: flex } i { position: absolute }";
+    for (body, expected) in [
+        // Text gets a box of its own, and spaces between others get none.
+        (
+            "<div>あ <p>い</p> <p>う</p> え</div>",
+            "あ 0,5; い 10,5; う 20,5; え 30,5",
+        ),
+        ("<div>あ<br/>い<p>う</p></div>", "あ 0,5; い 0,25; う 10,5"),
+        // What has an absolute position is where it would be alone.
+        (
+            "<div style='justify-content: center'><p>あい</p><i>う</i></div>",
+            "あ 40,5; い 50,5; う 45,5",
+        ),
+        (
+            "<div style='height: 60px; align-items: end'><i>う</i></div>",
+            "う 0,45",
+        ),
+        // A box in a box, where the inner one is as high as the outer one.
+        (
+            "<div style='height: 80px'><div style='flex-direction: column; justify-content: space-between'>\
+             <p>あ</p><p>い</p></div></div>",
+            "あ 0,5; い 0,65",
+        ),
+        (
+            "<div style='align-items: baseline'><p>あ</p><p style='padding-top: 10px'>い</p></div>",
+            "あ 0,15; い 10,15",
+        ),
+        (
+            "<div><p style='height: 60px'>あ</p><p><b style='display: block; height: 50%'>い</b>う</p></div>",
+            "あ 0,5; い 10,5; う 10,35",
+        ),
+        (
+            "<div><table><tr><td>あ</td></tr></table><p>い</p></div>",
+            "あ 1,6; い 12,5",
+        ),
+        ("<div style='display: contents'><p>あ</p></div>", "あ 0,5"),
+        (
+            "<p>あ<span style='display: inline-flex'><b>い</b><b>う</b></span>え</p>",
+            "あ 0,5; い 10,5; う 20,5; え 30,5",
+        ),
+    ] {
+        let css = format!("{css} table {{ border-spacing: 1px }} td {{ padding: 0 }}");
+        assert_eq!(places(&css, body), expected, "{body}");
+    }
+    // An image keeps its shape, but is stretched like all others. It makes the page twice as large.
+    for (style, there, white) in [
+        ("width: 20px; align-self: start", (30, 56), (30, 64)),
+        ("width: 20px", (30, 110), (44, 110)),
+        ("height: 30px", (30, 56), (44, 56)),
+    ] {
+        let body = format!("<div style='height: 60px'><img src='a.png' style='{style}'/></div>");
+        let page = draw(css, &body).unwrap().image().unwrap();
+        assert_ne!(color(&page, there.0, there.1), WHITE, "{style}");
+        assert_eq!(color(&page, white.0, white.1), WHITE, "{style}");
+    }
+}
+
+#[test]
+fn grid_puts_boxes_in_rows_and_columns() {
+    let four = "<p>あ</p><p>い</p><p>う</p><p>え</p>";
+    for (style, expected) in [
+        ("", "あ 0,5; い 0,25; う 0,45; え 0,65"),
+        (
+            "grid-template-columns: 1fr 1fr",
+            "あ 0,5; い 50,5; う 0,25; え 50,25",
+        ),
+        (
+            "grid-template-columns: 20px 1fr 3fr",
+            "あ 0,5; い 20,5; う 40,5; え 0,25",
+        ),
+        (
+            "grid-template-columns: repeat(auto-fill, 25px)",
+            "あ 0,5; い 25,5; う 50,5; え 75,5",
+        ),
+        (
+            "grid-template-columns: repeat(2, 10px 30%)",
+            "あ 0,5; い 10,5; う 40,5; え 50,5",
+        ),
+        (
+            "grid-template-columns: max-content minmax(20px, 1fr); gap: 5px 10px",
+            "あ 0,5; い 20,5; う 0,30; え 20,30",
+        ),
+        (
+            "grid-template: 30px 40px / 1fr 1fr",
+            "あ 0,5; い 50,5; う 0,35; え 50,35",
+        ),
+        (
+            "grid: auto-flow 40px / 1fr 1fr",
+            "あ 0,5; い 50,5; う 0,45; え 50,45",
+        ),
+        (
+            "grid-template-rows: 20px 20px; grid-auto-flow: column; grid-auto-columns: 40px",
+            "あ 0,5; い 0,25; う 40,5; え 40,25",
+        ),
+        (
+            "grid-template-columns: 1fr 1fr; justify-items: end",
+            "あ 40,5; い 90,5; う 40,25; え 90,25",
+        ),
+        (
+            "grid-template-columns: 20px 20px; place-content: center; height: 80px",
+            "あ 30,25; い 50,25; う 30,45; え 50,45",
+        ),
+        (
+            "display: inline-grid; grid-template-columns: auto auto",
+            "あ 0,5; い 10,5; う 0,25; え 10,25",
+        ),
+    ] {
+        let css = format!("p {{ height: auto }} div {{ display: grid; {style} }}");
+        assert_eq!(
+            places(&css, &format!("<div>{four}</div>")),
+            expected,
+            "{style}"
+        );
+    }
+    let columns = "grid-template-columns: [a] 20px [b c] 30px [d] 40px [e]";
+    let named = "grid-template: 'x x y' 20px 'z . y' 30px / 20px 30px 40px";
+    for (grid, style, expected) in [
+        (
+            columns,
+            "p:first-child { grid-column: 2 / span 2 }",
+            "あ 20,5; い 0,25; う 20,25; え 50,25",
+        ),
+        (
+            columns,
+            "p:first-child { grid-column: c / e }",
+            "あ 20,5; い 0,25; う 20,25; え 50,25",
+        ),
+        (
+            columns,
+            "p:last-child { grid-column: -2; grid-row: 1 }",
+            "あ 0,5; い 20,5; う 0,25; え 50,5",
+        ),
+        (
+            columns,
+            "p:last-child { grid-area: 3 / d }",
+            "あ 0,5; い 20,5; う 50,5; え 50,25",
+        ),
+        (
+            named,
+            "p { grid-area: y } p + p { grid-area: x } p + p + p { grid-area: z } p + p + p + p { grid-area: auto }",
+            "あ 50,5; い 0,5; う 0,25; え 20,25",
+        ),
+        (
+            columns,
+            "p { place-self: center end }",
+            "あ 10,5; い 40,5; う 80,5; え 10,25",
+        ),
+        (
+            columns,
+            "p { padding-left: 50% }",
+            "あ 10,5; い 35,5; う 70,5; え 10,25",
+        ),
+    ] {
+        let css = format!("p {{ height: auto }} div {{ display: grid; {grid} }} {style}");
+        assert_eq!(
+            places(&css, &format!("<div>{four}</div>")),
+            expected,
+            "{style}"
+        );
+    }
+    // These are not valid, so the one before counts.
+    for wrong in [
+        "grid-template-columns: 10px, 20px",
+        "grid-template-columns: repeat(auto-fill, 1fr)",
+        "grid-template-columns: repeat(0, 10px)",
+        "grid-template-columns: minmax(1fr, 10px)",
+        "grid-template-columns: -10px",
+        "grid: 'a b' 'b a'",
+        "grid: 'a a' 'b'",
+    ] {
+        let css = format!(
+            "p {{ height: auto }} div {{ display: grid; grid-template-columns: 1fr 1fr; {wrong} }}"
+        );
+        let expected = "あ 0,5; い 50,5; う 0,25; え 50,25";
+        assert_eq!(
+            places(&css, &format!("<div>{four}</div>")),
+            expected,
+            "{wrong}"
+        );
+    }
+    let error = |css: &str| {
+        draw(css, "<div><p>x</p></div>")
+            .err()
+            .map(|error| error.to_string())
+    };
+    for (css, what) in [
+        (
+            "div { display: grid; grid-template-columns: subgrid }",
+            "subgrid",
+        ),
+        (
+            "div { display: flex; align-items: last baseline }",
+            "last baseline",
+        ),
+        (
+            "div { display: grid; position: relative } p { position: absolute; grid-row: 2 }",
+            "in an area",
+        ),
+    ] {
+        assert!(
+            error(css).is_some_and(|error| error.contains(what)),
+            "{css}"
+        );
+    }
+}
+
+#[test]
+fn vertical_text_has_flex_that_goes_down() {
+    let css = format!("{VERTICAL} p {{ height: auto }} div {{ display: flex; gap: 10px }}");
+    let body = "<div><p>あ</p><p>い</p></div>";
+    assert_eq!(places(&css, body), "あ 85,0; い 85,20");
+}
+
+#[test]
+fn pages_end_between_rows_of_flex() {
+    let start = |css: &str, body: &str| {
+        let pages = flow(css, body).unwrap();
+        let first = |page: &Page| page.words[0].text.clone();
+        pages.iter().map(first).collect::<Vec<_>>()
+    };
+    // Ten lines fit on a page.
+    let lines = |count: usize| {
+        (0..count)
+            .map(|at| format!("l{at}<br/>"))
+            .collect::<String>()
+    };
+    let one = format!("<div><p>{}</p></div>", lines(14));
+    assert_eq!(start("div { display: flex }", &one), ["l0", "l10"]);
+    let boxes: String = (0..14).map(|at| format!("<p>b{at}</p>")).collect();
+    let boxes = format!("<div>{boxes}</div>");
+    assert_eq!(
+        start("div { display: flex; flex-direction: column }", &boxes),
+        ["b0", "b10"]
+    );
+    // Two next to each other are 40 high, so two rows are on a page.
+    let css = "div { display: flex; flex-wrap: wrap } p { width: 50%; height: 40px }";
+    assert_eq!(start(css, &boxes), ["b0", "b4", "b8", "b12"]);
+    let two = format!("<div><p>{}</p><p>x</p></div>", lines(14));
+    let error = flow("div { display: flex }", &two)
+        .err()
+        .map(|error| error.to_string());
+    assert!(error.is_some_and(|error| error.contains("`flex` or `grid` is higher")));
 }

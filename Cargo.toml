@@ -120,6 +120,8 @@ icu_properties = { version = "2.4.0", default-features = false, features = ["com
 icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # MIT or Apache-2.0. Makes an SVG simple enough to paint. Not with its fonts, as those of a page are used
 usvg = { version = "0.51.0", default-features = false, features = ["text"] }
+# MIT. Only the layout of `flex` and `grid`, for one box at a time
+taffy = { version = "0.17.0", default-features = false, features = ["std", "calc", "flexbox", "grid"] }
 # MIT or Apache-2.0. The version and features that `hayro` has
 vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
 # MIT. Unpacks WOFF and WOFF2

@@ -2,6 +2,7 @@
 //!
 //! All sizes are in CSS pixels, and each place is from the corner of the box around it.
 
+mod flex;
 pub mod table;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -151,6 +152,9 @@ struct Free {
     node: usize,
     x: f64,
     y: f64,
+    /// Which part of its own size is before that place, which is more than 0 if `flex` or `grid` has it in
+    /// the middle or at the end.
+    share: (f64, f64),
 }
 
 impl Free {
@@ -433,6 +437,8 @@ pub struct Layout<'a> {
     stacks: HashMap<usize, Rc<Stack>>,
     /// The narrowest and widest that the inside of an element gets.
     widths: HashMap<usize, (f64, f64)>,
+    /// How high what is in `flex` or `grid` is on the inside with a width, and its first line.
+    heights_of: HashMap<(usize, u32), (f64, Option<Baseline>)>,
     /// What the marks next to the text of an element look like.
     marks: HashMap<usize, Rc<Mark>>,
     /// How far the notes before the next block go down, and the margin after them.
@@ -473,6 +479,7 @@ impl<'a> Layout<'a> {
             units: HashMap::new(),
             stacks: HashMap::new(),
             widths: HashMap::new(),
+            heights_of: HashMap::new(),
             marks: HashMap::new(),
             near: Default::default(),
             floats: Vec::new(),
@@ -545,13 +552,25 @@ impl<'a> Layout<'a> {
         !style.is_out()
             && matches!(
                 style.display,
-                Display::Block | Display::FlowRoot | Display::ListItem | Display::Table
+                Display::Block
+                    | Display::FlowRoot
+                    | Display::ListItem
+                    | Display::Table
+                    | Display::Flex
+                    | Display::Grid
             )
     }
 
     fn is_atom(&self, node: usize) -> bool {
         let display = self.style(node).display;
-        self.is_replaced(node) || matches!(display, Display::InlineBlock | Display::InlineTable)
+        self.is_replaced(node)
+            || matches!(
+                display,
+                Display::InlineBlock
+                    | Display::InlineTable
+                    | Display::InlineFlex
+                    | Display::InlineGrid
+            )
     }
 
     /// Whether an element that is in a line has a block in it.
@@ -915,8 +934,13 @@ impl<'a> Layout<'a> {
         let sides = from_left.unwrap_or(0.0) + from_right.unwrap_or(0.0);
         let room = (area.width - sides - margins).max(0.0);
         // One that has no side starts where it would have been.
+        let before = match free.share.0 {
+            share if share <= 0.0 => free.x - area.x,
+            share if share >= 1.0 => area.x + area.width - free.x,
+            _ => 0.0,
+        };
         let taken = match (from_left, from_right) {
-            (None, None) => free.x - area.x,
+            (None, None) => before,
             _ => sides,
         };
         let taken_down = from_top.unwrap_or(0.0) + from_bottom.unwrap_or(0.0);
@@ -936,7 +960,7 @@ impl<'a> Layout<'a> {
             (None, Some(left), Some(right)) => (area.width - left - right - margins).max(0.0),
             _ => {
                 let start = match (from_left, from_right) {
-                    (None, None) => free.x - area.x,
+                    (None, None) => before,
                     _ => from_left.or(from_right).unwrap_or(0.0),
                 };
                 let (least, most) = self.inside_widths(node)?;
@@ -984,9 +1008,15 @@ impl<'a> Layout<'a> {
         };
         let x = along(from_left, from_right, (left, right), area.width, width);
         let y = along(from_top, from_bottom, (top, bottom), area.height, height);
+        let (left, right) = (left.unwrap_or(0.0), right.unwrap_or(0.0));
+        let (top, bottom) = (top.unwrap_or(0.0), bottom.unwrap_or(0.0));
+        let from = (
+            free.x - free.share.0 * (left + width + right),
+            free.y - free.share.1 * (top + height + bottom),
+        );
         let rect = Rect {
-            x: x.map_or(free.x + left.unwrap_or(0.0), |x| area.x + x),
-            y: y.map_or(free.y + top.unwrap_or(0.0), |y| area.y + y),
+            x: x.map_or(from.0 + left, |x| area.x + x),
+            y: y.map_or(from.1 + top, |y| area.y + y),
             width,
             height,
         };
@@ -1246,6 +1276,7 @@ impl<'a> Layout<'a> {
             || node == 0
             || self.is_replaced(node)
             || is_table(style.display)
+            || style.display.has_boxes()
             || matches!(style.display, Display::FlowRoot | Display::InlineBlock)
     }
 
@@ -1378,6 +1409,9 @@ impl<'a> Layout<'a> {
         if is_table(style.display) {
             return self.table(node, width, height, edges);
         }
+        if style.display.has_boxes() {
+            return self.boxes(node, width, height, edges);
+        }
         let (left, top) = (edges.left(), edges.top());
         let mut out = Content {
             empty: true,
@@ -1410,6 +1444,7 @@ impl<'a> Layout<'a> {
                 }
                 Child::Free(node) => out.free.push(Free {
                     node,
+                    share: (0.0, 0.0),
                     x: left,
                     y: top
                         + at.y
@@ -2934,6 +2969,7 @@ impl<'a> Layout<'a> {
                     // A block would start on the next line.
                     out.free.push(Free {
                         node: *node,
+                        share: (0.0, 0.0),
                         x: row.place.0 + x,
                         y: row.place.1,
                     });
@@ -3246,7 +3282,14 @@ impl<'a> Layout<'a> {
             }
             let is_out = style.is_out() || self.is_float(one);
             // Browsers have no lines next to a note.
-            if is_out || matches!(style.display, Display::InlineBlock | Display::RubyText) {
+            let is_apart = matches!(
+                style.display,
+                Display::InlineBlock
+                    | Display::InlineFlex
+                    | Display::InlineGrid
+                    | Display::RubyText
+            );
+            if is_out || is_apart {
                 break;
             }
             is_inside &= one != container;
@@ -3408,6 +3451,11 @@ impl<'a> Layout<'a> {
         }
         if is_table(self.style(node).display) {
             let widths = self.table_widths(node)?;
+            self.widths.insert(node, widths);
+            return Ok(widths);
+        }
+        if self.style(node).display.has_boxes() {
+            let widths = self.box_widths(node)?;
             self.widths.insert(node, widths);
             return Ok(widths);
         }

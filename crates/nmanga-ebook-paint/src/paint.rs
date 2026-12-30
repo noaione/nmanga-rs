@@ -492,7 +492,9 @@ impl Collect {
             match piece {
                 Piece::Block(child) | Piece::Atom(child) => {
                     let style = &child.style;
-                    let is_atom = matches!(piece, Piece::Atom(_));
+                    // What is in `flex` or `grid` is painted like a box in a line.
+                    let is_atom =
+                        matches!(piece, Piece::Atom(_)) || fragment.style.display.has_boxes();
                     let is_float = child.is_float();
                     let keeps = !style.transform.is_empty()
                         || style.opacity < 1.0

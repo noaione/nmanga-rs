@@ -117,7 +117,7 @@ impl Cuts {
         self.margin = self.margin.max(margin);
         if !can_be_cut(fragment) {
             if style.display == Display::Row && fragment.rect.height > self.height + TINY {
-                let what = "a row of a table is higher than a page";
+                let what = "a row of a table, `flex` or `grid` is higher than a page";
                 return Err(PaintError::Size(what.into()));
             }
             if fragment.rect.height > 0.0 {

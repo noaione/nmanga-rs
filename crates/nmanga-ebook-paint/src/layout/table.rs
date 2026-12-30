@@ -826,6 +826,10 @@ impl Layout<'_> {
         Ok((least + gaps, most.max(least) + gaps))
     }
 
+    pub(super) fn has_caption(&self, node: usize) -> bool {
+        !self.table_of(node).captions.is_empty()
+    }
+
     /// Makes a table as wide as it has to be if it `shrinks`, and never less than it can be.
     pub(super) fn fit_table(
         &mut self,

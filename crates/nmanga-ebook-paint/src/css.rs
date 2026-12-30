@@ -12,6 +12,7 @@ use cssparser::{
 };
 use vello_cpu::color::{AlphaColor, ColorSpaceTag, DynamicColor, HueDirection, Srgb, parse_color};
 
+use crate::boxes;
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
@@ -23,7 +24,7 @@ use crate::style::{
     WhiteSpace, WordBreak, WritingMode, px,
 };
 
-type Parsed<T> = Result<T, ParseError<()>>;
+pub type Parsed<T> = Result<T, ParseError<()>>;
 
 /// Changes how a page looks, but is not drawn yet. The words are the ones that change nothing.
 const UNSUPPORTED: &[(&str, &[&str])] = &[
@@ -81,6 +82,9 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
 
 /// Properties that a book can have with the prefix of EPUB or WebKit, which browsers also take.
 const PREFIXED: &[&str] = &[
+    "align-content",
+    "align-items",
+    "align-self",
     "animation",
     "animation-name",
     "backdrop-filter",
@@ -97,12 +101,21 @@ const PREFIXED: &[&str] = &[
     "column-width",
     "columns",
     "filter",
+    "flex",
+    "flex-basis",
+    "flex-direction",
+    "flex-flow",
+    "flex-grow",
+    "flex-shrink",
+    "flex-wrap",
     "font-feature-settings",
     "initial-letter",
+    "justify-content",
     "line-break",
     "mask",
     "mask-image",
     "opacity",
+    "order",
     "text-align-last",
     "text-combine-upright",
     "text-decoration",
@@ -579,6 +592,9 @@ impl<'i> DeclarationParser<'i> for Body {
                 return Ok(Vec::new());
             }
             _ if name == "word-wrap" => "overflow-wrap",
+            _ if name == "grid-gap" => "gap",
+            _ if name == "grid-row-gap" => "row-gap",
+            _ if name == "grid-column-gap" => "column-gap",
             _ if name == "page-break-before" => "break-before",
             _ if name == "page-break-after" => "break-after",
             _ if name == "page-break-inside" => "break-inside",
@@ -681,8 +697,11 @@ fn later(name: &str, text: &str) -> Option<Action> {
     // The same as for lengths, but not read there yet.
     let is_number = matches!(
         name,
-        "font-weight" | "orphans" | "transform" | "widows" | "z-index"
+        "font-weight" | "order" | "orphans" | "transform" | "widows" | "z-index"
     ) || name.starts_with("counter-")
+        || ["grid-row", "grid-column", "grid-area"]
+            .iter()
+            .any(|one| name.starts_with(one))
         || name.ends_with("color")
         || lower.contains("rgb");
     if is_number
@@ -696,14 +715,15 @@ fn later(name: &str, text: &str) -> Option<Action> {
     let has = |words: &[&str]| lower.split_ascii_whitespace().any(|w| words.contains(&w));
     let valid = match name {
         "display" => words.all(|word| {
+            // The last two are what `flex` was before it had its name.
             let parts = [
                 "block",
-                "flex",
                 "flow",
                 "flow-root",
-                "grid",
                 "inline",
                 "list-item",
+                "-webkit-box",
+                "-webkit-inline-box",
             ];
             word.starts_with("ruby") || {
                 let word = word.strip_prefix("inline-").unwrap_or(word);
@@ -715,6 +735,11 @@ fn later(name: &str, text: &str) -> Option<Action> {
             .any(|one| lower.contains(one)),
         "counter-reset" => lower.contains("reversed("),
         "position" => has(&["sticky"]),
+        "align-items" | "align-self" | "justify-items" | "justify-self" | "place-items"
+        | "place-self" => has(&["last", "anchor-center"]),
+        "grid" | "grid-template" | "grid-template-columns" | "grid-template-rows" => {
+            has(&["masonry", "subgrid"])
+        }
         "font" => has(&["caption", "icon", "menu", "status-bar"]),
         "font-variant" | "font-variant-caps" => words.next().is_some(),
         "word-break" => has(&["auto-phrase"]),
@@ -802,7 +827,10 @@ fn longhands(name: &str) -> Vec<String> {
         ]
         .map(str::to_owned)
         .to_vec(),
-        _ => Vec::new(),
+        _ => boxes::longhands(name)
+            .iter()
+            .map(|&one| one.to_owned())
+            .collect(),
     }
 }
 
@@ -843,6 +871,9 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
     }
 
     let one = |set: Set| (set.property().name().to_owned(), Action::Set(set));
+    if let Some(all) = boxes::shorthand(name, input) {
+        return all.map(|all| all.into_iter().map(one).collect());
+    }
     match name {
         "margin" => {
             let all = four(input, auto)?;
@@ -1032,6 +1063,9 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
 }
 
 fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
+    if let Some(set) = boxes::longhand(name, input) {
+        return set;
+    }
     Ok(match name {
         "display" => Set::Display(display(input)?),
         "border-collapse" => Set::BorderCollapse(word(input, Collapse::parse)?),
@@ -1223,7 +1257,7 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
 fn display(input: &mut Parser) -> Parsed<Display> {
     let mut words = vec![word(input, |word| Some(word.to_owned()))?];
     if input.is_exhausted()
-        && let Some(found) = Display::parse(&words[0])
+        && let Some(found) = Display::parse(words[0].strip_prefix("-webkit-").unwrap_or(&words[0]))
     {
         return Ok(found);
     }
@@ -1246,6 +1280,10 @@ fn display(input: &mut Parser) -> Parsed<Display> {
         (_, false, true, "flow") => Display::ListItem,
         (_, false, false, "flow-root") => Display::FlowRoot,
         (_, false, false, "table") => Display::Table,
+        (_, false, false, "flex") => Display::Flex,
+        (_, false, false, "grid") => Display::Grid,
+        (false, true, false, "flex") => Display::InlineFlex,
+        (false, true, false, "grid") => Display::InlineGrid,
         (false, true, false, "flow") => Display::Inline,
         (false, true, false, "flow-root") => Display::InlineBlock,
         (false, true, false, "table") => Display::InlineTable,
@@ -1281,7 +1319,7 @@ fn border_colors([top, right, bottom, left]: [Color; 4]) -> [Set; 4] {
     ]
 }
 
-fn word<T>(input: &mut Parser, parse: impl Fn(&str) -> Option<T>) -> Parsed<T> {
+pub fn word<T>(input: &mut Parser, parse: impl Fn(&str) -> Option<T>) -> Parsed<T> {
     let word = input.expect_ident()?.to_ascii_lowercase();
     parse(&word).ok_or_else(|| input.new_error_for_next_token())
 }
@@ -1361,7 +1399,7 @@ pub fn length(input: &mut Parser) -> Parsed<Length> {
         .ok_or_else(|| input.new_error_for_next_token())
 }
 
-fn number(input: &mut Parser) -> Parsed<f64> {
+pub fn number(input: &mut Parser) -> Parsed<f64> {
     if let Ok(number) = input.try_parse(|input| input.expect_number()) {
         return Ok(f64::from(number));
     }
@@ -1374,7 +1412,7 @@ fn number(input: &mut Parser) -> Parsed<f64> {
     Err(input.new_error_for_next_token())
 }
 
-fn not_negative(input: &mut Parser) -> Parsed<Length> {
+pub fn not_negative(input: &mut Parser) -> Parsed<Length> {
     let start = input.state();
     // The result of a function is only cut off.
     let is_function = matches!(input.next(), Ok(Token::Function(_)));
@@ -1396,7 +1434,7 @@ fn auto(input: &mut Parser) -> Parsed<Auto> {
     }
 }
 
-fn size(input: &mut Parser, nothing: &str) -> Parsed<Auto> {
+pub fn size(input: &mut Parser, nothing: &str) -> Parsed<Auto> {
     let named = |name: &str| {
         let unit = match name.strip_prefix("-webkit-").unwrap_or(name) {
             "min-content" => Unit::Least,
