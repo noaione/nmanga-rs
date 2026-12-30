@@ -1827,15 +1827,6 @@ impl<'a> Layout<'a> {
             units.push(Unit::Atom(node));
             *space = false;
         } else {
-            let (x, y) = moved(&style, 0.0, None);
-            if style.position == Position::Relative && (x, y) != (0.0, 0.0) {
-                return Err(self.unsupported(node, "`position: relative` in a line"));
-            }
-            let sides = [style.top, style.right, style.bottom, style.left];
-            let is_moved = sides.into_iter().any(|side| side.is_some());
-            if style.position == Position::Sticky && is_moved && !self.book.flows {
-                return Err(self.unsupported(node, "`position: sticky` in a line"));
-            }
             units.push(Unit::Open(node));
             if style.display == Display::Ruby {
                 self.ruby(container, node, units, space)?;
@@ -2686,8 +2677,16 @@ impl<'a> Layout<'a> {
             VerticalAlign::TextTop => outer.ascent - ascent,
             VerticalAlign::TextBottom => descent - outer.descent,
             VerticalAlign::By(length) => length.of(line_height(&style, metrics)),
+            // Aligned to the line box edges in row layout.
             VerticalAlign::Top | VerticalAlign::Bottom => {
-                return Err(self.unsupported(node, "`vertical-align: top` or `bottom` of a text"));
+                return Ok((
+                    Height {
+                        shift: 0.0,
+                        ascent,
+                        descent,
+                    },
+                    metrics,
+                ));
             }
         };
         Ok((
@@ -2821,24 +2820,78 @@ impl<'a> Layout<'a> {
             bottom = bottom.max(height.descent - height.shift);
         };
         let mut edge: Vec<(usize, f64)> = Vec::new();
+        let mut inline_edges: HashMap<usize, (f64, f64)> = HashMap::new();
+        let mut add_inline_edge = |anchor: usize, height: Height| {
+            let entry = inline_edges
+                .entry(anchor)
+                .or_insert((height.ascent, height.descent));
+            entry.0 = entry.0.max(height.shift + height.ascent);
+            entry.1 = entry.1.max(height.descent - height.shift);
+        };
+        let doc = self.document;
+        let styles = self.styles;
+        let flows = self.book.flows;
+        let style_of = |node: usize| styles[node].clone().unwrap_or_default();
+        let edge_anchor = |node: usize, container: usize| {
+            let mut at = node;
+            let mut found = None;
+            loop {
+                let s = style_of(at);
+                let is_atom = doc.element(at).is_some()
+                    && (matches!(
+                        s.display,
+                        Display::InlineBlock
+                            | Display::InlineTable
+                            | Display::InlineFlex
+                            | Display::InlineGrid
+                    ) || doc
+                        .element(at)
+                        .is_some_and(|e| matches!(e.name.as_str(), "img" | "svg")));
+                if matches!(s.vertical_align, VerticalAlign::Top | VerticalAlign::Bottom)
+                    && !is_atom
+                {
+                    found = Some(at);
+                }
+                if at == container {
+                    break;
+                }
+                let Some(parent) = doc.nodes[at].parent else {
+                    break;
+                };
+                at = parent;
+            }
+            found
+        };
         for (at, unit) in row.units.iter().enumerate() {
             match unit {
                 Unit::Letters(letters) if is_there(at) => {
                     let (height, primary) = self.heights(row.container, letters.node)?;
-                    high(height);
+                    let anchor = edge_anchor(letters.node, row.container);
+                    match anchor {
+                        Some(anchor) => add_inline_edge(anchor, height),
+                        None => high(height),
+                    }
                     let style = self.style(letters.node);
                     let own = self.around(letters.face.metrics(style.em()));
                     if style.line_height == LineHeight::Normal && own != primary {
                         let (ascent, descent) = leaded(&style, own);
-                        high(Height {
+                        let own_h = Height {
                             ascent,
                             descent,
                             ..height
-                        });
+                        };
+                        match anchor {
+                            Some(anchor) => add_inline_edge(anchor, own_h),
+                            None => high(own_h),
+                        }
                     }
                 }
                 Unit::Open(node) if row.sizes[at] != 0.0 => {
-                    high(self.heights(row.container, *node)?.0);
+                    let h = self.heights(row.container, *node)?.0;
+                    match edge_anchor(*node, row.container) {
+                        Some(anchor) => add_inline_edge(anchor, h),
+                        None => high(h),
+                    }
                 }
                 Unit::Atom(node) => {
                     let Some(atom) = atoms.get(node) else {
@@ -2885,6 +2938,27 @@ impl<'a> Layout<'a> {
                 _ => {}
             }
         }
+        for (&node, &(ascent, descent)) in &inline_edges {
+            let whole = ascent + descent;
+            match self.style(node).vertical_align {
+                VerticalAlign::Top => bottom = bottom.max(whole - top),
+                VerticalAlign::Bottom => top = top.max(whole - bottom),
+                _ => {}
+            }
+        }
+        let inline_shift = |node: usize| -> f64 {
+            let Some(anchor) = edge_anchor(node, row.container) else {
+                return 0.0;
+            };
+            let Some(&(ascent, descent)) = inline_edges.get(&anchor) else {
+                return 0.0;
+            };
+            match style_of(anchor).vertical_align {
+                VerticalAlign::Top => top - ascent,
+                VerticalAlign::Bottom => descent - bottom,
+                _ => 0.0,
+            }
+        };
         let edge: HashMap<usize, f64> = edge.into_iter().collect();
 
         // The notes next to the text must not touch the lines around.
@@ -2937,6 +3011,28 @@ impl<'a> Layout<'a> {
         // Where each element that is open started, and whether that was in this line.
         let mut started: Vec<(usize, f64, bool)> =
             open.iter().map(|&node| (node, x, false)).collect();
+        let rel_shift = |open: &[usize]| -> (f64, f64) {
+            let mut sum = (0.0, 0.0);
+            for &node in open {
+                let style = style_of(node);
+                if style.position == Position::Relative {
+                    let (dx, dy) = moved(&style, row.width, None);
+                    sum.0 += dx;
+                    sum.1 += dy;
+                }
+            }
+            sum
+        };
+        let sticky_node = |open: &[usize]| -> Option<usize> {
+            if flows {
+                return None;
+            }
+            open.iter()
+                .rev()
+                .copied()
+                .find(|&node| style_of(node).position == Position::Sticky)
+        };
+        let mut sticky_runs: Vec<(usize, f64, f64, Vec<Piece>)> = Vec::new();
         // Where a text with a note started, and how much wider the last letter got.
         let (mut noted, mut wider) = (x, 0.0);
         for (at, unit) in row.units.iter().enumerate() {
@@ -2947,7 +3043,8 @@ impl<'a> Layout<'a> {
                 }
                 Unit::Note(note) => {
                     let far = self.note(row.container, note, &row.units[..at])?;
-                    let place = (row.place.0 + noted, baseline + far.baseline);
+                    let (dx, dy) = rel_shift(open);
+                    let place = (row.place.0 + noted + dx, baseline + far.baseline + dy);
                     self.annotate(row.container, note, place, x - wider - noted, &mut front)?;
                     x += row.sizes[at];
                 }
@@ -2962,11 +3059,24 @@ impl<'a> Layout<'a> {
                     x += row.sizes[at];
                     let margin = self.style(*node).margin_right;
                     let margin = margin.map_or(0.0, |margin| margin.of(row.width));
+                    let (dx, dy) = rel_shift(open);
                     open.pop();
                     if let Some((node, start, first)) = started.pop() {
                         let sides = (first, true);
                         let span = (start, x - margin);
-                        back.push(self.behind(row, node, span, baseline, sides)?);
+                        let mut piece = self.behind(row, node, span, baseline, sides)?;
+                        if let Some(piece) = &mut piece
+                            && (dx, dy) != (0.0, 0.0)
+                        {
+                            *piece = shift_piece(piece.clone(), dx, dy);
+                        }
+                        if let Some(piece) = &mut piece {
+                            let by = inline_shift(node);
+                            if by != 0.0 {
+                                *piece = shift_piece(piece.clone(), 0.0, -by);
+                            }
+                        }
+                        back.push(piece);
                     }
                 }
                 Unit::Letters(letters)
@@ -2974,13 +3084,22 @@ impl<'a> Layout<'a> {
                         && (letters.hyphen.is_none() || hyphen.is_some() && last == Some(at)) =>
                 {
                     let (height, _) = self.heights(row.container, letters.node)?;
+                    let vshift = inline_shift(letters.node);
                     if first == Some(at) {
                         x += letters.cut;
                     }
-                    let place = (row.place.0 + x, baseline - height.shift);
+                    let (dx, dy) = rel_shift(open);
+                    let place = (row.place.0 + x + dx, baseline - height.shift - vshift + dy);
                     let style = self.style(letters.node);
-                    self.write(row.container, letters, &style, place, &mut front)?;
-                    self.emphasize(row.container, letters, place, &mut front)?;
+                    if let Some(sticky) = sticky_node(open) {
+                        let mut own = Vec::new();
+                        self.write(row.container, letters, &style, place, &mut own)?;
+                        self.emphasize(row.container, letters, place, &mut own)?;
+                        sticky_runs.push((sticky, row.place.0 + x + dx, letters.width, own));
+                    } else {
+                        self.write(row.container, letters, &style, place, &mut front)?;
+                        self.emphasize(row.container, letters, place, &mut front)?;
+                    }
                     wider = if gaps.contains(&at) { gap } else { 0.0 };
                     x += letters.width + wider;
                 }
@@ -3003,6 +3122,9 @@ impl<'a> Layout<'a> {
                     }
                     fragment.rect.x += row.place.0 + x;
                     fragment.rect.y += baseline - above;
+                    let (dx, dy) = rel_shift(open);
+                    fragment.rect.x += dx;
+                    fragment.rect.y += dy;
                     out.free.extend(atom.free.into_iter().map(|free| Free {
                         x: free.x + fragment.rect.x,
                         y: free.y + fragment.rect.y,
@@ -3046,6 +3168,24 @@ impl<'a> Layout<'a> {
         // The outer elements are behind the inner ones, which end first.
         out.pieces.extend(back.into_iter().rev().flatten());
         out.pieces.extend(front);
+        for (node, sx, sw, pieces) in sticky_runs {
+            let rect = Rect {
+                x: sx,
+                y: start,
+                width: sw,
+                height: top + bottom,
+            };
+            let pieces = pieces
+                .into_iter()
+                .map(|piece| shift_piece(piece, -rect.x, -rect.y))
+                .collect();
+            out.pieces.push(Piece::Atom(Fragment {
+                node: Some(node),
+                style: self.style(node),
+                rect,
+                pieces,
+            }));
+        }
         if out.first.is_none() {
             out.first = Some(line);
             out.notes.above = above;
@@ -4167,6 +4307,41 @@ fn resolve(size: Auto, whole: Option<f64>) -> Option<f64> {
 }
 
 /// How far `position: relative` moves a box.
+/// Moves a non-block piece by `(dx, dy)`.
+fn shift_piece(mut piece: Piece, dx: f64, dy: f64) -> Piece {
+    let shift = |rect: Rect| Rect {
+        x: rect.x + dx,
+        y: rect.y + dy,
+        ..rect
+    };
+    match &mut piece {
+        Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = shift(fragment.rect),
+        Piece::Inline(_, rect, _) | Piece::Edge(_, rect, _) | Piece::Dot(_, _, rect) => {
+            *rect = shift(*rect);
+        }
+        Piece::Turned(rect, _) => *rect = shift(*rect),
+        Piece::Svg(_, rect, clip) => (*rect, *clip) = (shift(*rect), shift(*clip)),
+        Piece::Picture(picture) => {
+            picture.rect = shift(picture.rect);
+            picture.clip = picture.clip.map(shift);
+        }
+        Piece::Text(text) => {
+            text.x += dx;
+            text.baseline += dy;
+            for (_, gx, gy) in &mut text.glyphs {
+                *gx += dx;
+                *gy += dy;
+            }
+        }
+        Piece::Line(above, below, middle) => {
+            *above += dy;
+            *below += dy;
+            *middle += dy;
+        }
+    }
+    piece
+}
+
 fn moved(style: &Style, width: f64, height: Option<f64>) -> (f64, f64) {
     let x = style.left.map(|left| left.of(width));
     let x = x.or(style.right.map(|right| -right.of(width)));

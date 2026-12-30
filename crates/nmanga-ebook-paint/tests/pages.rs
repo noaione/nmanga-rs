@@ -2485,9 +2485,35 @@ fn sticky_boxes_keep_away_from_the_edges_of_a_page() {
     );
     let first = &pages.unwrap()[0].words[0];
     assert_eq!((first.text.as_str(), first.y), ("a", 25.0));
-    let error = draw("", "<p>a <b style='position: sticky; top: 1px'>b</b></p>").err();
-    let error = error.map(|error| error.to_string());
-    assert!(error.is_some_and(|error| error.contains("`position: sticky` in a line")));
+    let sticky_line = draw(
+        "body { margin: 0 } p { margin: 0; height: 60px }",
+        "<p>a <b style='position: sticky; top: 20px'>b</b></p>",
+    )
+    .unwrap();
+    let b = sticky_line.words.iter().find(|w| w.text == "b").unwrap();
+    assert!((b.y - 20.0).abs() <= 1.0, "{:?}", sticky_line.words);
+    // Inline `position: relative` shifts text horizontally and vertically.
+    let rel = draw(
+        "body { margin: 0 } p { margin: 0 } span { position: relative; left: 20px; top: 10px }",
+        "<p>a<span>b</span></p>",
+    )
+    .unwrap();
+    let a = &rel.words[0];
+    let b = &rel.words[1];
+    assert!(
+        b.x > a.x + a.width + 15.0 && (b.y - (a.y + 10.0)).abs() < 1.0,
+        "{:?}",
+        rel.words
+    );
+    // Inline `vertical-align: top` and `bottom` align against line box edges.
+    let va = draw(
+        "body { margin: 0 } p { margin: 0; font-size: 40px } .t { font-size: 10px; vertical-align: top } .b { font-size: 10px; vertical-align: bottom }",
+        "<p>X<span class='t'>t</span><span class='b'>b</span></p>",
+    )
+    .unwrap();
+    let t = va.words.iter().find(|w| w.text == "t").unwrap();
+    let b = va.words.iter().find(|w| w.text == "b").unwrap();
+    assert!(t.y < b.y, "top={t:?} bottom={b:?}");
 }
 
 #[test]
