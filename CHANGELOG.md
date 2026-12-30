@@ -70,7 +70,8 @@ release now is a zip that has `nmanga-gui`.
 - `pdf render` and `load_pdf` keep the shades of gray images with a color profile, and only make their black real
   black. Before, the profile was left out, so other grays could be too dark or too light.
 - `pdf render` and `load_pdf` keep the brightness of scans that are turned a bit in the PDF, as publishers do to
-  straighten them. Such gray and black-and-white pages were about 1.5% too dark.
+  straighten them. Such gray and black-and-white pages were about 1.5% too dark, also if the scan is in
+  several parts.
 - `pdf render` draws letters whose name has a suffix, such as `h.smcp`, in fonts that are not in the PDF, and
   reads more PDF files with an unusual table of objects.
 - `pdf render` no longer makes a page larger for a sharper image that is hidden or mostly cut off, or for text in

@@ -1581,6 +1581,45 @@ fn render_keeps_edges_sharp_at_any_size() {
     assert_eq!(row, [255, 255, 255, 255, 0, 0, 0, 0]);
 }
 
+/// `hayro` would mix the shades of these.
+#[test]
+fn turned_parts_of_a_scan_stay_black_and_white() {
+    let dir = TempDir::new().unwrap();
+    let image = "/Type /XObject /Subtype /Image /Width 240 /Height 360 /ImageMask true /Filter /ASCIIHexDecode";
+    let data: String = (0..360 * 30)
+        .map(|at| format!("{:02x}", (at * 37 + at / 150 * 91) % 256))
+        .collect();
+    let parts = "q 0 0 40 25 re W n 41 0.3 -0.45 62 -0.4 -1.1 cm /I Do Q \
+                 q 0 25 40 35 re W n 41 0.3 -0.45 62 -0.4 -1.1 cm /I Do Q";
+    let contents = [
+        stream("", parts),
+        stream("", &format!("0.4 g {parts}")),
+        stream("", &format!("{parts} 0.5 g 5 5 10 7 re f")),
+        stream(image, &(data + ">")),
+    ];
+    let page = |at: u8| format!("/Contents {at} 0 R /Resources <</XObject <</I 9 0 R>>>>");
+    let pages = [page(6), page(7), page(8)];
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let others: Vec<&str> = contents.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 40 60]", &pages, &others));
+    let run = pdf(&dir, "render", "-o out");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let shades = |page: u8| {
+        let page = codec::open(&dir.path().join(format!("out/i_000{page}.png"))).unwrap();
+        let shades: BTreeSet<_> = pixels(&page).0.iter().map(|color| color[0]).collect();
+        shades
+    };
+    assert_eq!(shades(1), BTreeSet::from([0, 255]));
+    assert_eq!(shades(2), BTreeSet::from([102, 255]));
+    // Only the shape on top adds others, at its sides.
+    let page = codec::open(&dir.path().join("out/i_0003.png")).unwrap();
+    let colors = pixels(&page).0;
+    let others = colors
+        .iter()
+        .filter(|color| !matches!(color[0], 0 | 128 | 255));
+    assert!(others.count() < 250);
+}
+
 #[test]
 fn render_asks_the_model_about_colors() {
     let dir = TempDir::new().unwrap();

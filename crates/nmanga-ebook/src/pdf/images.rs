@@ -77,6 +77,8 @@ pub(super) struct Content {
     pub cover: Option<usize>,
     /// Whether nothing is below the first image, and it looks as it is stored.
     pub is_first_plain: bool,
+    /// Whether an image is on top of text or shapes, or mixed with what is below.
+    pub is_mixed: bool,
     /// Whether there is text or a shape, not counting what is hidden.
     pub lines: bool,
     /// Of the text that can be seen.
@@ -108,6 +110,7 @@ impl PdfFile {
                 place: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 seen: visible,
                 is_plain: true,
+                is_solid: true,
                 is_hidden_text: false,
                 font: None,
                 painting: Painting::default(),
@@ -226,6 +229,8 @@ struct State {
     /// Whether an image looks as it is stored. Not with a clip that hides some of the page, or if
     /// it is mixed with what is below.
     is_plain: bool,
+    /// The same, but it can have a clip.
+    is_solid: bool,
     /// Text over a scan that is only there to be searched.
     is_hidden_text: bool,
     font: Option<UsedFont>,
@@ -311,7 +316,8 @@ impl ObjectHandleParserCallbacks for Follow<'_> {
             b"gs" => {
                 if let Some(name) = operands.last().and_then(ObjectHandle::as_name) {
                     let settings = self.resource("/ExtGState", &name)?;
-                    self.state.is_plain &= settings.is_none_or(|settings| is_plain(&settings));
+                    self.state.is_solid &= settings.is_none_or(|settings| is_plain(&settings));
+                    self.state.is_plain &= self.state.is_solid;
                 }
             }
             b"re" => {
@@ -364,6 +370,7 @@ impl ObjectHandleParserCallbacks for Follow<'_> {
                 if operands.first().and_then(ObjectHandle::as_name).as_deref() == Some(b"OC") =>
             {
                 self.state.is_plain = false;
+                self.state.is_solid = false;
             }
             b"Do" => {
                 if let Some(name) = operands.last().and_then(ObjectHandle::as_name) {
@@ -454,6 +461,7 @@ impl Follow<'_> {
         if self.found.images.is_empty() {
             self.found.is_first_plain = self.state.is_plain && !self.found.lines;
         }
+        self.found.is_mixed |= !self.state.is_solid || self.found.lines;
         if is_cover {
             self.found.cover = Some(self.found.images.len());
             self.found.lines = false;

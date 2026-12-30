@@ -136,4 +136,7 @@ only image of a page is a gray or black-and-white scan below all else, its pixel
   once they were smaller. At the sides of the scan a few pixels can be missing.
 - A turned scan in black and white gets the closest pixel instead, as new shades only make it soft. At 600 DPI,
   four such pages with 1200 DPI had less than half of the file size, the same brightness and sharper edges.
-- Colors, clips, blend modes, masks, several images, or anything below the scan are left to `hayro`.
+- A black-and-white scan can also be in up to 8 parts with clips, as publishers cut some along a line that is
+  not quite straight. Whether a pixel is in a clip is decided in its middle. `hayro` made five such pages
+  1.3% darker and twice as large.
+- Colors, blend modes, masks, clips and several images in gray, or anything below the scan are left to `hayro`.

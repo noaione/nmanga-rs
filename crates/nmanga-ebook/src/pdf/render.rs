@@ -59,6 +59,8 @@ const USUAL_PAGE: f64 = 595.0;
 const PNG_LEVEL: u8 = 0;
 /// 16 shades are what a PNG can hold in half of the space. More still make it smaller, up to 64.
 const FEW_BITS: RangeInclusive<u8> = 4..=6;
+/// Each part of a scan takes as long as the whole page.
+const MOST_PARTS: usize = 8;
 /// The model answers the same for a small page, and much faster.
 const MODEL_DPI: f64 = 150.0;
 /// How far red, green and blue can be apart in a gray page. JPEG adds as much to one that is stored in
@@ -206,8 +208,8 @@ struct Plan {
 /// All that is needed of what is on a page, as reading that is slow.
 struct Look {
     plan: Plan,
-    /// The image that [`Plan::is_below`] is about.
-    below: Option<ObjectRef>,
+    /// The images that [`Plan::is_below`] is about.
+    below: Vec<ObjectRef>,
     is_stencil: bool,
     /// Whether a spot ink is on top of others.
     is_over: bool,
@@ -259,7 +261,8 @@ impl PdfFile {
             let pages = (1..).zip(&looks).filter(|(_, look)| look.is_over);
             self.mix_overprint(pages.map(|(number, _)| number).collect())?;
         }
-        let below: BTreeSet<ObjectRef> = looks.iter().filter_map(|look| look.below).collect();
+        let below: BTreeSet<ObjectRef> =
+            looks.iter().flat_map(|look| &look.below).copied().collect();
         let (mut plans, used): (Vec<Plan>, Vec<_>) = looks
             .into_iter()
             .map(|look| (look.plan, look.fonts))
@@ -389,14 +392,20 @@ impl PdfFile {
             // Nothing is drawn for a page that is a scan.
             [only] if content.is_first_plain && times == 1.0 && !is_scan => {
                 let is_gray = matches!(only.image.color.as_str(), "stencil" | "gray" | "gray icc");
-                let object = only
-                    .object
-                    .as_ref()
-                    .filter(|_| is_gray && !only.image.masked);
-                object.map(|(id, _)| *id)
+                let is_usable = is_gray && !only.image.masked;
+                ids(&content.images).filter(|_| is_usable)
+            }
+            // Publishers cut some scans in two, or along a line that is not quite straight.
+            all if all.len() <= MOST_PARTS
+                && is_stencil(&content)
+                && !content.is_mixed
+                && times == 1.0 =>
+            {
+                ids(all)
             }
             _ => None,
-        };
+        }
+        .unwrap_or_default();
         let plan = Plan {
             copy: whole.filter(|_| is_small),
             image: sharp.map(|drawn| (drawn.place, [drawn.image.width, drawn.image.height])),
@@ -405,7 +414,7 @@ impl PdfFile {
             is_alone: is_scan && images.len() == 1,
             is_bilevel: sharp.is_some_and(|drawn| drawn.image.bits == Some(1)),
             is_ink: is_scan && sharp.is_some_and(|drawn| drawn.image.color == "cmyk"),
-            is_below: below.is_some(),
+            is_below: !below.is_empty(),
             times,
             is_damaged,
             can_change: is_over || whole.is_some() || (is_scan && options.copy),
@@ -463,6 +472,12 @@ fn sharpest(images: &[Drawn], enough: f64) -> Option<&Drawn> {
         covered += drawn.image.share;
         covered >= enough
     })
+}
+
+/// The numbers of images, if all have one.
+fn ids(images: &[Drawn]) -> Option<Vec<ObjectRef>> {
+    let id = |drawn: &Drawn| drawn.object.as_ref().map(|(id, _)| *id);
+    images.iter().map(id).collect()
 }
 
 /// The image that hides everything before it, if it can be told from the others.

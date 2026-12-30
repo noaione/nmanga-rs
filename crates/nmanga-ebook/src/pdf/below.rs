@@ -6,15 +6,17 @@
 
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, Paint, Path, TransparencyGroup, interpret_page,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageData,
+    ImageDrawProps, InterpreterCache, InterpreterSettings, Paint, Path, TransparencyGroup,
+    interpret_page,
 };
 use hayro::hayro_syntax::page::Page;
-use hayro::vello_cpu::kurbo::{Affine, Rect};
+use hayro::vello_cpu::kurbo::{Affine, PathEl, Point, Rect, flatten};
 use nmanga_image::light::{decoded, encoded};
 
-/// The only image of a page in gray, with white around it. None if it has colors, needs more than turning
-/// it a bit, or if something on top is not simply painted over it. One with `is_bilevel` has only two shades.
+/// The scan of a page in gray, with white around it. None if it has colors, needs more than turning it a bit,
+/// or if something on top is not simply painted over it. One with `is_bilevel` has only two shades, and can be
+/// in several parts of the same ink.
 pub(super) fn only_scan<'a>(
     page: &'a Page<'a>,
     settings: &InterpreterSettings,
@@ -27,14 +29,32 @@ pub(super) fn only_scan<'a>(
     let mut context = Context::new(transform, visible, &cache, page.xref(), settings.clone());
     let mut found = Below::default();
     interpret_page(page, &mut context, &mut found);
-    let Scan {
-        pixels,
-        size: from,
-        place,
-    } = found
-        .scan
-        .filter(|_| found.images == 1 && !found.is_mixed)?;
-    turned(&pixels, from, place, size.map(usize::from), is_bilevel)
+    let is_usable = !found.is_mixed && found.scans.len() == found.images;
+    if !is_usable
+        || found
+            .scans
+            .iter()
+            .any(|scan| scan.ink != found.scans[0].ink)
+    {
+        return None;
+    }
+    let size = size.map(usize::from);
+    let mut whole: Option<Vec<u8>> = None;
+    for scan in found.scans {
+        let mut part = turned(&scan.pixels, scan.size, scan.place, size, is_bilevel)?;
+        for clip in &scan.clips {
+            cut(&mut part, size[0], clip);
+        }
+        match &mut whole {
+            Some(whole) => {
+                for (pixel, part) in whole.iter_mut().zip(part) {
+                    *pixel = part.min(*pixel);
+                }
+            }
+            None => whole = Some(part),
+        }
+    }
+    whole
 }
 
 struct Scan {
@@ -42,12 +62,18 @@ struct Scan {
     size: [usize; 2],
     /// From its pixels to those of the page.
     place: Affine,
+    /// What a stencil is painted with.
+    ink: Option<u8>,
+    /// Only what is inside all of them can be seen.
+    clips: Vec<ClipPath>,
 }
 
 #[derive(Default)]
 struct Below {
     images: usize,
-    scan: Option<Scan>,
+    /// Those of the images that can be used.
+    scans: Vec<Scan>,
+    clips: Vec<ClipPath>,
     /// Whether the colors of something depend on what is below it.
     is_mixed: bool,
 }
@@ -62,16 +88,14 @@ impl Device<'_> for Below {
     fn draw_image(&mut self, image: Image<'_, '_>, props: ImageDrawProps<'_>) {
         self.blend(props.blend_mode);
         self.images += 1;
-        if self.images > 1 {
-            return;
-        }
-        let scan = &mut self.scan;
-        let mut take = |pixels, width, height, (across, down): (f32, f32)| {
+        let mut take = |pixels, width, height, (across, down): (f32, f32), ink| {
             let larger = Affine::scale_non_uniform(across.into(), down.into());
-            *scan = Some(Scan {
+            self.scans.push(Scan {
                 pixels,
                 size: [width as usize, height as usize],
                 place: props.transform * larger,
+                ink,
+                clips: self.clips.clone(),
             });
         };
         match image {
@@ -86,14 +110,14 @@ impl Device<'_> for Below {
                     for pixel in &mut ink.data {
                         *pixel = 255 - ((u16::from(*pixel) * strength + 127) / 255) as u8;
                     }
-                    take(ink.data, ink.width, ink.height, ink.scale_factors);
+                    take(ink.data, ink.width, ink.height, ink.scale_factors, Some(r));
                 },
                 None,
             ),
             Image::Raster(image) => image.with_rgba(
                 |image, alpha| {
                     if let (ImageData::Luma(gray), None) = (image, alpha) {
-                        take(gray.data, gray.width, gray.height, gray.scale_factors);
+                        take(gray.data, gray.width, gray.height, gray.scale_factors, None);
                     }
                 },
                 None,
@@ -113,9 +137,63 @@ impl Device<'_> for Below {
         self.blend(group.blend_mode);
     }
 
-    fn push_clip_path(&mut self, _: &ClipPath) {}
-    fn pop_clip(&mut self) {}
+    fn push_clip_path(&mut self, clip: &ClipPath) {
+        self.clips.push(clip.clone());
+    }
+
+    fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
+
     fn pop_transparency_group(&mut self) {}
+}
+
+/// Makes all white whose middle is outside of a clip.
+fn cut(page: &mut [u8], across: usize, clip: &ClipPath) {
+    let mut lines = Vec::new();
+    let (mut start, mut last) = (Point::ZERO, Point::ZERO);
+    flatten(clip.path.iter(), 0.1, |element| match element {
+        PathEl::MoveTo(point) => {
+            // A clip is closed also if that is not said.
+            lines.push((last, start));
+            (start, last) = (point, point);
+        }
+        PathEl::LineTo(point) => {
+            lines.push((last, point));
+            last = point;
+        }
+        _ => {
+            lines.push((last, start));
+            last = start;
+        }
+    });
+    lines.push((last, start));
+    let mut sides = Vec::new();
+    for (y, row) in page.chunks_exact_mut(across).enumerate() {
+        let middle = y as f64 + 0.5;
+        sides.clear();
+        for (from, to) in &lines {
+            if (from.y <= middle) != (to.y <= middle) {
+                let x = from.x + (middle - from.y) / (to.y - from.y) * (to.x - from.x);
+                let first = (x - 0.5).ceil().clamp(0.0, across as f64) as usize;
+                sides.push((first, if from.y < to.y { 1 } else { -1 }));
+            }
+        }
+        sides.sort_unstable();
+        let (mut winding, mut done) = (0, 0);
+        for &(x, way) in &sides {
+            let is_inside = match clip.fill {
+                FillRule::NonZero => winding != 0,
+                FillRule::EvenOdd => winding % 2 != 0,
+            };
+            if !is_inside {
+                row[done..x].fill(u8::MAX);
+            }
+            winding += way;
+            done = x;
+        }
+        row[done..].fill(u8::MAX);
+    }
 }
 
 /// The pixels of an image on a white page. Between them their light is mixed. None if they would get smaller,
@@ -145,7 +223,9 @@ fn turned(
     // A pixel that the image only touches by rounding is not a part of it.
     let is_outside = |at: f64, length: usize| at < -0.996 || at > length as f64 - 0.004;
     let [right_x, right_y, down_x, down_y, start_x, start_y] = place.inverse().as_coeffs();
-    let is_as_large = |step: f64| (0.5..1.001).contains(&step);
+    // Parts of a scan can have a bit more pixels than the page. Leaving out one of 100 cannot be seen.
+    let most = if is_bilevel { 1.01 } else { 1.001 };
+    let is_as_large = |step: f64| (0.5..most).contains(&step);
     if !(is_as_large(right_x) && is_as_large(down_y) && right_y.abs().max(down_x.abs()) < 0.1) {
         return None;
     }
@@ -261,6 +341,8 @@ fn mixed(
 
 #[cfg(test)]
 mod tests {
+    use hayro::vello_cpu::kurbo::BezPath;
+
     use super::*;
 
     #[test]
@@ -288,5 +370,35 @@ mod tests {
         assert!(on(Affine::rotate(0.5)).is_none());
         assert!(on(Affine::scale(0.5)).is_none());
         assert!(on(Affine::FLIP_X).is_none());
+    }
+
+    #[test]
+    fn clips_hide_what_is_outside() {
+        let cut_by = |path: &str, fill| {
+            let mut page = vec![0; 16];
+            let path = BezPath::from_svg(path).unwrap().into();
+            cut(&mut page, 4, &ClipPath { path, fill });
+            page.chunks(4)
+                .map(|row| {
+                    row.iter()
+                        .map(|&pixel| if pixel == 0 { '#' } else { '.' })
+                        .collect()
+                })
+                .collect::<Vec<String>>()
+        };
+        let all = FillRule::NonZero;
+        assert_eq!(cut_by("M1 1H3V3H1Z", all), ["....", ".##.", ".##.", "...."]);
+        // Not closed, and larger than the page.
+        assert_eq!(cut_by("M0 -9L0 4L4 4L4 0", all), ["####"; 4]);
+        assert_eq!(
+            cut_by("M0 0L0 4L4 4", all),
+            ["....", "#...", "##..", "###."]
+        );
+        let ring = "M0 0H4V4H0ZM1 1H3V3H1Z";
+        assert_eq!(cut_by(ring, all), ["####"; 4]);
+        assert_eq!(
+            cut_by(ring, FillRule::EvenOdd),
+            ["####", "#..#", "#..#", "####"]
+        );
     }
 }
