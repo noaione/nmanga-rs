@@ -1560,6 +1560,27 @@ fn render_makes_screentones_smaller_without_new_shades() {
     assert!((180..=195).contains(&shades.first().unwrap()[0]));
 }
 
+/// Two out of three pixels are left, so they do not fit in blocks. The edge is still between two of them.
+#[test]
+fn render_keeps_edges_sharp_at_any_size() {
+    let dir = TempDir::new().unwrap();
+    let image = "/Type /XObject /Subtype /Image /Width 12 /Height 12 /BitsPerComponent 1 \
+                 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode";
+    let page = "/Contents 5 0 R /Resources <</XObject <</I 4 0 R>>>>";
+    let others = [
+        stream(image, &("fc00".repeat(12) + ">")),
+        stream("", "6 0 0 6 0 0 cm /I Do"),
+    ];
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    save(&dir, document("/MediaBox [0 0 6 6]", &[page], &others));
+    let run = pdf(&dir, "render", "-o out -md 96");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    let small = codec::open(&dir.path().join("out/i_0001.png")).unwrap();
+    assert_eq!(small.size(), (8, 8));
+    let row: Vec<u8> = pixels(&small).0[..8].iter().map(|color| color[0]).collect();
+    assert_eq!(row, [255, 255, 255, 255, 0, 0, 0, 0]);
+}
+
 #[test]
 fn render_asks_the_model_about_colors() {
     let dir = TempDir::new().unwrap();

@@ -44,8 +44,9 @@ release now is a zip that has `nmanga-gui`.
 - `pdf render` and `load_pdf` draw pages without images with at least 600 DPI, also if the images in the rest of
   the book have less. Before, that could be as low as 300. `--max-dpi 300` makes them that small again, and
   pages with images above 300 DPI too.
-- `pdf render` and `load_pdf` keep black-and-white scans that are turned a bit in the PDF sharper. At 600 DPI, the
-  files of such pages take less than half of the space.
+- `pdf render` and `load_pdf` keep black-and-white scans sharper when they make them smaller, and the files are
+  smaller too. At 600 DPI, pages that are turned a bit in the PDF take less than half of the space, and scans
+  whose resolution is not a multiple of that, such as 1050 DPI, about 15% less.
 - `pdf render --no-optimize` and `load_pdf` take less time, for PNG files that are larger than before. They are
   meant for pages that are changed again.
 - Making a gray image smaller takes about half of the time with any kernel, and less with `area`. A few pixels

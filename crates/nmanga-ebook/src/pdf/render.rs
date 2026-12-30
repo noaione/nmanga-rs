@@ -1029,11 +1029,13 @@ fn smaller(
         };
         return Ok(Some((resize(&whole, size, "area")?, dpi / times)));
     }
-    let small = resize(
-        image,
-        ResizeTarget::Multiply(most / dpi),
-        "mitchell-netravalli",
-    )?;
+    // Black and white are as sharp as they can be, so a soft kernel only adds shades around them.
+    let kernel = if is_bilevel {
+        "area"
+    } else {
+        "mitchell-netravalli"
+    };
+    let small = resize(image, ResizeTarget::Multiply(most / dpi), kernel)?;
     Ok(Some((small, most)))
 }
 

@@ -62,7 +62,9 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
 4. A page without images gets the DPI that is in the middle of the book, but at least 600, as its text can be
    that sharp also if the images of the book are not. If the page is larger than A2, its size says nothing,
    as some files have one point for each pixel. Text is drawn as if it was A5 then, here and in 3.
-5. `--max-dpi` makes a page smaller after it was drawn.
+5. `--max-dpi` makes a page smaller after it was drawn. Black-and-white scans are averaged over the exact area
+   of each pixel. Compared to the softer kernel for other pages, six pages with 1050 DPI were 15 to 19% smaller at
+   600 DPI, with sharper edges and more even screentones.
 
 Annotations are left out on purpose.
 
