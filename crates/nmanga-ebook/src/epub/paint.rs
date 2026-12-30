@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread;
 
@@ -149,6 +149,8 @@ pub(super) struct Book<'a> {
     roll: OnceLock<u32>,
     /// The size of a page that does not say its own, if anything does.
     size: OnceLock<Option<(u32, u32)>>,
+    /// Whether a page needed that, and nothing did.
+    is_guessed: AtomicBool,
 }
 
 /// Does `work` for each number below `total` on a few threads. `done` gets the results as they come.
@@ -186,8 +188,8 @@ fn each<T: Send>(
 /// How a document becomes pages.
 #[derive(Clone, Copy)]
 enum Way {
-    /// It says how large it is.
-    Fixed,
+    /// It says how large it is, in CSS pixels.
+    Fixed((f64, f64)),
     /// It is one page of this size, but does not say so. It gets this many pixels from the left to the
     /// right.
     Sized((u32, u32), u32),
@@ -213,6 +215,7 @@ impl<'a> Book<'a> {
             options,
             roll: OnceLock::new(),
             size: OnceLock::new(),
+            is_guessed: AtomicBool::new(false),
         }
     }
 
@@ -223,7 +226,8 @@ impl<'a> Book<'a> {
 
     /// The size of pages with text, if nothing says one.
     pub fn guessed(&self) -> Option<(u32, u32)> {
-        (self.size.get() == Some(&None)).then(|| self.pixels(SIZE))
+        let is_guessed = self.is_guessed.load(Ordering::Relaxed);
+        is_guessed.then(|| self.pixels(SIZE))
     }
 
     /// Draws the documents of the spine, and gives what became of each page that was picked, and how many
@@ -270,13 +274,20 @@ impl<'a> Book<'a> {
         is_picked(self.options, number)
     }
 
+    /// The size that was asked for, or that most pages have which are only an image.
+    fn known_size(&self) -> Option<(u32, u32)> {
+        let find = || page_size(self.files.root, self.package);
+        *self
+            .size
+            .get_or_init(|| self.options.default_size.or_else(find))
+    }
+
     /// The size of a page that does not say its own.
     fn size(&self) -> (u32, u32) {
-        let find = || page_size(self.files.root, self.package);
-        let size = self
-            .size
-            .get_or_init(|| self.options.default_size.or_else(find));
-        size.unwrap_or(SIZE)
+        self.known_size().unwrap_or_else(|| {
+            self.is_guessed.store(true, Ordering::Relaxed);
+            SIZE
+        })
     }
 
     /// How many pixels a page of this size gets, which all have the same shape.
@@ -292,8 +303,10 @@ impl<'a> Book<'a> {
     fn way(&self, at: usize, text: &str) -> Way {
         let layout = self.package.layouts[at];
         // Only one that is said to flow does if it has a size.
-        if layout != Some(PageLayout::Reflowable) && size_of(text).is_some() {
-            return Way::Fixed;
+        if layout != Some(PageLayout::Reflowable)
+            && let Some(size) = size_of(text)
+        {
+            return Way::Fixed(size);
         }
         let size = self.size();
         let pixels = self.pixels(size);
@@ -314,7 +327,7 @@ impl<'a> Book<'a> {
         };
         let files = |base: &str, link: &str| self.files.open(base, link);
         match self.way(at, &text) {
-            Way::Fixed | Way::Sized(..) => 1,
+            Way::Fixed(_) | Way::Sized(..) => 1,
             Way::Flows(paper) => {
                 let count = self.painter.count(path, &text, &files, &paper);
                 count.unwrap_or(1).max(1)
@@ -354,11 +367,15 @@ impl<'a> Book<'a> {
                 let view = (width.into(), height.into());
                 (Some(view), Scale::Width(pixels))
             }
-            // A CSS pixel is a 96th of an inch.
-            _ => {
-                let times = self.options.dpi.map(|dpi| Scale::Times(dpi / 96.0));
+            // As high as the pages next to it, if it has no image that says more.
+            Way::Fixed((_, height)) => {
+                // A CSS pixel is a 96th of an inch.
+                let times = self.options.dpi.map(|dpi| dpi / 96.0);
+                let as_others = || Some(f64::from(self.known_size()?.1) / height);
+                let times = times.or_else(as_others).map(Scale::Times);
                 (first.view, times.unwrap_or(first.scale))
             }
+            Way::Flows(_) => (first.view, first.scale),
         };
         Options {
             view,
@@ -656,8 +673,8 @@ mod tests {
         let text = codec::open(&folder.join("out/i_0001.png")).unwrap();
         let black = text.tobytes().unwrap().iter().filter(|&&p| p < 50).count();
         assert!((20..200).contains(&black), "{black}");
-        // An SVG that says its size has 300 DPI.
-        assert_eq!(size(folder, "i_0002.png"), (125, 188));
+        // An SVG has no pixels, so it is as large as the other pages.
+        assert_eq!(size(folder, "i_0002.png"), (80, 120));
 
         // What a shop has encrypted is not copied as if it were an image.
         let encryption = "<encryption><EncryptedData>\

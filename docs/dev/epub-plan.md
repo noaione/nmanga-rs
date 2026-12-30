@@ -208,7 +208,10 @@ Text needs to know how large the page is on paper. It is always 6 inches high, s
 - `--scale` and `--margin` say how the page looks, so they change how many there are.
 
 Pages with only an image keep its pixels. Fixed pages do not need any of this, as they are drawn on their image. One
-without an image is as much larger than its `viewport` as most of the others in the book, or has the DPI that was given.
+without an image, such as an empty page or a page of contents that is an SVG, is as high as the size above, or has the
+DPI that was given.
+
+An image that has as many pixels as it gets on the page is put on whole pixels, as in a browser, so it stays sharp.
 
 #### black
 
