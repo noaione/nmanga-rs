@@ -1,11 +1,12 @@
 //! What each element looks like: all properties that are drawn, and which rules set them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use crate::PaintError;
 use crate::css::{Action, Declaration, Rule, Wide};
 use crate::doc::{Document, Element, Kind};
+use crate::layout::counted;
 
 /// The size of text that a document does not give.
 pub const MEDIUM: f64 = 16.0;
@@ -341,9 +342,16 @@ pub enum Say {
         open: bool,
         shown: bool,
     },
+    /// The number of a counter, or those of all with that name and a text between them.
+    Counter(Rc<str>, Option<Rc<str>>, ListStyle),
 }
 
 impl Compute for Rc<[Say]> {}
+
+/// The names of counters, each with a number.
+pub type Counters = Rc<[(Rc<str>, i32)]>;
+
+impl Compute for Counters {}
 
 /// What is before and after a quote, one in that, and so on. The last ones are also for all further in.
 pub type Quotes = Rc<[[Rc<str>; 2]]>;
@@ -591,6 +599,9 @@ properties! {
     "display" Display display: Display = Display::Inline, false;
     "content" Content content: Option<Rc<[Say]>> = None, false;
     "quotes" Quotes quotes: Option<Quotes> = None, true;
+    "counter-reset" CounterReset counter_reset: Counters = Rc::default(), false;
+    "counter-increment" CounterIncrement counter_increment: Counters = Rc::default(), false;
+    "counter-set" CounterTo counter_set: Counters = Rc::default(), false;
     "position" Position position: Position = Position::Static, false;
     "float" Float float: Float = Float::None, false;
     "clear" Clear clear: Clear = Clear::None, false;
@@ -1181,13 +1192,73 @@ pub fn generate(document: Document, rules: &[Rule]) -> Document {
     })
 }
 
+/// A number that a style sheet counts.
+struct Counter {
+    /// It is there in this element, and `None` is the whole document.
+    inside: Option<usize>,
+    /// Whether an element next to it can start it again.
+    is_shared: bool,
+    number: i64,
+}
+
+/// The counters with each name that some element has, with the innermost one at the end.
+#[derive(Default)]
+struct Counting(HashMap<Rc<str>, Vec<Counter>>);
+
+impl Counting {
+    fn all(&mut self, document: &Document, at: usize, name: &Rc<str>) -> &mut Vec<Counter> {
+        let all = self.0.entry(Rc::clone(name)).or_default();
+        let is_around = |inside: Option<usize>| {
+            let mut around = std::iter::successors(Some(at), |&at| document.nodes[at].parent);
+            inside.is_none_or(|inside| around.any(|at| at == inside))
+        };
+        while all.pop_if(|one| !is_around(one.inside)).is_some() {}
+        all
+    }
+
+    fn start(&mut self, document: &Document, at: usize, name: &Rc<str>) {
+        let parent = document.nodes[at].parent;
+        let all = self.all(document, at, name);
+        all.pop_if(|one| one.inside == Some(at) || one.is_shared && one.inside == parent);
+        // The elements after this one also have it, but not if there is one around all of them.
+        let is_shared = all.is_empty();
+        all.push(Counter {
+            inside: if is_shared { parent } else { Some(at) },
+            is_shared,
+            number: 0,
+        });
+    }
+
+    fn count(&mut self, document: &Document, at: usize, style: &Style) {
+        for (all, is_new, is_more) in [
+            (&style.counter_reset, true, false),
+            (&style.counter_increment, false, true),
+            (&style.counter_set, false, false),
+        ] {
+            for (name, number) in all.iter() {
+                if is_new || self.all(document, at, name).is_empty() {
+                    self.start(document, at, name);
+                }
+                if let Some(one) = self.all(document, at, name).last_mut() {
+                    one.number = i64::from(*number) + if is_more { one.number } else { 0 };
+                }
+            }
+        }
+    }
+}
+
 /// Writes the texts into that. `language` is the one of the book.
 pub fn say(document: &mut Document, styles: &Styles, language: &str) {
     let mut depth = 0_usize;
+    let mut counting = Counting::default();
     for at in 0..document.nodes.len() {
         let Some(style) = &styles[at] else {
             continue;
         };
+        // A text has the look of its element, which has counted already.
+        if document.element(at).is_some() {
+            counting.count(document, at, style);
+        }
         let (Some(parent), Some(all)) = (document.nodes[at].parent, &style.content) else {
             continue;
         };
@@ -1201,6 +1272,27 @@ pub fn say(document: &mut Document, styles: &Styles, language: &str) {
                 Say::Attribute(name) => {
                     let found = document.element(parent).and_then(|one| one.get(name));
                     text.push_str(found.unwrap_or_default());
+                }
+                Say::Counter(name, between, kind) => {
+                    let all = counting.all(document, at, name);
+                    let first = if between.is_some() {
+                        0
+                    } else {
+                        all.len().saturating_sub(1)
+                    };
+                    let mut all: Vec<_> = all[first..].iter().map(|one| one.number).collect();
+                    if all.is_empty() {
+                        all.push(0);
+                    }
+                    let all = all.into_iter().map(|number| match kind {
+                        ListStyle::None => String::new(),
+                        ListStyle::Disc => "\u{2022}".to_owned(),
+                        ListStyle::Circle => "\u{25E6}".to_owned(),
+                        ListStyle::Square => "\u{25A0}".to_owned(),
+                        kind => counted(number, *kind),
+                    });
+                    let between = between.as_deref().unwrap_or_default();
+                    text.push_str(&all.collect::<Vec<_>>().join(between));
                 }
                 Say::Quote { open, shown } => {
                     // One that ends without a start is nothing.

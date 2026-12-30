@@ -315,6 +315,30 @@ fn a_style_sheet_can_add_text_and_boxes() {
             "<p>a<q>b</q></p>",
             "a‘b’”",
         ),
+        (
+            "body { counter-reset: a } p { counter-increment: a } p.no { display: none } \
+             p::before { content: counter(a, upper-roman) '.' }",
+            "<p>x</p><p class=\"no\">x</p><p>x</p><p style=\"counter-set: a 9\">x</p>",
+            "I.xII.xIX.x",
+        ),
+        // One in the other, and one that starts again next to it.
+        (
+            "ol { counter-reset: a } li { display: block; counter-increment: a } \
+             li::before { content: counters(a, '.') ' ' }",
+            "<ol><li>x<ol><li>y</li><li>y</li></ol></li><li>x</li></ol><ol><li>z</li></ol>",
+            "1x1.1y1.2y2x1z",
+        ),
+        // One that nothing started, and one that starts twice.
+        (
+            "p::before { content: counter(a) counters(a, '.', disc) }",
+            "<p>x</p>",
+            "0•x",
+        ),
+        (
+            "p { counter-reset: a 3 a 5; counter-increment: a -7 } p::before { content: counter(a) }",
+            "<p>x</p>",
+            "-2x",
+        ),
     ] {
         assert_eq!(text(css, body), expected, "{css} {body}");
     }
@@ -385,9 +409,14 @@ fn a_page_says_what_it_cannot_draw() {
         ),
         ("p::first-letter { color: red }", "<p/>", "the selector"),
         (
-            "p::before { content: counter(x) }",
+            "p::before { content: counter(list-item) }",
             "<p class=\"a\"/>",
-            "`content: counter(x)` in `::before` of <p class=\"a\">",
+            "`content: counter(list-item)` in `::before` of <p class=\"a\">",
+        ),
+        (
+            "p { counter-reset: list-item 4 }",
+            "<p/>",
+            "`counter-reset: list-item 4` in <p>",
         ),
         (
             "@supports (x: y) { p { color: red } }",

@@ -12,11 +12,12 @@ use cssparser::{
 
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Display,
-    Emphasis, Float, FontStyle, Gradient, Layers, Length, LineBreak, LineHeight, ListPlace,
-    ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, RubyPosition,
-    Say, Set, Shape, TableLayout, TextAlign, TextCombine, TextOrientation, TextTransform, Toward,
-    Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Counters,
+    Display, Emphasis, Float, FontStyle, Gradient, Layers, Length, LineBreak, LineHeight,
+    ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes,
+    RubyPosition, Say, Set, Shape, TableLayout, TextAlign, TextCombine, TextOrientation,
+    TextTransform, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    WritingMode, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -672,6 +673,10 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "content" => ["counter(", "counters("]
             .iter()
             .any(|one| lower.contains(one)),
+        // The numbers of lists are not one of the counters here.
+        "counter-reset" | "counter-increment" | "counter-set" => {
+            lower.contains("list-item") || lower.contains("reversed(")
+        }
         "position" => has(&["fixed", "sticky"]),
         "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
         "background-position" => words.count() > 2,
@@ -985,6 +990,9 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "caption-side" => Set::CaptionSide(word(input, CaptionSide::parse)?),
         "table-layout" => Set::TableLayout(word(input, TableLayout::parse)?),
         "content" => Set::Content(content(input)?),
+        "counter-reset" => Set::CounterReset(counters(input, 0)?),
+        "counter-increment" => Set::CounterIncrement(counters(input, 1)?),
+        "counter-set" => Set::CounterTo(counters(input, 0)?),
         "quotes" => Set::Quotes(quotes(input)?),
         "position" => Set::Position(word(input, Position::parse)?),
         // Text only goes from the left to the right.
@@ -1360,6 +1368,18 @@ fn content(input: &mut Parser) -> Parsed<Option<Rc<[Say]>>> {
                 let name = input.parse_nested_block(|input| Ok(input.expect_ident_cloned()?))?;
                 Say::Attribute(name.as_ref().into())
             }
+            Token::Function(name) if name.eq_ignore_ascii_case("counter") => input
+                .parse_nested_block(|input| {
+                    let name = counter(input)?;
+                    Ok(Say::Counter(name, None, counter_style(input)?))
+                })?,
+            Token::Function(name) if name.eq_ignore_ascii_case("counters") => input
+                .parse_nested_block(|input| {
+                    let name = counter(input)?;
+                    input.expect_comma()?;
+                    let between = input.expect_string()?.as_ref().into();
+                    Ok(Say::Counter(name, Some(between), counter_style(input)?))
+                })?,
             Token::Ident(word) => match word.to_ascii_lowercase().as_str() {
                 "open-quote" => Say::Quote {
                     open: true,
@@ -1385,6 +1405,41 @@ fn content(input: &mut Parser) -> Parsed<Option<Rc<[Say]>>> {
     match all.is_empty() {
         true => Err(input.new_error_for_next_token()),
         false => Ok(Some(all.into())),
+    }
+}
+
+fn counter(input: &mut Parser) -> Parsed<Rc<str>> {
+    let name = input.expect_ident_cloned()?;
+    match name.as_ref() {
+        "none" | "list-item" => Err(input.new_error_for_next_token()),
+        name => Ok(name.into()),
+    }
+}
+
+fn counter_style(input: &mut Parser) -> Parsed<ListStyle> {
+    match input.try_parse(|input| input.expect_comma()) {
+        Ok(()) => word(input, ListStyle::parse),
+        Err(_) => Ok(ListStyle::Decimal),
+    }
+}
+
+/// Names with a number each, or with `usual`.
+fn counters(input: &mut Parser, usual: i32) -> Parsed<Counters> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Counters::default());
+    }
+    let mut all = Vec::new();
+    while !input.is_exhausted() {
+        let name = counter(input)?;
+        let number = input.try_parse(|input| input.expect_integer());
+        all.push((name, number.unwrap_or(usual)));
+    }
+    match all.is_empty() {
+        true => Err(input.new_error_for_next_token()),
+        false => Ok(all.into()),
     }
 }
 

@@ -191,7 +191,7 @@ later, as the widths differ by a few hundredths of a pixel.
   header is only on the first page, and a row that is higher than a page is an error if it has more than one cell.
 - `float` and `clear`, as in Chromium. A page never ends in the middle of a float, and one that is higher than a page
   is an error. No book here has one on a page, so they are only compared on pages made for that.
-- `::before` and `::after` with texts, `attr()` and quotation marks, which `<q>` also gets
+- `::before` and `::after` with texts, `attr()`, counters and quotation marks, which `<q>` also gets
 - Pages: their size and margins, what stays together, `orphans` and `widows`, and breaks before a chapter
 
 #### the size of a page
@@ -336,7 +336,7 @@ Novels cannot be compared, as the browser way makes their text white pages.
 
 - MathML
 - A caption of a table that is in a line or has a `position` of `absolute`.
-- `::first-letter`, `::first-line` and `::marker`, and counters or images in `content`.
+- `::first-letter`, `::first-line` and `::marker`, images in `content`, and the counter `list-item`.
 - Hyphens where a word is broken
 - Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
   two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.

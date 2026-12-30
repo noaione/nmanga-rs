@@ -3898,7 +3898,7 @@ fn line_ends(text: &str, (word, line, is_japanese): (WordBreak, LineBreak, bool)
 }
 
 /// A number as the marker of a list has it.
-fn counted(number: i64, kind: ListStyle) -> String {
+pub fn counted(number: i64, kind: ListStyle) -> String {
     let letters = |first: u8| {
         let mut rest = number;
         let mut out = Vec::new();
