@@ -70,7 +70,7 @@ the target is all that can be seen on a page, and not to be conforming.
 | flowing layouts | must | 2 |
 | `-epub-` names of properties, outdated | should | with the property |
 | vertical text, furigana and marks next to text | should | 3 |
-| MathML | must | later |
+| MathML | must | never |
 | all of CSS that browsers have | should | only what books use |
 | scripts, sound and video | should | never |
 
@@ -335,7 +335,6 @@ Novels cannot be compared, as the browser way makes their text white pages.
 
 ### later
 
-- MathML
 - A caption of a table that is in a line or has a `position` of `absolute`.
 - `::first-line` and `::marker`, images in `content`, and `reversed()` for a counter.
 - `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
@@ -353,6 +352,8 @@ Novels cannot be compared, as the browser way makes their text white pages.
   place, size or `no-repeat` in `background` itself and not in a property of their own.
 
 Until then they are not supported, and a page with them says so.
+
+MathML is never drawn. No manga or novel here has any, so a page with it only says that it is not supported.
 
 #### flex and grid
 
