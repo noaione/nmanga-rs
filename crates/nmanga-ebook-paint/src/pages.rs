@@ -423,7 +423,7 @@ pub fn moved(mut piece: Piece, by: f64) -> Piece {
     };
     match &mut piece {
         Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = down(fragment.rect),
-        Piece::Inline(_, rect, _) | Piece::Edge(_, rect, _) | Piece::Dot(_, _, rect) => {
+        Piece::Inline(_, rect, _, _) | Piece::Edge(_, rect, _) | Piece::Dot(_, _, rect) => {
             *rect = down(*rect);
         }
         Piece::Turned(rect, _) => *rect = down(*rect),

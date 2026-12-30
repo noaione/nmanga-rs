@@ -650,6 +650,7 @@ impl Collect<'_> {
                     border,
                     true,
                     false,
+                    0.0,
                     &clipped,
                     self.images,
                     self.bg_images,
@@ -667,6 +668,7 @@ impl Collect<'_> {
             border,
             fill,
             true,
+            0.0,
             state,
             self.images,
             self.bg_images,
@@ -768,7 +770,22 @@ impl Collect<'_> {
                         self.inside(child, &state, group, positioned);
                     }
                 }
-                Piece::Inline(style, rect, border) | Piece::Edge(style, rect, border) => {
+                Piece::Inline(style, rect, border, bg_offset) => {
+                    if style.visibility == Visibility::Visible {
+                        look_sliced(
+                            style,
+                            *rect,
+                            *border,
+                            true,
+                            *bg_offset,
+                            &state,
+                            self.images,
+                            self.bg_images,
+                            &mut group.front,
+                        );
+                    }
+                }
+                Piece::Edge(style, rect, border) => {
                     if style.visibility == Visibility::Visible {
                         look(
                             style,
@@ -895,7 +912,24 @@ fn look<'a>(
     out: &mut Vec<Op<'a>>,
 ) {
     look_inner(
-        style, rect, border, fill, true, state, images, bg_images, out,
+        style, rect, border, fill, true, 0.0, state, images, bg_images, out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn look_sliced<'a>(
+    style: &Style,
+    rect: Rect,
+    border: [f64; 4],
+    fill: bool,
+    bg_offset: f64,
+    state: &State,
+    images: &[(String, Image)],
+    bg_images: &BgMap,
+    out: &mut Vec<Op<'a>>,
+) {
+    look_inner(
+        style, rect, border, fill, true, bg_offset, state, images, bg_images, out,
     );
 }
 
@@ -906,6 +940,7 @@ fn look_inner<'a>(
     border: [f64; 4],
     fill: bool,
     draw_chrome: bool,
+    bg_offset: f64,
     state: &State,
     images: &[(String, Image)],
     bg_images: &BgMap,
@@ -971,6 +1006,9 @@ fn look_inner<'a>(
     let mut vbg_ops: Vec<(Affine, What<'a>)> = Vec::new();
     if fill && !style.background_image.is_empty() {
         let (mut origin_area, _) = bg_box(style.background_origin, whole, border, round, style);
+        if bg_offset != 0.0 {
+            origin_area.x0 -= bg_offset;
+        }
         let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
         if style.background_fixed {
             let page_origin = state.place.inverse() * Point::ZERO;

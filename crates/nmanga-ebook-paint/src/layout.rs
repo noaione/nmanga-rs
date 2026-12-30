@@ -71,7 +71,8 @@ pub enum Piece {
     /// A box in a line of text.
     Atom(Fragment),
     /// The background and borders of an element in a line of text.
-    Inline(Rc<Style>, Rect, [f64; 4]),
+    /// The fourth field is the cumulative horizontal background offset for sliced wrapped inlines.
+    Inline(Rc<Style>, Rect, [f64; 4], f64),
     /// A border that is for the cells on both sides of it. It is on both pages if one ends there.
     Edge(Rc<Style>, Rect, [f64; 4]),
     Text(Text),
@@ -185,6 +186,14 @@ impl Baseline {
             middle: self.middle + by,
         }
     }
+}
+
+/// Tracks per-inline state across wrapped lines within a single block container.
+#[derive(Default)]
+struct RowState {
+    inline_slice: HashMap<usize, f64>,
+    rel_boxes: HashMap<usize, Rect>,
+    rel_free: Vec<(usize, Free)>,
 }
 
 /// The inside of a box.
@@ -2150,8 +2159,27 @@ impl<'a> Layout<'a> {
             }
             at.y += room + pushed(at.below, room, placed.notes.above);
         }
-        placed.fragment.rect.x += left;
-        placed.fragment.rect.y += top + at.y;
+        // Shift split block children by any `position: relative` inline ancestor between `child`
+        // and this container (CSS 2.1 §9.2.1.1 / `bi2`).
+        let mut rel_x = 0.0;
+        let mut rel_y = 0.0;
+        if let Some(child) = placed.fragment.node {
+            let mut cur = self.document.nodes[child].parent;
+            while let Some(anc) = cur {
+                if self.is_block(anc) {
+                    break;
+                }
+                let anc_style = self.style(anc);
+                if anc_style.position == Position::Relative {
+                    let (dx, dy) = moved(&anc_style, placed.fragment.rect.width, None);
+                    rel_x += dx;
+                    rel_y += dy;
+                }
+                cur = self.document.nodes[anc].parent;
+            }
+        }
+        placed.fragment.rect.x += left + rel_x;
+        placed.fragment.rect.y += top + at.y + rel_y;
         let rect = placed.fragment.rect;
         out.free.extend(placed.free.into_iter().map(|free| Free {
             x: free.x + rect.x,
@@ -3288,6 +3316,7 @@ impl<'a> Layout<'a> {
 
         let mut out = Content::default();
         let mut open: Vec<usize> = Vec::new();
+        let mut row_state = RowState::default();
         let mut start = 0;
         let mut y = 0.0;
         // Where to look for the next float, and how high a line is at least.
@@ -3463,7 +3492,7 @@ impl<'a> Layout<'a> {
                     styles: overrides,
                     stacks: HashMap::new(),
                 });
-                y += self.row(&line, &mut atoms, &mut open, &mut out)?;
+                y += self.row(&line, &mut atoms, &mut open, &mut row_state, &mut out)?;
                 self.fl_overrides = None;
                 for (node, atom) in later {
                     self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
@@ -3611,7 +3640,7 @@ impl<'a> Layout<'a> {
                     place: (room.0 - self.flow.0, place.1 + y),
                     before,
                 };
-                y += self.row(&line, &mut atoms, &mut open, &mut out)?;
+                y += self.row(&line, &mut atoms, &mut open, &mut row_state, &mut out)?;
                 self.fl_overrides = None;
                 for (node, atom) in later {
                     self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
@@ -3757,7 +3786,7 @@ impl<'a> Layout<'a> {
                     None => before,
                 },
             };
-            y += self.row(&line, &mut atoms, &mut open, &mut out)?;
+            y += self.row(&line, &mut atoms, &mut open, &mut row_state, &mut out)?;
             for (node, atom) in later {
                 self.float(node, atom, flow_y + y, (flow_x, width), &mut out);
             }
@@ -3767,6 +3796,23 @@ impl<'a> Layout<'a> {
             start = end;
         }
         out.height = y;
+        // Place `position: absolute` descendants anchored to a `position: relative` inline box.
+        for (rel_node, mut free) in row_state.rel_free {
+            if let Some(&rel_rect) = row_state.rel_boxes.get(&rel_node) {
+                free.x -= rel_rect.x;
+                free.y -= rel_rect.y;
+                let (fragment, more) = self.free(&free, rel_rect)?;
+                let rect = fragment.rect;
+                out.free.extend(more.into_iter().map(|f| Free {
+                    x: f.x + rect.x,
+                    y: f.y + rect.y,
+                    ..f
+                }));
+                out.pieces.push(Piece::Block(fragment));
+            } else {
+                out.free.push(free);
+            }
+        }
         Ok(out)
     }
 
@@ -3920,6 +3966,7 @@ impl<'a> Layout<'a> {
         row: &Row,
         atoms: &mut HashMap<usize, Placed>,
         open: &mut Vec<usize>,
+        row_state: &mut RowState,
         out: &mut Content,
     ) -> Result<f64, PaintError> {
         let is_shown = |unit: &Unit| match unit {
@@ -4333,7 +4380,15 @@ impl<'a> Layout<'a> {
                             )
                         };
                         let span = (start, x - margin);
-                        let mut piece = self.behind(row, node, span, baseline, sides)?;
+                        let slice_off = if clone {
+                            0.0
+                        } else {
+                            let off = row_state.inline_slice.entry(node).or_insert(0.0);
+                            let prev = *off;
+                            *off += (span.1 - span.0).max(0.0);
+                            prev
+                        };
+                        let mut piece = self.behind(row, node, span, baseline, sides, slice_off)?;
                         if let Some(piece) = &mut piece
                             && (dx, dy) != (0.0, 0.0)
                         {
@@ -4344,6 +4399,17 @@ impl<'a> Layout<'a> {
                             if by != 0.0 {
                                 *piece = shift_piece(piece.clone(), 0.0, -by);
                             }
+                        }
+                        if self.style(node).position == Position::Relative {
+                            let (height, metrics) = self.heights(row.container, node)?;
+                            let edges = Edges::of(&self.style(node), row.width);
+                            let rect = Rect {
+                                x: row.place.0 + span.0 + dx,
+                                y: baseline - height.shift - metrics.ascent - edges.top() + dy,
+                                width: (span.1 - span.0).max(0.0),
+                                height: metrics.ascent + metrics.descent + edges.high(),
+                            };
+                            row_state.rel_boxes.entry(node).or_insert(rect);
                         }
                         back.push(piece);
                     }
@@ -4461,13 +4527,23 @@ impl<'a> Layout<'a> {
                     }
                 }
                 Unit::Free(node) => {
-                    // A block would start on the next line.
-                    out.free.push(Free {
+                    let free = Free {
                         node: *node,
                         share: (0.0, 0.0),
                         x: row.place.0 + x,
                         y: row.place.1,
-                    });
+                    };
+                    if let Some(rel_node) = open
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&n| self.style(n).position == Position::Relative)
+                    {
+                        row_state.rel_free.push((rel_node, free));
+                    } else {
+                        // A block would start on the next line.
+                        out.free.push(free);
+                    }
                 }
                 Unit::Letters(_) | Unit::Break(_) | Unit::Float(_) | Unit::Text(..) => {}
             }
@@ -4486,7 +4562,15 @@ impl<'a> Layout<'a> {
             } else {
                 x
             };
-            let mut piece = self.behind(row, node, (start, end), baseline, sides)?;
+            let slice_off = if clone {
+                0.0
+            } else {
+                let off = row_state.inline_slice.entry(node).or_insert(0.0);
+                let prev = *off;
+                *off += (end - start).max(0.0);
+                prev
+            };
+            let mut piece = self.behind(row, node, (start, end), baseline, sides, slice_off)?;
             let (dx, dy) = if open.is_empty() {
                 (0.0, 0.0)
             } else {
@@ -4502,6 +4586,17 @@ impl<'a> Layout<'a> {
                 if by != 0.0 {
                     *piece = shift_piece(piece.clone(), 0.0, -by);
                 }
+            }
+            if self.style(node).position == Position::Relative {
+                let (height, metrics) = self.heights(row.container, node)?;
+                let edges = Edges::of(&self.style(node), row.width);
+                let rect = Rect {
+                    x: row.place.0 + start + dx,
+                    y: baseline - height.shift - metrics.ascent - edges.top() + dy,
+                    width: (end - start).max(0.0),
+                    height: metrics.ascent + metrics.descent + edges.high(),
+                };
+                row_state.rel_boxes.entry(node).or_insert(rect);
             }
             back.push(piece);
         }
@@ -4530,7 +4625,7 @@ impl<'a> Layout<'a> {
                 height: top + bottom,
             };
             out.pieces
-                .push(Piece::Inline(Rc::clone(fl), rect, [0.0; 4]));
+                .push(Piece::Inline(Rc::clone(fl), rect, [0.0; 4], 0.0));
         }
         // The outer elements are behind the inner ones, which end first.
         out.pieces.extend(back.into_iter().rev().flatten());
@@ -4788,6 +4883,7 @@ impl<'a> Layout<'a> {
         (start, end): (f64, f64),
         baseline: f64,
         (first, last): (bool, bool),
+        bg_offset: f64,
     ) -> Result<Option<Piece>, PaintError> {
         let style = self.style(node);
         let edges = Edges::of(&style, row.width);
@@ -4816,7 +4912,7 @@ impl<'a> Layout<'a> {
         if !first {
             border[3] = 0.0;
         }
-        Ok(Some(Piece::Inline(style, rect, border)))
+        Ok(Some(Piece::Inline(style, rect, border, bg_offset)))
     }
 
     /// Of all elements around `node` that are in the same line.
@@ -5903,7 +5999,7 @@ fn shift_piece(mut piece: Piece, dx: f64, dy: f64) -> Piece {
     };
     match &mut piece {
         Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = shift(fragment.rect),
-        Piece::Inline(_, rect, _) | Piece::Edge(_, rect, _) | Piece::Dot(_, _, rect) => {
+        Piece::Inline(_, rect, _, _) | Piece::Edge(_, rect, _) | Piece::Dot(_, _, rect) => {
             *rect = shift(*rect);
         }
         Piece::Turned(rect, _) => *rect = shift(*rect),
