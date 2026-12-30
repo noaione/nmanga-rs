@@ -535,7 +535,7 @@ impl<'a> Layout<'a> {
                     all.push(What::Box(node));
                     continue;
                 }
-                Child::Lines(nodes) => nodes,
+                Child::Lines(nodes, _) => nodes,
             };
             let is_apart = |one: usize| {
                 let style = self.style(one);
@@ -779,7 +779,7 @@ impl<'a> Layout<'a> {
             _ => {
                 let (least, most) = match what {
                     What::Box(node) => self.inside_widths(*node)?,
-                    What::Lines(nodes) => self.line_widths(container, nodes)?,
+                    What::Lines(nodes) => self.line_widths(container, nodes, &[])?,
                 };
                 match room {
                     Some(room) => most.min(room.max(least)),
@@ -881,7 +881,7 @@ impl<'a> Layout<'a> {
         let floats = std::mem::take(&mut self.floats);
         let flow = std::mem::take(&mut self.flow);
         let before = Some((0.0, 0.0));
-        let found = self.lines(container, nodes, (width, None), (0.0, 0.0), before);
+        let found = self.lines(container, nodes, &[], (width, None), (0.0, 0.0), before);
         (self.floats, self.flow) = (floats, flow);
         let mut found = found?;
         found.height += found.notes.below.max(0.0);

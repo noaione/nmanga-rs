@@ -286,11 +286,18 @@ struct Placed {
     free: Vec<Free>,
 }
 
+#[derive(Clone, Copy)]
+struct Split {
+    node: usize,
+    first: bool,
+    last: bool,
+}
+
 enum Child {
     Block(usize),
     Free(usize),
-    /// Texts and elements that are in lines together.
-    Lines(Vec<usize>),
+    /// Texts and elements that are in lines together, with any split inline ancestors (outermost first).
+    Lines(Vec<usize>, Vec<Split>),
 }
 
 /// Some lines, before it is known how wide they are.
@@ -298,6 +305,8 @@ struct Units {
     all: Vec<Unit>,
     /// Whether the text lets a line end before each of them.
     breaks: Vec<bool>,
+    /// Split inline ancestors wrapping this line run.
+    splits: Vec<Split>,
 }
 
 /// A piece of a line, before it has a place.
@@ -646,8 +655,9 @@ impl<'a> Layout<'a> {
     fn children(&self, node: usize) -> Result<Vec<Child>, PaintError> {
         let mut all = Vec::new();
         let mut line = Vec::new();
-        self.gather(node, &mut all, &mut line)?;
-        self.end_line(&mut all, &mut line);
+        let mut splits = Vec::new();
+        self.gather(node, &mut all, &mut line, &mut splits)?;
+        self.end_line(&mut all, &mut line, &mut splits);
         Ok(all)
     }
 
@@ -656,6 +666,7 @@ impl<'a> Layout<'a> {
         node: usize,
         all: &mut Vec<Child>,
         line: &mut Vec<usize>,
+        splits: &mut Vec<Split>,
     ) -> Result<(), PaintError> {
         for child in self.children_of(node) {
             if self.document.element(child).is_none() {
@@ -670,11 +681,10 @@ impl<'a> Layout<'a> {
             if self.is_float(child) {
                 line.push(child);
             } else if self.is_block(child) {
-                self.end_line(all, line);
+                self.end_line(all, line, splits);
                 all.push(Child::Block(child));
             } else if !style.is_out() && !self.is_atom(child) && self.has_block(child) {
-                // A browser cuts such an element in two around the block, which only shows if it has
-                // a look of its own.
+                // Split the inline element around block children per CSS 2.1 §9.2.1.1.
                 let plain = Style::default();
                 let looks = style.has_background()
                     || style.border() != [0.0; 4]
@@ -683,9 +693,26 @@ impl<'a> Layout<'a> {
                     || style.opacity < 1.0
                     || style.is_positioned();
                 if looks {
-                    return Err(self.unsupported(child, "a block in an element with its own look"));
+                    self.end_line(all, line, splits);
+                    splits.push(Split {
+                        node: child,
+                        first: true,
+                        last: false,
+                    });
+                    self.gather(child, all, line, splits)?;
+                    self.end_line(all, line, splits);
+                    splits.pop();
+                    if let Some(last) = all.iter_mut().rev().find_map(|one| match one {
+                        Child::Lines(_, line_splits) => {
+                            line_splits.iter_mut().find(|s| s.node == child)
+                        }
+                        _ => None,
+                    }) {
+                        last.last = true;
+                    }
+                } else {
+                    self.gather(child, all, line, splits)?;
                 }
-                self.gather(child, all, line)?;
             } else {
                 line.push(child);
             }
@@ -693,14 +720,18 @@ impl<'a> Layout<'a> {
         Ok(())
     }
 
-    fn end_line(&self, all: &mut Vec<Child>, line: &mut Vec<usize>) {
+    fn end_line(&self, all: &mut Vec<Child>, line: &mut Vec<usize>, splits: &mut [Split]) {
         let line = std::mem::take(line);
         if line.iter().all(|&one| self.is_blank(one)) {
             let free = line.into_iter();
             let free = free.filter(|&one| self.document.element(one).is_some());
             all.extend(free.map(Child::Free));
         } else {
-            all.push(Child::Lines(line));
+            let current = splits.to_vec();
+            for split in splits {
+                split.first = false;
+            }
+            all.push(Child::Lines(line, current));
         }
     }
 
@@ -846,7 +877,7 @@ impl<'a> Layout<'a> {
         }
         if style.list_place == ListPlace::Inside {
             return match self.children(node)?.first() {
-                Some(Child::Lines(_)) => Ok(()),
+                Some(Child::Lines(..)) => Ok(()),
                 _ => Err(self.unsupported(node, "a marker inside of a list with no line")),
             };
         }
@@ -1566,7 +1597,7 @@ impl<'a> Layout<'a> {
                             at.margin.sum()
                         },
                 }),
-                Child::Lines(nodes) => {
+                Child::Lines(nodes, splits) => {
                     let start = if out.empty && collapse.0 {
                         0.0
                     } else {
@@ -1578,7 +1609,8 @@ impl<'a> Layout<'a> {
                         (false, _) => Some((at.below, start)),
                     };
                     let place = (left, top + at.y + start);
-                    let lines = self.lines(node, &nodes, (width, height), place, before)?;
+                    let lines =
+                        self.lines(node, &nodes, &splits, (width, height), place, before)?;
                     out.free.extend(lines.free);
                     out.pieces.extend(lines.floats);
                     if lines.height == 0.0 {
@@ -1833,9 +1865,16 @@ impl<'a> Layout<'a> {
     }
 
     /// Takes the texts and elements of lines apart, in the lines of `container`.
-    fn units(&mut self, container: usize, nodes: &[usize]) -> Result<Rc<Units>, PaintError> {
+    fn units(
+        &mut self,
+        container: usize,
+        nodes: &[usize],
+        splits: &[Split],
+    ) -> Result<Rc<Units>, PaintError> {
         let first = nodes.first().copied().unwrap_or(container);
-        if let Some(units) = self.units.get(&first) {
+        if splits.is_empty()
+            && let Some(units) = self.units.get(&first)
+        {
             return Ok(Rc::clone(units));
         }
         let mut units = Vec::new();
@@ -1856,18 +1895,27 @@ impl<'a> Layout<'a> {
             };
             units.push(Unit::Text(container, text));
         }
+        for split in splits {
+            units.push(Unit::Open(split.node));
+        }
         // Not only left out later: a font can have another shape for a letter after a space.
         let mut space = true;
         for &node in nodes {
             self.take_apart(container, node, &mut units, &mut space)?;
+        }
+        for split in splits.iter().rev() {
+            units.push(Unit::Close(split.node));
         }
         let mut units = self.shaped(units)?;
         self.make_room(&mut units);
         let units = Rc::new(Units {
             breaks: self.breaks(&units),
             all: units,
+            splits: splits.to_vec(),
         });
-        self.units.insert(first, Rc::clone(&units));
+        if splits.is_empty() {
+            self.units.insert(first, Rc::clone(&units));
+        }
         Ok(units)
     }
 
@@ -2459,7 +2507,9 @@ impl<'a> Layout<'a> {
 
     /// Whether a line can end before the unit at `at`.
     fn can_break(&self, units: &Units, at: usize) -> bool {
-        let Units { all: units, breaks } = units;
+        let Units {
+            all: units, breaks, ..
+        } = units;
         // An element starts and ends together with what is in it.
         let mut before = units[..at].iter().rev();
         let before = match units[at] {
@@ -2516,11 +2566,12 @@ impl<'a> Layout<'a> {
         &mut self,
         container: usize,
         nodes: &[usize],
+        splits: &[Split],
         (width, height): (f64, Option<f64>),
         place: (f64, f64),
         before: Option<(f64, f64)>,
     ) -> Result<Content, PaintError> {
-        let units = self.units(container, nodes)?;
+        let units = self.units(container, nodes, splits)?;
         let mut atoms = HashMap::new();
         for unit in &units.all {
             if let Unit::Atom(node) | Unit::Float(node) = *unit {
@@ -2542,8 +2593,30 @@ impl<'a> Layout<'a> {
     ) -> Result<Content, PaintError> {
         let style = self.style(container);
         let wide = |unit: &Unit| match unit {
-            Unit::Open(node) => self.side(*node, width, true),
-            Unit::Close(node) => self.side(*node, width, false),
+            Unit::Open(node) => {
+                let show = units
+                    .splits
+                    .iter()
+                    .find(|s| s.node == *node)
+                    .is_none_or(|s| s.first);
+                if show {
+                    self.side(*node, width, true)
+                } else {
+                    0.0
+                }
+            }
+            Unit::Close(node) => {
+                let show = units
+                    .splits
+                    .iter()
+                    .find(|s| s.node == *node)
+                    .is_none_or(|s| s.last);
+                if show {
+                    self.side(*node, width, false)
+                } else {
+                    0.0
+                }
+            }
             Unit::Letters(letters) => letters.width,
             Unit::Atom(node) => atoms
                 .get(node)
@@ -2648,6 +2721,7 @@ impl<'a> Layout<'a> {
                 container,
                 units: &units.all[start..end],
                 sizes: &sizes[start..end],
+                splits: &units.splits,
                 width,
                 room: room.1,
                 indent,
@@ -3133,7 +3207,11 @@ impl<'a> Layout<'a> {
                     let (dx, dy) = rel_shift(open);
                     open.pop();
                     if let Some((node, start, first)) = started.pop() {
-                        let sides = (first, true);
+                        let split = row.splits.iter().find(|s| s.node == node);
+                        let sides = (
+                            first && split.is_none_or(|s| s.first),
+                            split.is_none_or(|s| s.last),
+                        );
                         let span = (start, x - margin);
                         let mut piece = self.behind(row, node, span, baseline, sides)?;
                         if let Some(piece) = &mut piece
@@ -3220,7 +3298,9 @@ impl<'a> Layout<'a> {
             }
         }
         for (node, start, first) in started.into_iter().rev() {
-            back.push(self.behind(row, node, (start, x), baseline, (first, false))?);
+            let split = row.splits.iter().find(|s| s.node == node);
+            let sides = (first && split.is_none_or(|s| s.first), false);
+            back.push(self.behind(row, node, (start, x), baseline, sides)?);
         }
         if !is_real {
             return Ok(0.0);
@@ -3734,10 +3814,10 @@ impl<'a> Layout<'a> {
                     }
                     self.outside_widths(child)?
                 }
-                Child::Lines(ref nodes) => self.line_widths(node, nodes)?,
+                Child::Lines(ref nodes, ref splits) => self.line_widths(node, nodes, splits)?,
             };
             widths = (widths.0.max(least), widths.1.max(floats + most));
-            if let Child::Lines(nodes) = child {
+            if let Child::Lines(nodes, _) = child {
                 for one in nodes {
                     if self.is_float(one) {
                         floats += self.outside_widths(one)?.1;
@@ -3794,8 +3874,13 @@ impl<'a> Layout<'a> {
         Ok((limit(least) + around, limit(most) + around))
     }
 
-    fn line_widths(&mut self, container: usize, nodes: &[usize]) -> Result<(f64, f64), PaintError> {
-        let units = self.units(container, nodes)?;
+    fn line_widths(
+        &mut self,
+        container: usize,
+        nodes: &[usize],
+        splits: &[Split],
+    ) -> Result<(f64, f64), PaintError> {
+        let units = self.units(container, nodes, splits)?;
         let (mut least, mut most) = (0.0_f64, 0.0_f64);
         // The width of the line and of its last part that cannot be broken, with and without the spaces
         // at their end.
@@ -4164,6 +4249,7 @@ struct Row<'a> {
     container: usize,
     units: &'a [Unit],
     sizes: &'a [f64],
+    splits: &'a [Split],
     /// Of the box, and what floats leave of that.
     width: f64,
     room: f64,

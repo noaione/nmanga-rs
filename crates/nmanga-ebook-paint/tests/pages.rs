@@ -2530,6 +2530,29 @@ fn block_with_different_writing_mode_draws() {
 }
 
 #[test]
+fn block_inside_styled_inline_splits_cleanly() {
+    let page = draw(
+        "body { margin: 0 } p { margin: 0 } span { background: red; padding: 0 4px } div { background: blue; height: 20px }",
+        "<p><span>before<div/>after</span></p>",
+    )
+    .unwrap();
+    let before = page.words.iter().find(|w| w.text == "before").unwrap();
+    let after = page.words.iter().find(|w| w.text == "after").unwrap();
+    assert!(before.y < after.y, "{:?}", page.words);
+    let image = page.image().unwrap();
+    // Red behind `before`, blue on the block between them, red behind `after`.
+    let px_at = |x: f64, y: f64| color(&image, x as usize, y as usize);
+    assert_eq!(px_at(1.0, before.y + 8.0), RED);
+    assert_eq!(px_at(50.0, before.y + before.height + 8.0), BLUE);
+    assert_eq!(px_at(after.x + after.width + 2.0, after.y + 8.0), RED);
+    // Split ends drop the inner padding: `after` starts at x=0, not x=4.
+    assert!(
+        before.x >= 4.0 && after.x < 1.0,
+        "before={before:?} after={after:?}"
+    );
+}
+
+#[test]
 fn a_part_of_the_view_is_without_the_margins_of_paper() {
     // There are 200x100 inside of them.
     let pages = flow(
