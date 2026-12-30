@@ -349,8 +349,8 @@ Each item is either drawn, partial, or refused:
 | 1 | `hyphens` | partial | `none` and `manual` work for soft hyphens. `auto` uses `hypher` for 11 common languages (`en`, `fr`, `de`, `it`, `es`, `pt`, `nl`, `pl`, `ru`, `uk`, `sv`). CJK (`ja`, `zh`, `ko`) breaks per character via `icu_segmenter` rather than hyphenation. Other languages stay unhyphenated. |
 | 2 | CSS nesting | done | `div { p { … } }`, `&.alt`, `> span`, and nested `@media` / `@supports`. |
 | 3 | closed `<details>` | done | Hides its content (including direct text nodes) and keeps only its first `<summary>`. |
-| 4 | Japanese spacing | refused | `text-autospace`, `text-spacing-trim` and `hanging-punctuation` are refused unless set to their no-op value (`no-autospace`, `normal`, `none`). |
-| 5 | wrapping / shape / tabs / box-decoration-break | refused | `shape-outside`, `text-wrap`, `text-wrap-mode`, `text-wrap-style`, `tab-size` and `box-decoration-break` are refused unless set to their no-op value. |
+| 4 | Japanese spacing | done | `text-autospace` adds a 1/8em gap between wide CJK and ASCII letters/digits, `text-spacing-trim` trims brackets and stops (`normal`, `trim-start`, `trim-both`, `trim-all`, `space-all`), and `hanging-punctuation` lets end stops hang (`allow-end`, `force-end`, `last`). |
+| 5 | wrapping / shape / tabs / box-decoration-break | done | `shape-outside` (`circle`, `ellipse`, `inset`, `polygon`), `text-wrap` / `text-wrap-mode` / `text-wrap-style` (`balance` for 2–6 lines with no floats), `tab-size` stops, and `box-decoration-break: clone` across line and page breaks. |
 | 5 | logical corners | done | `border-start-start-radius` and the other logical corners follow the writing mode. |
 | 5 | underline gaps | done | Underlines skip descenders via `text-decoration-skip-ink` (`auto`, `none`, `all`). |
 
@@ -361,13 +361,13 @@ Each item is either drawn, partial, or refused:
 | 1 | selectors | done | `:nth-child()` (with `of`), `:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()`, `:first-of-type`, `:last-of-type`, `:only-child`, `:only-of-type`, `:empty`, `:is()`, `:where()`, `:not()` with selector lists, `:has()`, `:lang()` and `:scope`. |
 | 2 | `@supports` | done | Declarations, `not` / `and` / `or`, and `selector()`. |
 | 2 | `@layer` | done | Cross-sheet ordering, anonymous/nested layers, and reversed `!important` layers. |
-| 2 | `@container` | refused | Refused with all rules inside it. |
-| 3 | background images and shorthand | partial | `url(...)` images, `background-clip`, `background-origin`, `background-size: contain`/`cover`, and the `background` shorthand work. `background-clip: text` is refused. |
+| 2 | `@container` | done | `container-type`, `container-name`, `container` shorthand, named and anonymous queries, `min-`/`max-` and range syntax, `inline-size`/`block-size`/`width`/`height`/`orientation`, `not`/`and`/`or`, and nested `@container` (up to 3 layout passes). |
+| 3 | background images and shorthand | done | `url(...)` images, `background-clip` (including `text`), `background-origin`, `background-size: contain`/`cover`, and the `background` shorthand. |
 | 4 | `border-radius` with `overflow` / images | done | Clips `overflow` containers, `<img>` and `<svg>`. |
 | 5 | `text-shadow`, `box-shadow`, `text-stroke` | done | Outer and inset `box-shadow` and `text-shadow` (with `vello_cpu` Gaussian blur), `-webkit-text-stroke` and `-webkit-text-fill-color`. |
 | 6 | inline `position: relative` / `sticky`, `vertical-align: top` / `bottom` | done | For inline elements in a line. |
 | 7 | `::first-line`, `::marker`, images in `content` and list markers | done | `::first-line`, `::marker`, `list-style-image: url(...)`, and `content: url(...)`. |
-| 8 | block with another writing mode | done | Works for in-flow blocks. Out-of-flow (`absolute` / `fixed`) with another writing mode is still refused. |
+| 8 | block with another writing mode | done | Works for in-flow and out-of-flow (`absolute` / `fixed`) blocks. |
 | 9 | block inside styled inline | done | Splits the inline box around block children so outer edges stay only on the first/last parts. |
 
 #### 3. sometimes
