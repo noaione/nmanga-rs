@@ -139,10 +139,20 @@ impl Boxes {
     }
 }
 
+/// A whole file, which can be hundreds of MB. Making an `Arc<[u8]>` of it would copy it.
+#[derive(Clone)]
+struct Data(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Data {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// An opened PDF.
 pub struct PdfFile {
-    data: Arc<[u8]>,
-    pdf: Pdf<Cursor<Arc<[u8]>>>,
+    data: Data,
+    pdf: Pdf<Cursor<Data>>,
     pages: Vec<ObjectHandle>,
     repaired: bool,
     changed: bool,
@@ -155,20 +165,21 @@ pub type Rect = [f64; 4];
 
 impl PdfFile {
     pub fn open(data: Vec<u8>) -> Result<Self, PdfError> {
-        Self::open_shared(data.into())
+        Self::open_shared(Data(Arc::new(data)))
     }
 
-    fn open_shared(data: Arc<[u8]>) -> Result<Self, PdfError> {
+    fn open_shared(data: Data) -> Result<Self, PdfError> {
         let options = PdfOpenOptions {
             // They would go to the terminal. `is_repaired` tells of them.
             suppress_warnings: true,
             ..PdfOpenOptions::default()
         };
-        let mut pdf =
-            Pdf::open_mem_with_options(data.clone(), options).map_err(|error| match error {
+        let mut pdf = Pdf::open_with_options(Cursor::new(data.clone()), options).map_err(
+            |error| match error {
                 Error::Encrypted(EncryptedError::BadPassword) => PdfError::NeedsPassword,
                 error => PdfError::Read(error),
-            })?;
+            },
+        )?;
         let pages = PageDocumentHelper::new(&mut pdf)
             .get_all_pages()
             .map_err(PdfError::PageTree)?;
@@ -441,7 +452,7 @@ impl PdfFile {
     /// Writes the file, which is the same as before if nothing has changed.
     pub fn write(&mut self, mut out: impl Write + 'static) -> Result<(), PdfError> {
         if !self.changed {
-            let written = out.write_all(&self.data).and_then(|()| out.flush());
+            let written = out.write_all(self.data.as_ref()).and_then(|()| out.flush());
             return written.map_err(|error| PdfError::Write(error.into()));
         }
         let mut writer = self.writer();
@@ -457,10 +468,15 @@ impl PdfFile {
             .set_output_memory()
             .and_then(|()| writer.write())
             .and_then(|()| writer.get_buffer())
+            .map(|mut written| {
+                // It grew while it was written, and is kept until the last page is drawn.
+                written.shrink_to_fit();
+                written
+            })
             .map_err(PdfError::Write)
     }
 
-    fn writer(&mut self) -> PdfWriter<'_, Cursor<Arc<[u8]>>> {
+    fn writer(&mut self) -> PdfWriter<'_, Cursor<Data>> {
         let mut writer = PdfWriter::new(&mut self.pdf);
         // Streams that have a filter stay as they are.
         writer.set_decode_level(DecodeLevel::None);

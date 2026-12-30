@@ -823,6 +823,9 @@ impl Renderer {
         } else {
             encode_png_fast(&image)?
         };
+        let size = image.size();
+        // The optimizer has its own copies of the pixels.
+        drop(image);
         if self.options.optimize {
             // Shades that are not evenly spaced only fit in a few bits with a palette.
             // More than 16 of them can still be smooth, and up to a quarter larger with one filter.
@@ -833,7 +836,7 @@ impl Renderer {
         Ok(RenderedPage {
             data,
             is_copy: false,
-            size: image.size(),
+            size,
             dpi,
             is_gray,
             is_incomplete: plan.is_damaged || is_incomplete,
@@ -1040,7 +1043,10 @@ fn rasterize(context: &RenderContext, below: Option<Vec<u8>>) -> (Vec<u8>, bool)
         let (colors, _) = band.as_chunks::<4>();
         if is_gray && !are_gray(colors) {
             is_gray = false;
-            bytes = bytes.into_iter().flat_map(|gray| [gray; 3]).collect();
+            // Growing it takes up to twice as much memory as it needs.
+            let mut colors = Vec::with_capacity(bytes.capacity() * 3);
+            colors.extend(bytes.iter().flat_map(|&gray| [gray; 3]));
+            bytes = colors;
         }
         if is_gray {
             bytes.extend(colors.iter().map(|color| color[0]));
