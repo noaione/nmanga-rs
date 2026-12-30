@@ -113,7 +113,7 @@ impl Cuts {
         }
         self.edge(style.break_before);
         self.opening = Some(self.opening.map_or(top, |opening| opening.min(top)));
-        let margin = style.margin_top.map_or(0.0, |margin| margin.value);
+        let margin = style.margin_top.map_or(0.0, |margin| margin.of(0.0));
         self.margin = self.margin.max(margin);
         if !can_be_cut(fragment) {
             if style.display == Display::Row && fragment.rect.height > self.height + TINY {

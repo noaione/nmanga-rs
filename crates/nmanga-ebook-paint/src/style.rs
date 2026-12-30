@@ -8,6 +8,7 @@ use icu_properties::props::GeneralCategory;
 use icu_segmenter::GraphemeClusterSegmenter;
 
 use crate::PaintError;
+use crate::calc::Calc;
 use crate::css::{Action, Declaration, Rule, Selector, Wide};
 use crate::doc::{Document, Element, Kind, Letter};
 use crate::layout::counted;
@@ -33,6 +34,8 @@ pub enum Unit {
     /// Of its shorter side, and of the longer one.
     Vmin,
     Vmax,
+    /// More than one of them, and not with a number.
+    Calc(&'static Calc),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,16 +56,23 @@ impl Length {
     pub fn of(self, whole: f64) -> f64 {
         match self.unit {
             Unit::Percent => self.value * whole,
+            Unit::Calc(calc) => calc.of(whole),
             _ => self.value,
         }
     }
 
+    /// Whether it needs to know what it is a part of.
+    pub fn has_part(self) -> bool {
+        matches!(self.unit, Unit::Percent | Unit::Calc(_))
+    }
+
     /// Only a percentage is left after this.
-    fn compute(self, units: &Units) -> Self {
+    pub fn compute(self, units: &Units) -> Self {
         px(self.value
             * match self.unit {
                 Unit::Px => 1.0,
                 Unit::Percent => return self,
+                Unit::Calc(calc) => return calc.compute(units).length(),
                 Unit::Em => units.em,
                 Unit::Rem => units.rem,
                 Unit::Vw => units.view.0 / 100.0,
@@ -77,7 +87,7 @@ impl Length {
     }
 }
 
-struct Units {
+pub struct Units {
     em: f64,
     rem: f64,
     view: (f64, f64),
@@ -1160,7 +1170,7 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
             let name = declaration.name.as_str();
             unsupported.remove(name);
             if let Action::Set(Set::FontSize(size)) = &declaration.action {
-                fixed[at] |= !matches!(size.unit, Unit::Em | Unit::Percent);
+                fixed[at] |= !matches!(size.unit, Unit::Em | Unit::Percent | Unit::Calc(_));
             }
             if let Action::Unsupported(value) = &declaration.action {
                 unsupported.insert(name, value.as_str());

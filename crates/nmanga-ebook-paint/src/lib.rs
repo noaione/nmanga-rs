@@ -2,6 +2,7 @@
 //!
 //! What it cannot draw is an error that says what and where, and never a page that looks wrong.
 
+mod calc;
 mod css;
 mod doc;
 mod font;

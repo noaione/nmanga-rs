@@ -3803,8 +3803,8 @@ fn number(text: &str, whole: f64) -> Option<f64> {
 /// A size, or none for a part of something that has none.
 fn resolve(size: Auto, whole: Option<f64>) -> Option<f64> {
     let size = size?;
-    match (size.unit, whole) {
-        (crate::style::Unit::Percent, None) => None,
+    match whole {
+        None if size.has_part() => None,
         _ => Some(size.of(whole.unwrap_or(0.0))),
     }
 }

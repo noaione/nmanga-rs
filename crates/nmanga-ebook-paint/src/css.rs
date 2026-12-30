@@ -11,6 +11,7 @@ use cssparser::{
 };
 use vello_cpu::color::{Srgb, parse_color};
 
+use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Counters,
@@ -632,23 +633,41 @@ fn later(name: &str, text: &str) -> Option<Action> {
         return None;
     }
     let functions = [
-        "calc(",
-        "clamp(",
         "color-mix(",
         "contrast-color(",
         "env(",
         // Such as `rgb(from red r g b)`.
         "(from ",
+        "abs(",
+        "hypot(",
+        "mod(",
+        "pow(",
+        "rem(",
+        "round(",
+        "sign(",
+        "sqrt(",
         "gradient(",
         "light-dark(",
         "matrix3d(",
-        "max(",
-        "min(",
         "rotate3d(",
         "url(",
         "var(",
     ];
     if functions.iter().any(|one| lower.contains(one)) || lower.starts_with("revert") {
+        return unsupported();
+    }
+    // The same as for lengths, but not read there yet.
+    let is_number = matches!(
+        name,
+        "font-weight" | "orphans" | "transform" | "widows" | "z-index"
+    ) || name.starts_with("counter-")
+        || name.ends_with("color")
+        || lower.contains("rgb");
+    if is_number
+        && ["calc(", "clamp(", "max(", "min("]
+            .iter()
+            .any(|one| lower.contains(one))
+    {
         return unsupported();
     }
     let mut words = lower.split_ascii_whitespace();
@@ -679,7 +698,6 @@ fn later(name: &str, text: &str) -> Option<Action> {
         }
         "position" => has(&["fixed", "sticky"]),
         "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
-        "background-position" => words.count() > 2,
         "background-repeat" => has(&["round", "space"]),
         "white-space" => has(&["break-spaces"]),
         "word-break" => has(&["auto-phrase"]),
@@ -1069,7 +1087,7 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
                 input.try_parse(|input| size(input, "auto")).unwrap_or(None),
             ])
         })?),
-        "background-position" => Set::BackgroundPosition(layers(input, origin)?),
+        "background-position" => Set::BackgroundPosition(layers(input, position)?),
         "background-repeat" => Set::BackgroundRepeat(layers(input, |input| {
             let both = |name: &str| match name {
                 "repeat-x" => Some([true, false]),
@@ -1093,10 +1111,10 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "overflow" => Set::Overflow(word(input, Overflow::parse)?),
         "opacity" => {
             let value = match input.try_parse(|input| input.expect_percentage()) {
-                Ok(part) => part,
-                Err(_) => input.expect_number()?,
+                Ok(part) => f64::from(part),
+                Err(_) => number(input)?,
             };
-            Set::Opacity(f64::from(value).clamp(0.0, 1.0))
+            Set::Opacity(value.clamp(0.0, 1.0))
         }
         "visibility" => Set::Visibility(word(input, Visibility::parse)?),
         "transform" => Set::Transform(transform(input)?),
@@ -1250,8 +1268,15 @@ fn four<T: Copy>(input: &mut Parser, parse: impl Fn(&mut Parser) -> Parsed<T>) -
     Ok([top, right, bottom, left])
 }
 
-fn length(input: &mut Parser) -> Parsed<Length> {
+pub fn length(input: &mut Parser) -> Parsed<Length> {
     let found = match *input.next()? {
+        Token::Function(ref name) if calc::is_function(name) => {
+            let name = name.clone();
+            match calc::function(&name, input, 0)? {
+                Term::Length(calc) => Some(calc.length()),
+                Term::Number(_) => None,
+            }
+        }
         Token::Number { value: 0.0, .. } => Some(px(0.0)),
         Token::Percentage { unit_value, .. } => Some(Length {
             value: f64::from(unit_value),
@@ -1293,10 +1318,31 @@ fn length(input: &mut Parser) -> Parsed<Length> {
         .ok_or_else(|| input.new_error_for_next_token())
 }
 
+fn number(input: &mut Parser) -> Parsed<f64> {
+    if let Ok(number) = input.try_parse(|input| input.expect_number()) {
+        return Ok(f64::from(number));
+    }
+    let name = input.expect_function()?.clone();
+    if calc::is_function(&name)
+        && let Term::Number(number) = calc::function(&name, input, 0)?
+    {
+        return Ok(number);
+    }
+    Err(input.new_error_for_next_token())
+}
+
 fn not_negative(input: &mut Parser) -> Parsed<Length> {
-    match length(input)? {
-        length if length.value >= 0.0 => Ok(length),
-        _ => Err(input.new_error_for_next_token()),
+    let start = input.state();
+    // The result of a function is only cut off.
+    let is_function = matches!(input.next(), Ok(Token::Function(_)));
+    input.reset(&start);
+    let length = length(input)?;
+    if is_function {
+        return Ok(Calc::Max(vec![Calc::Line(0.0, 0.0), Calc::of_length(length)]).length());
+    }
+    match length.value >= 0.0 {
+        true => Ok(length),
+        false => Err(input.new_error_for_next_token()),
     }
 }
 
@@ -1319,10 +1365,7 @@ fn spacing(input: &mut Parser) -> Parsed<Length> {
         Ok(()) => Ok(px(0.0)),
         Err(_) => match length(input)? {
             // Of the width of a space, which nothing here needs yet.
-            Length {
-                unit: Unit::Percent,
-                ..
-            } => Err(input.new_error_for_next_token()),
+            length if length.has_part() => Err(input.new_error_for_next_token()),
             length => Ok(length),
         },
     }
@@ -1657,9 +1700,9 @@ fn line_height(input: &mut Parser) -> Parsed<LineHeight> {
     {
         return Ok(LineHeight::Normal);
     }
-    if let Ok(times) = input.try_parse(|input| input.expect_number()) {
+    if let Ok(times) = input.try_parse(number) {
         return match times >= 0.0 {
-            true => Ok(LineHeight::Times(f64::from(times))),
+            true => Ok(LineHeight::Times(times)),
             false => Err(input.new_error_for_next_token()),
         };
     }
@@ -1813,16 +1856,12 @@ fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {
                 "translatex" => Transform::Translate(length(input)?, px(0.0)),
                 "translatey" => Transform::Translate(px(0.0), length(input)?),
                 "scale" => {
-                    let x = f64::from(input.expect_number()?);
-                    let y = if second(input) {
-                        f64::from(input.expect_number()?)
-                    } else {
-                        x
-                    };
+                    let x = number(input)?;
+                    let y = if second(input) { number(input)? } else { x };
                     matrix(x, 0.0, 0.0, y)
                 }
-                "scalex" => matrix(f64::from(input.expect_number()?), 0.0, 0.0, 1.0),
-                "scaley" => matrix(1.0, 0.0, 0.0, f64::from(input.expect_number()?)),
+                "scalex" => matrix(number(input)?, 0.0, 0.0, 1.0),
+                "scaley" => matrix(1.0, 0.0, 0.0, number(input)?),
                 "rotate" => {
                     let (sin, cos) = angle(input)?.sin_cos();
                     matrix(cos, sin, -sin, cos)
@@ -1844,7 +1883,7 @@ fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {
                         if at > 0 {
                             input.expect_comma()?;
                         }
-                        *one = f64::from(input.expect_number()?);
+                        *one = number(input)?;
                     }
                     Transform::Matrix(all)
                 }
@@ -1918,7 +1957,54 @@ fn toward(input: &mut Parser) -> Parsed<Toward> {
     Ok(Toward::Side(first.0 + x, first.1 + y))
 }
 
+/// Where an image is, which can also be from another side, such as `right 10px bottom 5px`.
+fn position(input: &mut Parser) -> Parsed<[Length; 2]> {
+    let from_sides = |input: &mut Parser| {
+        let mut place = [None; 2];
+        let mut count = 0;
+        for _ in 0..2 {
+            let named = |name: &str| match name {
+                "left" => Some((Some(0), 0.0)),
+                "right" => Some((Some(0), 1.0)),
+                "top" => Some((Some(1), 0.0)),
+                "bottom" => Some((Some(1), 1.0)),
+                "center" => Some((None, 0.5)),
+                _ => None,
+            };
+            let (axis, part) = word(input, named)?;
+            let more = match axis {
+                Some(_) => input.try_parse(length).ok(),
+                None => None,
+            };
+            count += usize::from(more.is_some());
+            let mut calc = vec![Calc::Line(part, 0.0)];
+            if let Some(more) = more {
+                let sign = if part == 1.0 { -1.0 } else { 1.0 };
+                calc.push(Calc::Times(sign, Box::new(Calc::of_length(more))));
+            }
+            let axis = axis.unwrap_or(usize::from(place[0].is_some()));
+            if place[axis].is_some() {
+                return Err(input.new_error_for_next_token());
+            }
+            place[axis] = Some(Calc::Sum(calc).length());
+        }
+        match place {
+            // One word and one length are not from two sides.
+            [Some(across), Some(down)] if count > 0 => Ok([across, down]),
+            _ => Err(input.new_error_for_next_token()),
+        }
+    };
+    input.try_parse(from_sides).or_else(|_| pair(input))
+}
+
 fn origin(input: &mut Parser) -> Parsed<[Length; 2]> {
+    let found = pair(input)?;
+    // A third one is for depth, which a page does not have.
+    let _ = input.try_parse(length);
+    Ok(found)
+}
+
+fn pair(input: &mut Parser) -> Parsed<[Length; 2]> {
     let part = |value| Length {
         value,
         unit: Unit::Percent,
@@ -1942,8 +2028,6 @@ fn origin(input: &mut Parser) -> Parsed<[Length; 2]> {
     };
     let first = side(input)?;
     let second = input.try_parse(side).unwrap_or((None, part(0.5)));
-    // A third one is for depth, which a page does not have.
-    let _ = input.try_parse(length);
     Ok(match (first.0, second.0) {
         (Some(1), _) | (_, Some(0)) => [second.1, first.1],
         _ => [first.1, second.1],

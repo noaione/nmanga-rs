@@ -687,8 +687,11 @@ impl Layout<'_> {
             let own = said.column.and_then(width);
             match own.or(said.group.and_then(|group| width(group.0))) {
                 Some(width) if width.unit == Unit::Percent => track.part = Some(width.value),
-                Some(width) => (track.most, track.fixed) = (width.value, true),
-                None => {}
+                Some(width) if !width.has_part() => {
+                    (track.most, track.fixed) = (width.value, true);
+                }
+                // As if it said nothing if it is only partly a part of the table.
+                _ => {}
             }
         }
         let mut wide = Vec::new();
@@ -778,7 +781,7 @@ impl Layout<'_> {
         let style = self.style(node);
         let edges = Edges::of(&style, 0.0);
         let own = |side: crate::style::Auto| {
-            let side = side.filter(|side| side.unit != Unit::Percent);
+            let side = side.filter(|side| !side.has_part());
             side.map(|side| edges.inside(&style, side.value) + edges.wide())
         };
         let (mut least, mut most) = match is_fixed {
@@ -1007,7 +1010,7 @@ impl Layout<'_> {
     ) -> (Vec<f64>, Vec<Option<f64>>) {
         let own = |node: Option<usize>| {
             let height = self.style(node?).height?;
-            (height.unit != Unit::Percent).then_some(height.value)
+            (!height.has_part()).then_some(height.value)
         };
         let mut heights: Vec<f64> = table
             .rows

@@ -372,9 +372,9 @@ fn a_page_says_what_it_cannot_draw() {
             "`display: flex` in <p class=\"a\">",
         ),
         (
-            "p { width: calc(1px + 2px) }",
+            "p { z-index: calc(1 + 2) }",
             "<p/>",
-            "`width: calc(1px + 2px)`",
+            "`z-index: calc(1 + 2)`",
         ),
         (
             "p { -webkit-writing-mode: vertical-rl }",
@@ -1177,6 +1177,66 @@ fn values_can_be_said_in_other_ways() {
     assert_eq!(
         places("body { writing-mode: tb-lr }", "<p>一</p>"),
         "一 5,0"
+    );
+}
+
+#[test]
+fn a_length_can_be_calculated() {
+    // The page is 100x100.
+    for (value, expected) in [
+        ("calc(100% - 20px)", "80"),
+        ("calc((1em + 5px) * 2 - 25%)", "5"),
+        ("calc(100% / 4)", "25"),
+        ("min(50%, 30px)", "30"),
+        ("max(1em, 25%)", "25"),
+        ("clamp(10px, 90%, 60px)", "60"),
+        ("calc(min(50%, 100px) + 1em)", "60"),
+        ("calc(-1 * 5px)", "-5"),
+        // These are not valid.
+        ("calc(1px+2px)", "7"),
+        ("calc(1px + 2)", "7"),
+        ("calc(4)", "7"),
+        ("calc()", "7"),
+        ("clamp(1px, 2px)", "7"),
+        ("min(1px, 2)", "7"),
+        ("calc(1px / 0)", "7"),
+    ] {
+        let css = format!("p {{ margin-left: 7px; margin-left: {value} }}");
+        assert_eq!(
+            places(&css, "<p>一</p>"),
+            format!("一 {expected},5"),
+            "{value}"
+        );
+    }
+    // Where it cannot be less than nothing.
+    assert_eq!(
+        places("p { padding-left: calc(10% - 30px) }", "<p>一</p>"),
+        "一 0,5"
+    );
+    assert_eq!(
+        places("p { line-height: calc(2 * 2) }", "<p>一</p>"),
+        "一 0,15"
+    );
+    let deep = format!(
+        "p {{ margin-left: {}1px{} }}",
+        "(".repeat(9999),
+        ")".repeat(9999)
+    );
+    assert_eq!(
+        places(&deep.replace(": (", ": calc("), "<p>一</p>"),
+        "一 0,5"
+    );
+    check(
+        "body { margin: 0; height: 100px; background: linear-gradient(red, red); background-repeat: no-repeat; \
+         background-size: 20px 10px; background-position: right 10px bottom 5px }",
+        "",
+        &[
+            (75, 90, RED),
+            (85, 86, RED),
+            (65, 90, WHITE),
+            (95, 90, WHITE),
+            (75, 97, WHITE),
+        ],
     );
 }
 
