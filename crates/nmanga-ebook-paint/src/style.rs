@@ -375,6 +375,46 @@ pub struct HangingPunctuation {
 
 impl Compute for HangingPunctuation {}
 
+/// Basic shapes for `shape-outside` on floats.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeOutside {
+    None,
+    Circle {
+        radius: Auto,
+        center: [Length; 2],
+    },
+    Ellipse {
+        rx: Auto,
+        ry: Auto,
+        center: [Length; 2],
+    },
+    Inset([Length; 4]),
+    Polygon(Vec<[Length; 2]>),
+}
+
+impl Compute for ShapeOutside {
+    fn compute(&mut self, units: &Units) {
+        match self {
+            Self::None => {}
+            Self::Circle { radius, center } => {
+                radius.compute(units);
+                center.compute(units);
+            }
+            Self::Ellipse { rx, ry, center } => {
+                rx.compute(units);
+                ry.compute(units);
+                center.compute(units);
+            }
+            Self::Inset(sides) => sides.compute(units),
+            Self::Polygon(points) => {
+                for point in points {
+                    point.compute(units);
+                }
+            }
+        }
+    }
+}
+
 /// How far apart tab stops are along a line.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TabSize {
@@ -877,6 +917,7 @@ properties! {
     "counter-set" CounterTo counter_set: Counters = Rc::default(), false;
     "position" Position position: Position = Position::Static, false;
     "float" Float float: Float = Float::None, false;
+    "shape-outside" ShapeOutside shape_outside: ShapeOutside = ShapeOutside::None, false;
     "clear" Clear clear: Clear = Clear::None, false;
     "top" Top top: Auto = None, false;
     "right" Right right: Auto = None, false;

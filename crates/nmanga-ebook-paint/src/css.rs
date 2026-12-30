@@ -20,10 +20,10 @@ use crate::style::{
     CaptionSide, Case, Clear, Collapse, Color, Counters, Display, Emphasis, Float, FontStyle,
     FontUnit, Gradient, HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight,
     LineStyle, ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
-    Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize, TableLayout,
-    TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextTransform,
-    TextWrapMode, TextWrapStyle, Thickness, Toward, Transform, Unit, VerticalAlign, Visibility,
-    WhiteSpace, WordBreak, WritingMode, px,
+    Quotes, Repeat, RubyPosition, Say, Set, Shadow, Shape, ShapeOutside, SkipInk, TabSize,
+    TableLayout, TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim,
+    TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform, Unit, VerticalAlign,
+    Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -68,7 +68,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("ruby-merge", &["separate"]),
     ("ruby-overhang", &["auto"]),
     ("scale", &["none"]),
-    ("shape-outside", &["none"]),
     ("text-wrap", &["wrap", "auto"]),
     ("unicode-bidi", &["normal"]),
     ("zoom", &["1", "normal", "100%"]),
@@ -1493,6 +1492,7 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
             "inline-end" => Some(Float::Right),
             _ => Float::parse(word),
         })?),
+        "shape-outside" => Set::ShapeOutside(shape_outside(input)?),
         "clear" => Set::Clear(word(input, |word| match word {
             "inline-start" => Some(Clear::Left),
             "inline-end" => Some(Clear::Right),
@@ -2555,6 +2555,65 @@ fn layers<T>(
 ) -> Parsed<Layers<T>> {
     let all = input.parse_comma_separated(|input| parse(input))?;
     Ok(Rc::new(all))
+}
+
+fn shape_outside(input: &mut Parser) -> Parsed<ShapeOutside> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(ShapeOutside::None);
+    }
+    let name = input.expect_function()?.to_ascii_lowercase();
+    let half = Length {
+        value: 0.5,
+        unit: Unit::Percent,
+    };
+    input.parse_nested_block(|input| match name.as_str() {
+        "circle" => {
+            let radius = input.try_parse(not_negative).ok();
+            let center = if input
+                .try_parse(|input| input.expect_ident_matching("at"))
+                .is_ok()
+            {
+                position(input)?
+            } else {
+                [half; 2]
+            };
+            Ok(ShapeOutside::Circle { radius, center })
+        }
+        "ellipse" => {
+            let rx = input.try_parse(not_negative).ok();
+            let ry = if rx.is_some() {
+                input.try_parse(not_negative).ok()
+            } else {
+                None
+            };
+            let center = if input
+                .try_parse(|input| input.expect_ident_matching("at"))
+                .is_ok()
+            {
+                position(input)?
+            } else {
+                [half; 2]
+            };
+            Ok(ShapeOutside::Ellipse { rx, ry, center })
+        }
+        "inset" => Ok(ShapeOutside::Inset(four(input, not_negative)?)),
+        "polygon" => {
+            let _ = input.try_parse(|input| {
+                word(input, |w| matches!(w, "nonzero" | "evenodd").then_some(()))
+            });
+            let _ = input.try_parse(|input| input.expect_comma());
+            let points =
+                input.parse_comma_separated(|input| Ok([length(input)?, length(input)?]))?;
+            if points.is_empty() {
+                return Err(input.new_error_for_next_token());
+            }
+            Ok(ShapeOutside::Polygon(points))
+        }
+        _ => Err(input.new_error_for_next_token()),
+    })
 }
 
 fn autospace(input: &mut Parser) -> Parsed<TextAutospace> {

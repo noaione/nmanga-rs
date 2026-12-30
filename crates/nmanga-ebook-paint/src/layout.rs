@@ -23,9 +23,9 @@ use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
     Auto, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display, Float,
     Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
-    OverflowWrap, Position, RubyPosition, Say, SkipInk, Style, Styles, TabSize, TextAlign,
-    TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextWrapMode, TextWrapStyle,
-    Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
+    OverflowWrap, Position, RubyPosition, Say, ShapeOutside, SkipInk, Style, Styles, TabSize,
+    TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextWrapMode,
+    TextWrapStyle, Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -205,10 +205,11 @@ struct Content {
 }
 
 /// Where a float is with its margins, from the box that keeps it in.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 struct Floated {
     is_left: bool,
     rect: Rect,
+    shape: Option<ShapeOutside>,
 }
 
 /// How far a box is laid out.
@@ -1531,17 +1532,29 @@ impl<'a> Layout<'a> {
     fn beside(&self, y: f64, high: f64, x: f64, width: f64) -> (f64, f64, Option<f64>) {
         let (mut start, mut end) = (x, x + width);
         let mut next = f64::INFINITY;
-        for Floated { is_left, rect } in &self.floats {
+        for Floated {
+            is_left,
+            rect,
+            shape,
+        } in &self.floats
+        {
             let bottom = rect.y + rect.height;
             if rect.y >= y + high.max(TINY) - TINY / 2.0 || bottom <= y + TINY {
                 continue;
             }
+            let (sx, sw) = match shape {
+                Some(shape) => match shape_span(shape, *rect, y, y + high.max(TINY)) {
+                    Some((x0, x1)) => (x0, (x1 - x0).max(0.0)),
+                    None => continue,
+                },
+                None => (rect.x, rect.width),
+            };
             let (from, to) = (start, end);
             match is_left {
-                true => start = start.max(rect.x + rect.width),
-                false => end = end.min(rect.x),
+                true => start = start.max(sx + sw),
+                false => end = end.min(sx),
             }
-            if (rect.x < x + width && rect.x + rect.width > x) || (from, to) != (start, end) {
+            if (sx < x + width && sx + sw > x) || (from, to) != (start, end) {
                 next = next.min(bottom);
             }
         }
@@ -1579,7 +1592,15 @@ impl<'a> Layout<'a> {
             width: wide,
             height: high,
         };
-        self.floats.push(Floated { is_left, rect });
+        let shape = match &style.shape_outside {
+            ShapeOutside::None => None,
+            other => Some(other.clone()),
+        };
+        self.floats.push(Floated {
+            is_left,
+            rect,
+            shape,
+        });
         let mut fragment = placed.fragment;
         // One whose lines go another way has a box around it.
         Rc::make_mut(&mut fragment.style).float = style.float;
@@ -4766,6 +4787,104 @@ fn resolve(size: Auto, whole: Option<f64>) -> Option<f64> {
 }
 
 /// How far `position: relative` moves a box.
+/// Horizontal span `(x_min, x_max)` of a float's `shape-outside` within `[y0, y1]`.
+fn shape_span(shape: &ShapeOutside, rect: Rect, y0: f64, y1: f64) -> Option<(f64, f64)> {
+    let min_dy = |cy: f64| {
+        if cy < y0 {
+            y0 - cy
+        } else if cy > y1 {
+            cy - y1
+        } else {
+            0.0
+        }
+    };
+    let ref_len = ((rect.width * rect.width + rect.height * rect.height) / 2.0).sqrt();
+    match shape {
+        ShapeOutside::None => Some((rect.x, rect.x + rect.width)),
+        ShapeOutside::Circle { radius, center } => {
+            let cx = rect.x + center[0].of(rect.width);
+            let cy = rect.y + center[1].of(rect.height);
+            let r = radius.map_or(
+                (cx - rect.x)
+                    .min(rect.x + rect.width - cx)
+                    .min(cy - rect.y)
+                    .min(rect.y + rect.height - cy)
+                    .max(0.0),
+                |r| r.of(ref_len),
+            );
+            let dy = min_dy(cy);
+            if dy >= r {
+                return None;
+            }
+            let dx = (r * r - dy * dy).sqrt();
+            Some((cx - dx, cx + dx))
+        }
+        ShapeOutside::Ellipse { rx, ry, center } => {
+            let cx = rect.x + center[0].of(rect.width);
+            let cy = rect.y + center[1].of(rect.height);
+            let rx = rx.map_or((cx - rect.x).min(rect.x + rect.width - cx).max(0.0), |r| {
+                r.of(rect.width)
+            });
+            let ry = ry.map_or((cy - rect.y).min(rect.y + rect.height - cy).max(0.0), |r| {
+                r.of(rect.height)
+            });
+            let dy = min_dy(cy);
+            if ry <= 0.0 || dy >= ry {
+                return None;
+            }
+            let dx = rx * (1.0 - (dy / ry).powi(2)).max(0.0).sqrt();
+            Some((cx - dx, cx + dx))
+        }
+        ShapeOutside::Inset([t, r, b, l]) => {
+            let (top, bottom) = (
+                rect.y + t.of(rect.height),
+                rect.y + rect.height - b.of(rect.height),
+            );
+            if bottom <= y0 || top >= y1 {
+                return None;
+            }
+            Some((
+                rect.x + l.of(rect.width),
+                rect.x + rect.width - r.of(rect.width),
+            ))
+        }
+        ShapeOutside::Polygon(points) => {
+            if points.len() < 3 {
+                return None;
+            }
+            let pts: Vec<(f64, f64)> = points
+                .iter()
+                .map(|[px, py]| (rect.x + px.of(rect.width), rect.y + py.of(rect.height)))
+                .collect();
+            let mut ys = vec![y0, y1];
+            for &(_, py) in &pts {
+                if py > y0 && py < y1 {
+                    ys.push(py);
+                }
+            }
+            let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
+            for y in ys {
+                for i in 0..pts.len() {
+                    let (x1, py1) = pts[i];
+                    let (x2, py2) = pts[(i + 1) % pts.len()];
+                    if (py1 <= y && py2 >= y) || (py2 <= y && py1 >= y) {
+                        if (py2 - py1).abs() < 1e-9 {
+                            x_min = x_min.min(x1.min(x2));
+                            x_max = x_max.max(x1.max(x2));
+                        } else {
+                            let t = (y - py1) / (py2 - py1);
+                            let ix = x1 + (x2 - x1) * t;
+                            x_min = x_min.min(ix);
+                            x_max = x_max.max(ix);
+                        }
+                    }
+                }
+            }
+            (x_min <= x_max).then_some((x_min, x_max))
+        }
+    }
+}
+
 /// Returns the `hypher` language matching a BCP-47 tag, if enabled.
 fn hyphenation_lang(language: &str) -> Option<hypher::Lang> {
     let bytes = language.trim().as_bytes();

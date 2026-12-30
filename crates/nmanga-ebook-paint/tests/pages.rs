@@ -2623,17 +2623,6 @@ fn a_part_of_the_view_is_without_the_margins_of_paper() {
 
 #[test]
 fn missed_spacing_wrapping_and_shape_properties_are_refused() {
-    let (prop, ok_value, bad_value) = ("shape-outside", "none", "circle()");
-    let ok = draw(&format!("p {{ {prop}: {ok_value} }}"), "<p>a</p>");
-    assert!(ok.is_ok(), "{prop}: {ok_value} => {:?}", ok.err());
-    let err = draw(&format!("p {{ {prop}: {bad_value} }}"), "<p>a</p>")
-        .err()
-        .map(|error| error.to_string());
-    assert!(
-        err.as_deref()
-            .is_some_and(|error| error.contains(&format!("`{prop}: {bad_value}`"))),
-        "{prop}: {bad_value} => {err:?}"
-    );
     // `hyphens: none` ignores soft hyphens; `manual` breaks at them.
     let soft = "<p style='width: 25px'>aa\u{AD}bb</p>";
     let none = draw("p { hyphens: none }", soft).unwrap().words;
@@ -2766,6 +2755,29 @@ fn japanese_spacing_properties_work() {
         hang.len() <= normal.len(),
         "normal={normal:?} hang={hang:?}"
     );
+}
+
+#[test]
+fn shape_outside_narrows_float_by_shape() {
+    let words = |shape: &str| {
+        draw(
+            &format!(
+                "body {{ margin: 0 }} div {{ float: left; width: 40px; height: 40px; {shape} }} \
+                 p {{ margin: 0; font-family: 'f'; font-size: 10px; line-height: 10px }} \
+                 @font-face {{ font-family: 'f'; src: url('font.ttf') }}"
+            ),
+            "<div/><p>a<br/>b<br/>c<br/>d</p>",
+        )
+        .unwrap()
+        .words
+    };
+    let box_float = words("");
+    let inset_float = words("shape-outside: inset(0 20px 0 0)");
+    assert!((box_float[0].x - 40.0).abs() < 1.0, "{box_float:?}");
+    assert!((inset_float[0].x - 20.0).abs() < 1.0, "{inset_float:?}");
+    // Circle centered at top-left leaves less width near y=0 than near y=35.
+    let circle = words("shape-outside: circle(40px at 0 0)");
+    assert!(circle[0].x > circle[3].x, "{circle:?}");
 }
 
 #[test]
