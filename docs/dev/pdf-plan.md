@@ -72,7 +72,8 @@ gray. `--no-fix-black` turns that off. The pixels of CMYK images are not changed
    lost a faint gray to white. Each shade gets the light that its pixels had together, and the ones between make
    up for those that joined the darkest or lightest one. The closest shades made pages up to 0.4% lighter. If `--check-banding` of
    `posterize` would skip the page, it gets 16 evenly spaced shades, or keeps all if that is not enough either.
-   Blocks keep their shades, as moving those to the closest of 16 made pages 0.2% darker.
+   Blocks only have so many shades but for text on top. That is changed to fit in 16 shades with the others, and
+   12 pages with 1200 DPI became 12% smaller. Evenly spaced ones made such pages 0.2% darker.
 
 A book with 1050 DPI and 196 pages, at 600 DPI and after `nmanga optimize`, in MB. How uneven the tones are
 is from four pages, as the usual difference of 10x10 pixels to those of the scan:
@@ -175,7 +176,7 @@ on an M4, from 5 to 32 pages of each kind:
 `oxipng` compresses each page with two filters at level 0, `None` and `MinSum`, and again for each way to store
 its colors. It keeps the smallest one. The compression alone is 34 to 57% of the time.
 
-The [open issues](#open-issues) come first, as they change what is saved. Then, in this order:
+In this order:
 
 1. **Only try `None` for pages with few shades.** It was the smaller one for all 29 scans, and the time went down
    by 26 to 32%. For text that was 45%, with files that are up to 0.4% larger. A page has few shades if the
@@ -188,13 +189,3 @@ The [open issues](#open-issues) come first, as they change what is saved. Then, 
 
 Choosing the shades is only 6% for 1050 DPI, and not worth a change. The filter for smaller files with
 `nmanga optimize` is not a part of this, as it is meant to take longer.
-
-## open issues
-
-Findings from reviewing the `hayro` rendering and B&W scan changes:
-
-- **Integer blocks are not packed into a palette.** At 1200 to 600 DPI, `blocks` gives 5 exact linear-light
-  shades (`0, 137, 188, 225, 255`), but `can_lose_shades` is false so `Shades::Usual` leaves `has_few` false.
-  `optimize_gray` then forbids a palette and the shades are not multiples of 17, so the page stays 8-bit gray
-  while 1050 to 600 DPI gets a 4-bit palette. Packing block-downscaled scans with 16 or fewer shades (2x2 or
-  3x3) would save space without changing a pixel.

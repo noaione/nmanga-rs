@@ -796,7 +796,7 @@ impl Renderer {
         let is_faint = !is_gray && are_faint(&bytes);
         // Some scans in black and white are stored in gray.
         let is_line_art = is_gray && is_two_tone(&bytes);
-        let mut can_lose_shades = false;
+        let mut lines = None;
         let mut has_few = false;
         let mut image = from_pixels(bytes, size)?;
         if is_faint || (!is_gray && self.is_gray_to_model(&image, dpi)?) {
@@ -807,12 +807,14 @@ impl Renderer {
         if let Some(most) = self.options.limit(plan.is_scan, is_gray)
             && let Some(small) = smaller(&image, dpi, most, plan.is_bilevel || is_line_art)?
         {
-            // Blocks of pixels only have a few shades, and other ones would change how light they are.
-            can_lose_shades = is_line_art && blocks(dpi, most).is_none();
+            lines = is_line_art.then(|| match blocks(dpi, most) {
+                Some(_) => Lines::Blocks,
+                None => Lines::Mixed,
+            });
             (image, dpi) = small;
         }
         if is_gray {
-            (image, has_few) = self.options.shades.of(image, can_lose_shades)?;
+            (image, has_few) = self.options.shades.of(image, lines)?;
         }
         // It is compressed again, here or later, so a small file would only take longer.
         let mut data = if has_few {
@@ -1073,26 +1075,45 @@ fn blocks(dpi: f64, most: f64) -> Option<u32> {
     (!is_above(dpi / times, most) && dpi / times > most * 0.995).then_some(times as u32)
 }
 
+/// How a scan in black and white got smaller.
+#[derive(Clone, Copy)]
+enum Lines {
+    /// Whole pixels became one.
+    Blocks,
+    /// Pixels also became a part of more than one.
+    Mixed,
+}
+
+fn as_few(made: AutoPosterize) -> Option<Image> {
+    match made {
+        AutoPosterize::Lossless { image, .. } | AutoPosterize::Posterized { image, .. } => {
+            Some(image)
+        }
+        AutoPosterize::Skipped(_) => None,
+    }
+}
+
 impl Shades {
     /// The image, and whether it lost shades. Only a scan in black and white that got smaller loses them
     /// without being asked.
-    fn of(self, image: Image, can_lose_shades: bool) -> Result<(Image, bool), ImageError> {
+    fn of(self, image: Image, lines: Option<Lines>) -> Result<(Image, bool), ImageError> {
         let limits = BandingLimits::default();
-        let few = match self {
-            Self::Usual if can_lose_shades => match by_light(&image, FEW_SHADES, Some(limits))? {
-                Some(few) => Some(few),
-                None => by_bits_checked(&image, 4, Method::Even, limits)?.0,
-            },
-            Self::All | Self::Usual => None,
-            // With so few, the closest ones would make it lighter.
-            Self::Bits(bits @ 2..=3) if can_lose_shades => by_light(&image, 1 << bits, None)?,
-            Self::Bits(bits) => Some(by_bits(&image, bits, Method::Lloyd)?),
-            Self::Auto => match auto_bits(&image, FEW_BITS, Method::Lloyd, limits)? {
-                AutoPosterize::Lossless { image, .. } | AutoPosterize::Posterized { image, .. } => {
-                    Some(image)
+        let few = match (self, lines) {
+            // They have few shades but for what is painted on top. Other ones would not be as light.
+            (Self::Usual, Some(Lines::Blocks)) => {
+                as_few(auto_bits(&image, 4..=4, Method::Lloyd, limits)?)
+            }
+            (Self::Usual, Some(Lines::Mixed)) => {
+                match by_light(&image, FEW_SHADES, Some(limits))? {
+                    Some(few) => Some(few),
+                    None => by_bits_checked(&image, 4, Method::Even, limits)?.0,
                 }
-                AutoPosterize::Skipped(_) => None,
-            },
+            }
+            (Self::All | Self::Usual, _) => None,
+            // With so few, the closest ones would make it lighter.
+            (Self::Bits(bits @ 2..=3), Some(Lines::Mixed)) => by_light(&image, 1 << bits, None)?,
+            (Self::Bits(bits), _) => Some(by_bits(&image, bits, Method::Lloyd)?),
+            (Self::Auto, _) => as_few(auto_bits(&image, FEW_BITS, Method::Lloyd, limits)?),
         };
         let is_changed = few.is_some();
         Ok((few.unwrap_or(image), is_changed))

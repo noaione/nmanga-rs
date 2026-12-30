@@ -1552,11 +1552,20 @@ fn render_makes_screentones_smaller_without_new_shades() {
         &dir,
         document("/MediaBox [0 0 40.5 60.5]", &[page], &others),
     );
-    let run = pdf(&dir, "render", "-o out -md 72");
-    assert_eq!(run.code, Some(0), "{}", run.err);
-    let small = codec::open(&dir.path().join("out/i_0001.png")).unwrap();
-    assert_eq!((small.mode(), small.size()), ("L", (40, 60)));
-    let shades: BTreeSet<_> = pixels(&small).0.into_iter().collect();
+    let render = |options: &str| {
+        let run = pdf(&dir, "render", &format!("-o out -f -md 72 {options}"));
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        let file = dir.path().join("out/i_0001.png");
+        let small = codec::open(&file).unwrap();
+        assert_eq!(small.size(), (40, 60));
+        (pixels(&small).0, fs::read(file).unwrap()[24])
+    };
+    let (small, bits) = render("");
+    // Fewer bits are enough for the same pixels.
+    let (all, all_bits) = render("-b 8");
+    assert_eq!(small, all);
+    assert!(bits < all_bits && all_bits == 8);
+    let shades: BTreeSet<_> = small.into_iter().collect();
     assert_eq!(shades.len(), 1, "{shades:?}");
     // Half of the light.
     assert!((180..=195).contains(&shades.first().unwrap()[0]));
