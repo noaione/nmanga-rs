@@ -31,7 +31,7 @@ use nmanga_image::codec::{
     rgb8, to_gray,
 };
 use nmanga_image::color::{Model, detect};
-use nmanga_image::optimize::{jpeg_to_gray, optimize_page};
+use nmanga_image::optimize::{Colors, jpeg_to_gray, optimize_page};
 use nmanga_image::posterize::{
     AutoPosterize, BandingLimits, Method, auto_bits, by_bits, by_bits_checked, by_light,
 };
@@ -827,11 +827,14 @@ impl Renderer {
         // The optimizer has its own copies of the pixels.
         drop(image);
         if self.options.optimize {
-            // Shades that are not evenly spaced only fit in a few bits with a palette.
-            // More than 16 of them can still be smooth, and up to a quarter larger with one filter.
-            let is_flat = is_flat
-                || has_few && matches!(self.options.shades, Shades::Usual | Shades::Bits(..=4));
-            data = optimize_page(data, PNG_LEVEL, is_gray && !has_few, is_flat)?;
+            let colors = match self.options.shades {
+                // More than 16 of them are not packed yet. They can still be smooth, and up to a quarter
+                // larger with one filter.
+                Shades::Usual | Shades::Bits(..=4) if has_few => Colors::Packed,
+                _ if is_gray && !has_few => Colors::Gray,
+                _ => Colors::Any,
+            };
+            data = optimize_page(data, PNG_LEVEL, colors, is_flat)?;
         }
         Ok(RenderedPage {
             data,

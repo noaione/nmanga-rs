@@ -74,20 +74,34 @@ pub fn jpeg_to_gray(data: &[u8], is_small: bool) -> Result<Vec<u8>, ImageError> 
     Ok(lukisan::optimize_jpeg(data, &options)?)
 }
 
+/// How the colors of a page as a PNG may be stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colors {
+    Any,
+    /// Only in gray. A palette can be smaller, but then others take the page for one in color.
+    Gray,
+    /// As they are, since they already are in as few bits as they fit in.
+    Packed,
+}
+
 /// Like [`optimize`], for a page as a PNG.
 ///
-/// One with `is_gray` has to stay in gray. A palette can be smaller, but then others take the page for one in
-/// color. For one that `is_flat`, only a single filter is tried. It nearly always is the best one for text and
-/// scans in black and white, and each other one takes as long again.
+/// For one that `is_flat` or packed, only a single filter is tried. It nearly always is the best one for text
+/// and scans in black and white. Each filter and each way to store the colors takes as long again.
 pub fn optimize_page(
     data: Vec<u8>,
     level: u8,
-    is_gray: bool,
+    colors: Colors,
     is_flat: bool,
 ) -> Result<Vec<u8>, ImageError> {
+    let is_packed = colors == Colors::Packed;
+    let as_it_is = is_packed.then_some(false);
     let options = PngOptimizeOptions {
-        color_type_reduction: is_gray.then_some(false),
-        filters: is_flat.then(|| vec![PngFilterStrategy::None]),
+        color_type_reduction: (colors != Colors::Any).then_some(false),
+        bit_depth_reduction: as_it_is,
+        palette_reduction: as_it_is,
+        grayscale_reduction: as_it_is,
+        filters: (is_flat || is_packed).then(|| vec![PngFilterStrategy::None]),
         ..png_options(level)
     };
     let best = threads::in_pool(|| lukisan::optimize_png(&data, &options))?;
@@ -117,6 +131,7 @@ mod tests {
     use lukisan::png::{PngFormat, PngOptions};
 
     use super::*;
+    use crate::codec::encode_png_fast_packed;
     use crate::codec::tests::{page, pixels};
 
     /// Lines on white, stored without compression.
@@ -160,12 +175,24 @@ mod tests {
         let source = line_art(PngFormat::Gray);
         let before = pixels(&open_bytes(source.clone()).unwrap());
         for is_flat in [false, true] {
-            let small = optimize_page(source.clone(), 0, true, is_flat).unwrap();
+            let small = optimize_page(source.clone(), 0, Colors::Gray, is_flat).unwrap();
             assert!(small.len() < source.len());
             let image = open_bytes(small).unwrap();
             assert_eq!(image.mode(), "L");
             assert!(pixels(&image) == before);
         }
+    }
+
+    #[test]
+    fn a_packed_page_stays_packed() {
+        let image = open_bytes(line_art(PngFormat::Gray)).unwrap();
+        let source = encode_png_fast_packed(&image).unwrap();
+        let small = optimize_page(source.clone(), 0, Colors::Packed, false).unwrap();
+        assert!(small.len() < source.len());
+        // The bits for each pixel and the kind of colors.
+        assert_eq!(small[24..26], source[24..26]);
+        assert!(small[24] < 8);
+        assert!(pixels(&open_bytes(small).unwrap()) == pixels(&open_bytes(source).unwrap()));
     }
 
     #[test]

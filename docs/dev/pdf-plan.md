@@ -179,15 +179,27 @@ its colors. It keeps the smallest one. That was more than half of the time for m
 
 - Pages with few shades only get `None`. It was the smaller one for all 29 scans, and one page of a novel got
   3.5% larger. A page has few shades if the five most common ones are on 90% of it.
-- So do pages that are saved with up to 16 shades, also with photos. Those took a third less time and got 1%
-  larger. With the up to 64 shades of `--bits auto` some got a quarter larger, so those get both.
+- So do pages that are saved with up to 16 shades, also with photos. With the up to 64 shades of `--bits auto` some
+  got a quarter larger, so those get both.
+- Such a page is already packed in as few bits as it needs. `oxipng` would try it with 8 bits too, which never was
+  smaller. Without that, scans take 40 to 47% less CPU time than in the table, and are 0.1 to 0.3% larger.
 - The rows of turned scans in black and white are copied where they can be.
 
-Two ideas are left:
+The page is still saved as a fast PNG that `oxipng` has to read again. Giving it the pixels with its `RawImage` only
+took 2 to 9% less CPU time, and gray pages with photos got 1% larger, as the fast PNG is the smaller one for some.
+So that stays.
 
-1. **Do not encode twice.** The page is saved as a fast PNG that `oxipng` has to read again, which is 5 to 10%.
-   `lukisan` has to take pixels for that.
-2. **Find out what needs the memory.** Five pages in color took 1.9 GB with four threads.
+### memory
+
+A whole book with a PDF of 392 MB takes up to 2.9 GB with four threads on macOS:
+
+- About half is memory that is free again, but that macOS keeps for the next page. With `MallocLargeCache=0` it is
+  1.5 GB, and takes a tenth longer.
+- 540 MB is the PDF with its changes, and a copy of it without the scans. Both stay until the last page.
+- While it starts, there also is the PDF as it was. It is no longer copied once more after reading it.
+- `hayro` makes each image four bytes for each pixel, also in gray. That is 220 MB for one of 6215x8881.
+- A page of text in color took twice as much as it needed, as its pixels had to grow. Eight of them now need 0.3 GB
+  with one thread, and not 0.9 GB.
 
 Choosing the shades is only 6% for 1050 DPI, and not worth a change. The filter for smaller files with
 `nmanga optimize` is not a part of this, as it is meant to take longer.
