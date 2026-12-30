@@ -326,12 +326,14 @@ impl Painter {
             // One that cannot be read is an error when there is text with it.
             stack.map_or(0.0, |stack| stack[0].unit(unit, style))
         };
-        let mut styles = style::styles(&document, &sheets.rules, view, &measure)?;
+        // `vw` and `vh` are parts of a page without its margins, but `@media` is about all of it.
+        let room = inside.unwrap_or(view);
+        let mut styles = style::styles(&document, &sheets.rules, room, &measure)?;
         style::say(&mut document, &styles, &self.language);
         let letters = style::first_letters(&document, &sheets.rules, &styles);
         if !letters.is_empty() {
             document = document.split(letters);
-            styles = style::styles(&document, &sheets.rules, view, &measure)?;
+            styles = style::styles(&document, &sheets.rules, room, &measure)?;
         }
         style::lift(&mut document, &mut styles);
         let document = &document;
@@ -349,7 +351,7 @@ impl Painter {
             language: &self.language,
             flows: inside.is_some(),
         };
-        let (width, height) = inside.unwrap_or(view);
+        let (width, height) = room;
         let view = if vertical {
             (height, width)
         } else {

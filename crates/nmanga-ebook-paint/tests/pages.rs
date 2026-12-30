@@ -2504,3 +2504,18 @@ fn sticky_boxes_keep_away_from_the_edges_of_a_page() {
     let error = error.map(|error| error.to_string());
     assert!(error.is_some_and(|error| error.contains("`position: sticky` in a line")));
 }
+
+#[test]
+fn a_part_of_the_view_is_without_the_margins_of_paper() {
+    // There are 200x100 inside of them.
+    let pages = flow(
+        "body { margin: 0 } p { margin-left: 50vw } div { height: 50vh }",
+        "<div/><p>a</p>",
+    );
+    let word = &pages.unwrap()[0].words[0];
+    assert_eq!((word.x, word.y), (125.0, 75.0));
+    let image = "<img src='a.png' style='max-width: 100%; max-height: 100%'/>";
+    let css = "body { margin: 0 } div { display: flex; height: 100vh; justify-content: center; align-items: center }";
+    let pages = flow(css, &format!("<div>{image}</div><p>a</p>")).unwrap();
+    assert_eq!(pages.len(), 2);
+}
