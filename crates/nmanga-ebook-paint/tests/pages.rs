@@ -370,7 +370,6 @@ fn a_page_says_what_it_cannot_draw() {
             "<p/>",
             "`width: calc(1px + 2px)`",
         ),
-        ("p { writing-mode: tb-lr }", "<p/>", "`writing-mode: tb-lr`"),
         (
             "p { -webkit-writing-mode: vertical-rl }",
             "<p/>",
@@ -1132,6 +1131,47 @@ fn the_first_letter_can_have_its_own_look() {
     let css = "p { height: auto } p::first-letter { float: left; font-size: 40px; line-height: 40px; width: 90px }";
     let expected = "一 0,0 40x40; 二 40,5; 三 50,5; 四 40,25; 五 0,45";
     assert_eq!(places(css, "<p>一二三<br/>四<br/>五</p>"), expected);
+}
+
+#[test]
+fn values_can_be_said_in_other_ways() {
+    for (value, expected) in [
+        ("hsl(0 100% 50%)", RED),
+        ("hsla(240deg, 100%, 50%, 1)", BLUE),
+        ("hwb(240 0% 0%)", BLUE),
+        ("lab(100 0 0)", WHITE),
+        ("oklch(1 0 none)", WHITE),
+        ("color(srgb 1 0 0)", RED),
+    ] {
+        check(
+            &format!("body {{ background: {value} }}"),
+            "",
+            &[(50, 50, expected)],
+        );
+    }
+    // The page is 100x100.
+    for (css, expected) in [
+        ("p { margin-left: 10vmin }", "一 10,5"),
+        ("p { margin-left: 10svw }", "一 10,5"),
+        (
+            "p { text-align: right } p { text-align: match-parent }",
+            "一 0,5",
+        ),
+        (
+            "body { text-align: right } p { text-align: match-parent }",
+            "一 90,5",
+        ),
+        ("p { display: inline flow-root }", "一 0,5"),
+    ] {
+        assert_eq!(places(css, "<p>一</p>"), expected, "{css}");
+    }
+    let css = "i { float: left; width: 20px; height: 30px } p { height: auto; display: flow-root }";
+    assert_eq!(places(css, "<i/><p>一</p>"), "一 20,5");
+    assert_eq!(places(css, "<p><i/>一</p><p>二</p>"), "一 20,5; 二 0,35");
+    assert_eq!(
+        places("body { writing-mode: tb-lr }", "<p>一</p>"),
+        "一 5,0"
+    );
 }
 
 #[test]

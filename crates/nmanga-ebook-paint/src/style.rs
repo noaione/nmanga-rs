@@ -27,6 +27,12 @@ pub enum Unit {
     /// A hundredth of the width of the page.
     Vw,
     Vh,
+    /// The same along a line of text, and across it.
+    Vi,
+    Vb,
+    /// Of its shorter side, and of the longer one.
+    Vmin,
+    Vmax,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +67,12 @@ impl Length {
                 Unit::Rem => units.rem,
                 Unit::Vw => units.view.0 / 100.0,
                 Unit::Vh => units.view.1 / 100.0,
+                Unit::Vi if units.vertical => units.view.1 / 100.0,
+                Unit::Vi => units.view.0 / 100.0,
+                Unit::Vb if units.vertical => units.view.0 / 100.0,
+                Unit::Vb => units.view.1 / 100.0,
+                Unit::Vmin => units.view.0.min(units.view.1) / 100.0,
+                Unit::Vmax => units.view.0.max(units.view.1) / 100.0,
             })
     }
 }
@@ -69,6 +81,7 @@ struct Units {
     em: f64,
     rem: f64,
     view: (f64, f64),
+    vertical: bool,
 }
 
 /// `None` is `auto`, or `none` for a largest size.
@@ -148,6 +161,7 @@ words! {
     Display {
         "none" None,
         "block" Block,
+        "flow-root" FlowRoot,
         "inline" Inline,
         "inline-block" InlineBlock,
         "list-item" ListItem,
@@ -1153,7 +1167,13 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
             });
         }
 
-        let units = |em| Units { em, rem, view };
+        let vertical = style.is_vertical();
+        let units = |em| Units {
+            em,
+            rem,
+            view,
+            vertical,
+        };
         let size = Length::compute(style.font_size, &units(around.em()));
         // Browsers make text that is `monospace` and nothing else smaller if no rule says its size.
         let times = match (is_monospace(&around), is_monospace(&style)) {
@@ -1171,6 +1191,7 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
             em: style.em(),
             rem,
             view,
+            vertical,
         };
         style.compute(&units);
         // What is out of the flow is a block, and so is the root.
@@ -1222,6 +1243,7 @@ pub fn first_letters(document: &Document, rules: &[Rule], styles: &Styles) -> Ve
         let has_lines = matches!(
             style.display,
             Display::Block
+                | Display::FlowRoot
                 | Display::ListItem
                 | Display::InlineBlock
                 | Display::Cell

@@ -528,7 +528,7 @@ impl<'a> Layout<'a> {
         style.position != Position::Absolute
             && matches!(
                 style.display,
-                Display::Block | Display::ListItem | Display::Table
+                Display::Block | Display::FlowRoot | Display::ListItem | Display::Table
             )
     }
 
@@ -1185,7 +1185,7 @@ impl<'a> Layout<'a> {
             || node == 0
             || self.is_replaced(node)
             || is_table(style.display)
-            || style.display == Display::InlineBlock
+            || matches!(style.display, Display::FlowRoot | Display::InlineBlock)
     }
 
     /// Everything in a box that keeps its floats and margins in.

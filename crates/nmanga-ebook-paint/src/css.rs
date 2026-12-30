@@ -9,6 +9,7 @@ use cssparser::{
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
     parse_important,
 };
+use vello_cpu::color::{Srgb, parse_color};
 
 use crate::doc::{Document, Element};
 use crate::style::{
@@ -631,20 +632,16 @@ fn later(name: &str, text: &str) -> Option<Action> {
     let functions = [
         "calc(",
         "clamp(",
-        "color(",
         "color-mix(",
+        "contrast-color(",
         "env(",
+        // Such as `rgb(from red r g b)`.
+        "(from ",
         "gradient(",
-        "hsl(",
-        "hsla(",
-        "hwb(",
-        "lab(",
-        "lch(",
+        "light-dark(",
         "matrix3d(",
         "max(",
         "min(",
-        "oklab(",
-        "oklch(",
         "rotate3d(",
         "url(",
         "var(",
@@ -664,6 +661,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
                 "flow-root",
                 "grid",
                 "inline",
+                "list-item",
             ];
             word.starts_with("ruby") || {
                 let word = word.strip_prefix("inline-").unwrap_or(word);
@@ -686,12 +684,10 @@ fn later(name: &str, text: &str) -> Option<Action> {
         // Any other word can be the name of a style.
         "list-style-type" | "list-style" => words.next().is_some(),
         "text-transform" => has(&["full-size-kana"]),
-        "text-align" => has(&["match-parent"]),
-        "writing-mode" => has(&["tb-lr"]),
         "text-combine-upright" => has(&["digits"]),
         "ruby-position" => has(&["inter-character"]),
         "text-decoration" | "text-decoration-line" => {
-            has(&["dashed", "dotted", "double", "wavy", "from-font"]) || has(&["blink"])
+            has(&["dashed", "dotted", "double", "wavy", "from-font"])
         }
         // Words for a size, such as `fit-content`.
         _ if name.ends_with("width") || name.ends_with("height") => {
@@ -701,7 +697,8 @@ fn later(name: &str, text: &str) -> Option<Action> {
     };
     // Units that a browser knows, but that nothing here has a size for.
     let units = [
-        "ch", "cap", "ic", "lh", "rlh", "vb", "vi", "vmax", "vmin", "ex",
+        "ch", "cap", "ex", "ic", "lh", "rch", "rcap", "rex", "ric", "rlh", "cqb", "cqh", "cqi",
+        "cqmax", "cqmin", "cqw",
     ];
     let odd = lower.split([' ', ',', '(', ')']).any(|part| {
         let unit = part.trim_start_matches(|c: char| c.is_ascii_digit() || "+-.".contains(c));
@@ -800,6 +797,8 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
             "inherit" => Wide::Inherit,
             "initial" => Wide::Initial,
             "unset" => Wide::Unset,
+            // Text only goes from the left to the right, so its start is the same everywhere.
+            "match-parent" if name == "text-align" => Wide::Inherit,
             _ => return Err(input.new_error_for_next_token::<()>()),
         })
     });
@@ -981,7 +980,7 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
 
 fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
     Ok(match name {
-        "display" => Set::Display(word(input, Display::parse)?),
+        "display" => Set::Display(display(input)?),
         "border-collapse" => Set::BorderCollapse(word(input, Collapse::parse)?),
         "border-spacing" => {
             let across = not_negative(input)?;
@@ -1138,6 +1137,8 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
             // The names from SVG.
             "lr" | "lr-tb" => Some(WritingMode::Horizontal),
             "tb" | "tb-rl" => Some(WritingMode::Vertical),
+            // Only in old browsers.
+            "tb-lr" => Some(WritingMode::VerticalLeft),
             _ => WritingMode::parse(word),
         })?),
         "text-orientation" => Set::TextOrientation(word(input, |word| match word {
@@ -1168,6 +1169,40 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
                 _ => Set::Widows(lines),
             }
         }
+        _ => return Err(input.new_error_for_next_token()),
+    })
+}
+
+fn display(input: &mut Parser) -> Parsed<Display> {
+    let mut words = vec![word(input, |word| Some(word.to_owned()))?];
+    if input.is_exhausted()
+        && let Some(found) = Display::parse(&words[0])
+    {
+        return Ok(found);
+    }
+    while !input.is_exhausted() {
+        words.push(word(input, |word| Some(word.to_owned()))?);
+    }
+    // In any order: how it is next to others, how what is in it is, and whether it has a marker.
+    let mut take = |name: &str| {
+        let at = words.iter().position(|word| word == name);
+        at.map(|at| words.remove(at)).is_some()
+    };
+    let (block, inline, item) = (take("block"), take("inline"), take("list-item"));
+    let inside = match words.as_slice() {
+        [] => "flow",
+        [one] => one.as_str(),
+        _ => return Err(input.new_error_for_next_token()),
+    };
+    Ok(match (block, inline, item, inside) {
+        (_, false, false, "flow") => Display::Block,
+        (_, false, true, "flow") => Display::ListItem,
+        (_, false, false, "flow-root") => Display::FlowRoot,
+        (_, false, false, "table") => Display::Table,
+        (false, true, false, "flow") => Display::Inline,
+        (false, true, false, "flow-root") => Display::InlineBlock,
+        (false, true, false, "table") => Display::InlineTable,
+        (false, _, false, "ruby") => Display::Ruby,
         _ => return Err(input.new_error_for_next_token()),
     })
 }
@@ -1233,9 +1268,16 @@ fn length(input: &mut Parser) -> Parsed<Length> {
                 "q" => (Unit::Px, 96.0 / 101.6),
                 "em" => (Unit::Em, 1.0),
                 "rem" => (Unit::Rem, 1.0),
-                "vw" => (Unit::Vw, 1.0),
-                "vh" => (Unit::Vh, 1.0),
-                _ => return Err(input.new_error_for_next_token()),
+                // A page has no bars that come and go, so it is as large as it is at least and at most.
+                unit => match unit.strip_prefix(['s', 'l', 'd']).unwrap_or(unit) {
+                    "vw" => (Unit::Vw, 1.0),
+                    "vh" => (Unit::Vh, 1.0),
+                    "vi" => (Unit::Vi, 1.0),
+                    "vb" => (Unit::Vb, 1.0),
+                    "vmin" => (Unit::Vmin, 1.0),
+                    "vmax" => (Unit::Vmax, 1.0),
+                    _ => return Err(input.new_error_for_next_token()),
+                },
             };
             Some(Length {
                 value: f64::from(value) * times,
@@ -1315,6 +1357,8 @@ fn color(input: &mut Parser) -> Parsed<Color> {
         return Ok(color);
     }
     let alpha = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    input.skip_whitespace();
+    let start = input.position();
     match input.next()?.clone() {
         Token::Hash(digits) | Token::IDHash(digits) => {
             let (r, g, b, a) = parse_hash_color(digits.as_bytes())
@@ -1345,6 +1389,23 @@ fn color(input: &mut Parser) -> Parsed<Color> {
                 }
                 Ok(Color::Rgba(color))
             })
+        }
+        Token::Function(name) => {
+            let known = [
+                "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
+            ];
+            if !known.contains(&name.to_ascii_lowercase().as_str()) {
+                return Err(input.new_error_for_next_token());
+            }
+            input.parse_nested_block(|input| {
+                rest(input);
+                Ok(())
+            })?;
+            let found = parse_color(&input.slice_from(start).to_ascii_lowercase());
+            let found = found.map_err(|_| input.new_error_for_next_token())?;
+            Ok(Color::Rgba(
+                found.to_alpha_color::<Srgb>().to_rgba8().to_u8_array(),
+            ))
         }
         _ => Err(input.new_error_for_next_token()),
     }
@@ -1501,12 +1562,15 @@ fn lines(input: &mut Parser) -> Parsed<[bool; 3]> {
         return Ok([false; 3]);
     }
     let mut lines = [false; 3];
+    let mut any = false;
     while !input.is_exhausted() {
+        any = true;
         let at = word(input, |word| match word {
             "underline" => Some(Some(0)),
             "overline" => Some(Some(1)),
             "line-through" => Some(Some(2)),
-            "solid" => Some(None),
+            // No browser does the second one.
+            "solid" | "blink" => Some(None),
             _ => None,
         });
         match at {
@@ -1515,7 +1579,7 @@ fn lines(input: &mut Parser) -> Parsed<[bool; 3]> {
             Err(error) => return Err(error),
         }
     }
-    match lines.contains(&true) {
+    match any {
         true => Ok(lines),
         false => Err(input.new_error_for_next_token()),
     }
