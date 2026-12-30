@@ -14,7 +14,7 @@ use usvg::{FontData, FontFamily, FontKey, FontResolver};
 use vello_cpu::kurbo::BezPath;
 
 use crate::css::{FontFace, Source};
-use crate::style::{FontStyle, Style};
+use crate::style::{FontStyle, FontUnit, LineHeight, Style};
 use crate::{Files, PaintError, open};
 
 /// What has the characters that text fonts do not, such as arrows and stars.
@@ -60,6 +60,7 @@ pub struct Face {
     underline: (f64, f64),
     strike: (f64, f64),
     x_height: f64,
+    cap_height: Option<f64>,
 }
 
 /// Letters that are made bold or slanted, as browsers do for a font without such ones.
@@ -165,6 +166,10 @@ impl Face {
             underline: decoration(underline, (-0.1, 0.05)),
             strike: decoration(strike, (0.3, 0.05)),
             x_height: x_height.map_or(0.5, of),
+            cap_height: metrics
+                .cap_height
+                .map(|cap| of(cap.to_f64()))
+                .filter(|&cap| cap > 0.0),
             fake: Fake::default(),
             name: String::new(),
             index: 0,
@@ -219,6 +224,34 @@ impl Face {
             descent: descent.round(),
             gap: gap.max(0.0).round(),
             x_height: self.x_height * size,
+        }
+    }
+
+    /// How long one of a unit is that comes from the font.
+    pub fn unit(&self, unit: FontUnit, style: &Style) -> f64 {
+        let em = style.em();
+        let wide = |letter: char| {
+            let glyphs = self
+                .has(letter)
+                .then(|| self.shape(letter.encode_utf8(&mut [0; 4]), em, true));
+            let glyphs = glyphs.and_then(Result::ok);
+            glyphs.map(|glyphs| glyphs.iter().map(|glyph| glyph.advance).sum())
+        };
+        match unit {
+            FontUnit::Zero => wide('0').unwrap_or(em / 2.0),
+            FontUnit::Kanji => wide('水').unwrap_or(em),
+            FontUnit::Small => self.x_height * em,
+            FontUnit::Capital => self
+                .cap_height
+                .map_or(self.metrics(em).ascent, |cap| cap * em),
+            FontUnit::Line => match style.line_height {
+                LineHeight::Normal => {
+                    let metrics = self.metrics(em);
+                    metrics.ascent + metrics.descent + metrics.gap
+                }
+                LineHeight::Times(times) => times * em,
+                LineHeight::Is(length) => length.value,
+            },
         }
     }
 

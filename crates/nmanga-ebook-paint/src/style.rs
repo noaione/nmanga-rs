@@ -34,9 +34,29 @@ pub enum Unit {
     /// Of its shorter side, and of the longer one.
     Vmin,
     Vmax,
+    /// From the font of the element, or of the root element.
+    Font(FontUnit),
+    RootFont(FontUnit),
     /// More than one of them, and not with a number.
     Calc(&'static Calc),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontUnit {
+    /// How wide a `0` is.
+    Zero,
+    /// How wide a `水` is.
+    Kanji,
+    /// How high an `x` is.
+    Small,
+    /// How high a capital letter is.
+    Capital,
+    /// How high a line is.
+    Line,
+}
+
+/// How long a unit is with the look of a node.
+pub type Measure<'a> = dyn Fn(&Document, usize, FontUnit, &Style) -> f64 + 'a;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Length {
@@ -83,15 +103,19 @@ impl Length {
                 Unit::Vb => units.view.1 / 100.0,
                 Unit::Vmin => units.view.0.min(units.view.1) / 100.0,
                 Unit::Vmax => units.view.0.max(units.view.1) / 100.0,
+                Unit::Font(unit) => (units.font)(unit, false),
+                Unit::RootFont(unit) => (units.font)(unit, true),
             })
     }
 }
 
-pub struct Units {
+pub struct Units<'a> {
     em: f64,
     rem: f64,
     view: (f64, f64),
     vertical: bool,
+    /// How long one is that comes from the font, or from the one of the root element.
+    font: &'a dyn Fn(FontUnit, bool) -> f64,
 }
 
 /// `None` is `auto`, or `none` for a largest size.
@@ -1092,7 +1116,12 @@ pub fn fix_black(all: &mut Styles) {
 pub type Styles = Vec<Option<Rc<Style>>>;
 
 /// Finds out what `rules` do to each element. They are in the order of the document.
-pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<Styles, PaintError> {
+pub fn styles(
+    document: &Document,
+    rules: &[Rule],
+    view: (f64, f64),
+    measure: &Measure,
+) -> Result<Styles, PaintError> {
     let mut all: Styles = Vec::with_capacity(document.nodes.len());
     let first = Style::default();
     let mut rem = MEDIUM;
@@ -1209,11 +1238,22 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         }
 
         let vertical = style.is_vertical();
+        let root = all
+            .first()
+            .cloned()
+            .flatten()
+            .unwrap_or_else(|| Rc::clone(&around));
+        // The size of the text and the height of a line are from those around them.
+        let font = |unit, is_root| match is_root {
+            true => measure(document, 0, unit, &root),
+            false => measure(document, node.parent.unwrap_or(0), unit, &around),
+        };
         let units = |em| Units {
             em,
             rem,
             view,
             vertical,
+            font: &font,
         };
         let size = Length::compute(style.font_size, &units(around.em()));
         // Browsers make text that is `monospace` and nothing else smaller if no rule says its size.
@@ -1228,12 +1268,25 @@ pub fn styles(document: &Document, rules: &[Rule], view: (f64, f64)) -> Result<S
         if node.parent.is_none() {
             rem = style.em();
         }
-        let units = Units {
-            em: style.em(),
+        let own = style.clone();
+        let units = |font| Units {
+            em: own.em(),
             rem,
             view,
             vertical,
+            font,
         };
+        let line = |unit, is_root| match (unit, is_root) {
+            (FontUnit::Line, _) | (_, true) => font(unit, is_root),
+            _ => measure(document, at, unit, &own),
+        };
+        style.line_height.compute(&units(&line));
+        let own = style.clone();
+        let line = |unit, is_root| match is_root && node.parent.is_some() {
+            true => font(unit, true),
+            false => measure(document, at, unit, &own),
+        };
+        let units = units(&line);
         style.compute(&units);
         // What is out of the flow is a block, and so is the root.
         let is_free = style.position == Position::Absolute || node.parent.is_none();

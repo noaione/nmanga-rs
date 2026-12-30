@@ -15,7 +15,7 @@ use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BorderStyle, BoxSizing, Break, CaptionSide, Case, Clear, Collapse, Color, Counters,
-    Display, Emphasis, Float, FontStyle, Gradient, Layers, Length, LineBreak, LineHeight,
+    Display, Emphasis, Float, FontStyle, FontUnit, Gradient, Layers, Length, LineBreak, LineHeight,
     ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes,
     RubyPosition, Say, Set, Shape, TableLayout, TextAlign, TextCombine, TextOrientation,
     TextTransform, Toward, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak,
@@ -714,16 +714,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
         }
         _ => false,
     };
-    // Units that a browser knows, but that nothing here has a size for.
-    let units = [
-        "ch", "cap", "ex", "ic", "lh", "rch", "rcap", "rex", "ric", "rlh", "cqb", "cqh", "cqi",
-        "cqmax", "cqmin", "cqw",
-    ];
-    let odd = lower.split([' ', ',', '(', ')']).any(|part| {
-        let unit = part.trim_start_matches(|c: char| c.is_ascii_digit() || "+-.".contains(c));
-        unit.len() < part.len() && units.contains(&unit)
-    });
-    if valid || odd { unsupported() } else { None }
+    if valid { unsupported() } else { None }
 }
 
 /// The property that is the same as one with `block` or `inline` if the text is horizontal, such as
@@ -1296,6 +1287,22 @@ pub fn length(input: &mut Parser) -> Parsed<Length> {
                 "em" => (Unit::Em, 1.0),
                 "rem" => (Unit::Rem, 1.0),
                 // A page has no bars that come and go, so it is as large as it is at least and at most.
+                "cqw" => (Unit::Vw, 1.0),
+                "cqh" => (Unit::Vh, 1.0),
+                "cqi" => (Unit::Vi, 1.0),
+                "cqb" => (Unit::Vb, 1.0),
+                "cqmin" => (Unit::Vmin, 1.0),
+                "cqmax" => (Unit::Vmax, 1.0),
+                "ch" => (Unit::Font(FontUnit::Zero), 1.0),
+                "ic" => (Unit::Font(FontUnit::Kanji), 1.0),
+                "ex" => (Unit::Font(FontUnit::Small), 1.0),
+                "cap" => (Unit::Font(FontUnit::Capital), 1.0),
+                "lh" => (Unit::Font(FontUnit::Line), 1.0),
+                "rch" => (Unit::RootFont(FontUnit::Zero), 1.0),
+                "ric" => (Unit::RootFont(FontUnit::Kanji), 1.0),
+                "rex" => (Unit::RootFont(FontUnit::Small), 1.0),
+                "rcap" => (Unit::RootFont(FontUnit::Capital), 1.0),
+                "rlh" => (Unit::RootFont(FontUnit::Line), 1.0),
                 unit => match unit.strip_prefix(['s', 'l', 'd']).unwrap_or(unit) {
                     "vw" => (Unit::Vw, 1.0),
                     "vh" => (Unit::Vh, 1.0),

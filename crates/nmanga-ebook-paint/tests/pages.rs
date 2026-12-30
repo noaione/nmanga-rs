@@ -1241,6 +1241,31 @@ fn a_length_can_be_calculated() {
 }
 
 #[test]
+fn a_length_can_be_from_the_font() {
+    // Letters are 10x10, and lines are 20 high.
+    let at = |css: &str| {
+        let found = places(&format!("p {{ {css} }}"), "<p>一</p>");
+        let found = found.trim_start_matches("一 ").split(',').next();
+        found.and_then(|x| x.parse::<f64>().ok()).unwrap()
+    };
+    assert_eq!(at("margin-left: 2ic"), 20.0);
+    assert_eq!(at("margin-left: 2lh"), 40.0);
+    assert_eq!(at("line-height: 15px; margin-left: 2lh"), 30.0);
+    assert_eq!(at("margin-left: 2rlh } html { line-height: 12px"), 24.0);
+    // Of the lines around it, as it is what says how high its own are.
+    assert_eq!(at("line-height: 3lh; margin-left: 1lh"), 60.0);
+    assert_eq!(at("margin-left: calc(1ic + 1lh)"), 30.0);
+    for unit in ["ch", "ex", "cap", "rch", "rex", "rcap", "ric"] {
+        let one = at(&format!("margin-left: 1{unit}"));
+        assert!(one > 0.0 && one <= 20.0, "{unit} {one}");
+        assert!(
+            (at(&format!("margin-left: 3{unit}")) - one * 3.0).abs() < 0.01,
+            "{unit}"
+        );
+    }
+}
+
+#[test]
 fn a_rule_can_go_back_to_what_is_there_without_it() {
     let css = "p { height: auto; margin: 9px; display: inline }";
     let revert = |more: &str| places(&format!("{css} {more}"), "<p>一</p><p>二</p>");

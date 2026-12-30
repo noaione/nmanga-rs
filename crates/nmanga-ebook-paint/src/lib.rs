@@ -18,8 +18,9 @@ pub use crate::paint::{MAX_SIDE, Scale};
 
 use crate::css::{FontFace, Item, Rule};
 use crate::doc::Document;
-use crate::font::Fonts;
+use crate::font::{Fonts, TextKind};
 use crate::layout::{Around, Fragment, Layout};
+use crate::style::{FontUnit, Style};
 
 /// How deep style sheets can import others.
 const MAX_IMPORTS: usize = 8;
@@ -314,12 +315,21 @@ impl Painter {
         }
         sheets.of_document(&document, path)?;
         let mut document = style::generate(document, &sheets.rules);
-        let mut styles = style::styles(&document, &sheets.rules, view)?;
+        let measure = |document: &Document, node: usize, unit: FontUnit, style: &Style| {
+            let kind = TextKind {
+                language: document.language(node).unwrap_or(&self.language),
+                flows: inside.is_some(),
+            };
+            let stack = self.fonts.stack(style, kind, &sheets.faces, files);
+            // One that cannot be read is an error when there is text with it.
+            stack.map_or(0.0, |stack| stack[0].unit(unit, style))
+        };
+        let mut styles = style::styles(&document, &sheets.rules, view, &measure)?;
         style::say(&mut document, &styles, &self.language);
         let letters = style::first_letters(&document, &sheets.rules, &styles);
         if !letters.is_empty() {
             document = document.split(letters);
-            styles = style::styles(&document, &sheets.rules, view)?;
+            styles = style::styles(&document, &sheets.rules, view, &measure)?;
         }
         let document = &document;
         if self.fix_black {
