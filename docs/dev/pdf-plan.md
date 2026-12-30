@@ -201,5 +201,3 @@ Findings from reviewing the `hayro` rendering and B&W scan changes:
   turned B&W scan stored in 8-bit gray goes through bilinear mixing in `below.rs` instead of nearest-neighbor.
 - **`are_few_shades` only checks `0` and `255`.** A two-tone scan with `--no-fix-black` or gray stencil ink
   is not treated as line art when ink covers 2% or more of the page.
-- **`turned()` can copy more bilevel runs.** Applying `closest` before `is_still` lets tilted B&W runs take
-  the `copy_from_slice` path whenever the rounded offset does not change across the run.

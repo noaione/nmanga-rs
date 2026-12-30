@@ -220,15 +220,17 @@ fn turned(
 ) -> Option<Vec<u8>> {
     /// Of a mix.
     const ALL: f64 = 256.0;
-    let closest = |part: u32| {
+    // The pixel that this is in is the closest one, and nothing is left to mix. Those next to each other can
+    // be copied at once then.
+    let (middle, all) = if is_bilevel { (0.0, 0.0) } else { (0.5, ALL) };
+    let is_outside = |at: f64, length: usize| {
         if is_bilevel {
-            (part + 128) / 256 * 256
+            at < 0.0 || at >= length as f64
         } else {
-            part
+            // A pixel that the image only touches by rounding is not a part of it.
+            at < -0.996 || at > length as f64 - 0.004
         }
     };
-    // A pixel that the image only touches by rounding is not a part of it.
-    let is_outside = |at: f64, length: usize| at < -0.996 || at > length as f64 - 0.004;
     let [right_x, right_y, down_x, down_y, start_x, start_y] = place.inverse().as_coeffs();
     // Parts of a scan can have a bit more pixels than the page. Leaving out one of 100 cannot be seen.
     let most = if is_bilevel { 1.01 } else { 1.001 };
@@ -240,9 +242,9 @@ fn turned(
     let mut page = vec![u8::MAX; across * down];
     for (y, row) in page.chunks_exact_mut(across).enumerate() {
         // Of the middle of a pixel, from the middle of the first one in the image.
-        let middle = y as f64 + 0.5;
-        let from_x = right_x * 0.5 + down_x * middle + start_x - 0.5;
-        let from_y = right_y * 0.5 + down_y * middle + start_y - 0.5;
+        let row_middle = y as f64 + 0.5;
+        let from_x = right_x * 0.5 + down_x * row_middle + start_x - middle;
+        let from_y = right_y * 0.5 + down_y * row_middle + start_y - middle;
         let mut x = 0;
         while x < across {
             let (at_x, at_y) = (from_x + right_x * x as f64, from_y + right_y * x as f64);
@@ -262,7 +264,7 @@ fn turned(
             };
             let (above, below) = (line(top), line(top + 1.0));
             let mix = |part: f64, step: f64, at: usize| {
-                ((part + step * at as f64) * ALL).round().clamp(0.0, ALL) as u32
+                ((part + step * at as f64) * all).round().clamp(0.0, all) as u32
             };
             // Those at the sides have only one neighbour, or none.
             let inside = |at: f64| at.clamp(0.0, run as f64) as usize;
@@ -280,8 +282,8 @@ fn turned(
                 out[at] = mixed(
                     light,
                     [above[l], above[r], below[l], below[r]],
-                    closest(mix(part_x, right_x - 1.0, at)),
-                    closest(mix(part_y, right_y, at)),
+                    mix(part_x, right_x - 1.0, at),
+                    mix(part_y, right_y, at),
                 );
             }
             if first == last {
@@ -309,8 +311,8 @@ fn turned(
                 out[at] = mixed(
                     light,
                     [above[at], above[at + 1], below[at], below[at + 1]],
-                    closest(((first_x + step * step_x) >> 16).clamp(0, 256) as u32),
-                    closest(((first_y + step * step_y) >> 16).clamp(0, 256) as u32),
+                    ((first_x + step * step_x) >> 16).clamp(0, 256) as u32,
+                    ((first_y + step * step_y) >> 16).clamp(0, 256) as u32,
                 );
             }
         }
@@ -371,9 +373,9 @@ mod tests {
             turned(&[0, 255], [2, 1], place, [2, 1], is_bilevel).unwrap()
         };
         assert_eq!(half(false, 0.5), [0, 188]);
-        // Black and white stay that.
+        // Black and white stay that, and the middle of the first pixel is not on the image in the last one.
         assert_eq!(half(true, 0.4), [0, 255]);
-        assert_eq!(half(true, 0.6), [0, 0]);
+        assert_eq!(half(true, 0.6), [255, 0]);
         assert!(on(Affine::rotate(0.5)).is_none());
         assert!(on(Affine::scale(0.5)).is_none());
         assert!(on(Affine::FLIP_X).is_none());
