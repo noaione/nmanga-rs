@@ -532,18 +532,20 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 
 ### what it found
 
-Updated on 2026-12-31 after fixing Ubuntu CI fonts, `viewBox`-only SVG backgrounds, mixed `content` images, full
-`::first-line` shaping/heights/variables/nesting, `initial-letter` raise/sink/indent, sliced inline backgrounds, inline
-`position: relative` containing blocks for `absolute` children, `bi2` split-inline relative offsets, static
-`font-stretch` matching, `::marker` height/SVG sizing, and `no-repeat` backgrounds on continuation pages. Of 229 pages,
-**168** match Chrome Headless Shell 147 (up from 150 of 229, and 97 of 217 originally), **0** hang, **0** crash, and
-**1** is refused (`wm-table`). All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly
-refused).
+Updated on 2026-12-31 after fixing Ubuntu CI (`fonts-noto-cjk` + missing CJK glyphs in `square.ttf`), `viewBox`-only
+SVG backgrounds, mixed `content` images, full `::first-line` shaping/heights/variables/nesting, `initial-letter`
+raise/sink/indent, `drop-fl` color override, sliced inline backgrounds, inline `position: relative` containing blocks
+for `absolute` children, `bi2` split-inline relative offsets, static `font-stretch` matching, `pwid` spacing trim,
+`outline: auto` focus ring, `<details><summary>` disclosure triangle, `petite-caps` fallback to `smcp`, `::marker`
+height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 229 pages, **170** match Chrome Headless
+Shell 147 (up from 150 of 229, and 97 of 217 originally), **0** hang, **0** crash, and **1** is refused (`wm-table`).
+All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly refused).
 
 #### fixed
 
-- **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` so the 11 CJK-dependent
-  `nmanga-ebook-paint` tests pass on `ubuntu-26.04` (needs push to verify on GitHub Actions).
+- **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` and added the missing test glyphs
+  (`六七八九十えしやつゃォオカケツヶ１ＡＢ`) to `crates/nmanga-ebook-paint/tests/square.py` / `square.ttf` so all 82
+  `nmanga-ebook-paint` tests use exact `square.ttf` metrics on `ubuntu-26.04` (needs push to verify on GitHub Actions).
 - **Hangs and crashes:** `tab-in-code`, `tabs-past`, `tab-1000`, `nth-of`, `nesting-lists`, and `shadow-inset`
   (`vello_common` blur/pad clamp). `vertical-tall` and `vertical-wide` now refuse with an error instead of silently
   cutting text off.
@@ -574,20 +576,24 @@ refused).
   boxes act as containing blocks for `position: absolute` children (`rel-abs` 0/0, `rel-abs2` 0/0, `rel-inline`
   359 px); split-inline `position: relative` offsets inner blocks (`bi2` 2 px / 0 words); block-inside-inline keeps
   sibling text on the same line (`bi`, `bi-bg`, `bi-before`, `bi-plain`); `border-radius` on images with padding clips
-  at the image (`rad-img`); `outline: auto` and inline `outline` (`ol-inline`, `ol-nested`); `paint-order: stroke fill`
-  (`stroke`); `background-attachment: fixed` (`bgfix`); `font-size-adjust` metrics and `from-font` (`ff-adjust`);
-  `font-variant` multi-keyword shorthand (`ff-short`, `ff-combo`); Skia `wght` axis scale guard (`ff-var`).
+  at the image (`rad-img`); `outline: auto` draws a 2 px rounded focus ring straddling the box edge (`ol-auto` 0/0),
+  and inline `outline` (`ol-inline`, `ol-nested`); `<details><summary>` draws a path disclosure triangle (`details`
+  1454 → 934 px); `drop-fl` keeps `::first-letter` blue under `::first-line { color: red }` (0 px); `pwid` disables
+  `text-spacing-trim` (`ff-ja` 0/0); `petite-caps` / `all-petite-caps` fall back to `smcp` / `c2sc` (`ff-petite`
+  1412 → 285 px); `paint-order: stroke fill` (`stroke`); `background-attachment: fixed` (`bgfix`); `font-size-adjust`
+  metrics and `from-font` (`ff-adjust`); `font-variant` multi-keyword shorthand (`ff-short`, `ff-combo`); Skia `wght`
+  axis scale guard (`ff-var`).
 
 #### still open
 
 | what | pages |
 | --- | --- |
-| `initial-letter` minor ~1 px cap-height/width difference vs Georgia (`il-*`, `il-v`), and small-caps synthesis vertical offset (`fl-caps`, `fl2`, `ff-petite`, `ff-allsmall`). | `il-*`, `fl2`, `fl-caps`, `ff-petite`, `ff-allsmall` |
+| `initial-letter` minor ~1 px cap-height/width difference vs Georgia (`il-*`, `il-v`), and small-caps height/width differences (`fl-caps`, `fl2`, `ff-petite`, `ff-allsmall`). | `il-*`, `fl2`, `fl-caps`, `ff-petite`, `ff-allsmall` |
 | Ruby vertical headroom differs from Chrome 147 by ~6 px on `line-height: normal` paragraphs (`ru-*`, kept as-is to preserve the 99.7% real-novel match), `ruby-position: inter-character` differs because Chrome 147 lacks it, and `ruby-merge` does not visually merge yet. | `ru-*` |
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
-| `rel-inline` is off by +8.9 px (`right: 0` on multi-line `position: relative` inline), `sh-inline` has a small 260 px shadow difference, and `marker` (`four`) is off by -3.1 px. | `rel-inline`, `sh-inline`, `marker` |
+| `rel-inline` is off by +8.9 px (`right: 0` on multi-line `position: relative` inline), `sh-inline` has a small 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
 | `box-shadow` clipping across cut edges on page breaks (`shadow`, `vertical-novel`). | `shadow`, `vertical-novel` |
-| `<details>` disclosure triangle (default `"Details"` label is intentionally omitted per `closed_details_hides_its_content`), `ol-auto` (2714 px), `ff-ja` (753 px), `balance` (751 px), `shape-inset` (490 px), and `wm-table` (vertical `display: table-cell` still refused per `a_page_says_what_it_cannot_draw`). | `details`, `ol-auto`, `ff-ja`, `balance`, `shape-inset`, `wm-table` |
+| `<details>` default `"Details"` label (intentionally omitted per `closed_details_hides_its_content`), `balance` (751 px; UA-defined), `shape-inset` (490 px), and `wm-table` (vertical `display: table-cell` still refused per `a_page_says_what_it_cannot_draw`). | `details`, `balance`, `shape-inset`, `wm-table` |
 
 ## open questions
 
