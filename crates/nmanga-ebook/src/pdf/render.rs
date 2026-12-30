@@ -727,7 +727,8 @@ impl Renderer {
             });
         let scan = match &self.tops {
             Some(tops) if stored.is_none() && plan.is_below => {
-                only_scan(page, &settings, transform, size).zip(tops.pages().get(place))
+                only_scan(page, &settings, transform, size, plan.is_bilevel)
+                    .zip(tops.pages().get(place))
             }
             _ => None,
         };

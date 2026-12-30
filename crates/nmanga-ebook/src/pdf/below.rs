@@ -14,12 +14,13 @@ use hayro::vello_cpu::kurbo::{Affine, Rect};
 use nmanga_image::light::{decoded, encoded};
 
 /// The only image of a page in gray, with white around it. None if it has colors, needs more than turning
-/// it a bit, or if something on top is not simply painted over it.
+/// it a bit, or if something on top is not simply painted over it. One with `is_bilevel` has only two shades.
 pub(super) fn only_scan<'a>(
     page: &'a Page<'a>,
     settings: &InterpreterSettings,
     transform: Affine,
     size: [u16; 2],
+    is_bilevel: bool,
 ) -> Option<Vec<u8>> {
     let visible = Rect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]));
     let cache = InterpreterCache::new();
@@ -33,7 +34,7 @@ pub(super) fn only_scan<'a>(
     } = found
         .scan
         .filter(|_| found.images == 1 && !found.is_mixed)?;
-    turned(&pixels, from, place, size.map(usize::from))
+    turned(&pixels, from, place, size.map(usize::from), is_bilevel)
 }
 
 struct Scan {
@@ -120,6 +121,9 @@ impl Device<'_> for Below {
 /// The pixels of an image on a white page. Between them their light is mixed. None if they would get smaller,
 /// or are turned so far that this is slow.
 ///
+/// With `is_bilevel` the closest pixel is taken instead. New shades would only make lines soft, and the file
+/// much larger.
+///
 /// A page that was scanned a bit crooked is turned by less than a degree. Then more than 50 pixels next to
 /// each other come from the same two rows of the image, and those can be mixed at once.
 fn turned(
@@ -127,9 +131,17 @@ fn turned(
     [width, height]: [usize; 2],
     place: Affine,
     [across, down]: [usize; 2],
+    is_bilevel: bool,
 ) -> Option<Vec<u8>> {
     /// Of a mix.
     const ALL: f64 = 256.0;
+    let closest = |part: u32| {
+        if is_bilevel {
+            (part + 128) / 256 * 256
+        } else {
+            part
+        }
+    };
     // A pixel that the image only touches by rounding is not a part of it.
     let is_outside = |at: f64, length: usize| at < -0.996 || at > length as f64 - 0.004;
     let [right_x, right_y, down_x, down_y, start_x, start_y] = place.inverse().as_coeffs();
@@ -181,8 +193,8 @@ fn turned(
                 out[at] = mixed(
                     light,
                     [above[l], above[r], below[l], below[r]],
-                    mix(part_x, right_x - 1.0, at),
-                    mix(part_y, right_y, at),
+                    closest(mix(part_x, right_x - 1.0, at)),
+                    closest(mix(part_y, right_y, at)),
                 );
             }
             if first == last {
@@ -210,8 +222,8 @@ fn turned(
                 out[at] = mixed(
                     light,
                     [above[at], above[at + 1], below[at], below[at + 1]],
-                    ((first_x + step * step_x) >> 16).clamp(0, 256) as u32,
-                    ((first_y + step * step_y) >> 16).clamp(0, 256) as u32,
+                    closest(((first_x + step * step_x) >> 16).clamp(0, 256) as u32),
+                    closest(((first_y + step * step_y) >> 16).clamp(0, 256) as u32),
                 );
             }
         }
@@ -254,7 +266,7 @@ mod tests {
     #[test]
     fn pixels_are_copied_or_mixed() {
         let image = [0, 100, 200, 50, 150, 250];
-        let on = |place| turned(&image, [3, 2], place, [4, 3]);
+        let on = |place| turned(&image, [3, 2], place, [4, 3], false);
         // A rounding error does not add a row or column.
         for off in [0.0, 1e-9, -1e-9] {
             let page = on(Affine::translate((off, 1.0 + off))).unwrap();
@@ -265,8 +277,14 @@ mod tests {
         assert_eq!(page[..4], [0, 71, 160, 200]);
         assert_eq!(page[4..8], [34, 96, 186, 227]);
         // Half of the light, and not half of the shades.
-        let half = turned(&[0, 255], [2, 1], Affine::translate((0.5, 0.0)), [2, 1]);
-        assert_eq!(half.unwrap(), [0, 188]);
+        let half = |is_bilevel, off| {
+            let place = Affine::translate((off, 0.0));
+            turned(&[0, 255], [2, 1], place, [2, 1], is_bilevel).unwrap()
+        };
+        assert_eq!(half(false, 0.5), [0, 188]);
+        // Black and white stay that.
+        assert_eq!(half(true, 0.4), [0, 255]);
+        assert_eq!(half(true, 0.6), [0, 0]);
         assert!(on(Affine::rotate(0.5)).is_none());
         assert!(on(Affine::scale(0.5)).is_none());
         assert!(on(Affine::FLIP_X).is_none());

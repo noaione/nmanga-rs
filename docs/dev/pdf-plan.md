@@ -132,4 +132,6 @@ only image of a page is a gray or black-and-white scan below all else, its pixel
 - One that is turned by up to about 5 degrees is mixed from the four closest pixels, as `hayro` does. But it is
   their light that is mixed, as mixing their shades made pages of a turned black-and-white scan 1.5% darker
   once they were smaller. At the sides of the scan a few pixels can be missing.
+- A turned scan in black and white gets the closest pixel instead, as new shades only make it soft. At 600 DPI,
+  four such pages with 1200 DPI had less than half of the file size, the same brightness and sharper edges.
 - Colors, clips, blend modes, masks, several images, or anything below the scan are left to `hayro`.

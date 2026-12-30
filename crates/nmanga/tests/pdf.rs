@@ -1448,7 +1448,7 @@ fn render_gives_other_files() {
 
 /// Text on top of a scan is painted on its pixels, which is not how other pages are drawn. A shape without
 /// a size below the scan makes a page one of those. They mix the shades of a turned scan, which makes it
-/// darker than mixing its light.
+/// darker than mixing its light, and one with only black and white keeps those.
 #[test]
 fn scans_below_text_look_as_if_all_was_drawn() {
     let dir = TempDir::new().unwrap();
@@ -1509,17 +1509,20 @@ fn scans_below_text_look_as_if_all_was_drawn() {
         let file = format!("out/i_{page:04}.png");
         pixels(&codec::open(&dir.path().join(file)).unwrap())
     };
-    for (at, (_, content)) in cases.iter().enumerate() {
+    for (at, (image, content)) in cases.iter().enumerate() {
         let (fast, usual) = (open(2 * at + 1), open(2 * at + 2));
         assert_eq!(fast.1, usual.1);
         let shades: BTreeSet<_> = usual.0.iter().collect();
         assert!(shades.len() > 2, "{content} is empty");
         let both = fast.0.iter().zip(&usual.0);
-        let is_lighter = content.contains(turned);
+        let is_turned = content.contains(turned);
+        let (darkest, lightest) = (**shades.first().unwrap(), **shades.last().unwrap());
         let is_other = |(a, b): &(&[u8; 3], &[u8; 3])| {
             (0..3).any(|at| {
                 let (a, b) = (a[at], b[at]);
-                a.abs_diff(b) > 3 && !(is_lighter && a > b && b > 0)
+                let is_mixed = darkest[at] < b && b < lightest[at];
+                let can_differ = is_turned && is_mixed && (*image == 0 || a > b);
+                a.abs_diff(b) > 3 && !can_differ
             })
         };
         let others = both.filter(is_other).count();
