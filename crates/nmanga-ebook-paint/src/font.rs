@@ -1,6 +1,6 @@
 //! Finds the font for each character, and places glyphs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fontdb::{Database, FaceInfo, ID, Source as Place};
@@ -8,11 +8,22 @@ use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use harfrust::font::metrics::LineBox;
 use harfrust::font::variation::Variation;
 use harfrust::{Buffer, Direction, Feature, Font, GlyphId, ShapeOptions, ShaperFont, Tag, shape};
+use nmanga_core::fonts::{JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL, of_language};
 use vello_cpu::kurbo::BezPath;
 
 use crate::css::{FontFace, Source};
 use crate::style::{FontStyle, Style};
 use crate::{Files, PaintError, open};
+
+/// What has the characters that text fonts do not, such as arrows and stars.
+const SYMBOLS: &[&str] = &[
+    "Apple Symbols",
+    "Segoe UI Symbol",
+    "DejaVu Sans",
+    "Noto Sans Symbols",
+    "Noto Sans Symbols2",
+    "Arial Unicode MS",
+];
 
 /// What stands for a kind of font, as in a browser. Those of Liberation have letters of the same width
 /// as the ones before them, for computers without those.
@@ -31,8 +42,13 @@ const MAX_FONT: u32 = 128 << 20;
 const BOLD: u16 = 600;
 
 /// A font at any size.
+#[derive(Clone)]
 pub struct Face {
     font: Font,
+    /// For a font of the system.
+    name: String,
+    /// What the font does not have itself, and is made from its normal letters.
+    pub fake: Fake,
     /// How far lines are apart, as parts of the size of the text: above and below the baseline, and
     /// what is between them.
     line: [f64; 3],
@@ -41,6 +57,16 @@ pub struct Face {
     strike: (f64, f64),
     x_height: f64,
 }
+
+/// Letters that are made bold or slanted, as browsers do for a font without such ones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Fake {
+    pub bold: bool,
+    pub slanted: bool,
+}
+
+/// How far a slanted letter goes to the right for each pixel up.
+const SLANT: f64 = 0.25;
 
 /// The place of a line of text around its baseline, in whole pixels, as Chromium has it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,24 +128,41 @@ impl Face {
             underline: decoration(underline, (-0.1, 0.05)),
             strike: decoration(strike, (0.3, 0.05)),
             x_height: x_height.map_or(0.5, of),
+            fake: Fake::default(),
+            name: String::new(),
             font,
         })
     }
 
-    /// A font that can change its shape, as it is for text of this size and weight.
-    fn fitted(self: &Arc<Self>, size: f64, weight: Option<u16>) -> Arc<Self> {
+    /// The font for text of this size that looks like `want`, where `look` is what it is without a change.
+    fn fitted(&self, size: f64, want: Look, look: Look) -> Self {
         let axes = self.font.axes();
         let has = |tag: &[u8; 4]| axes.get_by_tag(Tag::new(tag)).is_some();
         let set = |tag: &[u8; 4], value| Variation::new(Tag::new(tag), value);
         let size = has(b"opsz").then(|| set(b"opsz", size as f32));
-        let weight = weight.filter(|_| has(b"wght"));
-        let weight = weight.map(|weight| set(b"wght", f32::from(weight)));
+        let weight = has(b"wght").then(|| set(b"wght", f32::from(want.weight)));
+        let fake = Fake {
+            bold: want.weight >= BOLD && look.weight < BOLD && weight.is_none(),
+            slanted: want.slanted && !look.slanted,
+        };
         let all: Vec<Variation> = size.into_iter().chain(weight).collect();
-        if all.is_empty() {
-            return Arc::clone(self);
+        let found = match all.is_empty() {
+            true => None,
+            false => Self::new(self.font.instance_builder().variations(all).build()),
+        };
+        Self {
+            fake,
+            name: self.name.clone(),
+            ..found.unwrap_or_else(|| self.clone())
         }
-        let font = self.font.instance_builder().variations(all).build();
-        Self::new(font).map_or_else(|| Arc::clone(self), Arc::new)
+    }
+
+    /// How thick the line around each letter is that makes it bold.
+    pub fn bolder(&self, size: f64) -> Option<f64> {
+        // The numbers of Skia: a 24th of small text, and a 32nd of large one.
+        let part = (size.clamp(9.0, 36.0) - 9.0) / 27.0;
+        let times = 1.0 / 24.0 + part * (1.0 / 32.0 - 1.0 / 24.0);
+        self.fake.bold.then_some(size * times)
     }
 
     pub fn metrics(&self, size: f64) -> Metrics {
@@ -194,6 +237,7 @@ impl Face {
             x,
             y,
             times: size / f64::from(self.font.metrics().units_per_em),
+            slant: if self.fake.slanted { SLANT } else { 0.0 },
         };
         // A glyph that is damaged is left out, as others do.
         let _ = outline.draw(&DrawOptions::new(), DrawMemory::default(), &mut pen);
@@ -213,12 +257,13 @@ struct Pen<'a> {
     x: f64,
     y: f64,
     times: f64,
+    slant: f64,
 }
 
 impl Pen<'_> {
     fn at(&self, x: f32, y: f32) -> (f64, f64) {
         (
-            self.x + f64::from(x) * self.times,
+            self.x + (f64::from(x) + f64::from(y) * self.slant) * self.times,
             self.y - f64::from(y) * self.times,
         )
     }
@@ -247,19 +292,66 @@ impl PathSink for Pen<'_> {
     }
 }
 
+/// How heavy a font is, and whether it is not upright.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Look {
+    weight: u16,
+    slanted: bool,
+}
+
+impl Look {
+    fn of(style: &Style) -> Self {
+        Self {
+            weight: style.font_weight,
+            slanted: style.font_style != FontStyle::Normal,
+        }
+    }
+
+    fn of_system(face: &FaceInfo) -> Self {
+        Self {
+            weight: face.weight.0,
+            slanted: face.style != fontdb::Style::Normal,
+        }
+    }
+}
+
+/// A font of the system, and the size and look that it has.
+type Fitted = (ID, u64, Look);
+
+/// What text is in, which decides about the fonts that a book does not name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextKind<'a> {
+    /// Its language, as in `lang`.
+    pub language: &'a str,
+    /// Whether any other font will do if there is none with the name that the book has. Text on top of an
+    /// image would not fit into its place.
+    pub flows: bool,
+}
+
 /// The fonts of the system and those of a book, which are only read once.
 #[derive(Default)]
 pub struct Fonts {
     system: OnceLock<Database>,
     installed: Mutex<HashMap<ID, Option<Arc<Face>>>>,
+    fitted: Mutex<HashMap<Fitted, Arc<Face>>>,
     /// By the path in the book.
     book: Mutex<HashMap<String, Option<Arc<Face>>>>,
+    /// The first font of the system that has a character, for those that no other one has.
+    any: Mutex<HashMap<char, Option<ID>>>,
+    /// What was asked for that is not the name of a font, and what it became.
+    taken: Mutex<BTreeSet<(String, String)>>,
 }
 
 /// What the text of an element can be drawn with, the best first.
 pub type Stack = Vec<Arc<Face>>;
 
 impl Fonts {
+    /// The names that are no fonts, such as `serif` and `ja` for a language, with the font of this
+    /// computer that was used for each.
+    pub fn taken(&self) -> Vec<(String, String)> {
+        lock(&self.taken).iter().cloned().collect()
+    }
+
     fn system(&self) -> &Database {
         self.system.get_or_init(|| {
             let mut system = Database::new();
@@ -272,29 +364,39 @@ impl Fonts {
     pub fn stack(
         &self,
         style: &Style,
+        text: TextKind,
         faces: &[FontFace],
         files: &Files,
     ) -> Result<Stack, PaintError> {
         let mut stack = Vec::new();
         let look = |face: &FontFace| {
             let (least, most) = face.weight;
-            (style.font_weight.clamp(least, most), face.style)
+            Look {
+                weight: style.font_weight.clamp(least, most),
+                slanted: face.style != FontStyle::Normal,
+            }
         };
+        let want = Look::of(style);
         let mut generic = false;
         for family in style.font_family.iter() {
-            let lower = family.to_ascii_lowercase();
             let own = faces
                 .iter()
                 .filter(|one| one.family.eq_ignore_ascii_case(family));
-            let found = if let Some(face) = best(own, style, look) {
-                let (least, most) = face.weight;
-                let weight = style.font_weight.clamp(least, most);
-                fits(family, (weight, face.style), style)
-                    .and_then(|()| self.of_book(face, files))
-                    .map(|found| Some(found.fitted(style.em(), Some(weight))))
-            } else if let Some((_, names)) = GENERIC.iter().find(|(name, _)| *name == lower) {
+            let found = if let Some(face) = best(own, want, look) {
+                self.of_book(face, files).map(|found| {
+                    let is = look(face);
+                    // The axis of its weight only goes as far as the rule says.
+                    let within = Look {
+                        weight: is.weight,
+                        ..want
+                    };
+                    let mut fitted = found.fitted(style.em(), within, is);
+                    fitted.fake.bold = want.weight >= BOLD && is.weight < BOLD;
+                    Some(Arc::new(fitted))
+                })
+            } else if let Some(names) = generic_names(family, text.language) {
                 generic = true;
-                self.generic(names, style)
+                self.generic(family, &names, style)
             } else {
                 self.by_name(family, style)
             };
@@ -305,14 +407,15 @@ impl Fonts {
                 Err(_) => {}
             }
         }
-        if stack.is_empty() && !generic && !style.font_family.is_empty() {
+        if stack.is_empty() && !generic && !style.font_family.is_empty() && !text.flows {
             return Err(PaintError::Font(format!(
                 "the font `{}` is not in the book and not installed",
                 style.font_family.join("`, `")
             )));
         }
         if !generic {
-            match self.generic(GENERIC[0].1, style) {
+            let names = generic_names("serif", text.language).unwrap_or_default();
+            match self.generic("serif", &names, style) {
                 Ok(found) => stack.extend(found),
                 Err(error) if stack.is_empty() => return Err(error),
                 Err(_) => {}
@@ -324,20 +427,79 @@ impl Fonts {
         }
     }
 
+    /// A font for a character that none of the ones for its text has.
+    pub fn other(&self, letter: char, style: &Style, text: TextKind) -> Option<Arc<Face>> {
+        // Those for private use are something else in each font.
+        if matches!(u32::from(letter), 0xE000..=0xF8FF | 0xF0000..) {
+            return None;
+        }
+        let has = |found: Result<Option<Arc<Face>>, _>| found.ok()?.filter(|face| face.has(letter));
+        let families = of_language(text.language);
+        // Most characters of China are also in Japanese fonts, but not the other way around.
+        let families = match u32::from(letter) {
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7FF => Some(KOREAN),
+            0x3040..=0x30FF => Some(JAPANESE),
+            _ => families.or_else(|| is_cjk(letter).then_some(JAPANESE)),
+        };
+        let sans = usize::from(is_sans(style));
+        let all = [
+            families,
+            Some(JAPANESE),
+            Some(SIMPLIFIED),
+            Some(TRADITIONAL),
+        ];
+        let all = all.into_iter().flatten().filter(|_| is_cjk(letter));
+        let names = all.flat_map(|families| families[sans].iter());
+        let mut names = names.chain(SYMBOLS);
+        let found = names.find_map(|name| has(self.by_name(name, style)));
+        let found = found.or_else(|| {
+            let system = self.system();
+            let mut any = lock(&self.any);
+            let id = any.entry(letter).or_insert_with(|| {
+                let plain = |face: &&FaceInfo| {
+                    face.style == fontdb::Style::Normal && face.weight == fontdb::Weight::NORMAL
+                };
+                let mut faces = system.faces().filter(plain);
+                let found =
+                    faces.find(|face| read(system, face).is_some_and(|one| one.has(letter)));
+                found.map(|face| face.id)
+            });
+            has(self.of_system(system.face((*id)?)?, style))
+        })?;
+        self.note("other characters", &found);
+        Some(found)
+    }
+
+    fn note(&self, asked: &str, face: &Face) {
+        lock(&self.taken).insert((asked.to_owned(), face.name.clone()));
+    }
+
     /// The first of `names` that is installed, or what the system has for text.
-    fn generic(&self, names: &[&str], style: &Style) -> Result<Option<Arc<Face>>, PaintError> {
+    fn generic(
+        &self,
+        asked: &str,
+        names: &[&str],
+        style: &Style,
+    ) -> Result<Option<Arc<Face>>, PaintError> {
         for name in names {
             if let Some(face) = self.by_name(name, style)? {
+                self.note(&asked.to_ascii_lowercase(), &face);
                 return Ok(Some(face));
             }
         }
         // On Linux, fontconfig says what these are.
-        let family = match names == GENERIC[0].1 {
-            true => fontdb::Family::Serif,
-            false => fontdb::Family::SansSerif,
+        let family = match asked.to_ascii_lowercase().as_str() {
+            "monospace" => fontdb::Family::Monospace,
+            "sans-serif" | "sans-serif-ja" | "sans-serif-ja-v" | "fantasy" => {
+                fontdb::Family::SansSerif
+            }
+            _ => fontdb::Family::Serif,
         };
-        let system = self.system();
-        self.by_name(system.family_name(&family), style)
+        let found = self.by_name(self.system().family_name(&family), style)?;
+        if let Some(face) = &found {
+            self.note(&asked.to_ascii_lowercase(), face);
+        }
+        Ok(found)
     }
 
     fn by_name(&self, name: &str, style: &Style) -> Result<Option<Arc<Face>>, PaintError> {
@@ -347,33 +509,35 @@ impl Fonts {
             names.any(|(one, _)| one.eq_ignore_ascii_case(name))
                 || face.post_script_name.eq_ignore_ascii_case(name)
         };
-        let look = |face: &&FaceInfo| {
-            let style = match face.style {
-                fontdb::Style::Normal => FontStyle::Normal,
-                fontdb::Style::Italic => FontStyle::Italic,
-                fontdb::Style::Oblique => FontStyle::Oblique,
-            };
-            (face.weight.0, style)
-        };
         let all: Vec<&FaceInfo> = system.faces().filter(is_same).collect();
         // The narrow ones often have the same name.
         let is_normal = |face: &&FaceInfo| face.stretch == fontdb::Stretch::Normal;
         let normal = all.iter().any(is_normal);
         let all = all.into_iter().filter(|face| !normal || is_normal(face));
-        let Some(found) = best(all, style, |face| look(&face)) else {
-            return Ok(None);
-        };
-        fits(name, look(&found), style)?;
-        let mut installed = lock(&self.installed);
-        let face = installed
-            .entry(found.id)
-            .or_insert_with(|| read(system, found));
-        match face {
-            Some(face) => Ok(Some(face.fitted(style.em(), None))),
-            None => Err(PaintError::Font(format!(
-                "the font `{name}` cannot be read"
-            ))),
+        match best(all, Look::of(style), Look::of_system) {
+            Some(found) => self.of_system(found, style),
+            None => Ok(None),
         }
+    }
+
+    fn of_system(&self, info: &FaceInfo, style: &Style) -> Result<Option<Arc<Face>>, PaintError> {
+        let want = Look::of(style);
+        let key = (info.id, style.em().to_bits(), want);
+        if let Some(found) = lock(&self.fitted).get(&key) {
+            return Ok(Some(Arc::clone(found)));
+        }
+        let system = self.system();
+        let mut installed = lock(&self.installed);
+        let face = installed.entry(info.id);
+        let Some(face) = face.or_insert_with(|| read(system, info)) else {
+            let name = info.families.first().map_or("", |(name, _)| name);
+            return Err(PaintError::Font(format!(
+                "the font `{name}` cannot be read"
+            )));
+        };
+        let face = Arc::new(face.fitted(style.em(), want, Look::of_system(info)));
+        lock(&self.fitted).insert(key, Arc::clone(&face));
+        Ok(Some(face))
     }
 
     fn of_book(&self, face: &FontFace, files: &Files) -> Result<Arc<Face>, PaintError> {
@@ -410,6 +574,43 @@ impl Fonts {
     }
 }
 
+/// The fonts for a name that stands for a kind of font, in the language of the text.
+fn generic_names(family: &str, language: &str) -> Option<Vec<&'static str>> {
+    let lower = family.to_ascii_lowercase();
+    // The names that readers in Japan have, with `v` for vertical text.
+    match lower.as_str() {
+        "serif-ja" | "serif-ja-v" => return Some(JAPANESE[0].to_vec()),
+        "sans-serif-ja" | "sans-serif-ja-v" => return Some(JAPANESE[1].to_vec()),
+        _ => {}
+    }
+    let (_, names) = GENERIC.iter().find(|(name, _)| *name == lower)?;
+    let own = of_language(language).map(|families| match lower.as_str() {
+        "serif" | "cursive" => families[0],
+        "sans-serif" | "fantasy" => families[1],
+        // Letters of the same width are there for the code in a book, which is in English.
+        _ => &[],
+    });
+    let own = own.unwrap_or_default().iter();
+    Some(own.chain(*names).copied().collect())
+}
+
+fn is_sans(style: &Style) -> bool {
+    let mut names = style
+        .font_family
+        .iter()
+        .map(|name| name.to_ascii_lowercase());
+    let known = names.find(|name| name.starts_with("sans-serif") || name.starts_with("serif"));
+    known.is_some_and(|name| name.starts_with("sans"))
+}
+
+fn is_cjk(letter: char) -> bool {
+    matches!(
+        u32::from(letter),
+        0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF
+    )
+}
+
 /// The font that is in a WOFF or WOFF2, which are only packed. Others stay as they are.
 fn unpack(data: Vec<u8>) -> Option<Vec<u8>> {
     let is_second = match data.first_chunk()? {
@@ -439,35 +640,21 @@ fn read(system: &Database, face: &FaceInfo) -> Option<Arc<Face>> {
         Place::File(path) | Place::SharedFile(path, _) => std::fs::read(path).ok()?,
         Place::Binary(_) => system.with_face_data(face.id, |data, _| data.to_vec())?,
     };
-    Face::new(Font::new(data, face.index)?).map(Arc::new)
+    let name = face.families.first().map(|(name, _)| name.clone());
+    let found = Face::new(Font::new(data, face.index)?)?;
+    Some(Arc::new(Face {
+        name: name.unwrap_or_default(),
+        ..found
+    }))
 }
 
-/// The font of a family that looks like `style` the most.
-fn best<T: Copy>(
-    all: impl Iterator<Item = T>,
-    style: &Style,
-    look: impl Fn(T) -> (u16, FontStyle),
-) -> Option<T> {
-    let upright = |style| style == FontStyle::Normal;
+/// The font of a family that looks like `want` the most.
+fn best<T: Copy>(all: impl Iterator<Item = T>, want: Look, look: impl Fn(T) -> Look) -> Option<T> {
     all.min_by_key(|&one| {
-        let (weight, slant) = look(one);
+        let look = look(one);
         (
-            upright(slant) != upright(style.font_style),
-            weight.abs_diff(style.font_weight),
+            look.slanted != want.slanted,
+            look.weight.abs_diff(want.weight),
         )
     })
-}
-
-/// A browser makes a font bold or slanted if the family has none that is. That is not drawn yet.
-fn fits(name: &str, (weight, slant): (u16, FontStyle), style: &Style) -> Result<(), PaintError> {
-    let missing = if style.font_weight >= BOLD && weight < BOLD {
-        "bold"
-    } else if style.font_style != FontStyle::Normal && slant == FontStyle::Normal {
-        "italic"
-    } else {
-        return Ok(());
-    };
-    Err(PaintError::Font(format!(
-        "the font `{name}` has no {missing} letters"
-    )))
 }

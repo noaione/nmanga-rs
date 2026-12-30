@@ -143,7 +143,14 @@ words! {
     /// A page does not scroll, so everything that is not visible is only cut off.
     Overflow { "visible" Visible, "hidden" Hidden, "clip" Clip, "auto" Auto, "scroll" Scroll }
     Visibility { "visible" Visible, "hidden" Hidden, "collapse" Collapse }
-    BorderStyle { "none" None, "hidden" Hidden, "solid" Solid }
+    BorderStyle {
+        "none" None,
+        "hidden" Hidden,
+        "solid" Solid,
+        "double" Double,
+        "dashed" Dashed,
+        "dotted" Dotted,
+    }
     FontStyle { "normal" Normal, "italic" Italic, "oblique" Oblique }
     TextAlign {
         "start" Start,
@@ -167,6 +174,29 @@ words! {
         "pre-line" PreLine,
     }
     OverflowWrap { "normal" Normal, "break-word" BreakWord, "anywhere" Anywhere }
+    WordBreak { "normal" Normal, "break-all" BreakAll, "keep-all" KeepAll, "break-word" BreakWord }
+    LineBreak {
+        "auto" Auto,
+        "loose" Loose,
+        "normal" Normal,
+        "strict" Strict,
+        "anywhere" Anywhere,
+    }
+    ListStyle {
+        "none" None,
+        "disc" Disc,
+        "circle" Circle,
+        "square" Square,
+        "decimal" Decimal,
+        "decimal-leading-zero" DecimalZero,
+        "lower-alpha" LowerAlpha,
+        "lower-latin" LowerLatin,
+        "upper-alpha" UpperAlpha,
+        "upper-latin" UpperLatin,
+        "lower-roman" LowerRoman,
+        "upper-roman" UpperRoman,
+    }
+    ListPlace { "outside" Outside, "inside" Inside }
     ObjectFit {
         "fill" Fill,
         "contain" Contain,
@@ -176,14 +206,27 @@ words! {
     }
 }
 
-/// Which one it is only matters once markers are drawn.
+/// Whether a page ends at the edge of a box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListStyle {
-    None,
-    Marker,
+pub enum Break {
+    Auto,
+    Always,
+    Avoid,
 }
 
-impl Compute for ListStyle {}
+impl Break {
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "auto" | "column" | "region" | "avoid-column" | "avoid-region" => Some(Self::Auto),
+            // Which side of a spread it would be on is for books on paper.
+            "always" | "all" | "page" | "left" | "right" | "recto" | "verso" => Some(Self::Always),
+            "avoid" | "avoid-page" => Some(Self::Avoid),
+            _ => None,
+        }
+    }
+}
+
+impl Compute for Break {}
 
 impl WhiteSpace {
     pub fn wraps(self) -> bool {
@@ -364,6 +407,10 @@ properties! {
     "border-right-color" BorderRightColor border_right_color: Color = Color::Current, false;
     "border-bottom-color" BorderBottomColor border_bottom_color: Color = Color::Current, false;
     "border-left-color" BorderLeftColor border_left_color: Color = Color::Current, false;
+    "border-top-left-radius" TopLeft top_left: [Length; 2] = [ZERO; 2], false;
+    "border-top-right-radius" TopRight top_right: [Length; 2] = [ZERO; 2], false;
+    "border-bottom-right-radius" BottomRight bottom_right: [Length; 2] = [ZERO; 2], false;
+    "border-bottom-left-radius" BottomLeft bottom_left: [Length; 2] = [ZERO; 2], false;
     "background-color" BackgroundColor background_color: Color = Color::Rgba([0; 4]), false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
@@ -383,11 +430,20 @@ properties! {
     "white-space" WhiteSpace white_space: WhiteSpace = WhiteSpace::Normal, true;
     "overflow-wrap" OverflowWrap overflow_wrap: OverflowWrap = OverflowWrap::Normal, true;
     "text-align" TextAlign text_align: TextAlign = TextAlign::Start, true;
+    "text-align-last" TextAlignLast text_align_last: Option<TextAlign> = None, true;
     "text-indent" TextIndent text_indent: Length = ZERO, true;
     "text-transform" TextTransform text_transform: TextTransform = TextTransform::None, true;
     "text-decoration-line" TextDecoration text_decoration: Lines = [false; 3], false;
     "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::Baseline, false;
-    "list-style-type" ListStyle list_style: ListStyle = ListStyle::Marker, true;
+    "word-break" WordBreak word_break: WordBreak = WordBreak::Normal, true;
+    "line-break" LineBreak line_break: LineBreak = LineBreak::Auto, true;
+    "list-style-type" ListStyle list_style: ListStyle = ListStyle::Disc, true;
+    "list-style-position" ListPlace list_place: ListPlace = ListPlace::Outside, true;
+    "break-before" BreakBefore break_before: Break = Break::Auto, false;
+    "break-after" BreakAfter break_after: Break = Break::Auto, false;
+    "break-inside" BreakInside break_inside: Break = Break::Auto, false;
+    "orphans" Orphans orphans: i32 = 2, true;
+    "widows" Widows widows: i32 = 2, true;
 }
 
 impl Style {
@@ -420,7 +476,8 @@ impl Style {
     pub fn border(&self) -> [f64; 4] {
         let side = |width: Length, style| match style {
             // Chromium makes a border a number of whole pixels, but at least one.
-            BorderStyle::Solid if width.value > 0.0 => width.value.floor().max(1.0),
+            BorderStyle::None | BorderStyle::Hidden => 0.0,
+            _ if width.value > 0.0 => width.value.floor().max(1.0),
             _ => 0.0,
         };
         [
@@ -429,6 +486,41 @@ impl Style {
             side(self.border_bottom_width, self.border_bottom_style),
             side(self.border_left_width, self.border_left_style),
         ]
+    }
+
+    pub fn border_styles(&self) -> [BorderStyle; 4] {
+        [
+            self.border_top_style,
+            self.border_right_style,
+            self.border_bottom_style,
+            self.border_left_style,
+        ]
+    }
+
+    /// How round the corners of a box of this size are, along both of its sides. From the top left.
+    pub fn corners(&self, (width, height): (f64, f64)) -> [(f64, f64); 4] {
+        let all = [
+            self.top_left,
+            self.top_right,
+            self.bottom_right,
+            self.bottom_left,
+        ];
+        let all = all.map(|[x, y]| (x.of(width), y.of(height)));
+        // Those that do not fit next to each other all get smaller.
+        let sides = [
+            width / (all[0].0 + all[1].0),
+            height / (all[1].1 + all[2].1),
+            width / (all[2].0 + all[3].0),
+            height / (all[3].1 + all[0].1),
+        ];
+        let times = sides.into_iter().fold(1.0, f64::min);
+        all.map(|(x, y)| (x * times, y * times))
+    }
+
+    pub fn is_round(&self) -> bool {
+        self.corners((1.0, 1.0))
+            .iter()
+            .any(|&(x, y)| x > 0.0 && y > 0.0)
     }
 
     pub fn border_colors(&self) -> [[u8; 4]; 4] {

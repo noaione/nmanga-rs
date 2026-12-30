@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use nmanga_ebook_paint::{File, Options, Page, PaintError, Painter, Scale};
+use nmanga_ebook_paint::{File, Options, Page, PaintError, Painter, Paper, Scale};
 use nmanga_image::codec::{self, Image};
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -296,9 +296,9 @@ fn a_page_says_what_it_cannot_draw() {
             "`writing-mode: vertical-rl`",
         ),
         (
-            "p { border-top-left-radius: 3px }",
+            "p { border-top-style: groove }",
             "<p/>",
-            "`border-top-left-radius: 3px`",
+            "`border-top-style: groove`",
         ),
         (
             "p { -webkit-text-stroke: 1px red }",
@@ -322,7 +322,11 @@ fn a_page_says_what_it_cannot_draw() {
             "`display: table` in <table>",
         ),
         ("", "<ruby>x<rt>y</rt></ruby>", "`display: ruby` in <ruby>"),
-        ("", "<ul><li>x</li></ul>", "the marker of a list in <li>"),
+        (
+            "",
+            "<table><tr><td>x</td></tr></table>",
+            "`display: table` in <table>",
+        ),
         (
             "",
             "<svg viewBox=\"0 0 1 1\"><text>x</text></svg>",
@@ -371,8 +375,8 @@ fn a_font_that_does_not_fit_is_an_error() {
         error.map(|error| error.to_string()).unwrap_or_default()
     };
     assert_eq!(message("", "<p>words</p>"), "");
-    assert!(message("p { font-weight: bold }", "<p>x</p>").contains("no bold letters"));
-    assert!(message("", "<p><i>x</i></p>").contains("no italic letters"));
+    // Bold and slanted letters are made from the normal ones.
+    assert_eq!(message("p { font-weight: bold }", "<p>a <i>b</i></p>"), "");
     assert!(message("", "<p>\u{E123}</p>").contains("U+E123"));
     assert!(message("", "<p>\u{5E9}\u{5DC}</p>").contains("not written from left to right"));
 }
@@ -465,4 +469,179 @@ fn odd_pages_do_not_take_all_of_the_stack_or_memory() {
     let huge = "<img src=\"a.png\" style=\"width: 9000000px; height: 9000000px\"/>";
     let page = draw("", huge).unwrap().image().unwrap();
     assert_eq!(page.size(), (100, 100));
+}
+
+/// Draws text that flows on pages that have 200x100 inside of their margins, with lines of 10 pixels.
+fn flow(css: &str, body: &str) -> Result<Vec<Page>, PaintError> {
+    let text = format!(
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title><style>\
+         @font-face {{ font-family: A; src: url(font.ttf) }} body {{ font: 8px/10px A }}\
+         p {{ margin: 0 }} {css}</style></head><body>{body}</body></html>"
+    );
+    let files = |_: &str, link: &str| {
+        let data = match link {
+            "a.png" => picture(),
+            "font.ttf" => fs::read(font()).ok()?,
+            _ => return None,
+        };
+        let path = link.to_owned();
+        Some(File { path, data })
+    };
+    let paper = Paper {
+        size: (250, 150),
+        dpi: 96.0,
+        margin: 0.1,
+    };
+    let painter = Painter::default();
+    let count = painter.count("page.xhtml", &text, &files, &paper)?;
+    let mut pages = Vec::new();
+    painter.pages(
+        "page.xhtml",
+        &text,
+        &files,
+        &paper,
+        |_| true,
+        |number, page| {
+            assert_eq!(number, pages.len());
+            pages.push(page);
+            Ok(())
+        },
+    )?;
+    assert_eq!(count, pages.len(), "{body}");
+    Ok(pages)
+}
+
+/// The words on each page.
+fn text(pages: &[Page]) -> Vec<String> {
+    let words = |page: &Page| {
+        let words = page.words.iter().map(|word| word.text.as_str());
+        words
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    pages.iter().map(words).collect()
+}
+
+#[test]
+fn text_goes_on_as_many_pages_as_it_needs() {
+    let all: Vec<String> = (0..2000).map(|number| format!("w{number}")).collect();
+    let body: String = all
+        .chunks(70)
+        .map(|part| format!("<p>{}</p>", part.join(" ")))
+        .collect();
+    let pages = flow("p { margin: 7px 0; padding: 1px }", &body).unwrap();
+    assert!(pages.len() > 10);
+    assert_eq!(text(&pages).join(" "), all.join(" "));
+    for page in &pages {
+        assert_eq!(page.image().unwrap().size(), (250, 150));
+        for word in &page.words {
+            assert!(word.x >= 24.9 && word.x + word.width <= 225.1, "{word:?}");
+            assert!(word.y >= 23.9 && word.y + word.height <= 126.1, "{word:?}");
+        }
+    }
+}
+
+#[test]
+fn a_page_ends_where_it_should() {
+    let lines = |names: std::ops::Range<usize>| {
+        let all: Vec<String> = names.map(|name| format!("l{name}")).collect();
+        format!("<p>{}</p>", all.join("<br/>"))
+    };
+    let nine = lines(0..9);
+    for (css, body, expected) in [
+        // Two lines at least are on both sides of the end of a page, or none.
+        ("", format!("{nine}{}", lines(20..23)), vec![9, 3]),
+        ("", format!("{nine}{}", lines(20..24)), vec![9, 4]),
+        ("", format!("{}{}", lines(0..8), lines(20..23)), vec![8, 3]),
+        ("", format!("{}{}", lines(0..8), lines(20..24)), vec![10, 2]),
+        (
+            "p { orphans: 1; widows: 1 }",
+            format!("{nine}{}", lines(20..23)),
+            vec![10, 2],
+        ),
+        // As many pages as it takes if a text is longer than one.
+        ("", lines(0..21), vec![10, 9, 2]),
+        // A title goes with what is after it.
+        (
+            "h2 { font-size: 8px; margin: 0 }",
+            format!("{nine}<h2>t</h2>{nine}"),
+            vec![9, 10],
+        ),
+        (
+            "div { break-inside: avoid }",
+            format!("{}<div>{nine}</div>", lines(0..2)),
+            vec![2, 9],
+        ),
+        // Where the book says so, also from the inside.
+        (
+            "b { display: block; page-break-before: always }",
+            format!("{}<div><b>x</b></div>{}", lines(0..1), lines(1..2)),
+            vec![1, 2],
+        ),
+        (
+            "b { display: block; page-break-after: always }",
+            format!("<b>x</b>{}<b>y</b>", lines(1..2)),
+            vec![1, 2],
+        ),
+        // Nothing can be seen on another page.
+        ("body { height: 500px }", lines(0..2), vec![2]),
+        ("", String::new(), vec![0]),
+    ] {
+        let found = text(&flow(css, &body).unwrap());
+        let counts: Vec<usize> = found
+            .iter()
+            .map(|page| page.split_whitespace().count())
+            .collect();
+        assert_eq!(counts, expected, "{css} {body}");
+    }
+}
+
+#[test]
+fn what_is_cut_is_on_both_pages() {
+    let lines = "x<br/>".repeat(12);
+    let css = "div { background: red; border: 5px solid blue } p { orphans: 1; widows: 1 }";
+    let pages = flow(css, &format!("<div><p>{lines}</p></div>")).unwrap();
+    assert_eq!(pages.len(), 2);
+    let images: Vec<Image> = pages.iter().map(|page| page.image().unwrap()).collect();
+    // The border is only where the box starts and ends, and nothing is below the last line.
+    for (page, x, y, expected) in [
+        (0, 100, 27, BLUE),
+        (0, 27, 100, BLUE),
+        (0, 100, 118, RED),
+        (0, 100, 122, WHITE),
+        (1, 100, 26, RED),
+        (1, 100, 57, BLUE),
+        (1, 100, 62, WHITE),
+    ] {
+        assert_eq!(
+            color(&images[page], x, y),
+            expected,
+            "page {page} at {x} {y}"
+        );
+    }
+    // An image is as large as it can be, and is never cut.
+    let css = "img { display: block; height: 400px }";
+    let pages = flow(css, "<p>a</p><img src=\"a.png\"/><p>b</p>").unwrap();
+    assert_eq!(text(&pages), ["a", "", "b"]);
+    assert_eq!(
+        flow("", "<p><img src=\"a.png\" height=\"400\"/></p>")
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn lists_have_markers() {
+    let page = flow("", "<ol start=\"3\"><li>a</li><li value=\"9\">b</li></ol>").unwrap();
+    // The text of the book does not have them.
+    assert_eq!(text(&page), ["a b"]);
+    let ink = |body: &str| {
+        let image = flow("", body).unwrap()[0].image().unwrap();
+        let left = |x: usize| (24..127).any(|y| color(&image, x, y) != WHITE);
+        (25..65).any(left)
+    };
+    assert!(ink("<ol><li>a</li></ol>") && ink("<ul><li>a</li></ul>"));
+    assert!(!ink("<ul style=\"list-style: none\"><li>a</li></ul>"));
 }

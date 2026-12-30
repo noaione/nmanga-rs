@@ -1,0 +1,330 @@
+//! Cuts a document that is laid out as one long column into pages.
+//!
+//! A page ends between two lines or boxes and never in one, so a page is only a part of the column and
+//! nothing has to be laid out again.
+
+use std::rc::Rc;
+
+use crate::PaintError;
+use crate::layout::{Fragment, Piece, Rect};
+use crate::style::{BorderStyle, Break, Position, Style};
+
+/// Less than what can be seen, for sums that are not quite the same.
+const TINY: f64 = 0.01;
+
+/// How bad it is to end a page somewhere, the best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum How {
+    Free,
+    /// Only a few lines of a text would be on their own.
+    Few,
+    /// The book does not want it.
+    Avoid,
+    /// The book wants it, so nothing after it is on this page.
+    Forced,
+}
+
+/// A place where a page can end.
+#[derive(Debug, Clone, Copy)]
+struct Cut {
+    /// Where the last thing on the page ends, and where the first one on the next page starts. Margins
+    /// between the two are left out.
+    end: f64,
+    start: f64,
+    how: How,
+}
+
+/// A part of the column that is one page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Part {
+    pub from: f64,
+    pub to: f64,
+    /// Where the next page starts. What is between the two still belongs to this one.
+    next: f64,
+}
+
+#[derive(Default)]
+struct Cuts {
+    height: f64,
+    all: Vec<Cut>,
+    /// Where the last thing ends that cannot be cut, and how many there were.
+    last: Option<f64>,
+    count: usize,
+    /// Where the last thing ends that can be seen.
+    end: f64,
+    /// Where the first box starts that has nothing in it yet.
+    opening: Option<f64>,
+    /// The margin above that, which a page keeps if the book wants one to start there.
+    margin: f64,
+    /// What the edges of boxes since the last thing say.
+    edge: Option<Break>,
+    /// How many things there were before each box around that does not want to be cut.
+    whole: Vec<usize>,
+}
+
+impl Cuts {
+    fn edge(&mut self, found: Break) {
+        self.edge = match (self.edge, found) {
+            (Some(Break::Always), _) | (_, Break::Always) => Some(Break::Always),
+            (Some(Break::Avoid), _) | (_, Break::Avoid) => Some(Break::Avoid),
+            _ => self.edge,
+        };
+    }
+
+    /// Something from `top` to `bottom` that stays on one page.
+    fn place(&mut self, top: f64, bottom: f64, few: bool) {
+        let start = self.opening.take().unwrap_or(top).min(top);
+        if let Some(end) = self.last {
+            let inside = self.whole.first().is_some_and(|&count| self.count > count);
+            let how = match self.edge {
+                Some(Break::Always) => How::Forced,
+                Some(Break::Avoid) => How::Avoid,
+                _ if inside => How::Avoid,
+                _ if few => How::Few,
+                _ => How::Free,
+            };
+            let margin = if how == How::Forced { self.margin } else { 0.0 };
+            let start = start - margin.max(0.0);
+            self.all.push(Cut { end, start, how });
+        }
+        self.margin = 0.0;
+        self.edge = None;
+        self.count += 1;
+        self.end = self.end.max(bottom);
+        self.last = Some(self.last.map_or(bottom, |last| last.max(bottom)));
+    }
+
+    /// Looks for all places in a box. `y` is where the one around it starts.
+    fn look(&mut self, fragment: &Fragment, y: f64) -> Result<(), PaintError> {
+        let style = &fragment.style;
+        if style.position == Position::Absolute {
+            return Ok(());
+        }
+        let top = y + fragment.rect.y;
+        let bottom = top + fragment.rect.height;
+        self.edge(style.break_before);
+        self.opening = Some(self.opening.map_or(top, |opening| opening.min(top)));
+        let margin = style.margin_top.map_or(0.0, |margin| margin.value);
+        self.margin = self.margin.max(margin);
+        if !can_be_cut(fragment) {
+            if fragment.rect.height > 0.0 {
+                self.place(top, bottom, false);
+            }
+            self.edge(style.break_after);
+            return Ok(());
+        }
+
+        if style.break_inside == Break::Avoid {
+            self.whole.push(self.count);
+        }
+        let mut pieces = fragment.pieces.iter().peekable();
+        while let Some(piece) = pieces.next() {
+            match piece {
+                Piece::Block(child) => self.look(child, top)?,
+                &Piece::Line(above, below) => {
+                    let mut lines = vec![(above, below)];
+                    while let Some(piece) = pieces.next_if(|one| !matches!(one, Piece::Block(_))) {
+                        if let &Piece::Line(above, below) = piece {
+                            lines.push((above, below));
+                        }
+                    }
+                    for (at, &(above, below)) in lines.iter().enumerate() {
+                        if below - above > self.height + TINY {
+                            return Err(PaintError::Size("a line is higher than a page".into()));
+                        }
+                        let few =
+                            |lines: usize, least: i32| lines > 0 && (lines as i64) < least.into();
+                        let few = few(at, style.orphans) || few(lines.len() - at, style.widows);
+                        self.place(top + above, top + below, at > 0 && few);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if style.break_inside == Break::Avoid {
+            self.whole.pop();
+        }
+        if let Some(last) = &mut self.last
+            && fragment.rect.height > 0.0
+        {
+            *last = last.max(bottom);
+        }
+        if style.border()[2] > 0.0 || style.rgba(style.background_color)[3] > 0 {
+            self.end = self.end.max(bottom);
+        }
+        self.edge(style.break_after);
+        Ok(())
+    }
+}
+
+/// Whether a box is not an image, a drawing or something else that only makes sense as one.
+fn can_be_cut(fragment: &Fragment) -> bool {
+    let is_part = |piece: &Piece| matches!(piece, Piece::Block(_) | Piece::Line(..));
+    fragment.style.transform.is_empty()
+        && fragment.style.opacity >= 1.0
+        && fragment.pieces.iter().any(is_part)
+}
+
+/// The pages of the column in `page`, which has pages of this height.
+pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
+    let mut cuts = Cuts {
+        height,
+        ..Cuts::default()
+    };
+    for piece in &page.pieces {
+        if let Piece::Block(root) = piece {
+            cuts.look(root, 0.0)?;
+        }
+    }
+    let end = cuts.end;
+    let mut parts = Vec::new();
+    let mut from = 0.0;
+    let mut rest = cuts.all.as_slice();
+    loop {
+        let limit = from + height + TINY;
+        let fitting = rest.iter().take_while(|cut| cut.end <= limit).count();
+        let mut found = rest[..fitting]
+            .iter()
+            .position(|cut| cut.how == How::Forced);
+        if found.is_none() && end > limit {
+            let best = rest[..fitting].iter().map(|cut| cut.how).min();
+            found = rest[..fitting]
+                .iter()
+                .rposition(|cut| Some(cut.how) == best && cut.start > from);
+        }
+        let (to, next) = match found {
+            Some(at) => {
+                let cut = rest[at];
+                rest = &rest[at + 1..];
+                (cut.end, cut.start)
+            }
+            None if end <= limit => {
+                let (to, next) = (end.max(from + height), f64::INFINITY);
+                parts.push(Part { from, to, next });
+                return Ok(parts);
+            }
+            // A box that is higher than a page and has nothing in it.
+            None => (from + height, from + height),
+        };
+        parts.push(Part { from, to, next });
+        from = next;
+    }
+}
+
+/// What is on one page, with its place on the page. `corner` is where the column starts there.
+pub fn page(column: &Fragment, part: Part, view: (f64, f64), corner: (f64, f64)) -> Fragment {
+    let mut pieces = Vec::new();
+    for piece in &column.pieces {
+        if let Piece::Block(root) = piece
+            && let Some(mut found) = cut(root, 0.0, part)
+        {
+            found.rect.x += corner.0;
+            found.rect.y += corner.1 - part.from;
+            pieces.push(Piece::Block(found));
+        }
+    }
+    Fragment {
+        node: None,
+        style: Rc::clone(&column.style),
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: view.0,
+            height: view.1,
+        },
+        pieces,
+    }
+}
+
+/// The part of a box that is on a page.
+fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
+    let top = y + fragment.rect.y;
+    let bottom = top + fragment.rect.height;
+    let is_first = part.from <= 0.0;
+    let starts = |top: f64| (is_first || top >= part.from - TINY) && top < part.next - TINY;
+    if fragment.style.position == Position::Absolute || !can_be_cut(fragment) {
+        return starts(top).then(|| fragment.clone());
+    }
+
+    let (above, below) = (top < part.from - TINY, bottom > part.to + TINY);
+    let start = if above { part.from } else { top };
+    let end = if below { part.to } else { bottom };
+    let by = top - start;
+    let mut pieces = Vec::new();
+    let mut line = None;
+    for piece in &fragment.pieces {
+        match piece {
+            Piece::Block(child) => {
+                line = None;
+                if let Some(mut child) = cut(child, top, part) {
+                    child.rect.y += by;
+                    pieces.push(Piece::Block(child));
+                }
+            }
+            Piece::Line(above, _) => {
+                line = Some(starts(top + above));
+                if line == Some(true) {
+                    pieces.push(moved(piece, by));
+                }
+            }
+            // What is before all lines is the marker of a list, on the page where that starts.
+            _ => {
+                if line.unwrap_or_else(|| starts(top)) {
+                    pieces.push(moved(piece, by));
+                }
+            }
+        }
+    }
+    if pieces.is_empty() && (end <= start || top >= part.next - TINY) {
+        return None;
+    }
+    let mut style = Rc::clone(&fragment.style);
+    if above || below {
+        let style: &mut Style = Rc::make_mut(&mut style);
+        if above {
+            style.border_top_style = BorderStyle::None;
+        }
+        if below {
+            style.border_bottom_style = BorderStyle::None;
+        }
+    }
+    Some(Fragment {
+        node: fragment.node,
+        style,
+        rect: Rect {
+            y: start - y,
+            height: (end - start).max(0.0),
+            ..fragment.rect
+        },
+        pieces,
+    })
+}
+
+/// A piece that is not a block, further down.
+fn moved(piece: &Piece, by: f64) -> Piece {
+    let down = |rect: Rect| Rect {
+        y: rect.y + by,
+        ..rect
+    };
+    let mut piece = piece.clone();
+    match &mut piece {
+        Piece::Block(fragment) | Piece::Atom(fragment) => fragment.rect = down(fragment.rect),
+        Piece::Inline(_, rect, _) | Piece::Dot(_, _, rect) => *rect = down(*rect),
+        Piece::Svg(_, rect, clip) => (*rect, *clip) = (down(*rect), down(*clip)),
+        Piece::Picture(picture) => {
+            picture.rect = down(picture.rect);
+            picture.clip = picture.clip.map(down);
+        }
+        Piece::Text(text) => {
+            text.baseline += by;
+            for (_, _, y) in &mut text.glyphs {
+                *y += by;
+            }
+        }
+        Piece::Line(above, below) => {
+            *above += by;
+            *below += by;
+        }
+    }
+    piece
+}

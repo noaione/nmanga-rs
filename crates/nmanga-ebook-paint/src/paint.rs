@@ -6,12 +6,14 @@ use std::sync::Arc;
 use nmanga_image::codec::{self, Image};
 use nmanga_image::resize::{ResizeTarget, resize};
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, BezPath, Point, Rect as Area, Shape};
+use vello_cpu::kurbo::{
+    self, Affine, BezPath, Cap, Ellipse, Point, Rect as Area, Shape, Stroke, StrokeOpts,
+};
 use vello_cpu::peniko::{Extend, ImageAlphaType, ImageQuality, ImageSampler};
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
-use crate::style::{Style, Transform, Visibility};
+use crate::style::{BorderStyle, ListStyle, Style, Transform, Visibility};
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
 
@@ -35,6 +37,8 @@ enum What<'a> {
     Picture(&'a Picture),
     Svg(&'a Svg, Area, Area),
     Text(&'a Text),
+    /// A shape that is only a thin line around.
+    Ring(BezPath, [u8; 4]),
     /// Drawn as one, and then made lighter.
     Together(f64, Vec<Op<'a>>),
 }
@@ -414,7 +418,17 @@ impl Collect {
                         .front
                         .push(op(What::Svg(drawing, area(*rect), area(*clip))));
                 }
-                Piece::Picture(_) | Piece::Svg(..) => {}
+                Piece::Dot(style, kind, rect) if is_shown => {
+                    let color = style.rgba(style.color);
+                    let whole = area(*rect);
+                    let round = Ellipse::from_rect(whole).to_path(0.01);
+                    group.front.push(op(match kind {
+                        ListStyle::Circle => What::Ring(round, color),
+                        ListStyle::Square => What::Fill(whole, color),
+                        _ => What::Shape(round, color),
+                    }));
+                }
+                Piece::Picture(_) | Piece::Svg(..) | Piece::Dot(..) | Piece::Line(..) => {}
             }
         }
     }
@@ -461,20 +475,63 @@ fn look<'a>(
     };
     let whole = area(rect);
     let color = background(style);
+    let round = style.corners((rect.width, rect.height));
+    let is_round = style.is_round();
     if fill && color[3] > 0 {
-        add(What::Fill(whole, color));
+        match is_round {
+            true => add(What::Shape(rounded(whole, round), color)),
+            false => add(What::Fill(whole, color)),
+        }
     }
     if border == [0.0; 4] {
         return;
     }
-    let [top, right, bottom, left] = border;
-    let inner = Area::new(
-        whole.x0 + left,
-        whole.y0 + top,
-        whole.x1 - right,
-        whole.y1 - bottom,
-    );
-    let corners = |area: Area| {
+    // What is left of a box without a part of its borders, from its outside.
+    let inset = |part: f64| {
+        let [top, right, bottom, left] = border.map(|side| side * part);
+        let area = Area::new(
+            whole.x0 + left,
+            whole.y0 + top,
+            whole.x1 - right,
+            whole.y1 - bottom,
+        );
+        let less = [(left, top), (right, top), (right, bottom), (left, bottom)];
+        let mut corners = round;
+        for (corner, less) in corners.iter_mut().zip(less) {
+            *corner = ((corner.0 - less.0).max(0.0), (corner.1 - less.1).max(0.0));
+        }
+        (area, corners)
+    };
+    let (colors, styles) = (style.border_colors(), style.border_styles());
+    let all_same = colors.iter().all(|one| *one == colors[0]);
+    let one_look = all_same && border == [border[0]; 4] && styles == [styles[0]; 4];
+    let is_line = |style| matches!(style, BorderStyle::Dashed | BorderStyle::Dotted);
+    if is_round && one_look {
+        let ring = |from: f64, to: f64| {
+            let (outside, inside) = (inset(from), inset(to));
+            let mut path = rounded(outside.0, outside.1);
+            path.extend(rounded(inside.0, inside.1).reverse_subpaths());
+            path
+        };
+        let path = match styles[0] {
+            style if is_line(style) => {
+                let (area, corners) = inset(0.5);
+                dashed(&rounded(area, corners), border[0], style)
+            }
+            BorderStyle::Double if border[0] >= 3.0 => {
+                let line = ((border[0] + 1.0) / 3.0).floor() / border[0];
+                let mut path = ring(0.0, line);
+                path.extend(ring(1.0 - line, 1.0));
+                path
+            }
+            _ => ring(0.0, 1.0),
+        };
+        add(What::Shape(path, colors[0]));
+        return;
+    }
+
+    let corners = |part: f64| {
+        let (area, _) = inset(part);
         [
             Point::new(area.x0, area.y0),
             Point::new(area.x1, area.y0),
@@ -482,20 +539,45 @@ fn look<'a>(
             Point::new(area.x0, area.y1),
         ]
     };
-    let (outside, inside) = (corners(whole), corners(inner));
-    let colors = style.border_colors();
-    let all_same = colors.iter().all(|one| *one == colors[0]);
     let mut path = BezPath::new();
     for side in 0..4 {
         if border[side] <= 0.0 {
             continue;
         }
         let next = (side + 1) % 4;
-        path.move_to(outside[side]);
-        path.line_to(outside[next]);
-        path.line_to(inside[next]);
-        path.line_to(inside[side]);
-        path.close_path();
+        let mut band = |from: f64, to: f64| {
+            let (outside, inside) = (corners(from), corners(to));
+            path.move_to(outside[side]);
+            path.line_to(outside[next]);
+            path.line_to(inside[next]);
+            path.line_to(inside[side]);
+            path.close_path();
+        };
+        match styles[side] {
+            style if is_line(style) => {
+                let mut middle = corners(0.5);
+                // Without a border next to it, it still ends inside of the box.
+                let along = (middle[next] - middle[side]).normalize() * (border[side] / 2.0);
+                if styles[side] == BorderStyle::Dotted && border[side] > 3.0 {
+                    if border[(side + 3) % 4] == 0.0 {
+                        middle[side] += along;
+                    }
+                    if border[next] == 0.0 {
+                        middle[next] -= along;
+                    }
+                }
+                let mut line = BezPath::new();
+                line.move_to(middle[side]);
+                line.line_to(middle[next]);
+                path.extend(dashed(&line, border[side], style));
+            }
+            BorderStyle::Double if border[side] >= 3.0 => {
+                let line = ((border[side] + 1.0) / 3.0).floor() / border[side];
+                band(0.0, line);
+                band(1.0 - line, 1.0);
+            }
+            _ => band(0.0, 1.0),
+        }
         // As one shape, the sides have no line where they meet.
         if !all_same {
             let path = std::mem::take(&mut path);
@@ -505,6 +587,64 @@ fn look<'a>(
     if all_same && colors[0][3] > 0 {
         add(What::Shape(path, colors[0]));
     }
+}
+
+/// A box with round corners, from the top left one on.
+fn rounded(area: Area, corners: [(f64, f64); 4]) -> BezPath {
+    // How far the handles of a curve are away for a quarter of a circle.
+    const HANDLE: f64 = 0.552_284_75;
+    let [a, b, c, d] = corners;
+    let (left, top, right, bottom) = (area.x0, area.y0, area.x1, area.y1);
+    let less = 1.0 - HANDLE;
+    let mut path = BezPath::new();
+    path.move_to((left + a.0, top));
+    path.line_to((right - b.0, top));
+    path.curve_to(
+        (right - b.0 * less, top),
+        (right, top + b.1 * less),
+        (right, top + b.1),
+    );
+    path.line_to((right, bottom - c.1));
+    path.curve_to(
+        (right, bottom - c.1 * less),
+        (right - c.0 * less, bottom),
+        (right - c.0, bottom),
+    );
+    path.line_to((left + d.0, bottom));
+    path.curve_to(
+        (left + d.0 * less, bottom),
+        (left, bottom - d.1 * less),
+        (left, bottom - d.1),
+    );
+    path.line_to((left, top + a.1));
+    path.curve_to(
+        (left, top + a.1 * less),
+        (left + a.0 * less, top),
+        (left + a.0, top),
+    );
+    path.close_path();
+    path
+}
+
+/// The outline of dashes or dots along a line.
+fn dashed(line: &BezPath, width: f64, style: BorderStyle) -> BezPath {
+    let length = line.perimeter(0.1);
+    // Only large dots can be seen to be round.
+    let round = style == BorderStyle::Dotted && width > 3.0;
+    let (dash, gap) = match style {
+        BorderStyle::Dotted if round => (0.0, width * 2.0),
+        BorderStyle::Dotted => (width, width),
+        _ if width >= 3.0 => (width * 2.0, width),
+        _ => (width * 3.0, width * 2.0),
+    };
+    // The gaps are made to fit, so that it ends with a whole dash. A little less, or the last dot could
+    // be just after the end.
+    let count = ((length - dash) / (dash + gap)).round().max(1.0);
+    let gap = ((length - dash) / count - dash - 1e-6).max(0.1);
+    let cap = if round { Cap::Round } else { Cap::Butt };
+    let stroke = Stroke::new(width).with_caps(cap);
+    let stroke_of = stroke.with_dashes(0.0, [dash, gap]);
+    kurbo::stroke(line.iter(), &stroke_of, &StrokeOpts::default(), 0.05)
 }
 
 /// The images of a page by their number, and the files of its book.
@@ -558,6 +698,11 @@ fn render_ops(
                 context.set_paint(paint(*color));
                 context.fill_path(path);
             }
+            What::Ring(path, color) => {
+                context.set_paint(paint(*color));
+                context.set_stroke(Stroke::new(1.0));
+                context.stroke_path(path);
+            }
             What::Picture(picture) => {
                 let rect = area(picture.rect);
                 let clip = picture.clip.map_or(rect, area);
@@ -602,6 +747,12 @@ fn render_text(context: &mut RenderContext, text: &Text) {
     }
     context.set_paint(paint(text.style.rgba(text.style.color)));
     context.fill_path(&path);
+    if let Some(thick) = text.face.bolder(text.size) {
+        // shortcut: text that can be seen through is darker where the two meet, use a layer if a book
+        // has such text in a font without bold letters.
+        context.set_stroke(Stroke::new(thick));
+        context.stroke_path(&path);
+    }
     for (line, color) in &text.lines {
         let top = text.baseline + line.top;
         context.set_paint(paint(*color));

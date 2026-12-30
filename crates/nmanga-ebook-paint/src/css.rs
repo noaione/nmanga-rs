@@ -12,9 +12,9 @@ use cssparser::{
 
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BorderStyle, BoxSizing, Color, Display, FontStyle, Length, LineHeight, ListStyle,
-    ObjectFit, Overflow, OverflowWrap, Position, Property, Set, TextAlign, TextTransform,
-    Transform, Unit, VerticalAlign, Visibility, WhiteSpace, px,
+    Auto, BorderStyle, BoxSizing, Break, Color, Display, FontStyle, Length, LineBreak, LineHeight,
+    ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Position, Property, Set, TextAlign,
+    TextTransform, Transform, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, px,
 };
 
 type Parsed<T> = Result<T, ParseError<()>>;
@@ -31,17 +31,12 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("border-block", &["none", "0"]),
     ("border-block-end", &["none", "0"]),
     ("border-block-start", &["none", "0"]),
-    ("border-bottom-left-radius", &["0", "0px"]),
-    ("border-bottom-right-radius", &["0", "0px"]),
     ("border-collapse", &["separate"]),
     ("border-image", &["none"]),
     ("border-image-source", &["none"]),
     ("border-inline", &["none", "0"]),
     ("border-inline-end", &["none", "0"]),
     ("border-inline-start", &["none", "0"]),
-    ("border-radius", &["0", "0px"]),
-    ("border-top-left-radius", &["0", "0px"]),
-    ("border-top-right-radius", &["0", "0px"]),
     ("box-shadow", &["none"]),
     ("clip", &["auto"]),
     ("clip-path", &["none"]),
@@ -91,7 +86,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("perspective", &["none"]),
     ("rotate", &["none"]),
     ("scale", &["none"]),
-    ("text-align-last", &["auto"]),
     ("text-combine-upright", &["none"]),
     ("text-decoration-color", &["currentcolor"]),
     ("text-decoration-style", &["solid"]),
@@ -107,7 +101,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("text-underline-position", &["auto"]),
     ("translate", &["none"]),
     ("unicode-bidi", &["normal"]),
-    ("word-break", &["normal"]),
     ("writing-mode", &["horizontal-tb"]),
     ("zoom", &["1", "normal", "100%"]),
 ];
@@ -131,6 +124,7 @@ const PREFIXED: &[&str] = &[
     "filter",
     "font-feature-settings",
     "initial-letter",
+    "line-break",
     "mask",
     "mask-image",
     "opacity",
@@ -573,6 +567,9 @@ impl<'i> DeclarationParser<'i> for Body {
                 return Ok(Vec::new());
             }
             _ if name == "word-wrap" => "overflow-wrap",
+            _ if name == "page-break-before" => "break-before",
+            _ if name == "page-break-after" => "break-after",
+            _ if name == "page-break-inside" => "break-inside",
             _ => name.as_str(),
         };
 
@@ -618,7 +615,9 @@ fn later(name: &str, text: &str) -> Option<Action> {
     let lower = text.to_ascii_lowercase();
     let unsupported = || Some(Action::Unsupported(text.to_owned()));
     if let Some((_, nothing)) = UNSUPPORTED.iter().find(|(one, _)| *one == name) {
-        let wide = ["initial", "unset", "revert", "revert-layer"].contains(&lower.as_str());
+        // An element around with something that is not drawn has failed already.
+        let wide = ["inherit", "initial", "unset", "revert", "revert-layer"];
+        let wide = wide.contains(&lower.as_str());
         return match lower.as_str() {
             "" => None,
             _ if wide || nothing.contains(&lower.as_str()) => Some(Action::Nothing),
@@ -674,17 +673,15 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "position" => has(&["fixed", "sticky"]),
         "font" => has(&["caption", "icon", "menu", "small-caps", "status-bar"]),
         "white-space" => has(&["break-spaces"]),
+        "word-break" => has(&["auto-phrase"]),
+        // Any other word can be the name of a style.
+        "list-style-type" | "list-style" => words.next().is_some(),
         "text-transform" => has(&["full-width", "full-size-kana", "-epub-fullwidth"]),
         "text-align" => has(&["match-parent"]),
         "text-decoration" | "text-decoration-line" => {
             has(&["dashed", "dotted", "double", "wavy", "from-font"]) || has(&["blink"])
         }
-        _ if name.starts_with("border") => {
-            let styles = [
-                "dashed", "dotted", "double", "groove", "inset", "outset", "ridge",
-            ];
-            has(&styles)
-        }
+        _ if name.starts_with("border") => has(&["groove", "inset", "outset", "ridge"]),
         // Words for a size, such as `fit-content`.
         _ if name.ends_with("width") || name.ends_with("height") => {
             has(&["fit-content", "max-content", "min-content", "stretch"])
@@ -723,8 +720,13 @@ fn longhands(name: &str) -> Vec<String> {
             let one = |part| format!("{name}-{part}");
             ["width", "style", "color"].map(one).to_vec()
         }
+        "border-radius" => ["top-left", "top-right", "bottom-right", "bottom-left"]
+            .map(|corner| format!("border-{corner}-radius"))
+            .to_vec(),
         "background" => vec!["background-color".into(), "background-image".into()],
-        "list-style" => vec!["list-style-type".into()],
+        "list-style" => ["list-style-type", "list-style-position", "list-style-image"]
+            .map(str::to_owned)
+            .to_vec(),
         "text-decoration" => vec!["text-decoration-line".into()],
         "font" => [
             "font-style",
@@ -830,6 +832,21 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
             // The names say which side it is.
             Ok(all.filter(|(name, _)| names.contains(name)).collect())
         }
+        "border-radius" => {
+            let across = four(input, not_negative)?;
+            let down = match input.try_parse(|input| input.expect_delim('/')) {
+                Ok(()) => four(input, not_negative)?,
+                Err(_) => across,
+            };
+            let corners = [
+                Set::TopLeft as fn(_) -> _,
+                Set::TopRight,
+                Set::BottomRight,
+                Set::BottomLeft,
+            ];
+            let all = corners.iter().zip(across.into_iter().zip(down));
+            Ok(all.map(|(set, (x, y))| one(set([x, y]))).collect())
+        }
         "background" => {
             let mut shade = None;
             while !input.is_exhausted() {
@@ -859,13 +876,20 @@ fn value(name: &str, input: &mut Parser) -> Parsed<Vec<(String, Action)>> {
             Ok(vec![one(Set::TextDecoration(lines))])
         }
         "list-style" => {
-            let mut style = ListStyle::Marker;
-            while let Ok(word) = input.try_parse(|input| input.expect_ident_cloned()) {
-                if word.eq_ignore_ascii_case("none") {
-                    style = ListStyle::None;
+            let (mut style, mut place) = (None, None);
+            while !input.is_exhausted() {
+                // `none` is also what an image can be.
+                if let Ok(found) = input.try_parse(|input| word(input, ListPlace::parse)) {
+                    place = Some(found);
+                } else {
+                    let found = word(input, ListStyle::parse)?;
+                    style = style.filter(|&one| one != ListStyle::None).or(Some(found));
                 }
             }
-            Ok(vec![one(Set::ListStyle(style))])
+            let style = one(Set::ListStyle(style.unwrap_or(ListStyle::Disc)));
+            let place = one(Set::ListPlace(place.unwrap_or(ListPlace::Outside)));
+            let image = ("list-style-image".to_owned(), Action::Nothing);
+            Ok(vec![style, place, image])
         }
         _ => Ok(vec![one(longhand(name, input)?)]),
     }
@@ -913,6 +937,10 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "border-right-color" => Set::BorderRightColor(color(input)?),
         "border-bottom-color" => Set::BorderBottomColor(color(input)?),
         "border-left-color" => Set::BorderLeftColor(color(input)?),
+        "border-top-left-radius" => Set::TopLeft(radius(input)?),
+        "border-top-right-radius" => Set::TopRight(radius(input)?),
+        "border-bottom-right-radius" => Set::BottomRight(radius(input)?),
+        "border-bottom-left-radius" => Set::BottomLeft(radius(input)?),
         "background-color" => Set::BackgroundColor(color(input)?),
         "overflow" => Set::Overflow(word(input, Overflow::parse)?),
         "opacity" => {
@@ -945,13 +973,29 @@ fn longhand(name: &str, input: &mut Parser) -> Parsed<Set> {
         "text-transform" => Set::TextTransform(word(input, TextTransform::parse)?),
         "text-decoration-line" => Set::TextDecoration(lines(input)?),
         "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
-        "list-style-type" => {
-            let none = input.expect_ident_or_string()?.eq_ignore_ascii_case("none");
-            Set::ListStyle(if none {
-                ListStyle::None
-            } else {
-                ListStyle::Marker
+        "list-style-type" => Set::ListStyle(word(input, ListStyle::parse)?),
+        "list-style-position" => Set::ListPlace(word(input, ListPlace::parse)?),
+        "text-align-last" => {
+            let auto = input.try_parse(|input| input.expect_ident_matching("auto"));
+            Set::TextAlignLast(match auto {
+                Ok(()) => None,
+                Err(_) => Some(word(input, TextAlign::parse)?),
             })
+        }
+        "word-break" => Set::WordBreak(word(input, WordBreak::parse)?),
+        "line-break" => Set::LineBreak(word(input, LineBreak::parse)?),
+        "break-before" => Set::BreakBefore(word(input, Break::parse)?),
+        "break-after" => Set::BreakAfter(word(input, Break::parse)?),
+        "break-inside" => Set::BreakInside(word(input, Break::parse)?),
+        "orphans" | "widows" => {
+            let lines = input.expect_integer()?;
+            if lines < 1 {
+                return Err(input.new_error_for_next_token());
+            }
+            match name {
+                "orphans" => Set::Orphans(lines),
+                _ => Set::Widows(lines),
+            }
         }
         _ => return Err(input.new_error_for_next_token()),
     })
@@ -1067,6 +1111,11 @@ fn spacing(input: &mut Parser) -> Parsed<Length> {
             length => Ok(length),
         },
     }
+}
+
+fn radius(input: &mut Parser) -> Parsed<[Length; 2]> {
+    let across = not_negative(input)?;
+    Ok([across, input.try_parse(not_negative).unwrap_or(across)])
 }
 
 fn border_width(input: &mut Parser) -> Parsed<Length> {

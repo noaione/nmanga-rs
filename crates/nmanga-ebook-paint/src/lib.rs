@@ -6,6 +6,7 @@ mod css;
 mod doc;
 mod font;
 mod layout;
+mod pages;
 mod paint;
 mod style;
 mod svg;
@@ -23,6 +24,7 @@ use crate::layout::{Around, Fragment, Layout};
 const MAX_IMPORTS: usize = 8;
 
 /// What each document has without its own rules.
+const FLOWING: &str = include_str!("flowing.css");
 const DEFAULTS: &str = include_str!("defaults.css");
 
 #[derive(Debug, thiserror::Error)]
@@ -148,9 +150,33 @@ fn has_color(image: &Image) -> Result<bool, PaintError> {
     Ok(pixels.iter().any(colored))
 }
 
+/// The pages of a document whose text goes on as many of them as it needs.
+#[derive(Debug, Clone, Copy)]
+pub struct Paper {
+    /// In pixels.
+    pub size: (u32, u32),
+    /// How many pixels an inch has, which text needs to know.
+    pub dpi: f64,
+    /// On all sides, as a part of the width.
+    pub margin: f64,
+}
+
+impl Paper {
+    /// The page and what is inside of its margins, in CSS pixels, and how wide a margin is.
+    fn views(&self) -> ((f64, f64), (f64, f64), f64) {
+        let side = |pixels: u32| f64::from(pixels) * 96.0 / self.dpi;
+        let (width, height) = (side(self.size.0), side(self.size.1));
+        let margin = width * self.margin;
+        let inside = |side: f64| (side - 2.0 * margin).max(1.0);
+        ((width, height), (inside(width), inside(height)), margin)
+    }
+}
+
 /// Draws pages. It keeps the fonts, so use one for all pages of a book, and not for two books.
 #[derive(Default)]
 pub struct Painter {
+    /// The language of the book, for text that does not say its own.
+    pub language: String,
     fonts: Fonts,
 }
 
@@ -163,7 +189,7 @@ impl Painter {
         files: &Files,
         options: Options,
     ) -> Result<Page, PaintError> {
-        self.lay_out(path, text, files, options, |page, images| {
+        self.lay_out(path, text, files, options.view, |page, images| {
             let drawn = paint::draw(page, images, files, options.scale)?;
             Ok(Page {
                 under: drawn.under,
@@ -182,8 +208,65 @@ impl Painter {
         files: &Files,
         options: Options,
     ) -> Result<(u32, u32), PaintError> {
-        self.lay_out(path, text, files, options, |page, images| {
+        self.lay_out(path, text, files, options.view, |page, images| {
             paint::size(page, images, options.scale)
+        })
+    }
+
+    /// How many pages a document needs whose text flows.
+    pub fn count(
+        &self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        paper: &Paper,
+    ) -> Result<usize, PaintError> {
+        self.flow(path, text, files, paper, |_, _, parts| Ok(parts.len()))
+    }
+
+    /// Draws the pages of a document whose text flows, if `wants` says so for their number in it.
+    pub fn pages(
+        &self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        paper: &Paper,
+        wants: impl Fn(usize) -> bool,
+        mut done: impl FnMut(usize, Page) -> Result<(), PaintError>,
+    ) -> Result<(), PaintError> {
+        let (view, _, margin) = paper.views();
+        self.flow(path, text, files, paper, |column, images, parts| {
+            for (number, &part) in parts.iter().enumerate() {
+                if !wants(number) {
+                    continue;
+                }
+                let page = pages::page(column, part, view, (margin, margin));
+                let drawn = paint::draw(&page, images, files, Scale::Width(paper.size.0))?;
+                let page = Page {
+                    under: drawn.under,
+                    over: drawn.over,
+                    view,
+                    words: paint::words(&page),
+                };
+                done(number, page)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn flow<T>(
+        &self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        paper: &Paper,
+        work: impl FnOnce(&Fragment, &[(String, Image)], &[pages::Part]) -> Result<T, PaintError>,
+    ) -> Result<T, PaintError> {
+        let document = Document::read(text)?;
+        let (view, inside, _) = paper.views();
+        let flows = Some(inside);
+        self.lay_out_as(path, &document, files, view, flows, |column, images| {
+            work(column, images, &pages::parts(column, inside.1)?)
         })
     }
 
@@ -192,12 +275,24 @@ impl Painter {
         path: &str,
         text: &str,
         files: &Files,
-        options: Options,
+        view: Option<(f64, f64)>,
         work: impl FnOnce(&Fragment, &[(String, Image)]) -> Result<T, PaintError>,
     ) -> Result<T, PaintError> {
         let document = Document::read(text)?;
-        let view = viewport(&document).or(options.view);
-        let view = view.ok_or(PaintError::NoSize)?;
+        let view = viewport(&document).or(view).ok_or(PaintError::NoSize)?;
+        self.lay_out_as(path, &document, files, view, None, work)
+    }
+
+    /// `inside` is the size that the text has on each page, if it flows.
+    fn lay_out_as<T>(
+        &self,
+        path: &str,
+        document: &Document,
+        files: &Files,
+        view: (f64, f64),
+        inside: Option<(f64, f64)>,
+        work: impl FnOnce(&Fragment, &[(String, Image)]) -> Result<T, PaintError>,
+    ) -> Result<T, PaintError> {
         let mut sheets = Sheets {
             files,
             view,
@@ -205,20 +300,35 @@ impl Painter {
             faces: Vec::new(),
             css: String::new(),
         };
-        sheets.defaults();
-        sheets.of_document(&document, path)?;
-        let styles = style::styles(&document, &sheets.rules, view)?;
+        sheets.defaults(DEFAULTS);
+        if inside.is_some() {
+            sheets.defaults(FLOWING);
+        }
+        sheets.of_document(document, path)?;
+        let styles = style::styles(document, &sheets.rules, view)?;
         let book = Around {
             faces: &sheets.faces,
             css: &sheets.css,
             files,
             fonts: &self.fonts,
             path,
+            language: &self.language,
+            flows: inside.is_some(),
         };
-        let mut layout = Layout::new(&document, &styles, book, view);
+        let mut layout = Layout::new(document, &styles, book, inside.unwrap_or(view));
         let page = layout.page()?;
         work(&page, &layout.images)
     }
+
+    /// What the names that are no fonts became, such as `serif`, and what other characters needed.
+    pub fn taken(&self) -> Vec<(String, String)> {
+        self.fonts.taken()
+    }
+}
+
+/// The size in CSS pixels that a document says it has, which one with text that flows does not.
+pub fn size_of(text: &str) -> Option<(f64, f64)> {
+    viewport(&Document::read(text).ok()?)
 }
 
 /// The size that a document says it has.
@@ -270,8 +380,8 @@ struct Sheets<'a> {
 }
 
 impl Sheets<'_> {
-    fn defaults(&mut self) {
-        for item in css::sheet(DEFAULTS, "", self.view) {
+    fn defaults(&mut self, text: &str) {
+        for item in css::sheet(text, "", self.view) {
             if let Item::Rule(rule) = item {
                 self.rules.push(Rule { origin: 0, ..rule });
             }

@@ -2,18 +2,20 @@
 //!
 //! All sizes are in CSS pixels, and each place is from the corner of the box around it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use icu_segmenter::LineSegmenter;
+use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
 use nmanga_image::codec::{self, Image};
 
 use crate::css::FontFace;
 use crate::doc::{Document, Kind};
-use crate::font::{Face, Fonts, Line, Metrics, Stack};
+use crate::font::{Face, Fonts, Line, Metrics, Stack, TextKind};
 use crate::style::{
-    Auto, BoxSizing, Display, LineHeight, ListStyle, ObjectFit, OverflowWrap, Position, Style,
-    Styles, TextAlign, TextTransform, VerticalAlign,
+    Auto, BoxSizing, Display, LineBreak, LineHeight, ListPlace, ListStyle, ObjectFit, OverflowWrap,
+    Position, Style, Styles, TextAlign, TextTransform, VerticalAlign, WordBreak,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -23,10 +25,6 @@ const UNDRAWN: &[&str] = &[
     "button", "canvas", "embed", "iframe", "input", "math", "meter", "object", "progress",
     "select", "textarea", "video",
 ];
-
-/// Characters that a line does not start with, and those that it does not end with.
-const NOT_FIRST: &str = "、。，．,.・：；:;？！?!ー〜～…‥）)」』】〕〉》］]｝}々ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ’”";
-const NOT_LAST: &str = "（(「『【〔〈《［[｛{‘“";
 
 /// Less than what can be seen, for sums that are not quite the same.
 const TINY: f64 = 0.01;
@@ -40,6 +38,7 @@ pub struct Rect {
 }
 
 /// A box that is in its place, from the outside of its border.
+#[derive(Clone)]
 pub struct Fragment {
     /// The element, and none for the page itself.
     pub node: Option<usize>,
@@ -48,6 +47,7 @@ pub struct Fragment {
     pub pieces: Vec<Piece>,
 }
 
+#[derive(Clone)]
 pub enum Piece {
     Block(Fragment),
     /// A box in a line of text.
@@ -57,10 +57,15 @@ pub enum Piece {
     Text(Text),
     Picture(Picture),
     /// An SVG that has more in it than images, in a place and cut off at another one.
-    Svg(Svg, Rect, Rect),
+    Svg(Rc<Svg>, Rect, Rect),
+    /// What is in front of a part of a list.
+    Dot(Rc<Style>, ListStyle, Rect),
+    /// The next pieces up to another one of these or a block are in a line, from its top to its bottom.
+    Line(f64, f64),
 }
 
 /// Letters of one element with the same font, in one line.
+#[derive(Clone)]
 pub struct Text {
     pub style: Rc<Style>,
     pub face: Arc<Face>,
@@ -86,6 +91,7 @@ pub struct Word {
 }
 
 /// An image, by its number in [`Layout::images`].
+#[derive(Clone)]
 pub struct Picture {
     pub image: usize,
     pub rect: Rect,
@@ -137,7 +143,8 @@ struct Content {
     bottom: Margin,
     /// Whether it has nothing with a height, so that both of these touch.
     empty: bool,
-    /// Of the last line.
+    /// Of the first line and the last one.
+    first: Option<f64>,
     baseline: Option<f64>,
     free: Vec<Free>,
 }
@@ -148,6 +155,7 @@ struct Placed {
     top: Margin,
     bottom: Margin,
     empty: bool,
+    first: Option<f64>,
     baseline: Option<f64>,
     free: Vec<Free>,
 }
@@ -159,10 +167,19 @@ enum Child {
     Lines(Vec<usize>),
 }
 
+/// Some lines, before it is known how wide they are.
+struct Units {
+    all: Vec<Unit>,
+    /// Whether the text lets a line end before each of them.
+    breaks: Vec<bool>,
+}
+
 /// A piece of a line, before it has a place.
 enum Unit {
     Open(usize),
     Close(usize),
+    /// The text in an element, which [`Layout::shaped`] makes letters of.
+    Text(usize, String),
     /// Letters that belong together.
     Letters(Letters),
     Break,
@@ -180,6 +197,8 @@ struct Letters {
     text: String,
     /// A space that is not there at the start and end of a line.
     space: bool,
+    /// How wide the hyphen is that a word gets if a line ends here. It is only there then.
+    hyphen: Option<f64>,
 }
 
 /// How high a piece of a line is around the baseline of the line.
@@ -201,6 +220,10 @@ pub struct Around<'a> {
     pub fonts: &'a Fonts,
     /// The path of the document.
     pub path: &'a str,
+    /// Of the book, for text that does not say its own.
+    pub language: &'a str,
+    /// Whether the text goes on as many pages as it needs, so the document has no size.
+    pub flows: bool,
 }
 
 /// What a file that is an image has in it.
@@ -218,7 +241,7 @@ pub struct Layout<'a> {
     pub view: (f64, f64),
     pub images: Vec<(String, Image)>,
     svgs: HashMap<String, Rc<Document>>,
-    units: HashMap<usize, Rc<Vec<Unit>>>,
+    units: HashMap<usize, Rc<Units>>,
     stacks: HashMap<usize, Rc<Stack>>,
     /// The narrowest and widest that the inside of an element gets.
     widths: HashMap<usize, (f64, f64)>,
@@ -245,6 +268,8 @@ impl<'a> Layout<'a> {
     }
 
     /// The whole page.
+    ///
+    /// Of a document that flows it is one that is as high as it has to be, for [`crate::pages`].
     pub fn page(&mut self) -> Result<Fragment, PaintError> {
         let (width, height) = self.view;
         let mut page = Fragment {
@@ -355,9 +380,6 @@ impl<'a> Layout<'a> {
             if UNDRAWN.contains(&name) || sound {
                 return Err(self.unsupported(child, "the element"));
             }
-            if style.display == Display::ListItem && style.list_style != ListStyle::None {
-                return Err(self.unsupported(child, "the marker of a list"));
-            }
             if self.is_block(child) {
                 self.end_line(all, line);
                 all.push(Child::Block(child));
@@ -443,6 +465,9 @@ impl<'a> Layout<'a> {
             Some(size) => self.picture(node, size, &edges)?,
             None => self.content(node, inside, own, &edges, collapse)?,
         };
+        if style.display == Display::ListItem {
+            self.mark(node, &edges, &mut content)?;
+        }
         let tall = own.unwrap_or(content.height);
         let tall = self.limit_height(&style, &edges, tall, height);
         let empty = content.empty && !apart && tall == 0.0 && edges.high() == 0.0;
@@ -471,9 +496,98 @@ impl<'a> Layout<'a> {
             top: Margin::of(margin_top).and(content.top),
             bottom: Margin::of(margin_bottom).and(content.bottom),
             empty,
+            first: content.first,
             baseline: content.baseline,
             free,
         })
+    }
+
+    /// The number of a part of a list, as text.
+    fn number(&self, node: usize, kind: ListStyle) -> String {
+        let is_part = |&one: &usize| self.style(one).display == Display::ListItem;
+        let value = |one: usize, name: &str| {
+            let element = self.document.element(one)?;
+            element.get(name)?.trim().parse::<i64>().ok()
+        };
+        let mut number = 1;
+        if let Some(list) = self.document.nodes[node].parent {
+            let parts: Vec<usize> = self.children_of(list).into_iter().filter(is_part).collect();
+            let back = self.document.element(list);
+            let back = back.is_some_and(|list| list.get("reversed").is_some());
+            let step = if back { -1 } else { 1 };
+            let first = if back { parts.len() as i64 } else { 1 };
+            number = value(list, "start").unwrap_or(first) - step;
+            for part in parts {
+                number = value(part, "value").unwrap_or(number.saturating_add(step));
+                if part == node {
+                    break;
+                }
+            }
+        }
+        format!("{}. ", counted(number, kind))
+    }
+
+    /// Puts the marker of a part of a list next to its first line.
+    fn mark(
+        &mut self,
+        node: usize,
+        edges: &Edges,
+        content: &mut Content,
+    ) -> Result<(), PaintError> {
+        let style = self.style(node);
+        let kind = style.list_style;
+        if kind == ListStyle::None {
+            return Ok(());
+        }
+        if style.list_place == ListPlace::Inside {
+            return match self.children(node)?.first() {
+                Some(Child::Lines(_)) => Ok(()),
+                _ => Err(self.unsupported(node, "a marker inside of a list with no line")),
+            };
+        }
+        let metrics = self.metrics(node)?;
+        let (above, below) = leaded(&style, metrics);
+        let baseline = *content.first.get_or_insert(edges.top() + above);
+        if content.empty {
+            content.empty = false;
+            content.height = above + below;
+        }
+        if matches!(
+            kind,
+            ListStyle::Disc | ListStyle::Circle | ListStyle::Square
+        ) {
+            // The sizes are those of Chromium.
+            let part = (metrics.ascent * 2.0 / 3.0).floor();
+            let side = ((part + 1.0) / 2.0).floor();
+            let rect = Rect {
+                x: edges.left() - part - 8.0,
+                y: baseline - metrics.ascent + (3.0 * (metrics.ascent - part) / 2.0).floor(),
+                width: side,
+                height: side,
+            };
+            content.pieces.insert(0, Piece::Dot(style, kind, rect));
+            return Ok(());
+        }
+        let units = self.shaped(vec![Unit::Text(node, self.number(node, kind))])?;
+        let letters = units.iter().filter_map(|unit| match unit {
+            Unit::Letters(letters) => Some(letters),
+            _ => None,
+        });
+        // It is at the start, so that it is on the page of the first line.
+        let mut marker = Vec::new();
+        let mut x = edges.left() - letters.clone().map(|one| one.width).sum::<f64>();
+        for one in letters {
+            self.write(node, one, (x, baseline), &mut marker);
+            x += one.width;
+        }
+        // It is not a part of the text of the book.
+        for piece in &mut marker {
+            if let Piece::Text(text) = piece {
+                text.words.clear();
+            }
+        }
+        content.pieces.splice(0..0, marker);
+        Ok(())
     }
 
     /// Places what is free in a box that it is placed from, and gives back what is for one around it.
@@ -650,6 +764,7 @@ impl<'a> Layout<'a> {
             top: Margin::of(right),
             bottom: Margin::of(whole),
             empty: false,
+            first: None,
             baseline: baseline.map(|baseline| top + baseline),
             free,
         })
@@ -689,6 +804,10 @@ impl<'a> Layout<'a> {
         edges: &Edges,
         collapse: (bool, bool),
     ) -> Result<Content, PaintError> {
+        let style = self.style(node);
+        if style.clips() && style.is_round() {
+            return Err(self.unsupported(node, "`border-radius` with `overflow`"));
+        }
         let (left, top) = (edges.left(), edges.top());
         let mut out = Content {
             empty: true,
@@ -720,6 +839,9 @@ impl<'a> Layout<'a> {
                         y: free.y + rect.y,
                         ..free
                     }));
+                    if let Some(first) = placed.first {
+                        out.first.get_or_insert(rect.y + first);
+                    }
                     if let Some(baseline) = placed.baseline {
                         out.baseline = Some(rect.y + baseline);
                     }
@@ -758,6 +880,7 @@ impl<'a> Layout<'a> {
                     margin = Margin::default();
                     out.empty = false;
                     out.pieces.extend(lines.pieces);
+                    out.first = out.first.or(lines.first);
                     out.baseline = lines.baseline.or(out.baseline);
                 }
             }
@@ -777,28 +900,60 @@ impl<'a> Layout<'a> {
         if let Some(stack) = self.stacks.get(&node) {
             return Ok(Rc::clone(stack));
         }
+        let (style, kind) = (self.style(node), self.text_kind(node));
         let stack = self
             .book
             .fonts
-            .stack(&self.style(node), self.book.faces, self.book.files)?;
+            .stack(&style, kind, self.book.faces, self.book.files)?;
         let stack = Rc::new(stack);
         self.stacks.insert(node, Rc::clone(&stack));
         Ok(stack)
     }
 
+    fn text_kind(&self, node: usize) -> TextKind<'a> {
+        let around = std::iter::successors(Some(node), |&at| self.document.nodes[at].parent);
+        let mut around = around.filter_map(|at| self.document.element(at));
+        let language = around.find_map(|one| one.get("lang").or_else(|| one.get("xml:lang")));
+        TextKind {
+            language: language.unwrap_or(self.book.language),
+            flows: self.book.flows,
+        }
+    }
+
     /// Takes the texts and elements of lines apart, in the lines of `container`.
-    fn units(&mut self, container: usize, nodes: &[usize]) -> Result<Rc<Vec<Unit>>, PaintError> {
+    fn units(&mut self, container: usize, nodes: &[usize]) -> Result<Rc<Units>, PaintError> {
         let first = nodes.first().copied().unwrap_or(container);
         if let Some(units) = self.units.get(&first) {
             return Ok(Rc::clone(units));
         }
         let mut units = Vec::new();
+        let style = self.style(container);
+        let parent = self.document.nodes[container].children.first();
+        let is_first = parent.is_some_and(|&start| start <= first)
+            && !self
+                .children_of(container)
+                .iter()
+                .any(|&one| one < first && !self.is_blank(one));
+        if style.display == Display::ListItem && style.list_place == ListPlace::Inside && is_first {
+            // shortcut: a dot of the font, while Chromium draws one that is a little larger.
+            let text = match style.list_style {
+                ListStyle::Disc => "\u{2022} ".to_owned(),
+                ListStyle::Circle => "\u{25E6} ".to_owned(),
+                ListStyle::Square => "\u{25AA} ".to_owned(),
+                kind => self.number(container, kind),
+            };
+            units.push(Unit::Text(container, text));
+        }
         // Not only left out later: a font can have another shape for a letter after a space.
         let mut space = true;
         for &node in nodes {
             self.take_apart(container, node, &mut units, &mut space)?;
         }
-        let units = Rc::new(units);
+        let units = self.shaped(units)?;
+        let units = Rc::new(Units {
+            breaks: self.breaks(&units),
+            all: units,
+        });
         self.units.insert(first, Rc::clone(&units));
         Ok(units)
     }
@@ -872,57 +1027,120 @@ impl<'a> Layout<'a> {
                     // shortcut: 8 spaces and not up to the next stop, do that when a book has one.
                     '\t' => out.push_str("        "),
                     '\r' => {}
-                    // It only shows where a word is broken, which is not done yet.
-                    '\u{AD}' => {}
                     _ => {
                         out.push(letter);
                         *space = false;
                     }
                 }
             }
-            self.shape(node, &style, &out, units)?;
+            if !out.is_empty() {
+                units.push(Unit::Text(node, out));
+            }
         }
         Ok(())
     }
 
+    /// Finds the glyphs for all texts. Those that look the same are one text also if an element starts or
+    /// ends between them, as letters move closer together there too.
+    fn shaped(&mut self, units: Vec<Unit>) -> Result<Vec<Unit>, PaintError> {
+        let mut out = Vec::with_capacity(units.len());
+        let mut units = units.into_iter().peekable();
+        while let Some(unit) = units.next() {
+            let Unit::Text(first, mut text) = unit else {
+                out.push(unit);
+                continue;
+            };
+            // Where each element with a text starts in it, and what else is between them.
+            let mut nodes = vec![(0, first)];
+            let mut edges = Vec::new();
+            while let Some(next) = units.next_if(|next| match next {
+                Unit::Text(node, _) => self.looks_same(first, *node),
+                Unit::Open(node) => self.side(*node, 0.0, true) == 0.0,
+                Unit::Close(node) => self.side(*node, 0.0, false) == 0.0,
+                _ => false,
+            }) {
+                match next {
+                    Unit::Text(node, more) => {
+                        nodes.push((text.len(), node));
+                        text.push_str(&more);
+                    }
+                    edge => edges.push((text.len(), edge)),
+                }
+            }
+            let mut edges = edges.into_iter().peekable();
+            for (at, letters) in self.shape(&text, &nodes)? {
+                while let Some((_, edge)) = edges.next_if(|&(place, _)| place <= at) {
+                    out.push(edge);
+                }
+                out.push(Unit::Letters(letters));
+            }
+            out.extend(edges.map(|(_, edge)| edge));
+        }
+        Ok(out)
+    }
+
+    fn looks_same(&self, one: usize, other: usize) -> bool {
+        let (a, b) = (self.style(one), self.style(other));
+        one == other
+            || a.font_family == b.font_family
+                && a.font_size == b.font_size
+                && a.font_weight == b.font_weight
+                && a.font_style == b.font_style
+                && a.letter_spacing == b.letter_spacing
+                && a.word_spacing == b.word_spacing
+                && a.white_space == b.white_space
+                && self.text_kind(one) == self.text_kind(other)
+    }
+
+    /// The letters of a text with their places in it. `nodes` are the elements that parts of it are in.
     fn shape(
         &mut self,
-        node: usize,
-        style: &Style,
         text: &str,
-        units: &mut Vec<Unit>,
-    ) -> Result<(), PaintError> {
+        nodes: &[(usize, usize)],
+    ) -> Result<Vec<(usize, Letters)>, PaintError> {
+        let node_at = |at: usize| {
+            let before = nodes.iter().rev().find(|(start, _)| *start <= at);
+            before.map_or(0, |&(_, node)| node)
+        };
+        let node = node_at(0);
+        let style = self.style(node);
+        let style = &*style;
+        let mut out = Vec::with_capacity(text.len());
         let stack = self.stack(node)?;
-        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut runs: Vec<(usize, Arc<Face>)> = Vec::new();
         for (at, letter) in text.char_indices() {
-            let last = runs.last().map(|&(_, face)| face);
+            let last = runs.last().map(|(_, face)| face);
             let face = match last {
-                Some(last) if joins(letter) => last,
+                Some(last) if joins(letter) => Arc::clone(last),
                 _ => {
-                    let found = stack.iter().position(|face| face.has(letter));
+                    let found = stack.iter().find(|face| face.has(letter));
                     let blank = letter.is_whitespace() || letter.is_control() || joins(letter);
                     match found {
-                        Some(found) => found,
-                        None if blank => last.unwrap_or(0),
+                        Some(found) => Arc::clone(found),
+                        None if blank => Arc::clone(last.unwrap_or(&stack[0])),
                         None => {
-                            return Err(PaintError::Font(format!(
-                                "no font has `{letter}` (U+{:04X}) in {}",
-                                u32::from(letter),
-                                self.document.tag(node)
-                            )));
+                            let kind = self.text_kind(node);
+                            let other = self.book.fonts.other(letter, style, kind);
+                            other.ok_or_else(|| {
+                                PaintError::Font(format!(
+                                    "no font has `{letter}` (U+{:04X}) in {}",
+                                    u32::from(letter),
+                                    self.document.tag(node_at(at))
+                                ))
+                            })?
                         }
                     }
                 }
             };
-            if last != Some(face) {
+            if last.is_none_or(|last| !Arc::ptr_eq(last, &face)) {
                 runs.push((at, face));
             }
         }
 
         let spacing = style.letter_spacing.value;
-        for (number, &(start, face)) in runs.iter().enumerate() {
-            let end = runs.get(number + 1).map_or(text.len(), |&(start, _)| start);
-            let (run, face) = (&text[start..end], &stack[face]);
+        for (number, (start, face)) in runs.iter().enumerate() {
+            let end = runs.get(number + 1).map_or(text.len(), |(start, _)| *start);
+            let run = &text[*start..end];
             let glyphs = face.shape(run, style.em(), spacing == 0.0)?;
             let mut glyphs = glyphs.iter().peekable();
             while let Some(first) = glyphs.next() {
@@ -935,48 +1153,99 @@ impl<'a> Layout<'a> {
                 let end = glyphs.peek().map_or(run.len(), |next| next.at);
                 let letters = run.get(first.at..end).unwrap_or_default();
                 if placed.iter().any(|&(glyph, ..)| face.is_drawing(glyph)) {
+                    let node = node_at(*start + first.at);
                     return Err(self.unsupported(node, format!("`{letters}` in colors")));
                 }
                 if letters == " " || letters == "\u{A0}" {
                     width += style.word_spacing.value;
                 }
-                units.push(Unit::Letters(Letters {
-                    node,
+                let mut hyphen = None;
+                if letters == "\u{AD}" {
+                    let dash = face.shape("-", style.em(), false)?;
+                    placed = dash.iter().map(|one| (one.id, one.x, -one.y)).collect();
+                    hyphen = Some(dash.iter().map(|one| one.advance).sum());
+                }
+                let one = Letters {
+                    node: node_at(*start + first.at),
                     face: Arc::clone(face),
                     glyphs: placed,
-                    width: width + spacing,
+                    width: if hyphen.is_some() {
+                        0.0
+                    } else {
+                        width + spacing
+                    },
                     text: letters.to_owned(),
                     space: letters == " " && !style.white_space.keeps_spaces(),
-                }));
+                    hyphen,
+                };
+                out.push((*start + first.at, one));
             }
         }
-        Ok(())
+        Ok(out)
+    }
+
+    /// Where the rules of Unicode let a line end, for each unit.
+    fn breaks(&self, units: &[Unit]) -> Vec<bool> {
+        let mut text = String::new();
+        // Where each unit starts, and the element that says how its text is broken.
+        let mut places: Vec<Option<(usize, usize)>> = Vec::with_capacity(units.len());
+        for unit in units {
+            let (part, node) = match unit {
+                Unit::Letters(letters) => (letters.text.as_str(), letters.node),
+                // What stands for an object in a text.
+                Unit::Atom(node) => ("\u{FFFC}", self.document.nodes[*node].parent.unwrap_or(0)),
+                Unit::Break => ("\n", 0),
+                Unit::Open(_) | Unit::Close(_) | Unit::Free(_) | Unit::Text(..) => {
+                    places.push(None);
+                    continue;
+                }
+            };
+            places.push(Some((text.len(), node)));
+            text.push_str(part);
+        }
+        let mut found: Vec<((WordBreak, LineBreak), Vec<usize>)> = Vec::new();
+        let mut last = None;
+        let mut out = Vec::with_capacity(units.len());
+        for place in places {
+            let Some((at, node)) = place else {
+                out.push(false);
+                continue;
+            };
+            // What is before a place decides about it.
+            let style = self.style(last.replace(node).unwrap_or(node));
+            let key = (style.word_break, style.line_break);
+            if !found.iter().any(|(one, _)| *one == key) {
+                found.push((key, line_ends(&text, key)));
+            }
+            let ends = found.iter().find(|(one, _)| *one == key);
+            out.push(at > 0 && ends.is_some_and(|(_, ends)| ends.binary_search(&at).is_ok()));
+        }
+        out
     }
 
     /// Whether a line can end before the unit at `at`.
-    fn can_break(&self, units: &[Unit], at: usize) -> bool {
+    fn can_break(&self, units: &Units, at: usize) -> bool {
+        let Units { all: units, breaks } = units;
         // An element starts and ends together with what is in it.
         let mut before = units[..at].iter().rev();
         let before = match units[at] {
             Unit::Close(_) | Unit::Free(_) | Unit::Break => return false,
             _ => before.find(|unit| !matches!(unit, Unit::Close(_) | Unit::Free(_))),
         };
-        let after = units[at..].iter();
-        let after = after
-            .clone()
-            .find(|unit| !matches!(unit, Unit::Open(_) | Unit::Free(_)));
+        let mut after = units[at..].iter().enumerate();
+        let after = after.find(|(_, unit)| !matches!(unit, Unit::Open(_) | Unit::Free(_)));
+        let Some((_, after)) = after.filter(|&(more, _)| breaks[at + more]) else {
+            return false;
+        };
         let wraps = |node: usize| self.style(node).white_space.wraps();
         match (before, after) {
-            (Some(Unit::Letters(before)), Some(Unit::Letters(after))) => {
+            (Some(Unit::Letters(before)), Unit::Letters(after)) => {
                 wraps(before.node)
                     && (before.node == after.node || before.space || wraps(after.node))
-                    && splits(&before.text, &after.text)
             }
-            (Some(Unit::Letters(letters)), Some(Unit::Atom(_)))
-            | (Some(Unit::Atom(_)), Some(Unit::Letters(letters))) => {
-                wraps(letters.node) && !letters.text.contains('\u{A0}')
-            }
-            (Some(Unit::Atom(first)), Some(Unit::Atom(_))) => {
+            (Some(Unit::Letters(letters)), Unit::Atom(_))
+            | (Some(Unit::Atom(_)), Unit::Letters(letters)) => wraps(letters.node),
+            (Some(Unit::Atom(first)), Unit::Atom(_)) => {
                 let around = self.document.nodes[*first].parent;
                 around.is_none_or(wraps)
             }
@@ -1007,7 +1276,7 @@ impl<'a> Layout<'a> {
         let units = self.units(container, nodes)?;
         let style = self.style(container);
         let mut atoms = HashMap::new();
-        for unit in units.iter() {
+        for unit in &units.all {
             if let Unit::Atom(node) = *unit {
                 atoms.insert(node, self.atom(node, width, height)?);
             }
@@ -1022,15 +1291,15 @@ impl<'a> Layout<'a> {
                 let left = left.map_or(0.0, |left| left.of(width));
                 left + atom.fragment.rect.width + atom.top.sum()
             }),
-            Unit::Break | Unit::Free(_) => 0.0,
+            Unit::Break | Unit::Free(_) | Unit::Text(..) => 0.0,
         };
-        let sizes: Vec<f64> = units.iter().map(wide).collect();
+        let sizes: Vec<f64> = units.all.iter().map(wide).collect();
 
         let mut out = Content::default();
         let mut open: Vec<usize> = Vec::new();
         let mut start = 0;
         let mut y = 0.0;
-        while start < units.len() {
+        while start < units.all.len() {
             let indent = if start == 0 {
                 style.text_indent.of(width)
             } else {
@@ -1039,11 +1308,11 @@ impl<'a> Layout<'a> {
             let (end, forced) = self.line_end(&units, &sizes, start, width - indent);
             let line = Row {
                 container,
-                units: &units[start..end],
+                units: &units.all[start..end],
                 sizes: &sizes[start..end],
                 width,
                 indent,
-                last: forced || end == units.len(),
+                last: forced || end == units.all.len(),
                 place: (place.0, place.1 + y),
             };
             y += self.row(&line, &mut atoms, &mut open, &mut out)?;
@@ -1054,7 +1323,8 @@ impl<'a> Layout<'a> {
     }
 
     /// Where the line that starts at `start` ends, and whether that is with a `br`.
-    fn line_end(&self, units: &[Unit], sizes: &[f64], start: usize, width: f64) -> (usize, bool) {
+    fn line_end(&self, lines: &Units, sizes: &[f64], start: usize, width: f64) -> (usize, bool) {
+        let units = &lines.all;
         let mut wide = 0.0;
         let mut last = None;
         let mut has_letters = false;
@@ -1066,19 +1336,25 @@ impl<'a> Layout<'a> {
             if is_space && !has_letters {
                 continue;
             }
-            if at > start && has_letters && self.can_break(units, at) {
+            if at > start && has_letters && self.can_break(lines, at) {
                 if wide > width + TINY {
                     return (at, false);
                 }
-                last = Some(at);
+                let hyphen = match &units[at - 1] {
+                    Unit::Letters(letters) => letters.hyphen.unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                if wide + hyphen <= width + TINY {
+                    last = Some(at);
+                }
             }
-            if wide + sizes[at] > width + TINY && !is_space {
+            if wide + sizes[at] > width + TINY && !is_space && sizes[at] > 0.0 {
                 if let Some(last) = last {
                     return (last, false);
                 }
                 if let Unit::Letters(letters) = &units[at]
                     && has_letters
-                    && self.style(letters.node).overflow_wrap != OverflowWrap::Normal
+                    && breaks_words(&self.style(letters.node))
                     && self.style(letters.node).white_space.wraps()
                 {
                     return (at, false);
@@ -1158,25 +1434,50 @@ impl<'a> Layout<'a> {
             (Unit::Letters(_), ..) => false,
             _ => true,
         };
+        // A soft hyphen is only there where a word is broken.
+        let hyphen = last
+            .filter(|_| !row.last)
+            .and_then(|at| match &row.units[at] {
+                Unit::Letters(letters) => letters.hyphen,
+                _ => None,
+            });
         let sizes = row.sizes.iter().enumerate();
         let used: f64 = sizes
             .map(|(at, size)| if is_there(at) { *size } else { 0.0 })
-            .sum();
+            .sum::<f64>()
+            + hyphen.unwrap_or(0.0);
         let style = self.style(row.container);
         let rest = row.width - row.indent - used;
-        let spaces = (0..row.units.len())
-            .filter(|&at| is_there(at))
-            .filter(|&at| matches!(&row.units[at], Unit::Letters(one) if is_gap(&one.text)))
-            .count();
+        // What a line that is justified gets wider after.
+        let shown = (0..row.units.len()).filter(|&at| is_there(at));
+        let mut letters = shown.filter_map(|at| match &row.units[at] {
+            Unit::Letters(one) => Some((at, one.text.as_str())),
+            Unit::Atom(_) => Some((at, "")),
+            _ => None,
+        });
+        let mut gaps = HashSet::new();
+        let mut before = letters.next();
+        for next in letters {
+            let is_wide = |text: &str| text.chars().next().is_some_and(is_wide);
+            gaps.extend(before.and_then(|(at, text)| {
+                (is_gap(text) || is_wide(text) || is_wide(next.1)).then_some(at)
+            }));
+            before = Some(next);
+        }
+        let align = match (style.text_align_last, style.text_align) {
+            (Some(align), _) if row.last => align,
+            (None, TextAlign::Justify) if row.last => TextAlign::Start,
+            (_, align) => align,
+        };
         let mut gap = 0.0;
         let mut x = row.indent
-            + match style.text_align {
+            + match align {
                 TextAlign::Start | TextAlign::Left => 0.0,
                 TextAlign::Center => (rest / 2.0).max(0.0),
                 TextAlign::Right | TextAlign::End => rest.max(0.0),
                 TextAlign::Justify => {
-                    if !row.last && spaces > 0 && rest > 0.0 {
-                        gap = rest / spaces as f64;
+                    if !gaps.is_empty() && rest > 0.0 {
+                        gap = rest / gaps.len() as f64;
                     }
                     0.0
                 }
@@ -1288,12 +1589,15 @@ impl<'a> Layout<'a> {
                         back.push(self.behind(row, node, span, baseline, sides)?);
                     }
                 }
-                Unit::Letters(letters) if is_there(at) => {
+                Unit::Letters(letters)
+                    if is_there(at)
+                        && (letters.hyphen.is_none() || hyphen.is_some() && last == Some(at)) =>
+                {
                     let (height, _) = self.heights(row.container, letters.node)?;
                     let place = (row.place.0 + x, baseline - height.shift);
                     self.write(row.container, letters, place, &mut front);
                     x += letters.width;
-                    if is_gap(&letters.text) {
+                    if gaps.contains(&at) {
                         x += gap;
                     }
                 }
@@ -1323,6 +1627,9 @@ impl<'a> Layout<'a> {
                     }));
                     front.push(Piece::Atom(fragment));
                     x += row.sizes[at];
+                    if gaps.contains(&at) {
+                        x += gap;
+                    }
                 }
                 Unit::Free(node) => {
                     // A block would start on the next line.
@@ -1332,7 +1639,7 @@ impl<'a> Layout<'a> {
                         y: row.place.1,
                     });
                 }
-                Unit::Letters(_) | Unit::Break => {}
+                Unit::Letters(_) | Unit::Break | Unit::Text(..) => {}
             }
         }
         for (node, start, first) in started.into_iter().rev() {
@@ -1341,9 +1648,12 @@ impl<'a> Layout<'a> {
         if !is_real {
             return Ok(0.0);
         }
+        let above = row.place.1;
+        out.pieces.push(Piece::Line(above, above + top + bottom));
         // The outer elements are behind the inner ones, which end first.
         out.pieces.extend(back.into_iter().rev().flatten());
         out.pieces.extend(front);
+        out.first.get_or_insert(baseline);
         out.baseline = Some(baseline);
         Ok(top + bottom)
     }
@@ -1528,8 +1838,8 @@ impl<'a> Layout<'a> {
         // The width of the line and of its last part that cannot be broken, with and without the spaces
         // at their end.
         let (mut line, mut part, mut spaces) = (0.0, 0.0, 0.0);
-        for at in 0..units.len() {
-            let size = match &units[at] {
+        for at in 0..units.all.len() {
+            let size = match &units.all[at] {
                 Unit::Open(node) => self.side(*node, 0.0, true),
                 Unit::Close(node) => self.side(*node, 0.0, false),
                 Unit::Letters(letters) if letters.space => {
@@ -1550,7 +1860,7 @@ impl<'a> Layout<'a> {
                     (line, part, spaces) = (0.0, 0.0, 0.0);
                     continue;
                 }
-                Unit::Free(_) => continue,
+                Unit::Free(_) | Unit::Text(..) => continue,
             };
             if at > 0 && self.can_break(&units, at) {
                 least = least.max(part);
@@ -1560,7 +1870,7 @@ impl<'a> Layout<'a> {
             }
             line += spaces + size;
             spaces = 0.0;
-            if !matches!(units[at], Unit::Atom(_)) {
+            if !matches!(units.all[at], Unit::Atom(_)) {
                 part += size;
             }
         }
@@ -1667,6 +1977,19 @@ impl<'a> Layout<'a> {
                 wide = less.min(wide.max(less));
             }
         }
+        if self.book.flows && room.is_finite() && wide > 0.0 && high > 0.0 {
+            // Nobody could see what does not fit on a page.
+            let mut high_around = edges.high();
+            if !self.is_block(node) {
+                // The line that it is in goes below it.
+                let parent = self.document.nodes[node].parent.unwrap_or(0);
+                let (_, below) = leaded(&self.style(parent), self.metrics(parent)?);
+                high_around += below.max(0.0);
+            }
+            let most = (room - edges.wide(), self.view.1 - high_around);
+            let times = (most.0 / wide).min(most.1 / high).clamp(0.0, 1.0);
+            (wide, high) = (wide * times, high * times);
+        }
         Ok((wide, high))
     }
 
@@ -1677,6 +2000,9 @@ impl<'a> Layout<'a> {
         (width, height): (f64, f64),
         edges: &Edges,
     ) -> Result<Content, PaintError> {
+        if self.style(node).is_round() {
+            return Err(self.unsupported(node, "`border-radius` of an image"));
+        }
         let area = Rect {
             x: edges.left(),
             y: edges.top(),
@@ -1698,14 +2024,14 @@ impl<'a> Layout<'a> {
                         let rect = fitted(svg::size_of(&found), area, fit);
                         let size = (rect.width, rect.height);
                         let drawing = Svg::new(&found, 0, size, "", link)?;
-                        pieces.push(Piece::Svg(drawing, rect, area));
+                        pieces.push(Piece::Svg(Rc::new(drawing), rect, area));
                     }
                 }
             } else if !self.is_only_images(node)? {
                 let size = (width, height);
                 let (css, path) = (self.book.css, self.book.path);
                 let drawing = Svg::new(self.document, node, size, css, path)?;
-                pieces.push(Piece::Svg(drawing, area, area));
+                pieces.push(Piece::Svg(Rc::new(drawing), area, area));
             } else {
                 let align = element.get("preserveAspectRatio");
                 let view = view_box(element.get("viewBox"));
@@ -2026,18 +2352,74 @@ fn is_wide(letter: char) -> bool {
     )
 }
 
-/// Whether a line can end between two pieces of text.
-// shortcut: spaces, hyphens and wide characters. Use the rules of Unicode for novels.
-fn splits(before: &str, after: &str) -> bool {
-    let (Some(last), Some(first)) = (before.chars().last(), after.chars().next()) else {
-        return false;
+/// Whether a line can end in a word that is wider than it.
+fn breaks_words(style: &Style) -> bool {
+    style.overflow_wrap != OverflowWrap::Normal || style.word_break == WordBreak::BreakWord
+}
+
+/// Every place in a text where a line can end, by its byte.
+fn line_ends(text: &str, (word, line): (WordBreak, LineBreak)) -> Vec<usize> {
+    let mut options = LineBreakOptions::default();
+    options.strictness = Some(match line {
+        LineBreak::Auto | LineBreak::Strict => LineBreakStrictness::Strict,
+        LineBreak::Normal => LineBreakStrictness::Normal,
+        LineBreak::Loose => LineBreakStrictness::Loose,
+        LineBreak::Anywhere => LineBreakStrictness::Anywhere,
+    });
+    options.word_option = Some(match word {
+        WordBreak::Normal | WordBreak::BreakWord => LineBreakWordOption::Normal,
+        WordBreak::BreakAll => LineBreakWordOption::BreakAll,
+        WordBreak::KeepAll => LineBreakWordOption::KeepAll,
+    });
+    // shortcut: text in Thai, Khmer and such is only broken at spaces, as that needs a dictionary.
+    let segmenter = LineSegmenter::new_for_non_complex_scripts(options);
+    segmenter.segment_str(text).collect()
+}
+
+/// A number as the marker of a list has it.
+fn counted(number: i64, kind: ListStyle) -> String {
+    let letters = |first: u8| {
+        let mut rest = number;
+        let mut out = Vec::new();
+        while rest > 0 {
+            out.push(char::from(first + ((rest - 1) % 26) as u8));
+            rest = (rest - 1) / 26;
+        }
+        out.iter().rev().collect::<String>()
     };
-    match (last, first) {
-        (_, ' ' | '\u{A0}' | '\u{2060}') | ('\u{A0}' | '\u{2060}', _) => false,
-        (' ' | '\u{200B}' | '\t', _) => true,
-        ('-' | '\u{2010}' | '\u{2013}' | '\u{2014}', _) => first.is_alphabetic(),
-        _ if NOT_FIRST.contains(first) || NOT_LAST.contains(last) => false,
-        _ => is_wide(last) || is_wide(first),
+    let roman = || {
+        let parts = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut rest = number;
+        let mut out = String::new();
+        for (value, text) in parts {
+            while rest >= value {
+                out.push_str(text);
+                rest -= value;
+            }
+        }
+        out
+    };
+    match kind {
+        ListStyle::LowerAlpha | ListStyle::LowerLatin if number > 0 => letters(b'a'),
+        ListStyle::UpperAlpha | ListStyle::UpperLatin if number > 0 => letters(b'A'),
+        ListStyle::LowerRoman if (1..4000).contains(&number) => roman(),
+        ListStyle::UpperRoman if (1..4000).contains(&number) => roman().to_uppercase(),
+        ListStyle::DecimalZero => format!("{number:02}"),
+        _ => number.to_string(),
     }
 }
 
