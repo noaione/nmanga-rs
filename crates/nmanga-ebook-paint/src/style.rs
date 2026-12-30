@@ -1696,9 +1696,11 @@ pub fn styles(
             // Only `float` makes it more than a part of its line.
             style.display = Display::Inline;
             style.position = Position::Static;
+            // Inherited `text-indent` must not indent the glyph inside its own `::first-letter` box.
+            style.text_indent = px(0.0);
             (style.width, style.min_width, style.max_width) = (None, None, None);
             (style.height, style.min_height, style.max_height) = (None, None, None);
-            if let Some((size, sink)) = style.initial_letter {
+            if let Some((size, _sink)) = style.initial_letter {
                 let line_h = match around.line_height {
                     LineHeight::Times(t) => around.em() * t,
                     LineHeight::Is(l) => l.value,
@@ -1711,10 +1713,6 @@ pub fn styles(
                 style.line_height = LineHeight::Times(0.9);
                 if style.float == Float::None {
                     style.float = Float::Left;
-                }
-                let raise = (size - f64::from(sink)).max(0.0);
-                if raise > 0.0 {
-                    style.margin_top = Some(px(-raise * line_h));
                 }
             }
         }

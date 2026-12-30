@@ -890,7 +890,15 @@ impl<'a> Layout<'a> {
         let floats = std::mem::take(&mut self.floats);
         let flow = std::mem::take(&mut self.flow);
         let before = Some((0.0, 0.0));
-        let found = self.lines(container, nodes, &[], (width, None), (0.0, 0.0), before);
+        let found = self.lines(
+            container,
+            nodes,
+            &[],
+            (width, None),
+            (0.0, 0.0),
+            before,
+            true,
+        );
         (self.floats, self.flow) = (floats, flow);
         let mut found = found?;
         found.height += found.notes.below.max(0.0);

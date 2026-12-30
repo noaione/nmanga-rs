@@ -1935,8 +1935,16 @@ impl<'a> Layout<'a> {
                         (false, _) => Some((at.below, start)),
                     };
                     let place = (left, top + at.y + start);
-                    let lines =
-                        self.lines(node, &nodes, &splits, (width, height), place, before)?;
+                    let is_first = out.empty;
+                    let lines = self.lines(
+                        node,
+                        &nodes,
+                        &splits,
+                        (width, height),
+                        place,
+                        before,
+                        is_first,
+                    )?;
                     out.free.extend(lines.free);
                     out.pieces.extend(lines.floats);
                     if lines.height == 0.0 {
@@ -3120,6 +3128,7 @@ impl<'a> Layout<'a> {
 
     /// The texts and elements in `nodes` as lines. `place` is where the first one starts, and
     /// `before` what [`pushed`] needs, if that is known here.
+    #[allow(clippy::too_many_arguments)]
     fn lines(
         &mut self,
         container: usize,
@@ -3128,6 +3137,7 @@ impl<'a> Layout<'a> {
         (width, height): (f64, Option<f64>),
         place: (f64, f64),
         before: Option<(f64, f64)>,
+        is_first: bool,
     ) -> Result<Content, PaintError> {
         let units = self.units(container, nodes, splits)?;
         let mut atoms = HashMap::new();
@@ -3137,7 +3147,7 @@ impl<'a> Layout<'a> {
             }
         }
         self.rows(
-            container, nodes, splits, &units, atoms, width, height, place, before,
+            container, nodes, splits, &units, atoms, width, height, place, before, is_first,
         )
     }
 
@@ -3186,6 +3196,7 @@ impl<'a> Layout<'a> {
         height: Option<f64>,
         place: (f64, f64),
         before: Option<(f64, f64)>,
+        is_first: bool,
     ) -> Result<Content, PaintError> {
         let style = self.style(container);
         let wide = |unit: &Unit| match unit {
@@ -3289,10 +3300,64 @@ impl<'a> Layout<'a> {
             false => 0.0,
         };
         let (flow_x, flow_y) = (self.flow.0 + place.0, self.flow.1 + place.1);
-        // Handle `::first-line` with its own shaped units for line 1 when layout properties change.
-        if before.is_none()
-            && let Some(fl) = self.book.first_lines.get(&container).cloned()
+        let mut float_indent = 0.0;
+        // If line 1 begins with a floating `::first-letter`, apply `text-indent` to the float
+        // (matching Chrome) and shift line 1 down for `initial-letter` raise instead of using
+        // negative `margin-top`.
+        if is_first
+            && let Some(&Unit::Float(first_float)) = units
+                .all
+                .iter()
+                .find(|u| !matches!(u, Unit::Open(_) | Unit::Close(_)))
+            && self
+                .document
+                .element(first_float)
+                .is_some_and(|e| e.name == "::first-letter")
+            && let Some(atom) = atoms.remove(&first_float)
         {
+            let first_style = self.style(first_float);
+            let ind = style.text_indent.of(width);
+            if ind != 0.0 && first_style.float == Float::Left {
+                // Chrome applies `text-indent` both to the leading floating `::first-letter`
+                // and to line 1's inline content.
+                float_indent = ind;
+            }
+            let (strut, _) = self.heights(container, container)?;
+            let line_h = strut.ascent + strut.descent;
+            if let Some((size, sink)) = first_style.initial_letter {
+                let raise = (size.floor() - f64::from(sink)).max(0.0);
+                let mut adjusted = atom;
+                adjusted.fragment.rect.x += float_indent;
+                let wide_f = self.atom_width(first_float, &adjusted, width);
+                let exclude_h = (size.ceil() * line_h).max(line_h);
+                self.floats.push(Floated {
+                    is_left: first_style.float == Float::Left,
+                    rect: Rect {
+                        x: flow_x + float_indent,
+                        y: flow_y + y,
+                        width: wide_f,
+                        height: exclude_h,
+                    },
+                    shape: None,
+                });
+                let mut fragment = adjusted.fragment;
+                Rc::make_mut(&mut fragment.style).float = first_style.float;
+                fragment.rect.x += flow_x - self.flow.0;
+                fragment.rect.y += flow_y + y - self.flow.1;
+                out.floats.push(Piece::Block(fragment));
+                y += raise * line_h;
+            } else {
+                self.float(
+                    first_float,
+                    atom,
+                    flow_y + y,
+                    (flow_x + float_indent, (width - float_indent).max(0.0)),
+                    &mut out,
+                );
+            }
+        }
+        // Handle `::first-line` with its own shaped units for line 1 when layout properties change.
+        if is_first && let Some(fl) = self.book.first_lines.get(&container).cloned() {
             let base = self.styles[container].clone().unwrap_or_default();
             let affects_layout = fl.font_size != base.font_size
                 || fl.font_weight != base.font_weight
@@ -3392,7 +3457,7 @@ impl<'a> Layout<'a> {
                     indent,
                     last: forced || end == units.all.len(),
                     place: (room.0 - self.flow.0, place.1 + y),
-                    before: None,
+                    before,
                 };
                 self.fl_overrides = Some(FlOverrides {
                     styles: overrides,
@@ -3544,7 +3609,7 @@ impl<'a> Layout<'a> {
                     indent,
                     last: forced || fl_end == fl_units.all.len(),
                     place: (room.0 - self.flow.0, place.1 + y),
-                    before: None,
+                    before,
                 };
                 y += self.row(&line, &mut atoms, &mut open, &mut out)?;
                 self.fl_overrides = None;
