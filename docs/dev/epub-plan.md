@@ -532,13 +532,18 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 
 ### what it found
 
-Updated on 2026-12-30 after fixing hangs, crashes, and the largest rendering mismatches, and expanding
-`scripts/ebook_compare.json` with 12 combination pages. Of 229 pages, **150** match Chrome Headless Shell 147 (up from
-97 of 217), **0** hang, **0** crash, and **1** is refused (`wm-table`). All 29 `extreme` pages pass without hanging or
-crashing (28 drawn, `tile-tiny` cleanly refused).
+Updated on 2026-12-31 after fixing Ubuntu CI fonts, `viewBox`-only SVG backgrounds, mixed `content` images, full
+`::first-line` shaping/heights/variables/nesting, `initial-letter` raise/sink/indent, sliced inline backgrounds, inline
+`position: relative` containing blocks for `absolute` children, `bi2` split-inline relative offsets, static
+`font-stretch` matching, `::marker` height/SVG sizing, and `no-repeat` backgrounds on continuation pages. Of 229 pages,
+**168** match Chrome Headless Shell 147 (up from 150 of 229, and 97 of 217 originally), **0** hang, **0** crash, and
+**1** is refused (`wm-table`). All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly
+refused).
 
 #### fixed
 
+- **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` so the 11 CJK-dependent
+  `nmanga-ebook-paint` tests pass on `ubuntu-26.04` (needs push to verify on GitHub Actions).
 - **Hangs and crashes:** `tab-in-code`, `tabs-past`, `tab-1000`, `nth-of`, `nesting-lists`, and `shadow-inset`
   (`vello_common` blur/pad clamp). `vertical-tall` and `vertical-wide` now refuse with an error instead of silently
   cutting text off.
@@ -546,33 +551,43 @@ crashing (28 drawn, `tile-tiny` cleanly refused).
   (`sh-spread`), `push_clip_layer` for inset shadows (`sh-inset`, `st-inset2`), vertical background orientation
   (`vbg-*`, `bg-vertical`), and vertical `box-shadow` / `text-shadow` rotation in both `vertical-rl` and `vertical-lr`
   (`vsh`, `v-shadow-lr`).
-- **Layout and pagination:** `overflow` + `border-radius` corners square off across page breaks; `text-wrap: balance`
-  aligns inside the full box width (`bal-*`, `balance` up to 10 lines); `shape-outside: inset(... round ...)` parses
-  (`shape-inset`); `aspect-ratio` works in flex, grid, height-only `atom()` floats, content growth, and `auto <ratio>`
-  (`ar-*`, `ar-grid`); `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units resolve against `size` vs `inline-size` containers
-  with 5-pass stabilization and float tolerance (`cq`, `cq-min`, `cq-nest`, `cq-named-nest`, `cq-layer`).
+- **Layout and pagination:** `overflow` + `border-radius` corners square off across page breaks; `no-repeat`
+  backgrounds drop on continuation pages; `text-wrap: balance` aligns inside the full box width (`bal-*`, `balance` up
+  to 10 lines); `shape-outside: inset(... round ...)` parses (`shape-inset`); `aspect-ratio` works in flex, grid,
+  height-only `atom()` floats, content growth, and `auto <ratio>` (`ar-*`, `ar-grid`);
+  `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units resolve against `size` vs `inline-size` containers with 5-pass
+  stabilization and float tolerance (`cq`, `cq-min`, `cq-nest`, `cq-named-nest`, `cq-layer`).
+- **Backgrounds, `content`, and markers:** `viewBox`-only SVG backgrounds use default-object-size `contain` scaling
+  (`bg-svgcover`); mixed text + image `content` (`content`, `content2`) and `list-style: inside <image>` (`marker`);
+  outside `::marker` height pushes the item baseline down and SVG markers scale to `0.625em` (`marker`, down from
+  2544 px to 320 px); SVG backgrounds (`bg-svg`).
+- **`::first-line`, `initial-letter`, and font stretch:** full line-1 shaping, line-height, `text-transform`,
+  `letter-spacing`, `word-spacing`, `font-weight`, `text-decoration`, `var(...)`, and `div::first-line` propagation
+  (`fl`, `fl-size`, `fl-lh`, `fl-upper`, `fl-space`, `fl-wspace`, `fl-bold`, `fl-color`, `fl-vars`, `fl-nested`,
+  `fl-indent`, `fl-just`, `vfl`); `initial-letter` raise shifts line 1 down instead of negative `margin-top`,
+  fractional drop avoids unwanted raising, inherited `text-indent` is cleared on `::first-letter`, and leading float
+  `::first-letter` receives `text-indent` (`drop-ind` 0 px; `il-raise`, `il-32`, `il-25`, `il-2`, `il-3`, `il-drop`
+  sharply reduced); static `font-stretch` families (`ff-stretch` 0 px).
 - **Text, inlines, and chrome:** `box-decoration-break: clone` reserves leading/trailing edges and wrap width (`clone`,
   `vclone`); `position: relative` and `vertical-align` shift open multi-line inline backgrounds (`breaks/relative`);
-  block-inside-inline keeps sibling text on the same line (`bi`, `bi-bg`, `bi-before`, `bi-plain`); `border-radius` on
-  images with padding clips at the image (`rad-img`); `outline: auto` and inline `outline` (`ol-inline`, `ol-nested`);
-  `paint-order: stroke fill` (`stroke`); `background-attachment: fixed` (`bgfix`); `font-size-adjust` metrics and
-  `from-font` (`ff-adjust`); `font-variant` multi-keyword shorthand (`ff-short`, `ff-combo`); Skia `wght` axis scale
-  guard (`ff-var`); `::first-line` style caching (`fl-color`, `fl-vars`, `fl-indent`, `fl-just`); `marker-inside` custom
-  `::marker` content; SVG backgrounds and list markers (`bg-svg`).
+  wrapped inline backgrounds slice horizontally across lines (`bg-inline` 17 px / 0 words); `position: relative` inline
+  boxes act as containing blocks for `position: absolute` children (`rel-abs` 0/0, `rel-abs2` 0/0, `rel-inline`
+  359 px); split-inline `position: relative` offsets inner blocks (`bi2` 2 px / 0 words); block-inside-inline keeps
+  sibling text on the same line (`bi`, `bi-bg`, `bi-before`, `bi-plain`); `border-radius` on images with padding clips
+  at the image (`rad-img`); `outline: auto` and inline `outline` (`ol-inline`, `ol-nested`); `paint-order: stroke fill`
+  (`stroke`); `background-attachment: fixed` (`bgfix`); `font-size-adjust` metrics and `from-font` (`ff-adjust`);
+  `font-variant` multi-keyword shorthand (`ff-short`, `ff-combo`); Skia `wght` axis scale guard (`ff-var`).
 
 #### still open
 
 | what | pages |
 | --- | --- |
-| `::first-line` still needs shaping/line-height support for `font-size`, `line-height`, `text-transform`, `font-variant`, `letter-spacing`, `word-spacing`, `font-weight`, and nested blocks (`div::first-line`). | `fl`, `fl-*`, `fl2`, `fl-nested` |
-| `initial-letter` needs proper sink/raise positioning inside the box (without negative `margin-top` past padding) and tighter cap-height fit. | `il-*` |
-| Ruby vertical headroom differs from Chrome by ~6 px (`ruby-position: inter-character` stacks vertically cleanly, but still reserves slightly too little height). | `ru-*` |
+| `initial-letter` minor ~1 px cap-height/width difference vs Georgia (`il-*`, `il-v`), and small-caps synthesis vertical offset (`fl-caps`, `fl2`, `ff-petite`, `ff-allsmall`). | `il-*`, `fl2`, `fl-caps`, `ff-petite`, `ff-allsmall` |
+| Ruby vertical headroom differs from Chrome 147 by ~6 px on `line-height: normal` paragraphs (`ru-*`, kept as-is to preserve the 99.7% real-novel match), `ruby-position: inter-character` differs because Chrome 147 lacks it, and `ruby-merge` does not visually merge yet. | `ru-*` |
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
-| `bg-svgcover` needs default-object-size `contain` scaling for `viewBox`-only SVGs without explicit `width`/`height`. | `bg-svgcover` |
-| `content` mixing text and images (`content: 'a' TT 'b' QQ`). | `content`, `content2` |
-| Multi-line inline continuous backgrounds and shadows (`bg-inline`, `sh-inline`), and `position: relative` inline containing block for `absolute` children (`rel-inline`, `rel-abs`, `rel-abs2`). | `bg-inline`, `sh-inline`, `rel-*`, `bi2` |
-| `border-radius` + `box-shadow` clipping across page breaks (`shadow`, `vertical-novel`), and `no-repeat` backgrounds on continuation pages. | `background`, `shadow`, `vertical-novel` |
-| `<details>` disclosure triangle and default `"Details"` label, `font-stretch` on static condensed families, `marker` (`list-style: inside <image>`), `ruby-merge`, `wm-table` (vertical `display: table-cell` still refused), and `drop-ind` (`text-indent` with floating `::first-letter`). | `details`, `ff-stretch`, `marker`, `wm-table`, `drop-ind` |
+| `rel-inline` is off by +8.9 px (`right: 0` on multi-line `position: relative` inline), `sh-inline` has a small 260 px shadow difference, and `marker` (`four`) is off by -3.1 px. | `rel-inline`, `sh-inline`, `marker` |
+| `box-shadow` clipping across cut edges on page breaks (`shadow`, `vertical-novel`). | `shadow`, `vertical-novel` |
+| `<details>` disclosure triangle (default `"Details"` label is intentionally omitted per `closed_details_hides_its_content`), `ol-auto` (2714 px), `ff-ja` (753 px), `balance` (751 px), `shape-inset` (490 px), and `wm-table` (vertical `display: table-cell` still refused per `a_page_says_what_it_cannot_draw`). | `details`, `ol-auto`, `ff-ja`, `balance`, `shape-inset`, `wm-table` |
 
 ## open questions
 
