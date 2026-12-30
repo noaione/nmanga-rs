@@ -1,7 +1,7 @@
 # epub plan
 
 For 0.3.0: `epub render` draws the pages itself, in a new crate `nmanga-ebook-paint`, and no longer needs a browser.
-Nothing of this is built yet. The target is [EPUB 3.4](#the-target).
+[Steps](#steps) 1 and 2 are done. The target is [EPUB 3.4](#the-target).
 
 ## why
 
@@ -24,7 +24,7 @@ the browser stays, as there has to be something to compare with.
 
 ## what books need
 
-From 17 books in `sandbox/our-epub`, of 12 publishers, most of them from Kobo:
+From the first 17 books in `sandbox/our-epub`, of 12 publishers, most of them from Kobo:
 
 | books | pages | what they use |
 | --- | --- | --- |
@@ -32,6 +32,8 @@ From 17 books in `sandbox/our-epub`, of 12 publishers, most of them from Kobo:
 | Sora & Haena! v01 | fixed | 193 of 211 pages have text with a place in `px`, in 43 fonts of the book, some turned or skewed |
 | 4 novels in English | flowing | paragraphs, headings, images, lists, `em` and `pt` |
 | 3 novels in Japanese | flowing | vertical text, furigana, numbers that stand upright in it, and the names `serif-ja` and `sans-serif-ja` |
+
+Four more novels came later, all from Yen Press, one of them from BookWalker.
 
 None has a roll, as that is too new. The books of the W3C have four, and our own tests get some.
 
@@ -113,6 +115,7 @@ It works in five steps, and each can be tested without the next one:
 | WOFF and WOFF2 | `wuff`, MIT | no |
 | shapes of SVG | `usvg`, painted by our own | no |
 | `data:` links | `data-url` | no |
+| where a line may break | `icu_segmenter` | no |
 
 Use the versions that `hayro` has. With the window there are two of `skrifa` and `vello_cpu` already, and there should
 not be a third. `blitz` does all of this, but is a beta and has `stylo`, the whole CSS engine of Firefox.
@@ -140,7 +143,8 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
 its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
-`epub render` uses it with `--engine nmanga`, and draws 52 of the 87 books of the W3C that show something.
+`epub render` uses it with `--engine nmanga`. With what step 2 added, it draws 63 of the 87 books of the W3C that show
+something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
 macOS, and with the others the text of that book is a fifth of its size too high in the bubbles.
@@ -171,9 +175,15 @@ has it.
 
 ### 2. novels
 
-- Paragraphs, headings, lists, simple tables, and images between text
+Done, apart from tables, which none of the novels has. All pages of the eight novels in English are drawn, in about 2
+seconds and with less than 350 MB of memory for each book. On the seven that were compared, more than 99% of the words
+are less than a pixel from where Chromium 159 has them. The others are mostly on a line that ends one word earlier or
+later, as the widths differ by a few hundredths of a pixel.
+
+- Paragraphs, headings, lists, and images between text
 - `text-align` with `justify`, `text-indent`, `line-height`, bold and italic
-- Where a line may break, which needs a crate such as `icu_segmenter`
+- Where a line may break, from `icu_segmenter`
+- Borders of all kinds that are not in 3D, and round corners, but not for images
 - Pages: their size and margins, what stays together, `orphans` and `widows`, and breaks before a chapter
 
 #### the size of a page
@@ -186,8 +196,8 @@ first of these:
    pixels wide and 1965 to 1991 high. At least half of them have to be within 2% of each other.
 3. Nothing. Then it asks for the size, as `--default-w` and `--default-h` do now.
 
-All seven novels end up at 2. A publisher whose images all have other sizes ends up at 3. Yen Press is said to be like
-that in its novels, and there is none to test with yet.
+All novels end up at 2, also those from Yen Press, which are 1200x1800. A publisher whose images all have other sizes
+ends up at 3.
 
 Text needs to know how large a pixel is. That is 300 DPI if the user does not say another one, so 12 pt are 50 pixels,
 and 1400x1965 is a page of 4.7 by 6.6 inches. Fixed pages do not need it, as they are drawn on their image. One without
@@ -235,8 +245,9 @@ the same places on all three. A name that is not installed is skipped.
   move to where both can use them. The language is the `lang` of the text, or that of the book. For Japanese and Korean
   the browser takes the first ones of the lists too, but it draws Chinese with a Japanese font.
 - `serif-ja`, `serif-ja-v`, `sans-serif-ja` and `sans-serif-ja-v` are names for the Japanese lists, not fonts.
-- Text in those languages still differs between systems. So `epub render` says which fonts it took, and an option for
-  each of `serif`, `sans-serif` and `monospace` takes another one.
+- Text in those languages still differs between systems. So `epub render` says which fonts it took. There is no
+  option yet to take another one.
+- Bold and slanted letters are made from the normal ones if a font has none, as browsers do.
 
 It is done when no text of a book is missing or cut off, also between two pages. A test compares the text of the
 pages with that of the book.
@@ -256,7 +267,7 @@ Remove [all of it](#what-is-thrown-away), and update the guides and `CHANGELOG.m
 ### later
 
 - MathML
-- `float`, and larger tables
+- `float`, and tables
 - Hyphens where a word is broken
 - Text and filters in an SVG. `usvg` can do the text, but brings a second version of `harfrust`.
 - Gradients as a background.
@@ -315,5 +326,4 @@ Japanese novel 65, with furigana and the frame around its title.
 
 ## open questions
 
-- Does the rule for the size of a page work for a novel of Yen Press?
 - Are there other fixed books with text? Only one of the ten has some.
