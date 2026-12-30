@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use color_eyre::eyre::{WrapErr, ensure};
-use nmanga_ebook::epub::render::{MAX_SIDE, RenderOptions, render, unpack};
+use nmanga_ebook::epub::render::{Engine, MAX_SIDE, RenderOptions, render, unpack};
 use nmanga_image::levels::PeakOptions;
 use tempfile::TempDir;
 
@@ -15,6 +15,22 @@ use crate::console::{self, Progress};
 use crate::options::{ForceArg, RequiredOutputFolderArg, existing_path, percentage};
 
 const SIDE: &str = "INTEGER RANGE 1<=x<=16384";
+
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+enum EngineArg {
+    #[default]
+    Browser,
+    Nmanga,
+}
+
+impl From<EngineArg> for Engine {
+    fn from(engine: EngineArg) -> Self {
+        match engine {
+            EngineArg::Browser => Self::Browser,
+            EngineArg::Nmanga => Self::Nmanga,
+        }
+    }
+}
 
 #[derive(Debug, Args)]
 pub struct Render {
@@ -78,6 +94,9 @@ pub struct Render {
         default_value_t = 0
     )]
     peak_offset: i64,
+    /// What draws the pages. `nmanga` needs no browser, but cannot draw every book yet
+    #[arg(long, value_enum, default_value_t)]
+    engine: EngineArg,
     /// Leave the text as the browser draws it
     #[arg(long)]
     no_autolevel: bool,
@@ -96,6 +115,7 @@ impl Render {
             skip_white: true,
         };
         let options = RenderOptions {
+            engine: self.engine.into(),
             default_size: (self.default_w, self.default_h),
             levels: (!self.no_autolevel).then_some((peaks, self.peak_offset)),
             force: self.force.force,

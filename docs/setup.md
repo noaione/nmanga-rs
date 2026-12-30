@@ -103,6 +103,10 @@ Without any of them, it asks in a terminal whether to download Chrome Headless S
 `AppData/Local/nmanga/chromium` on Windows, and stays there until you delete that folder. Page
 scripts do not run and nothing outside the book is loaded.
 
+With `--engine nmanga`, `epub render` draws the pages itself and needs no browser. This is new and cannot
+draw every book yet. A page with something that it does not know fails and says what it is, and the others
+are still saved.
+
 ## building from source
 
 You need Rust 1.101 or newer, a C++ compiler (Clang on Linux and Windows), CMake, pkg-config and

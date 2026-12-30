@@ -6,6 +6,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `epub render --engine nmanga` draws the pages without a browser, with all text, SVG and the fonts of the
+  book, also if they are scrambled. It knows fixed pages and rolls so far, and says what it cannot draw. The
+  browser stays the default.
+
 ## [0.2.0] - 2026-12-30
 
 `nmanga pgrt` can use Metal on macOS, `pdf render` is a lot faster, and each

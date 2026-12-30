@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
+use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use chromey_cdp::cdp::browser_protocol::dom::Rgba;
 use chromey_cdp::cdp::browser_protocol::{emulation, page};
@@ -23,15 +23,17 @@ use nmanga_image::levels::{self, Levels, PeakOptions};
 use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_image::threads::{limit, share_of};
 
-pub use super::RenderOptions;
 use super::chromium::{Browser, TIMEOUT};
 pub use super::chromium::{
     HEADLESS_SHELL, downloaded as downloaded_browser, find as find_browser, program_in,
     version_numbers,
 };
+use super::paint::paint;
 use super::{
-    CONTAINER, EpubError, Node, decode, get, read_package, resolve, rootfile, scan, unescape,
+    CONTAINER, EpubError, Node, Package, decode, get, read_package, resolve, rootfile, scan,
+    unescape,
 };
+pub use super::{Engine, RenderOptions};
 
 /// The widest and tallest that a page can be.
 pub const MAX_SIDE: u32 = 16384;
@@ -144,10 +146,48 @@ pub fn render(
         error,
     })?;
 
+    let mut made = match options.engine {
+        Engine::Browser => browse(
+            &root,
+            &package,
+            output,
+            options,
+            cancel,
+            &mut find,
+            &mut progress,
+        )?,
+        Engine::Nmanga => paint(&root, &package, output, options, cancel, &mut progress)?,
+    };
+    // They are not always finished in order.
+    made.sort_by_key(|(number, _)| *number);
+    let mut done = Rendered::default();
+    for (_, made) in made {
+        match made {
+            Made::Rendered => done.rendered += 1,
+            Made::Copied => done.copied += 1,
+            Made::Skipped => done.skipped += 1,
+            Made::Blank(page) => done.blank.push(page),
+            Made::Failed(page, reason) => done.failed.push((page, reason)),
+        }
+    }
+    Ok(done)
+}
+
+/// Draws the pages with the browser that `find` gives.
+fn browse(
+    root: &Path,
+    package: &Package,
+    output: &Path,
+    options: &RenderOptions,
+    cancel: &CancelToken,
+    find: &mut impl FnMut() -> Option<PathBuf>,
+    progress: &mut impl FnMut(usize, usize),
+) -> Result<Vec<(usize, Made)>, EpubError> {
+    let exists = |name: &str| inside(root, name).is_some();
     let pages = &package.spine;
     let mut browser = None;
     // The browser goes on with the next page while the text is put on the image of the last ones.
-    let mut made = thread::scope(|scope| {
+    thread::scope(|scope| {
         let (to_finish, waiting) = sync_channel::<Unfinished>(1);
         let (finished, results) = channel();
         let waiting = Arc::new(Mutex::new(waiting));
@@ -181,7 +221,7 @@ pub fn render(
                     Ok(path) => path,
                     Err(name) => return failed(name, "the manifest does not have it".into()),
                 };
-                let Some(data) = read(&root, path) else {
+                let Some(data) = read(root, path) else {
                     return failed(path, "it cannot be read".into());
                 };
                 // Only the browser reads what is not UTF-8 or UTF-16.
@@ -197,7 +237,7 @@ pub fn render(
                     return Ok(Some(Made::Skipped));
                 }
                 if let Some(image) = image {
-                    let Some(data) = read(&root, &image) else {
+                    let Some(data) = read(root, &image) else {
                         return failed(path, format!("{image} cannot be read"));
                     };
                     save(&target, &data)?;
@@ -208,11 +248,11 @@ pub fn render(
                     Some(chromium) => chromium,
                     None => {
                         let path = find().ok_or(EpubError::NoBrowser)?;
-                        browser.insert(open_browser(path, root.clone())?)
+                        browser.insert(open_browser(path, root.to_path_buf())?)
                     }
                 };
                 let size = viewport(&text, options.default_size);
-                match draw(chromium, &root, path, size) {
+                match draw(chromium, root, path, size) {
                     Ok(Some((image, shot))) => {
                         // Only fails if every worker has panicked, which the scope passes on.
                         let _ = to_finish.send(Unfinished {
@@ -251,26 +291,12 @@ pub fn render(
             progress(made.len(), pages.len());
             cancel.check()?;
         }
-        Ok::<_, EpubError>(made)
-    })?;
-
-    // They are not always finished in order.
-    made.sort_by_key(|(number, _)| *number);
-    let mut done = Rendered::default();
-    for (_, made) in made {
-        match made {
-            Made::Rendered => done.rendered += 1,
-            Made::Copied => done.copied += 1,
-            Made::Skipped => done.skipped += 1,
-            Made::Blank(page) => done.blank.push(page),
-            Made::Failed(page, reason) => done.failed.push((page, reason)),
-        }
-    }
-    Ok(done)
+        Ok(made)
+    })
 }
 
 /// What became of a page.
-enum Made {
+pub(super) enum Made {
     Rendered,
     Copied,
     Skipped,
@@ -301,7 +327,7 @@ impl Unfinished {
     }
 }
 
-fn save(target: &Path, data: &[u8]) -> Result<(), EpubError> {
+pub(super) fn save(target: &Path, data: &[u8]) -> Result<(), EpubError> {
     write_bytes(target, data).map_err(|error| EpubError::Write {
         path: target.to_path_buf(),
         error,
@@ -310,12 +336,12 @@ fn save(target: &Path, data: &[u8]) -> Result<(), EpubError> {
 
 /// The file at `path` in the book, which has no `..`. Nothing is given for one that is linked from
 /// outside of the folder.
-fn inside(root: &Path, path: &str) -> Option<PathBuf> {
+pub(super) fn inside(root: &Path, path: &str) -> Option<PathBuf> {
     let found = root.join(path).canonicalize().ok()?;
     (found.starts_with(root) && found.is_file()).then_some(found)
 }
 
-fn read(root: &Path, path: &str) -> Option<Vec<u8>> {
+pub(super) fn read(root: &Path, path: &str) -> Option<Vec<u8>> {
     fs::read(inside(root, path)?).ok()
 }
 
@@ -339,7 +365,7 @@ fn text(root: &Path, name: &str) -> Result<String, EpubError> {
 }
 
 /// The link of the image of a page that shows nothing else.
-fn only_image(text: &str) -> Option<String> {
+pub(super) fn only_image(text: &str) -> Option<String> {
     let mut links = Vec::new();
     let mut other = false;
     scan(text, |around, node| {
@@ -480,7 +506,7 @@ fn open_browser(path: PathBuf, root: PathBuf) -> Result<Browser, EpubError> {
     })
 }
 
-fn say(error: impl std::fmt::Display) -> String {
+pub(super) fn say(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
@@ -630,7 +656,7 @@ fn composite(
 }
 
 /// Makes the black of the text black, if it has one that is dark enough.
-fn level(over: Image, options: &PeakOptions, offset: i64) -> Result<Image, String> {
+pub(super) fn level(over: Image, options: &PeakOptions, offset: i64) -> Result<Image, String> {
     let flat = over.flatten(None).map_err(say)?;
     let peaks = levels::measure(&flat, options).map_err(say)?.peaks;
     let dark = peaks.black > 0 && peaks.black <= u16::from(options.upper_limit);
@@ -807,6 +833,7 @@ mod tests {
 
         let out = folder.path().join("out");
         let options = RenderOptions {
+            engine: Engine::Browser,
             default_size: (40, 60),
             levels: None,
             force: false,
