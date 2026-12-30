@@ -1466,6 +1466,38 @@ fn a_list_has_a_counter() {
 }
 
 #[test]
+fn a_place_can_be_fixed_on_the_page() {
+    let css =
+        "div { position: relative; width: 50px } i { font-style: normal; right: 0; top: 40px }";
+    let at = |style: &str, inside: &str| {
+        let body = format!("<div style='{style}'>一<i style='{inside}'>二</i></div>");
+        places(css, &body)
+    };
+    // It is 10 px wide in a page of 100 px, and in the middle of a line that is 20 px high.
+    assert_eq!(at("", "position: fixed"), "一 0,5; 二 90,45");
+    assert_eq!(at("", "position: absolute"), "一 0,5; 二 40,45");
+    // One that is moved is like a page.
+    assert_eq!(
+        at("transform: rotate(0deg)", "position: fixed"),
+        at("", "position: absolute")
+    );
+
+    let lines = "<p>line</p>".repeat(30);
+    let fixed = |look: &str| format!("<b style=\"position: fixed; {look}\">note</b>");
+    let pages = flow("", &format!("{}{lines}{}", fixed("bottom: 0"), fixed(""))).unwrap();
+    assert!(pages.len() > 2);
+    let notes = |page: &Page| {
+        let words = page.words.iter().filter(|word| word.text == "note");
+        words.map(|word| word.y).collect::<Vec<_>>()
+    };
+    let (first, last) = (notes(&pages[0]), notes(&pages[pages.len() - 1]));
+    assert_eq!(first.len(), 1);
+    assert!(pages.iter().all(|page| notes(page).contains(&first[0])));
+    // One without a side is only after the last line.
+    assert_eq!(last.len(), 2);
+}
+
+#[test]
 fn numbers_can_be_upright_in_vertical_text() {
     let words = |look: &str, text: &str| {
         let css = format!("body {{ writing-mode: vertical-rl }} b {{ {look} }}");

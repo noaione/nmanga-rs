@@ -4,7 +4,7 @@
 
 pub mod table;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -151,6 +151,17 @@ struct Free {
     node: usize,
     x: f64,
     y: f64,
+}
+
+impl Free {
+    /// The same for the box around the one that it is in, which has that one at `x` and `y`.
+    fn from(self, x: f64, y: f64) -> Self {
+        Self {
+            x: self.x + x,
+            y: self.y + y,
+            ..self
+        }
+    }
 }
 
 /// Where the text of a line is, and the middle of the line.
@@ -496,14 +507,12 @@ impl<'a> Layout<'a> {
         root.fragment.rect.y += root.top.sum();
         let (x, y) = (root.fragment.rect.x, root.fragment.rect.y);
         page.pieces.push(Piece::Block(root.fragment));
-        for free in root.free {
-            let free = Free {
-                x: free.x + x,
-                y: free.y + y,
-                ..free
-            };
-            let placed = self.free(&free, page.rect)?;
+        let free = root.free.into_iter().map(|free| free.from(x, y));
+        let mut free: VecDeque<Free> = free.collect();
+        while let Some(one) = free.pop_front() {
+            let (placed, more) = self.free(&one, page.rect)?;
             page.pieces.push(Piece::Block(placed));
+            free.extend(more);
         }
         Ok(page)
     }
@@ -533,7 +542,7 @@ impl<'a> Layout<'a> {
 
     fn is_block(&self, node: usize) -> bool {
         let style = self.style(node);
-        style.position != Position::Absolute
+        !style.is_out()
             && matches!(
                 style.display,
                 Display::Block | Display::FlowRoot | Display::ListItem | Display::Table
@@ -551,7 +560,7 @@ impl<'a> Layout<'a> {
             !self.is_float(child) && self.is_block(child)
                 || !self.is_float(child)
                     && self.document.element(child).is_some()
-                    && self.style(child).position != Position::Absolute
+                    && !self.style(child).is_out()
                     && !self.is_atom(child)
                     && self.has_block(child)
         })
@@ -567,7 +576,7 @@ impl<'a> Layout<'a> {
         let keeps = self.style(node).white_space.keeps_spaces();
         match &self.document.nodes[node].kind {
             Kind::Text(text) => !keeps && text.chars().all(is_space),
-            Kind::Element(_) => self.style(node).position == Position::Absolute,
+            Kind::Element(_) => self.style(node).is_out(),
         }
     }
 
@@ -600,10 +609,7 @@ impl<'a> Layout<'a> {
             } else if self.is_block(child) {
                 self.end_line(all, line);
                 all.push(Child::Block(child));
-            } else if style.position != Position::Absolute
-                && !self.is_atom(child)
-                && self.has_block(child)
-            {
+            } else if !style.is_out() && !self.is_atom(child) && self.has_block(child) {
                 // A browser cuts such an element in two around the block, which only shows if it has
                 // a look of its own.
                 let plain = Style::default();
@@ -869,13 +875,11 @@ impl<'a> Layout<'a> {
         free: Vec<Free>,
     ) -> Result<Vec<Free>, PaintError> {
         let style = Rc::clone(&fragment.style);
-        if !style.is_positioned() && style.transform.is_empty() {
-            if let (Some(node), Some(_), true) = (fragment.node, free.first(), style.opacity < 1.0)
-            {
-                return Err(self.unsupported(node, "`opacity` around an absolute position"));
-            }
-            return Ok(free);
-        }
+        // What is `fixed` is only in one that is moved or turned, and else in the page.
+        let (free, mut rest): (Vec<Free>, Vec<Free>) = free.into_iter().partition(|one| {
+            let is_fixed = self.style(one.node).position == Position::Fixed;
+            !style.transform.is_empty() || style.is_positioned() && !is_fixed
+        });
         let [top, right, bottom, left] = edges.border;
         let area = Rect {
             x: left,
@@ -884,14 +888,18 @@ impl<'a> Layout<'a> {
             height: fragment.rect.height - top - bottom,
         };
         for free in free {
-            let placed = self.free(&free, area)?;
+            let (placed, more) = self.free(&free, area)?;
             fragment.pieces.push(Piece::Block(placed));
+            rest.extend(more);
         }
-        Ok(Vec::new())
+        if let (Some(node), Some(_), true) = (fragment.node, rest.first(), style.opacity < 1.0) {
+            return Err(self.unsupported(node, "`opacity` around an absolute position"));
+        }
+        Ok(rest)
     }
 
-    /// An element with an absolute position in `area`.
-    fn free(&mut self, free: &Free, area: Rect) -> Result<Fragment, PaintError> {
+    /// An element with an absolute position in `area`, and those in it that have their place around that.
+    fn free(&mut self, free: &Free, area: Rect) -> Result<(Fragment, Vec<Free>), PaintError> {
         let node = free.node;
         let style = self.style(node);
         let edges = Edges::of(&style, area.width);
@@ -989,8 +997,9 @@ impl<'a> Layout<'a> {
             rect,
             pieces: content.pieces,
         };
-        self.settle(&mut fragment, &edges, inner)?;
-        Ok(fragment)
+        let inner = self.settle(&mut fragment, &edges, inner)?;
+        let inner = inner.into_iter().map(|one| one.from(rect.x, rect.y));
+        Ok((fragment, inner.collect()))
     }
 
     /// A box in a line of text, with its margins as part of its height.
@@ -1731,7 +1740,7 @@ impl<'a> Layout<'a> {
         if UNDRAWN.contains(&name) {
             return Err(self.unsupported(node, "the element"));
         }
-        if style.position == Position::Absolute {
+        if style.is_out() {
             units.push(Unit::Free(node));
         } else if name == "br" {
             units.push(Unit::Break(style.clear));
@@ -3235,7 +3244,7 @@ impl<'a> Layout<'a> {
                 let em = self.style(line).em();
                 all.extend(self.decorate(one, (&from, em), shift, (face, size)));
             }
-            let is_out = style.position == Position::Absolute || self.is_float(one);
+            let is_out = style.is_out() || self.is_float(one);
             // Browsers have no lines next to a note.
             if is_out || matches!(style.display, Display::InlineBlock | Display::RubyText) {
                 break;

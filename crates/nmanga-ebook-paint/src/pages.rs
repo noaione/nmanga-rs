@@ -101,7 +101,7 @@ impl Cuts {
     /// Looks for all places in a box. `y` is where the one around it starts.
     fn look(&mut self, fragment: &Fragment, y: f64) -> Result<(), PaintError> {
         let style = &fragment.style;
-        if style.position == Position::Absolute {
+        if style.is_out() {
             return Ok(());
         }
         let top = y + fragment.rect.y;
@@ -250,9 +250,18 @@ fn split(cuts: &Cuts, height: f64) -> Vec<Part> {
 pub fn page(column: &Fragment, part: Part, view: (f64, f64), corner: (f64, f64)) -> Fragment {
     let mut pieces = Vec::new();
     for piece in &column.pieces {
-        if let Piece::Block(root) = piece
-            && let Some(mut found) = cut(root, 0.0, part)
-        {
+        let Piece::Block(root) = piece else {
+            continue;
+        };
+        let style = &root.style;
+        // shortcut: one that does not say how far down it is has no place that is the same on each page,
+        // so it is only where it would have been. Repeat it if a book needs that.
+        if style.position == Position::Fixed && (style.top.is_some() || style.bottom.is_some()) {
+            let mut found = root.clone();
+            found.rect.x += corner.0;
+            found.rect.y += corner.1;
+            pieces.push(Piece::Block(found));
+        } else if let Some(mut found) = cut(root, 0.0, part) {
             found.rect.x += corner.0;
             found.rect.y += corner.1 - part.from;
             pieces.push(Piece::Block(found));
@@ -309,7 +318,7 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
     let bottom = top + fragment.rect.height;
     let is_first = part.from <= 0.0;
     let starts = |top: f64| (is_first || top >= part.from - TINY) && top < part.next - TINY;
-    let is_apart = fragment.style.position == Position::Absolute || fragment.is_float();
+    let is_apart = fragment.style.is_out() || fragment.is_float();
     if is_apart || !can_be_cut(fragment) {
         return starts(top).then(|| fragment.clone());
     }

@@ -360,7 +360,7 @@ impl Table {
             table.columns = table.columns.max(table.said.len());
         }
         // One that is a block has a box around it that they can be in.
-        let is_lone = style.display == Display::InlineTable || style.position == Position::Absolute;
+        let is_lone = style.display == Display::InlineTable || style.is_out();
         if let Some(&caption) = table.captions.first().filter(|_| is_lone) {
             return Err(unsupported(caption, "a table in a line with a caption"));
         }

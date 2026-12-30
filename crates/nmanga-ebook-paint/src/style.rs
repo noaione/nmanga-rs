@@ -244,7 +244,7 @@ words! {
     TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
     /// `alternate` only does something for a second one.
     RubyPosition { "over" Over, "alternate" Alternate, "under" Under }
-    Position { "static" Static, "relative" Relative, "absolute" Absolute }
+    Position { "static" Static, "relative" Relative, "absolute" Absolute, "fixed" Fixed }
     BoxSizing { "content-box" Content, "border-box" Border }
     /// A page does not scroll, so everything that is not visible is only cut off.
     Overflow { "visible" Visible, "hidden" Hidden, "clip" Clip, "auto" Auto, "scroll" Scroll }
@@ -1087,6 +1087,11 @@ impl Style {
         self.overflow != Overflow::Visible
     }
 
+    /// Whether it has no place between the others.
+    pub fn is_out(&self) -> bool {
+        matches!(self.position, Position::Absolute | Position::Fixed)
+    }
+
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static
     }
@@ -1125,7 +1130,7 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
             if style.display == Display::Inline {
                 style.display = Display::InlineBlock;
             }
-            if style.display != Display::InlineBlock || style.position == Position::Absolute {
+            if style.display != Display::InlineBlock || style.is_out() {
                 return Err(PaintError::Unsupported {
                     what: "text that goes another way and is not in a line".into(),
                     element: document.tag(at),
@@ -1376,7 +1381,7 @@ pub fn styles(
         style.compute(&units);
         // What is out of the flow is a block, and so is the root.
         let has_box = style.display != Display::Contents || node.parent.is_none();
-        let is_free = style.position == Position::Absolute || node.parent.is_none();
+        let is_free = style.is_out() || node.parent.is_none();
         if is_free {
             style.float = Float::None;
         }
@@ -1526,7 +1531,7 @@ fn first_letter(document: &Document, styles: &Styles, owner: usize) -> Option<Le
             }
         };
         let is_drawing = matches!(element.name.as_str(), "img" | "svg" | "br");
-        if style.float != Float::None || style.position == Position::Absolute {
+        if style.float != Float::None || style.is_out() {
             skipped = Some(text);
         } else if matches!(
             style.display,

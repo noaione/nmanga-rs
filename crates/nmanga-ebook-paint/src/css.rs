@@ -714,7 +714,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
             .iter()
             .any(|one| lower.contains(one)),
         "counter-reset" => lower.contains("reversed("),
-        "position" => has(&["fixed", "sticky"]),
+        "position" => has(&["sticky"]),
         "font" => has(&["caption", "icon", "menu", "status-bar"]),
         "font-variant" | "font-variant-caps" => words.next().is_some(),
         "word-break" => has(&["auto-phrase"]),
