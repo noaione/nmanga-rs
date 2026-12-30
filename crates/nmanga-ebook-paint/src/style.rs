@@ -984,7 +984,14 @@ properties! {
     "transform" Transform transform: Rc<[Transform]> = Rc::new([]), false;
     "transform-origin" TransformOrigin transform_origin: [Length; 2] =
         [Length { value: 0.5, unit: Unit::Percent }; 2], false;
+    "aspect-ratio" AspectRatio aspect_ratio: Option<f64> = None, false;
+    "outline-width" OutlineWidth outline_width: Length = px(3.0), false;
+    "outline-style" OutlineStyle outline_style: BorderStyle = BorderStyle::None, false;
+    "outline-color" OutlineColor outline_color: Color = Color::Current, false;
+    "outline-offset" OutlineOffset outline_offset: Length = ZERO, false;
     "object-fit" ObjectFit object_fit: ObjectFit = ObjectFit::Fill, false;
+    "object-position" ObjectPosition object_position: [Length; 2] =
+        [Length { value: 0.5, unit: Unit::Percent }; 2], false;
     "color" Color color: Color = BLACK, true;
     "font-family" FontFamily font_family: Rc<[String]> = Rc::new([]), true;
     "font-size" FontSize font_size: Length = px(MEDIUM), true;
@@ -1163,6 +1170,7 @@ impl Style {
             top_right: swapped(one.bottom_right),
             bottom_right: swapped(one.bottom_left),
             bottom_left: swapped(one.top_left),
+            aspect_ratio: one.aspect_ratio.map(|ratio| 1.0 / ratio),
             ..one
         }
     }

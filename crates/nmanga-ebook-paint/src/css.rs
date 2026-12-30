@@ -32,7 +32,6 @@ pub type Parsed<T> = Result<T, ParseError<()>>;
 const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("animation", &["none"]),
     ("animation-name", &["none"]),
-    ("aspect-ratio", &["auto"]),
     ("backdrop-filter", &["none"]),
     ("background-blend-mode", &["normal"]),
     ("border-image", &["none"]),
@@ -58,10 +57,7 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("mask", &["none"]),
     ("mask-image", &["none"]),
     ("mix-blend-mode", &["normal"]),
-    ("object-position", &["50% 50%", "center", "center center"]),
     ("offset-path", &["none"]),
-    ("outline", &["none", "0"]),
-    ("outline-style", &["none"]),
     ("perspective", &["none"]),
     ("rotate", &["none"]),
     ("ruby-align", &["space-around"]),
@@ -1348,6 +1344,9 @@ fn longhands(name: &str) -> Vec<String> {
             let one = |part| format!("{name}-{part}");
             ["width", "style", "color"].map(one).to_vec()
         }
+        "outline" => ["width", "style", "color"]
+            .map(|part| format!("outline-{part}"))
+            .to_vec(),
         "border-radius" => ["top-left", "top-right", "bottom-right", "bottom-left"]
             .map(|corner| format!("border-{corner}-radius"))
             .to_vec(),
@@ -1483,6 +1482,34 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 .map(one);
             // The names say which side it is.
             Ok(all.filter(|(name, _)| names.contains(name)).collect())
+        }
+        "outline" => {
+            let (mut wide, mut style, mut shade) = (None, None, None);
+            while !input.is_exhausted() {
+                if wide.is_none()
+                    && let Ok(found) = input.try_parse(border_width)
+                {
+                    wide = Some(found);
+                } else if style.is_none()
+                    && let Ok(found) = input.try_parse(|input| word(input, BorderStyle::parse))
+                {
+                    style = Some(found);
+                } else if shade.is_none()
+                    && let Ok(found) = input.try_parse(color)
+                {
+                    shade = Some(found);
+                } else {
+                    return Err(input.new_error_for_next_token());
+                }
+            }
+            if (wide, style, shade) == (None, None, None) {
+                return Err(input.new_error_for_next_token());
+            }
+            Ok(vec![
+                one(Set::OutlineWidth(wide.unwrap_or(px(3.0)))),
+                one(Set::OutlineStyle(style.unwrap_or(BorderStyle::None))),
+                one(Set::OutlineColor(shade.unwrap_or(Color::Current))),
+            ])
         }
         "border-radius" => {
             let across = four(input, not_negative)?;
@@ -1830,7 +1857,13 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "visibility" => Set::Visibility(word(input, Visibility::parse)?),
         "transform" => Set::Transform(transform(input)?),
         "transform-origin" => Set::TransformOrigin(origin(input)?),
+        "aspect-ratio" => Set::AspectRatio(aspect_ratio(input)?),
+        "outline-width" => Set::OutlineWidth(border_width(input)?),
+        "outline-style" => Set::OutlineStyle(word(input, BorderStyle::parse)?),
+        "outline-color" => Set::OutlineColor(color(input)?),
+        "outline-offset" => Set::OutlineOffset(length(input)?),
         "object-fit" => Set::ObjectFit(word(input, ObjectFit::parse)?),
+        "object-position" => Set::ObjectPosition(position(input)?),
         "color" => match color(input)? {
             // Its own color is that of the element around it, and black at the top.
             Color::Current => return Err(input.new_error_for_next_token()),
@@ -2107,6 +2140,35 @@ fn auto(input: &mut Parser) -> Parsed<Auto> {
         Ok(length) => Ok(Some(length)),
         Err(_) => Ok(input.expect_ident_matching("auto").map(|()| None)?),
     }
+}
+
+fn aspect_ratio(input: &mut Parser) -> Parsed<Option<f64>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("auto"))
+        .is_ok()
+    {
+        if input.is_exhausted() {
+            return Ok(None);
+        }
+        let ratio = ratio_value(input)?;
+        return Ok(Some(ratio));
+    }
+    let ratio = ratio_value(input)?;
+    let _ = input.try_parse(|input| input.expect_ident_matching("auto"));
+    Ok(Some(ratio))
+}
+
+fn ratio_value(input: &mut Parser) -> Parsed<f64> {
+    let w = f64::from(input.expect_number()?);
+    let h = if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+        f64::from(input.expect_number()?)
+    } else {
+        1.0
+    };
+    if w <= 0.0 || h <= 0.0 || !w.is_finite() || !h.is_finite() {
+        return Err(input.new_error_for_next_token());
+    }
+    Ok(w / h)
 }
 
 pub fn size(input: &mut Parser, nothing: &str) -> Parsed<Auto> {

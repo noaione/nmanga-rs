@@ -3030,6 +3030,33 @@ fn supports_and_layer_work() {
 }
 
 #[test]
+fn outline_aspect_ratio_and_object_position_work() {
+    // Outline sits outside the border box with outline-offset.
+    check(
+        "div { margin: 10px; width: 20px; height: 20px; outline: 4px solid red; outline-offset: 2px }",
+        "<div/>",
+        &[(10, 6, RED), (10, 9, WHITE), (20, 20, WHITE)],
+    );
+    // aspect-ratio derives height from width when height is auto.
+    check(
+        "div { width: 40px; aspect-ratio: 2 / 1; background: red }",
+        "<div/>",
+        &[(20, 10, RED), (20, 19, RED), (20, 22, WHITE)],
+    );
+    // object-position: right bottom places the 40x60 image in the bottom-right corner.
+    let image = draw(
+        "img { display: block; width: 80px; height: 80px; object-fit: none; object-position: right bottom }",
+        "<img src='a.png'/>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    // Top-left is empty white; bottom-right contains the image.
+    assert_eq!(color(&image, 10, 10), WHITE);
+    assert_ne!(color(&image, 70, 70), WHITE);
+}
+
+#[test]
 fn container_queries_match_size_and_name() {
     let blue = [0, 0, 255];
     // Anonymous inline-size container matches min-width and range syntax, not max-width.

@@ -929,6 +929,56 @@ fn look_inner<'a>(
             });
         }
     }
+    if draw_chrome
+        && !matches!(style.outline_style, BorderStyle::None | BorderStyle::Hidden)
+        && style.outline_width.value > 0.0
+    {
+        let width = style.outline_width.value.floor().max(1.0);
+        let offset = style.outline_offset.value;
+        let grow = |amount: f64| {
+            let area = Area::new(
+                whole.x0 - amount,
+                whole.y0 - amount,
+                whole.x1 + amount,
+                whole.y1 + amount,
+            );
+            let corners = round.map(|(rx, ry)| {
+                if rx > 0.0 && ry > 0.0 {
+                    ((rx + amount).max(0.0), (ry + amount).max(0.0))
+                } else {
+                    (0.0, 0.0)
+                }
+            });
+            (area, corners)
+        };
+        let color = style.rgba(style.outline_color);
+        let path = match style.outline_style {
+            style @ (BorderStyle::Dashed | BorderStyle::Dotted) => {
+                let (area, corners) = grow(offset + width / 2.0);
+                dashed(&rounded(area, corners), width, style)
+            }
+            BorderStyle::Double if width >= 3.0 => {
+                let line = ((width + 1.0) / 3.0).floor();
+                let (o1, c1) = grow(offset + width);
+                let (i1, ci1) = grow(offset + width - line);
+                let (o2, c2) = grow(offset + line);
+                let (i2, ci2) = grow(offset);
+                let mut path = rounded(o1, c1);
+                path.extend(rounded(i1, ci1).reverse_subpaths());
+                path.extend(rounded(o2, c2));
+                path.extend(rounded(i2, ci2).reverse_subpaths());
+                path
+            }
+            _ => {
+                let (outer, oc) = grow(offset + width);
+                let (inner, ic) = grow(offset);
+                let mut path = rounded(outer, oc);
+                path.extend(rounded(inner, ic).reverse_subpaths());
+                path
+            }
+        };
+        add(What::Shape(path, color));
+    }
     if !draw_chrome || border == [0.0; 4] {
         return;
     }

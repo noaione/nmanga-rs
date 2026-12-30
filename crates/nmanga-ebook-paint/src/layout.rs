@@ -805,7 +805,9 @@ impl<'a> Layout<'a> {
         // Its margins stay in it if something is between them and those of its children.
         let apart = self.is_apart(node);
         let own = self.own_height(&style, &edges, height);
-        let own = replaced.map(|(_, height)| height).or(own);
+        let own = replaced
+            .map(|(_, height)| height)
+            .or_else(|| self.ratio_height(&style, &edges, inside, own));
         let least = style.min_height.is_none_or(|least| least.value == 0.0);
         let collapse = (
             !apart && edges.top() == 0.0,
@@ -1200,7 +1202,9 @@ impl<'a> Layout<'a> {
         }
 
         let own = self.own_height(&style, &edges, height);
-        let own = replaced.map(|(_, height)| height).or(own);
+        let own = replaced
+            .map(|(_, height)| height)
+            .or_else(|| self.ratio_height(&style, &edges, inside, own));
         let margins = top.unwrap_or(0.0) + bottom.unwrap_or(0.0) + edges.high();
         let between = match (from_top, from_bottom) {
             (Some(top), Some(bottom)) => Some((area.height - top - bottom - margins).max(0.0)),
@@ -1293,7 +1297,9 @@ impl<'a> Layout<'a> {
         let inside = self.limit_width(&style, &edges, inside, width);
         let inside = inside.max(narrow);
         let own = self.own_height(&style, &edges, height);
-        let own = replaced.map(|(_, height)| height).or(own);
+        let own = replaced
+            .map(|(_, height)| height)
+            .or_else(|| self.ratio_height(&style, &edges, inside, own));
         let content = match replaced {
             Some(size) => self.picture(node, size, &edges)?,
             None => self.alone(node, inside, own, &edges)?,
@@ -1500,6 +1506,26 @@ impl<'a> Layout<'a> {
         Some(match style.box_sizing {
             BoxSizing::Content => own,
             BoxSizing::Border => (own - edges.high()).max(0.0),
+        })
+    }
+
+    fn ratio_height(
+        &self,
+        style: &Style,
+        edges: &Edges,
+        inside: f64,
+        own: Option<f64>,
+    ) -> Option<f64> {
+        if own.is_some() {
+            return own;
+        }
+        let ratio = style.aspect_ratio?;
+        if ratio <= 0.0 || !ratio.is_finite() {
+            return None;
+        }
+        Some(match style.box_sizing {
+            BoxSizing::Content => inside / ratio,
+            BoxSizing::Border => ((inside + edges.wide()) / ratio - edges.high()).max(0.0),
         })
     }
 
@@ -4377,10 +4403,12 @@ impl<'a> Layout<'a> {
     /// The same for vertical text, which has everything on its side.
     fn natural_along(&mut self, node: usize) -> Result<(Auto2, Auto2, Auto2), PaintError> {
         let (width, height, ratio) = self.natural(node)?;
-        Ok(match self.vertical {
+        let (width, height, ratio) = match self.vertical {
             true => (height, width, ratio.map(|ratio| 1.0 / ratio)),
             false => (width, height, ratio),
-        })
+        };
+        let ratio = self.style(node).aspect_ratio.or(ratio);
+        Ok((width, height, ratio))
     }
 
     fn size(&self, image: usize) -> (f64, f64) {
@@ -4492,15 +4520,17 @@ impl<'a> Layout<'a> {
             } else {
                 &*base
             };
-            let fit = self.style(node).object_fit;
+            let style = self.style(node);
+            let fit = style.object_fit;
+            let pos = style.object_position;
             match self.image_from(node, from, &link)? {
                 Source::Pixels(image) => {
-                    let rect = fitted(self.size(image), area, fit);
+                    let rect = fitted(self.size(image), area, fit, pos);
                     let clip = (fit != ObjectFit::Fill).then_some(area);
                     pieces.push(Piece::Picture(Picture { image, rect, clip }));
                 }
                 Source::Svg(found) => {
-                    let rect = fitted(svg::size_of(&found), area, fit);
+                    let rect = fitted(svg::size_of(&found), area, fit, pos);
                     let size = (rect.width, rect.height);
                     let drawing = Svg::of_file(&found, &link, size, self.svg_book(node))?;
                     pieces.push(Piece::Svg(Rc::new(drawing), rect, area));
@@ -4509,15 +4539,17 @@ impl<'a> Layout<'a> {
         } else if let Some(element) = self.document.element(node) {
             if element.name == "img" {
                 let link = element.get("src").unwrap_or_default();
-                let fit = self.style(node).object_fit;
+                let style = self.style(node);
+                let fit = style.object_fit;
+                let pos = style.object_position;
                 match self.image(node, link)? {
                     Source::Pixels(image) => {
-                        let rect = fitted(self.size(image), area, fit);
+                        let rect = fitted(self.size(image), area, fit, pos);
                         let clip = (fit != ObjectFit::Fill).then_some(area);
                         pieces.push(Piece::Picture(Picture { image, rect, clip }));
                     }
                     Source::Svg(found) => {
-                        let rect = fitted(svg::size_of(&found), area, fit);
+                        let rect = fitted(svg::size_of(&found), area, fit, pos);
                         let size = (rect.width, rect.height);
                         let drawing = Svg::of_file(&found, link, size, self.svg_book(node))?;
                         pieces.push(Piece::Svg(Rc::new(drawing), rect, area));
@@ -4768,7 +4800,7 @@ impl Map {
     }
 }
 
-fn fitted((width, height): (f64, f64), area: Rect, fit: ObjectFit) -> Rect {
+fn fitted((width, height): (f64, f64), area: Rect, fit: ObjectFit, pos: [Length; 2]) -> Rect {
     let (x, y) = (area.width / width, area.height / height);
     let times = match fit {
         ObjectFit::Fill => return area,
@@ -4777,15 +4809,12 @@ fn fitted((width, height): (f64, f64), area: Rect, fit: ObjectFit) -> Rect {
         ObjectFit::None => 1.0,
         ObjectFit::ScaleDown => x.min(y).min(1.0),
     };
-    middle(area, width * times, height * times)
-}
-
-fn middle(area: Rect, width: f64, height: f64) -> Rect {
+    let (w, h) = (width * times, height * times);
     Rect {
-        x: area.x + (area.width - width) / 2.0,
-        y: area.y + (area.height - height) / 2.0,
-        width,
-        height,
+        x: area.x + pos[0].of(area.width - w),
+        y: area.y + pos[1].of(area.height - h),
+        width: w,
+        height: h,
     }
 }
 
