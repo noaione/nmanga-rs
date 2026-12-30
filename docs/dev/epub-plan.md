@@ -336,29 +336,71 @@ Novels cannot be compared, as the browser way makes their text white pages.
 
 ### later
 
-- A caption of a table that is in a line or has a `position` of `absolute`.
-- `::first-line` and `::marker`, images in `content`, and `reversed()` for a counter.
-- `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
-- Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
-- `position: relative` and `sticky` for a part of a line.
-- Selectors that count or look at what else is there: `:nth-child()`, `:only-child`, `:first-of-type`, `:empty` and
-  others like them.
-- `rotate3d()` and `matrix3d()`, `ruby-position: inter-character`, `word-break: auto-phrase`, and the fonts of the
-  system by name, such as `font: caption`.
-- Small capitals in an SVG, and other kinds of them such as `petite-caps`.
-- Gaps in an underline around letters that go through it.
-- Texts as markers of lists, and numbers of languages other than English, Greek and Japanese.
-- Hyphens where a word is broken
-- Filters in an SVG, and HTML in it. Its text is drawn by `usvg` with our choice of fonts. If a text has letters of
-  two scripts, all of them take the font of the second one if that has them all, where a browser has two fonts.
-- Images as a background, and gradients other than `linear-gradient`. Also those behind vertical text, and with a
-  place, size or `no-repeat` in `background` itself and not in a property of their own.
+What a book may have and we do not draw, sorted by how likely manga and novels are to need it. EPUB 3.4 says that a
+reader should support the CSS that browsers have, so nearly all of it counts. None of it stops one of the 26 books in
+the sandbox, so the order is a guess for others. The most useful comes first in each group.
 
-Until then they are not supported, and a page with them says so.
+#### 1. missed without a word
 
-MathML is never drawn. No manga or novel here has any, so a page with it only says that it is not supported.
+These are against our own rule, as the page is drawn and nobody is told. Each has to be drawn or refused. They come from
+small test pages, so there may be more.
 
-#### flex and grid
+1. `hyphens: auto`, which 6 of the books have. Words are never broken with a hyphen.
+2. Rules inside of other rules, as in `div { p { … } }`. The inner ones are lost.
+3. A `<details>` that is closed is drawn open.
+4. Spacing of Japanese: `text-autospace`, `text-spacing-trim` and `hanging-punctuation`.
+5. `shape-outside`, `text-wrap`, `tab-size`, `box-decoration-break`, corners such as `border-start-start-radius`, and
+   gaps in an underline around letters that go through it.
+
+#### 2. likely in a book
+
+1. Selectors that count or look at what else is there: `:nth-child()`, `:first-of-type`, `:last-of-type`,
+   `:only-child`, `:empty`, `:is()`, `:where()`, `:has()` and `:lang()`.
+2. `@supports`, `@layer` and `@container`. All that is in one is refused with it.
+3. Images as a background, `background-clip` and `background-origin`. Also a place, size or `no-repeat` in `background`
+   itself and not in a property of their own.
+4. `border-radius` of an image, or with `overflow`.
+5. `text-shadow`, `box-shadow` and `text-stroke`.
+6. `position: relative` and `sticky`, and `vertical-align: top` and `bottom`, for a part of a line.
+7. `::first-line` and `::marker`, and images in `content` or as markers of lists.
+8. A block whose text goes another way than the one around it. Only one in a line can.
+9. A block in an element of a line that has its own look, such as a background.
+
+#### 3. sometimes
+
+1. `aspect-ratio`, `object-position` and `outline`.
+2. Columns
+3. `scale`, `rotate` and `translate` as properties. The same in `transform` works.
+4. Gradients other than `linear-gradient`, those behind vertical text, and `border-image`.
+5. `clip-path`, `mask`, `filter` and blend modes such as `mix-blend-mode`.
+6. Features of fonts: ligatures, kinds of numbers, kerning, variable fonts, and small capitals such as `petite-caps`.
+7. `initial-letter`, `ruby-align`, `ruby-merge`, `ruby-overhang` and `ruby-position: inter-character`.
+8. Filters, HTML and small capitals in an SVG. Its text is drawn by `usvg` with our choice of fonts. If a text has
+   letters of two scripts, all of them take the font of the second one if that has them all, where a browser has two
+   fonts.
+9. A caption of a table that is in a line, in `flex` or `grid`, or has a `position` of `absolute`.
+
+#### 4. rare
+
+1. `subgrid`, `masonry`, `last baseline`, and `-webkit-box`, the older `flex`.
+2. `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
+3. Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
+4. `rotate3d()`, `matrix3d()`, `perspective`, `zoom` and `offset-path`.
+5. Texts as markers of lists, numbers of languages other than English, Greek and Japanese, and `reversed()` for a
+   counter.
+6. `word-break: auto-phrase`, and the fonts of the system by name, such as `font: caption`.
+
+#### 5. large, for other kinds of books
+
+1. Text from right to left, such as Arabic and Hebrew. It is refused.
+2. `<iframe>`, `<object>`, `<embed>` and forms.
+
+#### 6. never
+
+MathML, scripts with `<canvas>`, video, sound and animations. No manga or novel here has MathML, so a page with it only
+says that it is not supported. 17 of the books have scripts, and are drawn without them.
+
+### flex and grid
 
 `display: flex` and `grid` have their places from [`taffy`](https://github.com/DioxusLabs/taffy) (MIT), which is only
 layout. Everything else is ours:
@@ -374,7 +416,7 @@ layout. Everything else is ours:
 `subgrid`, `masonry`, `last baseline`, and an absolute position in an area of a grid are not supported, and neither is
 `-webkit-box`, which is an older `flex` with other rules.
 
-#### sticky
+### sticky
 
 Nothing scrolls here. On a page with a fixed size such a box moves away from the edges as its rule says, as in a
 browser that shows the top of the page. In a novel it stays where it is.
