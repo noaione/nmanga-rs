@@ -43,13 +43,32 @@ struct Entry {
   `crates/nmanga-ocr/models/PP-OCRv6_tiny_det.onnx`.
 - The reader is PP-OCRv6 small (21 MB, Apache-2.0). It is a file of its own that the user points to, and
   nmanga does not download it for now. Without it the button says what is missing.
-- Both run on the CPU with our own code and `rayon`. There is no new dependency. `pemulih-gambar-rt` is not
-  used, as it needs a GPU.
+- Both run on the CPU with our own code and `rayon`, plus `matrixmultiply` (MIT/Apache-2.0) for the
+  matrix products of the 1x1 convolutions and `MatMul`. Its unsafe SIMD kernels were vetted: it has
+  no file or network code, and its only other dependency is the small `rawpointer` crate. Our own
+  unsafe code is only the two calls into it in `crates/nmanga-ocr/src/gemm.rs`, with the slice
+  lengths checked first. `pemulih-gambar-rt` is not used, as it needs a GPU.
 - The official ONNX files are used as they are. Our own ONNX parser takes them, without a new
   dependency. See [reading ONNX](#reading-onnx). It is in `crates/nmanga-ocr/src/onnx.rs` and
   evaluates the 28 kinds of node that the two models use on the CPU with `rayon`.
 - The medium models are slower and were no better on 24 pages. The small detector is close to the tiny one
   and has the same structure, so it can replace it by its weights alone.
+- The boxes of long lines follow their own angle, and short boxes follow the usual angle of the page.
+  Both the detector boxes and the reader crop were checked with the Easy Kana contents page turned 8
+  degrees each way: it still read the same 29 entries.
+
+## optimized runtime
+
+- The `Identity` nodes are left out when a model is loaded, and elementwise operators have fast
+  paths for scalars and single repeated lines or planes, such as a bias or a layer norm.
+- 1x1 convolutions and `MatMul` use `matrixmultiply`, with single-batch work split across output
+  columns and batches spread across threads. Larger elementwise and unary work, softmax rows and
+  resizing rows run in parallel.
+- The reader reads lines of similar width together, up to 8 in one run of the model, padded to the
+  widest line of the batch.
+- On the Easy Kana contents page, finding the 65 boxes went from about 2.2 seconds to about 0.24
+  seconds, and reading its 64 lines from about 16 seconds to about 2.2 seconds, on the development
+  machine.
 
 Settings that worked in the tests:
 
@@ -224,7 +243,7 @@ They do what the buttons do, for the pages that are selected, and only while no 
 4. Still to do: the text on the page and the table.
 
 The zoom and the keys need none of this, so they can come at any time. They are not built yet.
-The second job after the detection is an optimized runtime.
+The optimized runtime is built; see [optimized runtime](#optimized-runtime).
 
 ## known weak spots
 
