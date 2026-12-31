@@ -1043,6 +1043,22 @@ fn what_is_cut_is_on_both_pages() {
 }
 
 #[test]
+fn a_list_shorthand_keeps_a_string_marker() {
+    let shown = |css: &str| {
+        let page = draw(css, "<ul><li>one</li></ul>").unwrap();
+        text(&[page]).concat()
+    };
+    assert_eq!(shown("ul { list-style: 'X' inside }"), "Xone");
+    // A longhand type replaces an inherited string marker.
+    let page = draw(
+        "ul { list-style: 'X' inside } li { list-style-type: disc }",
+        "<ul><li>one</li></ul>",
+    )
+    .unwrap();
+    assert!(!text(&[page]).concat().contains('X'));
+}
+
+#[test]
 fn lists_have_markers() {
     let page = flow("", "<ol start=\"3\"><li>a</li><li value=\"9\">b</li></ol>").unwrap();
     // The text of the book does not have them.

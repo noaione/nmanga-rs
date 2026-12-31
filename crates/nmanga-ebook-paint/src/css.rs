@@ -1285,14 +1285,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
         // A text of its own at the end, or something at the start too.
         "text-overflow" => !lower.is_empty(),
         "word-break" => has(&["auto-phrase"]),
-        "list-style-type" | "list-style" => {
-            // `list-style-type` accepts any quoted string marker.
-            if text.starts_with('"') || text.starts_with('\'') {
-                false
-            } else {
-                words.next().is_some()
-            }
-        }
+        "list-style-type" | "list-style" => words.next().is_some(),
         _ => false,
     };
     if valid { unsupported() } else { None }
@@ -1932,8 +1925,18 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 one(Set::TextStrokeColor(shade.unwrap_or(Color::Current))),
             ])
         }
+        "list-style-type" => {
+            if let Ok(text) = input.try_parse(|input| input.expect_string_cloned()) {
+                Ok(vec![one(Set::ListStyleText(Some(Rc::from(text.as_ref()))))])
+            } else {
+                Ok(vec![
+                    one(Set::ListStyle(word(input, ListStyle::parse)?)),
+                    one(Set::ListStyleText(None)),
+                ])
+            }
+        }
         "list-style" => {
-            let (mut style, mut place, mut image) = (None, None, None);
+            let (mut style, mut text, mut place, mut image) = (None, None, None, None);
             while !input.is_exhausted() {
                 // `none` is also what an image can be.
                 if let Ok(found) = input.try_parse(|input| word(input, ListPlace::parse)) {
@@ -1942,15 +1945,18 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                     && let Ok(found) = input.try_parse(|input| mark_image(input, base))
                 {
                     image = Some(Some(found));
+                } else if let Ok(found) = input.try_parse(|input| input.expect_string_cloned()) {
+                    text = Some(Rc::from(found.as_ref()));
                 } else {
                     let found = word(input, ListStyle::parse)?;
                     style = style.filter(|&one| one != ListStyle::None).or(Some(found));
                 }
             }
             let style = one(Set::ListStyle(style.unwrap_or(ListStyle::Disc)));
+            let text = one(Set::ListStyleText(text));
             let place = one(Set::ListPlace(place.unwrap_or(ListPlace::Outside)));
             let image = one(Set::ListStyleImage(image.flatten()));
-            Ok(vec![style, place, image])
+            Ok(vec![style, text, place, image])
         }
         _ => Ok(vec![one(longhand(name, input, base)?)]),
     }
@@ -2158,12 +2164,6 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "text-decoration-skip-ink" => Set::SkipInk(word(input, SkipInk::parse)?),
         "text-underline-offset" => Set::UnderlineOffset(auto(input)?),
         "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
-        "list-style-type" => {
-            if let Ok(text) = input.try_parse(|i| i.expect_string_cloned()) {
-                return Ok(Set::ListStyleText(Some(Rc::from(text.as_ref()))));
-            }
-            Set::ListStyle(word(input, ListStyle::parse)?)
-        }
         "list-style-position" => Set::ListPlace(word(input, ListPlace::parse)?),
         "list-style-image" => {
             let none = input.try_parse(|input| input.expect_ident_matching("none"));
