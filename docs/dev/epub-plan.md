@@ -565,7 +565,7 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 ### what it found
 
 Updated on 2026-12-31, after looking for what was ignored or drawn wrong without a message, and with columns. Of 389
-pages, **305** match Chrome Headless Shell (203 of the first 269, 49 of the next 58, and 53 of the 62 for columns and
+pages, **307** match Chrome Headless Shell (205 of the first 269, 49 of the next 58, and 53 of the 62 for columns and
 `<hr>`), **0** hang, **0** crash, and **1** is refused (`wm-table`). Of the 40 `extreme` pages, 36 are drawn, and
 `tile-tiny`, `border-image-thin`, `columns-in-columns` and `columns-low-empty` are refused. No page and no word of the
 26 books changed (each 6th document of them), and 193 of the 209 books of the W3C are drawn as before.
