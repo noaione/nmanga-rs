@@ -75,6 +75,11 @@ pub struct Parsed {
 
 /// Read the entries of a contents page.
 ///
+/// Lines read with less confidence than this are too unsure to make entries from.
+const MIN_CONFIDENCE: f32 = 0.45;
+
+/// Read the entries of a contents page.
+///
 /// The lines are turned back by the usual tilt of the page, and a few layouts for where the title
 /// and the page number of an entry are are tried. The one where the most entries have a page
 /// number, the numbers go up and the fewest lines are left over is kept.
@@ -87,8 +92,12 @@ pub fn parse(lines: &[Line]) -> Parsed {
     let mut work: Vec<WorkLine> = lines
         .iter()
         .filter_map(|line| {
+            if !line.confidence.is_finite() || line.confidence < MIN_CONFIDENCE {
+                return None;
+            }
             let text = clean_line(&line.text, all_end_dots);
-            if text.is_empty() {
+            if text.is_empty() || is_page_heading(&text) || is_letter_noise(&text, line.confidence)
+            {
                 return None;
             }
             let [x, y] = unrotate(line.center, tilt);
@@ -99,6 +108,7 @@ pub fn parse(lines: &[Line]) -> Parsed {
                 width: line.size[0].max(1.0),
                 height: line.size[1].max(1.0),
                 angle: line.angle,
+                hidden: false,
             })
         })
         .collect();
@@ -106,10 +116,11 @@ pub fn parse(lines: &[Line]) -> Parsed {
         return Parsed::default();
     }
     work.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-
-    let rows = make_rows(&work);
     let height = median(work.iter().map(|line| line.height));
-    let labels = find_labels(&work);
+    let mut labels = find_labels(&work);
+    drop_duplicate_prologues(&work, &mut labels);
+    attach_stacked_labels(&mut work, &mut labels, height);
+    let rows = make_rows(&work);
     let skip_words = skip_rows(&work, &rows);
     let (mut best_score, mut best_parsed) =
         parse_rows(&work, &rows, &skip_words, &labels, height, all_end_dots);
@@ -259,6 +270,72 @@ fn parse_columns(
     Some((score, Parsed { entries, skipped }))
 }
 
+/// A title that repeats a Prologue or Prelude word just below the label is a title, not a second
+/// entry.
+fn drop_duplicate_prologues(work: &[WorkLine], labels: &mut BTreeMap<usize, Anchor>) {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut remove = Vec::new();
+    for (&at, anchor) in labels.iter() {
+        if !matches!(anchor.kind, LabelKind::Prologue) || !anchor.remainder.trim().is_empty() {
+            continue;
+        }
+        let word = work[at]
+            .text
+            .split(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '-' | '.'))
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if (word == "prelude" || word == "prologue") && !seen.insert(word) {
+            remove.push(at);
+        }
+    }
+    for at in remove {
+        labels.remove(&at);
+    }
+}
+
+/// A label such as Shift with its number on the next line in the same box takes that number.
+fn attach_stacked_labels(work: &mut [WorkLine], labels: &mut BTreeMap<usize, Anchor>, height: f32) {
+    let missing: Vec<usize> = labels
+        .iter()
+        .filter(|(_, anchor)| matches!(anchor.kind, LabelKind::Missing))
+        .map(|(&at, _)| at)
+        .collect();
+    for at in missing {
+        let anchor = anchor_line_shape(&work[at]);
+        let mut found = None;
+        for (li, line) in work.iter().enumerate() {
+            if li == at || line.hidden || labels.contains_key(&li) {
+                continue;
+            }
+            let Some(number) = parse_number_token(line.text.trim()) else {
+                continue;
+            };
+            if line.y <= anchor.1 {
+                continue;
+            }
+            if line.y - anchor.1 > (anchor.3 + line.height) / 2.0 + height * 0.25 {
+                continue;
+            }
+            if (line.x - anchor.0).abs() > anchor.2.max(line.width) * 0.75 {
+                continue;
+            }
+            found = Some((li, number));
+            break;
+        }
+        if let Some((li, number)) = found {
+            if let Some(anchor) = labels.get_mut(&at) {
+                anchor.kind = LabelKind::Number(number);
+            }
+            work[li].hidden = true;
+        }
+    }
+}
+
+fn anchor_line_shape(line: &WorkLine) -> (f32, f32, f32, f32) {
+    (line.x, line.y, line.width, line.height)
+}
+
 fn parse_rows(
     work: &[WorkLine],
     rows: &[Row],
@@ -319,6 +396,7 @@ fn parse_rows(
             .copied()
             .filter(|&line| !is_page_only(line))
             .collect();
+        let tolerance = height * 2.0;
         if anchors.len() > 1 && page_only.len() == anchors.len() {
             for (segment, line) in segments.iter_mut().zip(page_only) {
                 segment.push(line);
@@ -328,33 +406,92 @@ fn parse_rows(
                     segment.push(line);
                 }
             } else {
-                let anchor_x: Vec<f32> = anchor_lines.iter().map(|&line| work[line].x).collect();
                 for line in rest {
                     let x = work[line].x;
-                    let nearest = anchor_x
+                    let nearest = anchor_lines
                         .iter()
                         .enumerate()
-                        .min_by(|(_, a), (_, b)| (x - *a).abs().total_cmp(&(x - *b).abs()))
+                        .min_by(|(_, a), (_, b)| {
+                            (x - work[**a].x).abs().total_cmp(&(x - work[**b].x).abs())
+                        })
                         .map_or(0, |(at, _)| at);
                     segments[nearest].push(line);
                 }
             }
-        } else {
-            let anchor_x: Vec<f32> = anchor_lines.iter().map(|&line| work[line].x).collect();
+        } else if anchors.len() > 1 {
             for line in others {
                 let x = work[line].x;
-                let nearest = anchor_x
+                let nearest = anchor_lines
                     .iter()
                     .enumerate()
-                    .min_by(|(_, a), (_, b)| (x - *a).abs().total_cmp(&(x - *b).abs()))
+                    .min_by(|(_, a), (_, b)| {
+                        (x - work[**a].x).abs().total_cmp(&(x - work[**b].x).abs())
+                    })
                     .map_or(0, |(at, _)| at);
                 segments[nearest].push(line);
             }
+        } else {
+            for line in others {
+                if work[line].x > work[anchor_lines[0]].x {
+                    segments[0].push(line);
+                    continue;
+                }
+                match nearest_near_anchor(work, &anchor_lines, line, tolerance) {
+                    Some(at) => segments[at].push(line),
+                    None => loose.push(LooseRow {
+                        y: work[line].y,
+                        lines: vec![line],
+                    }),
+                }
+            }
         }
-        for ((_, anchor), segment) in anchors.into_iter().zip(segments) {
+        for (_, anchor) in anchors {
+            let segment = segments.remove(0);
             anchored.push(anchored_entry(work, &segment, anchor));
         }
     }
+
+    // Lines far apart on one row are often from different columns, so split them, but keep a page
+    // number that is far to the right with the title row it belongs to.
+    let tolerance = height * 3.0;
+    let mut split: Vec<LooseRow> = Vec::new();
+    for row in loose {
+        let clusters = split_row_lines(work, &row.lines, height);
+        let mut pieces: Vec<(bool, Vec<usize>)> = clusters
+            .into_iter()
+            .map(|lines| {
+                let span = row_span(work, &lines);
+                let near = anchored
+                    .iter()
+                    .any(|entry| spans_within(entry.span, span, tolerance));
+                (near, lines)
+            })
+            .collect();
+        let page_only = |lines: &[usize]| {
+            lines.iter().all(|&line| {
+                let (title, page) = split_page(&work[line].text);
+                title.is_empty() && page.is_some()
+            })
+        };
+        let text_clusters = pieces.iter().filter(|(_, lines)| !page_only(lines)).count();
+        if text_clusters == 1
+            && let Some(at) = pieces.iter().position(|(_, lines)| !page_only(lines))
+        {
+            let mut moved = Vec::new();
+            for (_, lines) in &mut pieces {
+                if page_only(lines) {
+                    moved.append(lines);
+                }
+            }
+            pieces[at].1.extend(moved);
+        }
+        for (_, lines) in pieces {
+            if !lines.is_empty() {
+                split.push(LooseRow { y: row.y, lines });
+            }
+        }
+    }
+    let loose = split;
 
     let strategies = [Loose::Below, Loose::Above, Loose::Nearest, Loose::Ignore];
     let mut best: Option<(i64, Parsed)> = None;
@@ -383,6 +520,57 @@ fn parse_rows(
             },
         )
     })
+}
+
+fn line_span(work: &WorkLine) -> [f32; 2] {
+    [work.x - work.width / 2.0, work.x + work.width / 2.0]
+}
+
+fn spans_within(a: [f32; 2], b: [f32; 2], tolerance: f32) -> bool {
+    a[0] - tolerance <= b[1] && b[0] <= a[1] + tolerance
+}
+
+/// The anchor line whose span is within `tolerance` of this line and closest across the line.
+fn nearest_near_anchor(
+    work: &[WorkLine],
+    anchor_lines: &[usize],
+    line: usize,
+    tolerance: f32,
+) -> Option<usize> {
+    let span = line_span(&work[line]);
+    let mut best: Option<(usize, f32)> = None;
+    for (at, &anchor) in anchor_lines.iter().enumerate() {
+        if !spans_within(line_span(&work[anchor]), span, tolerance) {
+            continue;
+        }
+        let distance = (work[line].x - work[anchor].x).abs();
+        if best.is_none_or(|(_, closest)| distance < closest) {
+            best = Some((at, distance));
+        }
+    }
+    best.map(|(at, _)| at)
+}
+
+/// Splits the lines of one row where there is a wide horizontal gap between them.
+fn split_row_lines(work: &[WorkLine], lines: &[usize], height: f32) -> Vec<Vec<usize>> {
+    let mut lines = lines.to_vec();
+    lines.sort_by(|&a, &b| line_span(&work[a])[0].total_cmp(&line_span(&work[b])[0]));
+    let tolerance = height * 2.0;
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut right = f32::NEG_INFINITY;
+    for line in lines {
+        let span = line_span(&work[line]);
+        if let Some(group) = groups.last_mut()
+            && span[0] <= right + tolerance
+        {
+            group.push(line);
+            right = right.max(span[1]);
+            continue;
+        }
+        right = span[1];
+        groups.push(vec![line]);
+    }
+    groups
 }
 
 /// The lines turned back by `tilt`, around the origin. Translation does not matter to the layouts.
@@ -421,6 +609,7 @@ struct WorkLine {
     width: f32,
     height: f32,
     angle: f32,
+    hidden: bool,
 }
 
 struct Row {
@@ -438,6 +627,9 @@ fn make_rows(work: &[WorkLine]) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let mut heights: Vec<f32> = Vec::new();
     for (at, line) in work.iter().enumerate() {
+        if line.hidden {
+            continue;
+        }
         if let Some(row) = rows.last_mut()
             && (line.y - row.y).abs()
                 <= 0.5
@@ -553,6 +745,9 @@ fn find_labels(work: &[WorkLine]) -> BTreeMap<usize, Anchor> {
             continue;
         };
         let key = word.to_ascii_lowercase();
+        if matches!(key.as_str(), "page" | "pages" | "pg" | "p" | "contents") {
+            continue;
+        }
         if let Some(number) = &number {
             seen.entry(key.clone()).or_default().insert(number.clone());
         }
@@ -842,6 +1037,33 @@ fn is_katakana(ch: char) -> bool {
     (0x30A1..=0x30FA).contains(&code) || (0x30FD..=0x30FF).contains(&code)
 }
 
+/// A page title that says the page is the contents, and is not an entry.
+fn is_page_heading(text: &str) -> bool {
+    let trimmed = text
+        .trim_matches(|ch: char| !ch.is_alphanumeric() && !ch.is_whitespace())
+        .trim()
+        .to_ascii_lowercase();
+    matches!(trimmed.as_str(), "contents" | "table of contents")
+}
+
+/// A single letter or a short shout that is a piece of a large heading or an ornament, not an
+/// entry.
+fn is_letter_noise(text: &str, confidence: f32) -> bool {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return true;
+    };
+    if chars.next().is_none() {
+        return !(first.is_ascii_digit() || circled_digit(first).is_some());
+    }
+    confidence < 0.8
+        && trimmed.chars().count() <= 3
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphabetic() && ch.is_ascii_uppercase())
+}
+
 fn has_japanese_or_chinese(text: &str) -> bool {
     text.chars().any(|ch| {
         let code = ch as u32;
@@ -1070,6 +1292,21 @@ fn split_page(text: &str) -> (String, Option<u32>) {
     if text.is_empty() {
         return (String::new(), None);
     }
+    static PAGE_PREFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(?:page|pg|p)\.?\s*(.*)$").expect("fixed pattern"));
+    if let Some(found) = PAGE_PREFIX.captures(text)
+        && found[1]
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch.is_whitespace())
+    {
+        let digits: String = found[1].chars().filter(|ch| ch.is_ascii_digit()).collect();
+        if !digits.is_empty()
+            && digits.len() <= 4
+            && let Ok(page) = digits.parse()
+        {
+            return (String::new(), Some(page));
+        }
+    }
     let digits_start = text
         .char_indices()
         .rev()
@@ -1141,10 +1378,6 @@ fn row_span(work: &[WorkLine], lines: &[usize]) -> [f32; 2] {
     span
 }
 
-fn spans_overlap(a: [f32; 2], b: [f32; 2]) -> bool {
-    a[0] <= b[1] && b[0] <= a[1]
-}
-
 fn add_text(entry: &mut RawEntry, work: &WorkLine, text: &str, x: f32) {
     include_span(&mut entry.span, work);
     let (title, page) = split_page(text);
@@ -1202,24 +1435,58 @@ fn build(
         .collect();
     let mut leftover = 0;
     // A loose row goes to the closest preceding or following anchor, depending on the layout.
+    let horizontal = height * 3.0;
     for row in loose {
         let (titles, pages) = loose_text(work, row);
         if titles.is_empty() && pages.is_empty() {
             leftover += row.lines.len();
             continue;
         }
-        let before = anchored
+        let has_titles = !titles.is_empty();
+        let span = row_span(work, &row.lines);
+        let first_anchor_y = raw
             .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.y <= row.y)
-            .max_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
-            .map(|(at, entry)| (at, row.y - entry.y));
-        let after = anchored
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.y >= row.y)
-            .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
-            .map(|(at, entry)| (at, entry.y - row.y));
+            .map(|entry| entry.y)
+            .fold(f32::INFINITY, f32::min);
+        if !has_titles && !pages.is_empty() && row.y < first_anchor_y - height * 0.5 {
+            leftover += row.lines.len();
+            continue;
+        }
+        let y_slack = height * 0.75;
+        let near = |entry: &RawEntry| spans_within(entry.span, span, horizontal);
+        let score = |distance: f32, entry: &RawEntry| -> f32 {
+            distance - if near(entry) { height * 2.0 } else { 0.0 }
+        };
+        let choose_before = || -> Option<(usize, f32)> {
+            raw.iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.y <= row.y + y_slack)
+                .filter(|(_, entry)| !has_titles || near(entry))
+                .min_by(|(_, a), (_, b)| {
+                    let gap_a = (row.y - a.y).max(0.0);
+                    let gap_b = (row.y - b.y).max(0.0);
+                    score(gap_a, a)
+                        .total_cmp(&score(gap_b, b))
+                        .then_with(|| b.y.total_cmp(&a.y))
+                })
+                .map(|(at, entry)| (at, (row.y - entry.y).max(0.0)))
+        };
+        let choose_after = || -> Option<(usize, f32)> {
+            raw.iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.y >= row.y - y_slack)
+                .filter(|(_, entry)| !has_titles || near(entry))
+                .min_by(|(_, a), (_, b)| {
+                    let gap_a = (a.y - row.y).max(0.0);
+                    let gap_b = (b.y - row.y).max(0.0);
+                    score(gap_a, a)
+                        .total_cmp(&score(gap_b, b))
+                        .then_with(|| a.y.total_cmp(&b.y))
+                })
+                .map(|(at, entry)| (at, (entry.y - row.y).max(0.0)))
+        };
+        let before = choose_before();
+        let after = choose_after();
         let limit = height * 3.0;
         let below = before.filter(|(_, gap)| *gap <= limit);
         let above = after.filter(|(_, gap)| *gap <= limit);
@@ -1238,12 +1505,11 @@ fn build(
             },
             Loose::Ignore => None,
         };
-        let has_titles = !titles.is_empty();
         let mut chosen = chosen;
         if let Some((at, _, from_above)) = chosen
             && has_titles
         {
-            let overlap = spans_overlap(raw[at].span, row_span(work, &row.lines));
+            let overlap = spans_within(raw[at].span, span, horizontal);
             if !overlap || (from_above && !raw[at].titles.is_empty()) {
                 chosen = None;
             }
@@ -1253,6 +1519,7 @@ fn build(
         {
             raw[at].titles.extend(titles);
             raw[at].pages.extend(pages);
+            raw[at].y = row.y;
             for &line in &row.lines {
                 include_span(&mut raw[at].span, &work[line]);
             }
@@ -1864,6 +2131,85 @@ mod tests {
         assert_eq!(entries[0].number, Some(n("0.5")));
         assert_eq!(entries[0].title.as_deref(), Some("Bonus Manga"));
         assert_eq!(entries[0].printed, Some(291));
+    }
+
+    #[test]
+    fn page_lines_and_noise_are_not_entries() {
+        assert_eq!(split_page("PAGE 005"), (String::new(), Some(5)));
+        assert_eq!(split_page("PAGE 1 6 7"), (String::new(), Some(167)));
+        let mut low = line("898", 1800.0, 900.0);
+        low.confidence = 0.2;
+        let lines = [
+            line("Contents", 800.0, 50.0),
+            line("Chapter 1  Home", 100.0, 100.0),
+            line("PAGE 029", 400.0, 140.0),
+            line("Chapter 2  Away 44", 100.0, 180.0),
+            line("T", 1200.0, 210.0),
+            low,
+        ];
+        let entries = parse(&lines).entries;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].number, Some(n("1")));
+        assert_eq!(entries[0].title.as_deref(), Some("Home"));
+        assert_eq!(entries[0].printed, Some(29));
+        assert_eq!(entries[1].number, Some(n("2")));
+        assert_eq!(entries[1].title.as_deref(), Some("Away"));
+        assert_eq!(entries[1].printed, Some(44));
+    }
+
+    #[test]
+    fn reads_two_columns_that_stand_side_by_side() {
+        let entries = page(&[
+            ("Chapter 2", 362.0, 303.0),
+            ("Chapter 1", 1007.0, 303.0),
+            ("What're You Trying to Do?", 361.0, 348.0),
+            ("Are You a Landmine?", 1006.0, 348.0),
+            ("027", 361.0, 379.0),
+            ("007", 1007.0, 379.0),
+            ("Chapter 4", 363.0, 451.0),
+            ("Chapter 3", 1009.0, 451.0),
+            ("Are You into That?", 361.0, 496.0),
+            ("Were You Waiting?", 1003.0, 496.0),
+            ("057", 360.0, 527.0),
+            ("043", 1007.0, 528.0),
+        ]);
+        let result: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.number.unwrap().to_string(),
+                    entry.title.clone().unwrap_or_default(),
+                    entry.printed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            result,
+            [
+                ("1".to_owned(), "Are You a Landmine?".to_owned(), Some(7)),
+                (
+                    "2".to_owned(),
+                    "What're You Trying to Do?".to_owned(),
+                    Some(27)
+                ),
+                ("3".to_owned(), "Were You Waiting?".to_owned(), Some(43)),
+                ("4".to_owned(), "Are You into That?".to_owned(), Some(57)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_number_below_its_label_belongs_to_it() {
+        let entries = page(&[
+            ("Shift", 100.0, 100.0),
+            ("57", 100.0, 118.0),
+            ("Title", 200.0, 140.0),
+            ("1", 1500.0, 140.0),
+        ]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].number, Some(n("57")));
+        assert_eq!(entries[0].title.as_deref(), Some("Title"));
+        assert_eq!(entries[0].printed, Some(1));
     }
 
     #[test]

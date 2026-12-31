@@ -133,7 +133,8 @@ entries, pairs page columns, and tries a layout with loose rows below, above, ne
 to a label. The layout with the most labelled entries with a page number, the numbers going up and
 the fewest lines left over is kept.
 
-1. Turn all lines back by the tilt of the page.
+1. Turn all lines back by the tilt of the page. Leave out lines that are not sure, only one letter, or
+   the page title `Contents`; a page line such as `PAGE 005` is a page and not a label.
 2. Find the entries. The label is a word that repeats with different numbers, such as Chapter, Day, Shift,
    Verse, Lesson or episode. Bonus, Prologue and `第58話` are known. A line with only a page number can be an
    entry too. Other known labels are Act, Part, Stage, Case, File, Arc, Route, Round, Mission, Quest,
@@ -142,11 +143,12 @@ the fewest lines left over is kept.
    Side Story, Short Story, Special Story, Bonus Story, Extra Story, Bonus Manga, Extra Manga and
    Bonus/Extra/Special Chapter are known as two-word labels, and take the second word as the title
    only when it is not part of the heading. Any other word that repeats with different numbers
-   becomes a label too.
+   becomes a label too. A missing number on the line below a label, as in a Shift box, belongs to it.
 3. Try a few layouts, with the title and the page number beside, below or above the label. Keep the one where
-   most entries have one page number, the numbers go up, and few lines are left over. A page with sideways
-   headings also tries a column layout, where each heading heads the lines below it and the page numbers
-   share a row further down, leaving out anything above the headings or below the numbers.
+   most entries have one page number, the numbers go up, and few lines are left over. Lines far apart on a
+   row are split into columns side by side, and a page number far to the right stays with its title. A page
+   with sideways headings also tries a column layout, where each heading heads the lines below it and the
+   page numbers share a row further down, leaving out anything above the headings or below the numbers.
 4. Sort by the page number, which also handles columns that are read from right to left.
 
 ## what goes into the book

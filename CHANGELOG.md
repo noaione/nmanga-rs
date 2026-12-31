@@ -69,6 +69,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   page numbers below. A word broken with a hyphen across two title lines is joined.
 - Special Story, Short Story, Bonus Story, Extra, Extra Story, Extra Manga and Bonus Manga are
   extra chapter headings, and the heading is the title when nothing else is printed under it.
+- More contents pages are read: columns side by side keep their own titles and page numbers, `PAGE
+  005` lines are pages and not labels, a label with its number on the line below takes that number,
+  and `Contents`, very unsure lines and stray single letters are left out.
 - `epub render` keeps the resolution asked for by `--dpi`, `--size`, or the size of the book's
   pages on pages with images. A sharper image can still make a page sharper, but a blurry one no
   longer makes the text blurry.
