@@ -12,5 +12,6 @@ description = "Reading text lines from page images for nmanga, without an image 
 
 [dependencies]
 nmanga-core.workspace = true
+matrixmultiply.workspace = true
 rayon.workspace = true
 thiserror.workspace = true

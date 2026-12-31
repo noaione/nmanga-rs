@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
+use crate::gemm::{gemm_columns_into, gemm_into};
+
 /// Why an ONNX model could not be read or run.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum OnnxError {
@@ -168,9 +170,49 @@ const OPS: [&str; 28] = [
 impl Model {
     /// Reads a model, and checks that every operator, attribute and tensor type in it is known.
     pub fn load(bytes: &[u8]) -> Result<Self, OnnxError> {
-        let model = parse_model(bytes)?;
+        let mut model = parse_model(bytes)?;
         model.check()?;
+        model.simplify();
         Ok(model)
+    }
+
+    /// Copies names through the Identity nodes, and leaves those nodes out.
+    fn simplify(&mut self) {
+        let mut rename: HashMap<String, String> = HashMap::new();
+        let resolve = |name: &str, rename: &HashMap<String, String>| -> String {
+            let mut name = name.to_owned();
+            let mut steps = 0;
+            while let Some(next) = rename.get(&name) {
+                name = next.clone();
+                steps += 1;
+                if steps > 64 {
+                    break;
+                }
+            }
+            name
+        };
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        for mut node in std::mem::take(&mut self.nodes) {
+            if node.op == "Identity"
+                && node.outputs.len() == 1
+                && node.inputs.len() == 1
+                && !node.inputs[0].is_empty()
+            {
+                let source = resolve(&node.inputs[0], &rename);
+                rename.insert(node.outputs[0].clone(), source);
+                continue;
+            }
+            for input in &mut node.inputs {
+                if !input.is_empty() {
+                    *input = resolve(input, &rename);
+                }
+            }
+            nodes.push(node);
+        }
+        for output in &mut self.outputs {
+            *output = resolve(output, &rename);
+        }
+        self.nodes = nodes;
     }
 
     /// The last dimension of the first output, when the model writes it down.
@@ -919,12 +961,17 @@ fn float_of<'a>(node: &Node, value: &'a Value) -> Result<&'a FloatTensor, OnnxEr
 fn unary_float(
     node: &Node,
     inputs: &[Option<&Value>],
-    f: impl Fn(f32) -> f32,
+    f: impl Fn(f32) -> f32 + Sync,
 ) -> Result<Value, OnnxError> {
     let input = float_of(node, require_input(node, inputs, 0)?)?;
+    let data = if input.data.len() >= 65_536 {
+        input.data.par_iter().map(|&x| f(x)).collect()
+    } else {
+        input.data.iter().map(|&x| f(x)).collect()
+    };
     Ok(Value::Float(FloatTensor {
         shape: input.shape.clone(),
-        data: input.data.iter().map(|&x| f(x)).collect(),
+        data,
     }))
 }
 
@@ -1011,10 +1058,81 @@ fn binary(
     b: &Value,
     f: impl Fn(f32, f32) -> f32,
 ) -> Result<Value, OnnxError> {
-    let a = float_of(node, a)?;
-    let b = float_of(node, b)?;
-    let (shape, pairs) = broadcast_float(node, a, b)?;
-    let data = pairs.map(|(a, b)| f(a, b)).collect();
+    let a_tensor = float_of(node, a)?;
+    let b_tensor = float_of(node, b)?;
+    let shape = broadcast_shapes(node, &a_tensor.shape, &b_tensor.shape)?;
+    let count = shape_count(&shape).ok_or_else(|| node_error(node, "the shape is too large"))?;
+    let mut data = Vec::with_capacity(count);
+    if a_tensor.shape == shape && b_tensor.shape == shape {
+        for (&x, &y) in a_tensor.data.iter().zip(&b_tensor.data) {
+            data.push(f(x, y));
+        }
+        return Ok(Value::Float(FloatTensor { shape, data }));
+    }
+    if a_tensor.data.len() == 1 && a_tensor.shape.iter().all(|&dim| dim <= 1) {
+        let x = a_tensor.data.first().copied().unwrap_or(0.0);
+        data.extend(b_tensor.data.iter().map(|&y| f(x, y)));
+        return Ok(Value::Float(FloatTensor { shape, data }));
+    }
+    if b_tensor.data.len() == 1 && b_tensor.shape.iter().all(|&dim| dim <= 1) {
+        let y = b_tensor.data.first().copied().unwrap_or(0.0);
+        data.extend(a_tensor.data.iter().map(|&x| f(x, y)));
+        return Ok(Value::Float(FloatTensor { shape, data }));
+    }
+    // One operand can be a single line or plane that repeats, such as a channel bias, a
+    // layer norm scale, or a vector over the last dimension.
+    let one_dim = |small: &FloatTensor| -> Option<usize> {
+        let non_one: Vec<usize> = small
+            .shape
+            .iter()
+            .enumerate()
+            .filter(|&(_, &dim)| dim > 1)
+            .map(|(at, _)| at)
+            .collect();
+        if non_one.len() != 1 {
+            return None;
+        }
+        let at = non_one[0];
+        let out_at = shape.len().checked_sub(small.shape.len())? + at;
+        if shape[out_at] != small.shape[at] {
+            return None;
+        }
+        Some(out_at)
+    };
+    if a_tensor.shape == shape
+        && let Some(axis) = one_dim(b_tensor)
+    {
+        let inner: usize = shape[axis + 1..].iter().product();
+        let outer: usize = shape[..axis].iter().product();
+        let mut a_at = 0;
+        for _ in 0..outer {
+            for &y in &b_tensor.data {
+                for _ in 0..inner {
+                    data.push(f(a_tensor.data[a_at], y));
+                    a_at += 1;
+                }
+            }
+        }
+        return Ok(Value::Float(FloatTensor { shape, data }));
+    }
+    if b_tensor.shape == shape
+        && let Some(axis) = one_dim(a_tensor)
+    {
+        let inner: usize = shape[axis + 1..].iter().product();
+        let outer: usize = shape[..axis].iter().product();
+        let mut b_at = 0;
+        for _ in 0..outer {
+            for &x in &a_tensor.data {
+                for _ in 0..inner {
+                    data.push(f(x, b_tensor.data[b_at]));
+                    b_at += 1;
+                }
+            }
+        }
+        return Ok(Value::Float(FloatTensor { shape, data }));
+    }
+    let (shape, pairs) = broadcast_float(node, a_tensor, b_tensor)?;
+    data.extend(pairs.map(|(x, y)| f(x, y)));
     Ok(Value::Float(FloatTensor { shape, data }))
 }
 
@@ -1032,21 +1150,25 @@ fn softmax(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
     let inner: usize = input.shape[axis + 1..].iter().product();
     let outer: usize = input.shape[..axis].iter().product();
     let mut data = input.data.clone();
-    for o in 0..outer {
-        let base = o * axis_size * inner;
-        for offset in 0..inner {
-            let mut max = f32::NEG_INFINITY;
-            for a in 0..axis_size {
-                max = max.max(data[base + a * inner + offset]);
-            }
-            let mut sum = 0.0;
-            for a in 0..axis_size {
-                let value = (data[base + a * inner + offset] - max).exp();
-                data[base + a * inner + offset] = value;
-                sum += value;
-            }
-            for a in 0..axis_size {
-                data[base + a * inner + offset] /= sum;
+    if inner == 1 && outer > 1 && data.len() >= 4096 {
+        data.par_chunks_mut(axis_size).for_each(softmax_row);
+    } else {
+        for o in 0..outer {
+            let base = o * axis_size * inner;
+            for offset in 0..inner {
+                let mut max = f32::NEG_INFINITY;
+                for a in 0..axis_size {
+                    max = max.max(data[base + a * inner + offset]);
+                }
+                let mut sum = 0.0;
+                for a in 0..axis_size {
+                    let value = (data[base + a * inner + offset] - max).exp();
+                    data[base + a * inner + offset] = value;
+                    sum += value;
+                }
+                for a in 0..axis_size {
+                    data[base + a * inner + offset] /= sum;
+                }
             }
         }
     }
@@ -1054,6 +1176,20 @@ fn softmax(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
         shape: input.shape.clone(),
         data,
     }))
+}
+
+fn softmax_row(row: &mut [f32]) {
+    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0;
+    for value in row.iter_mut() {
+        *value = (*value - max).exp();
+        sum += *value;
+    }
+    if sum != 0.0 {
+        for value in row {
+            *value /= sum;
+        }
+    }
 }
 
 fn concat(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
@@ -1539,7 +1675,7 @@ fn matmul(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
     let b_matrix = k * n;
     let mut data = vec![0f32; b_batch_count * m * n];
     let batch_strides = {
-        // The strides of each batch in the output data, for each batch index.
+        // The offsets of each batch in the two matrices, for each batch index.
         let mut result = Vec::with_capacity(b_batch_count);
         let mut indices = vec![0usize; batch.len()];
         for _ in 0..b_batch_count {
@@ -1560,21 +1696,21 @@ fn matmul(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
         }
         result
     };
-    data.par_chunks_mut(m * n)
-        .enumerate()
-        .for_each(|(batch_at, out)| {
-            let (a_base, b_base) = batch_strides[batch_at];
-            for row in 0..m {
-                let out_row = &mut out[row * n..(row + 1) * n];
-                for inner in 0..k {
-                    let a_value = a.data[a_base + row * k + inner];
-                    let b_row = &b.data[b_base + inner * n..b_base + (inner + 1) * n];
-                    for col in 0..n {
-                        out_row[col] += a_value * b_row[col];
-                    }
-                }
-            }
-        });
+    let calculate = |(batch_at, out): (usize, &mut [f32])| {
+        let (a_base, b_base) = batch_strides[batch_at];
+        let a_matrix_data = &a.data[a_base..a_base + a_matrix];
+        let b_matrix_data = &b.data[b_base..b_base + b_matrix];
+        if b_batch_count > 1 {
+            gemm_into(m, k, n, a_matrix_data, b_matrix_data, out);
+        } else {
+            gemm_columns_into(m, k, n, a_matrix_data, b_matrix_data, out);
+        }
+    };
+    if b_batch_count > 1 {
+        data.par_chunks_mut(m * n).enumerate().for_each(calculate);
+    } else {
+        data.chunks_mut(m * n).enumerate().for_each(calculate);
+    }
     Ok(Value::Float(FloatTensor {
         shape: output_shape,
         data,
@@ -1671,6 +1807,63 @@ fn conv(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
     }
     let out_channels_per_group = *out_channels / group;
     let _ = channels_per_group;
+    if *k_height == 1
+        && *k_width == 1
+        && group == 1
+        && stride_h == 1
+        && stride_w == 1
+        && pad_top == 0
+        && pad_left == 0
+        && out_h == *height
+        && out_w == *width
+    {
+        let plane = *height * out_w;
+        let mut data = vec![0f32; *batch * *out_channels * plane];
+        let add_bias = |out: &mut [f32], first: usize| {
+            if let Some(bias) = bias {
+                for (out_channel, row) in out.chunks_mut(plane).enumerate() {
+                    let value = bias.data[first + out_channel];
+                    if value != 0.0 {
+                        for entry in row {
+                            *entry += value;
+                        }
+                    }
+                }
+            }
+        };
+        if *batch > 1 {
+            let calculate = |(n, out): (usize, &mut [f32])| {
+                let input_start = n * *channels * plane;
+                let input_plane = &input.data[input_start..input_start + *channels * plane];
+                gemm_into(
+                    *out_channels,
+                    *channels,
+                    plane,
+                    &weight.data,
+                    input_plane,
+                    out,
+                );
+                add_bias(out, 0);
+            };
+            data.par_chunks_mut(*out_channels * plane)
+                .enumerate()
+                .for_each(calculate);
+        } else {
+            gemm_columns_into(
+                *out_channels,
+                *channels,
+                plane,
+                &weight.data,
+                &input.data,
+                &mut data,
+            );
+            add_bias(&mut data, 0);
+        }
+        return Ok(Value::Float(FloatTensor {
+            shape: vec![*batch, *out_channels, *height, out_w],
+            data,
+        }));
+    }
     let mut data = vec![0f32; *batch * *out_channels * out_h * out_w];
     let rows = *batch * *out_channels * out_h;
     data.par_chunks_mut(out_w)
@@ -1683,10 +1876,11 @@ fn conv(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
             let n = temp / *out_channels;
             let group_at = out_channel / out_channels_per_group;
             let input_channel_start = group_at * *channels / group;
-            let mut sum = vec![0f32; out_w];
             if let Some(bias) = bias {
                 let value = bias.data[out_channel];
-                sum.fill(value);
+                row.fill(value);
+            } else {
+                row.fill(0.0);
             }
             for input_channel in 0..*channels_per_group {
                 let channel = input_channel_start + input_channel;
@@ -1705,31 +1899,42 @@ fn conv(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
                     for kx in 0..*k_width {
                         let weight = weight.data[weight_base + ky * *k_width + kx];
                         let offset = kx * dilation_w;
-                        if offset < pad_left {
-                            // Only some outputs are inside the input.
-                            let start_ox = (pad_left - offset).div_ceil(stride_w);
-                            for (ox, slot) in sum.iter_mut().enumerate().skip(start_ox) {
-                                let ix = ox * stride_w + offset - pad_left;
-                                if ix >= *width {
-                                    break;
-                                }
-                                *slot += input.data[input_base + iy * *width + ix] * weight;
+                        let start_ox = if offset < pad_left {
+                            (pad_left - offset).div_ceil(stride_w)
+                        } else {
+                            (offset - pad_left).div_ceil(stride_w)
+                        };
+                        let right = *width + pad_left;
+                        if offset >= right {
+                            continue;
+                        }
+                        let end_ox = out_w.min((right - offset).div_ceil(stride_w));
+                        if start_ox >= end_ox {
+                            continue;
+                        }
+                        let input_row = input_base + iy * *width;
+                        if stride_w == 1 {
+                            let start_ix = start_ox + offset - pad_left;
+                            let end_ix = end_ox + offset - pad_left;
+                            let source =
+                                &input.data[input_row + start_ix..input_row + end_ix.min(*width)];
+                            let count = source.len().min(end_ox - start_ox);
+                            for (slot, &value) in row[start_ox..start_ox + count]
+                                .iter_mut()
+                                .zip(&source[..count])
+                            {
+                                *slot += value * weight;
                             }
                         } else {
-                            let start_ix = offset - pad_left;
-                            let start_ox = start_ix.div_ceil(stride_w);
-                            for (ox, slot) in sum.iter_mut().enumerate().skip(start_ox) {
+                            for (ox, slot) in row.iter_mut().enumerate().take(end_ox).skip(start_ox)
+                            {
                                 let ix = ox * stride_w + offset - pad_left;
-                                if ix >= *width {
-                                    break;
-                                }
-                                *slot += input.data[input_base + iy * *width + ix] * weight;
+                                *slot += input.data[input_row + ix] * weight;
                             }
                         }
                     }
                 }
             }
-            row.copy_from_slice(&sum);
         });
     Ok(Value::Float(FloatTensor {
         shape: vec![*batch, *out_channels, out_h, out_w],
@@ -1817,9 +2022,10 @@ fn conv_transpose(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxE
             let group_at = out_channel / out_per_group;
             let out_local = out_channel % out_per_group;
             let input_channel_start = group_at * in_per_group;
-            let mut sum = vec![0f32; out_w];
             if let Some(bias) = bias {
-                sum.fill(bias.data[out_channel]);
+                row.fill(bias.data[out_channel]);
+            } else {
+                row.fill(0.0);
             }
             for input_channel in 0..in_per_group {
                 let channel = input_channel_start + input_channel;
@@ -1837,7 +2043,7 @@ fn conv_transpose(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxE
                     }
                     for kx in 0..*k_width {
                         let weight_value = weight.data[weight_base + ky * *k_width + kx];
-                        for (ox, slot) in sum.iter_mut().enumerate() {
+                        for (ox, slot) in row.iter_mut().enumerate() {
                             let numerator = ox + pad_left;
                             let kernel_at = kx * dilation_w;
                             if numerator < kernel_at || (numerator - kernel_at) % stride_w != 0 {
@@ -1852,7 +2058,6 @@ fn conv_transpose(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxE
                     }
                 }
             }
-            row.copy_from_slice(&sum);
         });
     Ok(Value::Float(FloatTensor {
         shape: vec![*batch, out_channels, out_h, out_w],
@@ -2106,24 +2311,32 @@ fn resize(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
         }
         shape.push((*dim as f32 * *scale).floor() as usize);
     }
-    let count = shape_count(&shape).ok_or_else(|| node_error(node, "the Resize is too large"))?;
-    let mut old_strides = vec![1usize; rank];
-    for at in (0..rank).rev() {
-        if at + 1 < rank {
-            old_strides[at] = old_strides[at + 1] * input.shape[at + 1];
-        }
-    }
-    let mut map = Vec::with_capacity(count);
-    let mut indices = vec![0usize; rank];
-    for _ in 0..count {
-        let mut old = 0usize;
-        for at in 0..rank {
+    shape_count(&shape).ok_or_else(|| node_error(node, "the Resize is too large"))?;
+    // The last dimension is mapped once, and the rows are copied in parallel.
+    let last = rank - 1;
+    let out_width = shape[last];
+    let in_width = input.shape[last];
+    let x_map: Vec<usize> = (0..out_width)
+        .map(|x| {
+            let source = ((x as f32) / scales[last]).floor() as usize;
+            source.min(in_width - 1)
+        })
+        .collect();
+    let rows =
+        shape_count(&shape[..last]).ok_or_else(|| node_error(node, "the Resize is too large"))?;
+    let mut data = vec![0f32; rows * out_width];
+    let mut row_map = Vec::with_capacity(rows);
+    let mut indices = vec![0usize; last];
+    for _ in 0..rows {
+        let mut row = 0usize;
+        let mut stride = 1usize;
+        for at in (0..last).rev() {
             let source = ((indices[at] as f32) / scales[at]).floor() as usize;
-            let source = source.min(input.shape[at] - 1);
-            old += source * old_strides[at];
+            row += source.min(input.shape[at] - 1) * stride;
+            stride *= input.shape[at];
         }
-        map.push(old);
-        for at in (0..rank).rev() {
+        row_map.push(row);
+        for at in (0..last).rev() {
             indices[at] += 1;
             if indices[at] < shape[at] {
                 break;
@@ -2131,13 +2344,21 @@ fn resize(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
             indices[at] = 0;
         }
     }
-    let data = map.into_iter().map(|at| input.data[at]).collect();
+    data.par_chunks_mut(out_width)
+        .zip(row_map.par_iter())
+        .for_each(|(out, &source_row)| {
+            let source = &input.data[source_row * in_width..(source_row + 1) * in_width];
+            for (x, &from) in x_map.iter().enumerate() {
+                out[x] = source[from];
+            }
+        });
     Ok(Value::Float(FloatTensor { shape, data }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gemm::gemm_columns_into;
 
     fn varint(mut value: u64) -> Vec<u8> {
         let mut out = Vec::new();
@@ -2283,5 +2504,146 @@ mod tests {
         });
         let output = model.run(input).unwrap();
         assert_eq!(output.shape(), &[2]);
+    }
+    #[test]
+    fn the_add_and_mul_shapes_broadcast() {
+        let node = Node {
+            name: "add".to_owned(),
+            op: "Add".to_owned(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            attrs: HashMap::new(),
+        };
+        let a = Value::Float(FloatTensor {
+            shape: vec![2, 3, 4],
+            data: (0..24).map(|v| v as f32).collect(),
+        });
+        let b = Value::Float(FloatTensor {
+            shape: vec![1, 3, 1],
+            data: vec![10.0, 20.0, 30.0],
+        });
+        let out = eval(&node, &[Some(&a), Some(&b)]).unwrap().remove(0);
+        assert_eq!(out.shape(), &[2, 3, 4]);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        let expect =
+            |n: usize, c: usize, x: usize| (n * 12 + c * 4 + x) as f32 + (c + 1) as f32 * 10.0;
+        for n in 0..2 {
+            for c in 0..3 {
+                for x in 0..4 {
+                    assert_eq!(out.data[n * 12 + c * 4 + x], expect(n, c, x));
+                }
+            }
+        }
+
+        let a = Value::Float(FloatTensor {
+            shape: vec![2, 3],
+            data: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        });
+        let b = Value::Float(FloatTensor {
+            shape: vec![3],
+            data: vec![10.0, 20.0, 30.0],
+        });
+        let node = Node {
+            op: "Mul".to_owned(),
+            ..node
+        };
+        let out = eval(&node, &[Some(&a), Some(&b)]).unwrap().remove(0);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        assert_eq!(out.data, vec![10.0, 40.0, 90.0, 40.0, 100.0, 180.0]);
+    }
+
+    #[test]
+    fn matrix_multiplication_is_multithreaded_and_right() {
+        let m = 16;
+        let k = 64;
+        let n = 640;
+        let a: Vec<f32> = (0..m * k).map(|at| ((at * 7) % 53) as f32 / 53.0).collect();
+        let b: Vec<f32> = (0..k * n)
+            .map(|at| ((at * 11) % 41) as f32 / 41.0)
+            .collect();
+        let mut out = vec![0f32; m * n];
+        gemm_columns_into(m, k, n, &a, &b, &mut out);
+        for row in 0..m {
+            for col in [0, 1, 7, 123, n - 1] {
+                let mut total = 0f32;
+                for inner in 0..k {
+                    total += a[row * k + inner] * b[inner * n + col];
+                }
+                assert!((out[row * n + col] - total).abs() < 1e-3, "{row},{col}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_by_one_convolution_gives_the_matrix_product() {
+        let input = Value::Float(FloatTensor {
+            shape: vec![1, 2, 2, 2],
+            data: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+        });
+        let weight = Value::Float(FloatTensor {
+            shape: vec![2, 2, 1, 1],
+            data: vec![1.0, 0.0, 0.0, 1.0],
+        });
+        let node = Node {
+            name: "conv".to_owned(),
+            op: "Conv".to_owned(),
+            inputs: vec!["x".to_owned(), "w".to_owned()],
+            outputs: vec!["y".to_owned()],
+            attrs: HashMap::new(),
+        };
+        let out = eval(&node, &[Some(&input), Some(&weight)])
+            .unwrap()
+            .remove(0);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        assert_eq!(out.shape, [1, 2, 2, 2]);
+        assert_eq!(out.data, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn resize_maps_nearest_pixels() {
+        let input = Value::Float(FloatTensor {
+            shape: vec![1, 1, 2, 2],
+            data: vec![1.0, 2.0, 3.0, 4.0],
+        });
+        let scales = Value::Float(FloatTensor {
+            shape: vec![4],
+            data: vec![1.0, 1.0, 2.0, 2.0],
+        });
+        let mut attrs = HashMap::new();
+        attrs.insert("mode".to_owned(), Attribute::String("nearest".to_owned()));
+        attrs.insert(
+            "coordinate_transformation_mode".to_owned(),
+            Attribute::String("asymmetric".to_owned()),
+        );
+        attrs.insert(
+            "nearest_mode".to_owned(),
+            Attribute::String("floor".to_owned()),
+        );
+        let node = Node {
+            name: "resize".to_owned(),
+            op: "Resize".to_owned(),
+            inputs: vec!["x".to_owned(), "roi".to_owned(), "scales".to_owned()],
+            outputs: vec!["y".to_owned()],
+            attrs,
+        };
+        let out = eval(&node, &[Some(&input), None, Some(&scales)])
+            .unwrap()
+            .remove(0);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        assert_eq!(out.shape, [1, 1, 4, 4]);
+        assert_eq!(
+            out.data,
+            [
+                1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 3.0, 3.0, 4.0, 4.0,
+            ]
+        );
     }
 }

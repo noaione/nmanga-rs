@@ -14,6 +14,8 @@ const KEYS: &str = include_str!("../models/ppocrv6_keys.txt");
 const HEIGHT: usize = 48;
 /// The widest line that the reader is given.
 const WIDEST: usize = 3200;
+/// How many lines are read in one run of the model.
+const MAX_BATCH: usize = 8;
 
 /// The reader model that the user points to.
 #[derive(Debug)]
@@ -51,53 +53,79 @@ impl Reader {
     }
 
     /// Reads the text of one box, and keeps its place on the page.
-    pub fn read(
+    pub fn read(&self, image: &Image<'_>, text_box: &TextBox) -> Result<Option<Line>, OcrError> {
+        let mut lines = self.read_many(image, std::slice::from_ref(text_box))?;
+        Ok(lines.pop().flatten())
+    }
+
+    /// Reads a page of boxes. Lines with similar widths are read together, padded to the same
+    /// width, so that the model is called once for each batch instead of once for each line.
+    pub fn read_many(
         &self,
         image: &Image<'_>,
-        text_box: &TextBox,
-    ) -> Result<Option<crate::Line>, OcrError> {
+        boxes: &[TextBox],
+    ) -> Result<Vec<Option<Line>>, OcrError> {
         image.check()?;
-        if text_box.size[0] <= 0.0 || text_box.size[1] <= 0.0 {
-            return Ok(None);
-        }
-        let width = ((text_box.size[0] / text_box.size[1]) * HEIGHT as f32)
-            .round()
-            .clamp(1.0, WIDEST as f32) as usize;
-        let input = crop(image, text_box, width, HEIGHT);
-        let output = self.model.run(Value::Float(FloatTensor {
-            shape: vec![1, 3, HEIGHT, width],
-            data: input,
-        }))?;
-        let classes = self.keys.len() + 2;
-        let (steps, probabilities) = match output {
-            Value::Float(tensor) => {
-                if tensor.shape.last().copied() != Some(classes) {
-                    return Err(OcrError::Model(format!(
-                        "the reader has {} outputs, but {} are needed for its characters",
-                        tensor.shape.last().copied().unwrap_or(0),
-                        classes
-                    )));
+        let mut results: Vec<Option<Line>> = vec![None; boxes.len()];
+        let mut work: Vec<(usize, usize, &TextBox)> = boxes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, text_box)| {
+                if text_box.size[0] <= 0.0 || text_box.size[1] <= 0.0 {
+                    return None;
                 }
-                let steps = tensor.data.len() / classes;
-                (steps, tensor.data)
+                let width = ((text_box.size[0] / text_box.size[1]) * HEIGHT as f32)
+                    .round()
+                    .clamp(1.0, WIDEST as f32) as usize;
+                Some((at, width, text_box))
+            })
+            .collect();
+        work.sort_by_key(|&(at, width, _)| (width, at));
+        let classes = self.keys.len() + 2;
+        for chunk in work.chunks(MAX_BATCH) {
+            let batch = chunk.len();
+            let width = chunk.iter().map(|&(_, width, _)| width).max().unwrap_or(1);
+            let mut data = vec![0f32; batch * 3 * HEIGHT * width];
+            data.par_chunks_mut(3 * HEIGHT * width)
+                .zip(chunk.par_iter())
+                .for_each(|(out, &(_, line_width, text_box))| {
+                    crop_into(image, text_box, line_width, width, out);
+                });
+            let output = self.model.run(Value::Float(FloatTensor {
+                shape: vec![batch, 3, HEIGHT, width],
+                data,
+            }))?;
+            let tensor = match output {
+                Value::Float(tensor) => tensor,
+                Value::Int(_) => {
+                    return Err(OcrError::Model(
+                        "the reader made integers instead of probabilities".to_owned(),
+                    ));
+                }
+            };
+            if tensor.shape.len() != 3 || tensor.shape[0] != batch || tensor.shape[2] != classes {
+                return Err(OcrError::Model(format!(
+                    "the reader output shape {:?} does not match {batch} lines of {width} columns",
+                    tensor.shape
+                )));
             }
-            Value::Int(_) => {
-                return Err(OcrError::Model(
-                    "the reader made integers instead of probabilities".to_owned(),
-                ));
+            let steps = tensor.shape[1];
+            for (at, &(original, _, text_box)) in chunk.iter().enumerate() {
+                let start = at * steps * classes;
+                let probabilities = &tensor.data[start..start + steps * classes];
+                let (text, confidence) = decode(probabilities, steps, classes, &self.keys);
+                if !text.is_empty() {
+                    results[original] = Some(Line {
+                        text,
+                        confidence,
+                        center: text_box.center,
+                        size: text_box.size,
+                        angle: text_box.angle,
+                    });
+                }
             }
-        };
-        let (text, confidence) = decode(&probabilities, steps, classes, &self.keys);
-        if text.is_empty() {
-            return Ok(None);
         }
-        Ok(Some(Line {
-            text,
-            confidence,
-            center: text_box.center,
-            size: text_box.size,
-            angle: text_box.angle,
-        }))
+        Ok(results)
     }
 }
 
@@ -134,45 +162,42 @@ fn decode(probabilities: &[f32], steps: usize, classes: usize, keys: &[&str]) ->
 }
 
 /// Crops the tilted box from the page, straightens it, resizes it to 48 pixels high, and makes
-/// the normalized BGR planes of the reader.
-fn crop(image: &Image<'_>, text_box: &TextBox, width: usize, height: usize) -> Vec<f32> {
+/// the normalized BGR planes of the reader in `out`, which has room for `stride` pixels in each
+/// row. What is past the line stays zero, as padding.
+fn crop_into(image: &Image<'_>, text_box: &TextBox, width: usize, stride: usize, out: &mut [f32]) {
     let (original_w, original_h) = (image.width as usize, image.height as usize);
     let (sin, cos) = text_box.angle.sin_cos();
     let half_w = text_box.size[0] / 2.0;
     let half_h = text_box.size[1] / 2.0;
-    let planes = width * height;
-    let mut data = vec![0f32; 3 * planes];
-    for (channel, plane) in data.chunks_mut(planes).enumerate() {
+    let plane = HEIGHT * stride;
+    for (channel, plane) in out.chunks_mut(plane).enumerate() {
         let source_channel = 2 - channel;
-        plane
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each(|(y, row)| {
-                let v = ((y as f32 + 0.5) / height as f32 * 2.0 - 1.0) * half_h;
-                for (x, out) in row.iter_mut().enumerate() {
-                    let u = ((x as f32 + 0.5) / width as f32 * 2.0 - 1.0) * half_w;
-                    let px = text_box.center[0] + u * cos - v * sin;
-                    let py = text_box.center[1] + u * sin + v * cos;
-                    let px = px.clamp(0.0, original_w.saturating_sub(1) as f32);
-                    let py = py.clamp(0.0, original_h.saturating_sub(1) as f32);
-                    let x0 = px.floor() as usize;
-                    let y0 = py.floor() as usize;
-                    let x1 = (x0 + 1).min(original_w - 1);
-                    let y1 = (y0 + 1).min(original_h - 1);
-                    let fx = px - x0 as f32;
-                    let fy = py - y0 as f32;
-                    let sample = |sx: usize, sy: usize| -> f32 {
-                        let at = (sy * original_w + sx) * 3 + source_channel;
-                        f32::from(image.pixels[at])
-                    };
-                    let top = sample(x0, y0) * (1.0 - fx) + sample(x1, y0) * fx;
-                    let bottom = sample(x0, y1) * (1.0 - fx) + sample(x1, y1) * fx;
-                    let value = top * (1.0 - fy) + bottom * fy;
-                    *out = (value / 255.0 - 0.5) / 0.5;
-                }
-            });
+        for y in 0..HEIGHT {
+            let v = ((y as f32 + 0.5) / HEIGHT as f32 * 2.0 - 1.0) * half_h;
+            let row = &mut plane[y * stride..y * stride + width];
+            for (x, out) in row.iter_mut().enumerate() {
+                let u = ((x as f32 + 0.5) / width as f32 * 2.0 - 1.0) * half_w;
+                let px = text_box.center[0] + u * cos - v * sin;
+                let py = text_box.center[1] + u * sin + v * cos;
+                let px = px.clamp(0.0, original_w.saturating_sub(1) as f32);
+                let py = py.clamp(0.0, original_h.saturating_sub(1) as f32);
+                let x0 = px.floor() as usize;
+                let y0 = py.floor() as usize;
+                let x1 = (x0 + 1).min(original_w - 1);
+                let y1 = (y0 + 1).min(original_h - 1);
+                let fx = px - x0 as f32;
+                let fy = py - y0 as f32;
+                let sample = |sx: usize, sy: usize| -> f32 {
+                    let at = (sy * original_w + sx) * 3 + source_channel;
+                    f32::from(image.pixels[at])
+                };
+                let top = sample(x0, y0) * (1.0 - fx) + sample(x1, y0) * fx;
+                let bottom = sample(x0, y1) * (1.0 - fx) + sample(x1, y1) * fx;
+                let value = top * (1.0 - fy) + bottom * fy;
+                *out = (value / 255.0 - 0.5) / 0.5;
+            }
+        }
     }
-    data
 }
 
 #[cfg(test)]

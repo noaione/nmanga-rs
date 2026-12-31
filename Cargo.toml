@@ -169,6 +169,11 @@ serde = "1.0.230"
 serde_json = { version = "1.0.158", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 
+## Matrices
+# MIT or Apache-2.0. Unsafe SIMD kernels for the matrix multiplications of the OCR models.
+# Vetted: it has no network or file code, and its unsafe blocks are the SIMD kernels and packing.
+matrixmultiply = "0.3.11"
+
 ## Error handling
 # Without tracing, which nothing here uses
 color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }

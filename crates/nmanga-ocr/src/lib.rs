@@ -3,9 +3,10 @@
 //! The caller decodes the page, and gives it as pixels. The detector is built in, and the reader
 //! is a file that the user points to.
 
-#![forbid(unsafe_code)]
+// The only unsafe code is in `gemm`, the small bindings to matrixmultiply.
 
 pub mod det;
+mod gemm;
 mod onnx;
 pub mod rec;
 
@@ -73,11 +74,6 @@ pub fn read_lines(
     image: &Image<'_>,
 ) -> Result<Vec<Line>, OcrError> {
     let boxes = detector.detect(image)?;
-    let mut lines = Vec::with_capacity(boxes.len());
-    for text_box in &boxes {
-        if let Some(line) = reader.read(image, text_box)? {
-            lines.push(line);
-        }
-    }
-    Ok(lines)
+    let read = reader.read_many(image, &boxes)?;
+    Ok(read.into_iter().flatten().collect())
 }
