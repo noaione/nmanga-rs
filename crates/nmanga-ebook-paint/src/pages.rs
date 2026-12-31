@@ -313,6 +313,10 @@ pub fn mirror(fragment: &mut Fragment) {
         slice.above = slice.height - slice.above - whole;
         slice.border = (slice.border.1, slice.border.0);
     }
+    if let Some(legend) = &mut fragment.look.legend {
+        legend.less = (legend.less.1, legend.less.0);
+        legend.gap.y = whole - legend.gap.y - legend.gap.height;
+    }
     fragment.style = Rc::new(fragment.style.mirrored());
 }
 
@@ -394,15 +398,16 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
         return None;
     }
     let mut style = Rc::clone(&fragment.style);
-    let mut look = fragment.look;
+    let mut look = fragment.look.clone();
+    look.legend = look.legend.filter(|_| !above);
     if (above || below) && style.box_decoration_break != BoxDecorationBreak::Clone {
         let style: &mut Style = Rc::make_mut(&mut style);
         let [top, _, bottom, _] = style.border();
-        look.slice = Some(Slice {
+        look.slice = Some(Box::new(Slice {
             above: by.abs(),
             height: fragment.rect.height,
             border: (top, bottom),
-        });
+        }));
         if above {
             style.border_top_style = BorderStyle::None;
             style.top_left = [crate::style::px(0.0); 2];

@@ -6,6 +6,7 @@ mod flex;
 mod sticky;
 pub mod table;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -62,9 +63,20 @@ pub struct Fragment {
 }
 
 /// What a box looks like that its style does not say.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Look {
-    pub slice: Option<Slice>,
+    // Few boxes have these, and boxes in each other need room on the stack.
+    pub slice: Option<Box<Slice>>,
+    pub legend: Option<Box<Legend>>,
+}
+
+/// What a `<legend>` does with the border of the `<fieldset>` that it is on.
+#[derive(Debug, Clone, Copy)]
+pub struct Legend {
+    /// How far the border and the background start from the top and end from the bottom.
+    pub less: (f64, f64),
+    /// Where there is no border.
+    pub gap: Rect,
 }
 
 /// Which part of a box is on this page. What is behind it goes on from one page to the next.
@@ -428,6 +440,9 @@ impl Letters {
     }
 }
 
+/// How large the triangle of `<summary>` and of such a list is.
+const TRIANGLE: f64 = 0.66;
+
 /// How large a small capital is that is made from a normal one, as in browsers.
 const SMALL: f64 = 0.7;
 
@@ -756,6 +771,57 @@ impl<'a> Layout<'a> {
         .collect()
     }
 
+    /// The `<legend>` that is on the border of a `<fieldset>`, and not in the flow of it.
+    fn legend(&self, node: usize) -> Option<usize> {
+        if self.name(node) != "fieldset" || self.style(node).display.has_boxes() {
+            return None;
+        }
+        self.children_of(node).into_iter().find(|&child| {
+            self.name(child) == "legend" && !self.style(child).is_out() && !self.is_float(child)
+        })
+    }
+
+    /// Puts it there, and moves what is in the box down if it is higher than the border.
+    fn put_legend(
+        &mut self,
+        (node, legend): (usize, usize),
+        width: f64,
+        edges: &Edges,
+        content: &mut Content,
+    ) -> Result<(), PaintError> {
+        if self.style(node).clips() {
+            return Err(self.unsupported(node, "a `<legend>` in a `<fieldset>` with `overflow`"));
+        }
+        let style = self.style(legend);
+        let mut fragment = self.atom(legend, width, None)?.fragment;
+        let [top, right, bottom, left] = style.margin();
+        let of = |margin: Auto| margin.map_or(0.0, |margin| margin.of(width));
+        let rest = width - of(left) - fragment.rect.width - of(right);
+        let is_rtl = self.style(node).is_rtl();
+        let before = match (left, right) {
+            (None, None) => rest / 2.0,
+            (None, Some(_)) => rest,
+            (Some(_), Some(_)) if is_rtl => rest,
+            _ => 0.0,
+        };
+        let high = of(top) + fragment.rect.height + of(bottom);
+        let more = (high - edges.border[0]).max(0.0);
+        fragment.rect.x = edges.left() + before + of(left);
+        fragment.rect.y = (edges.border[0] - high).max(0.0) / 2.0 + of(top);
+        for piece in &mut content.pieces {
+            *piece = shift_piece(piece.clone(), 0.0, more);
+        }
+        for free in &mut content.free {
+            free.y += more;
+        }
+        content.first = content.first.map(|line| line.down(more));
+        content.baseline = content.baseline.map(|line| line.down(more));
+        content.height += more;
+        content.empty = false;
+        content.pieces.insert(0, Piece::Block(fragment));
+        Ok(())
+    }
+
     fn is_blank(&self, node: usize) -> bool {
         let keeps = self.style(node).white_space.keeps_spaces();
         match &self.document.nodes[node].kind {
@@ -782,7 +848,11 @@ impl<'a> Layout<'a> {
         splits: &mut Vec<Split>,
         line_splits: &mut Vec<Split>,
     ) -> Result<(), PaintError> {
+        let legend = self.legend(node);
         for child in self.children_of(node) {
+            if legend == Some(child) {
+                continue;
+            }
             if self.document.element(child).is_none() {
                 line.push(child);
                 continue;
@@ -969,10 +1039,13 @@ impl<'a> Layout<'a> {
                 .document
                 .element(parent)
                 .is_some_and(|e| e.get("open").is_some());
-            let size = (style.em() * 0.55).clamp(6.0, 12.0);
+            let size = style.em() * TRIANGLE;
             let rect = Rect {
-                x: edges.border[3] + edges.padding[3] * 0.15,
-                y: line.middle - size / 2.0,
+                x: match style.is_rtl() {
+                    true => edges.left() + inside + style.em() * 0.4,
+                    false => edges.left() - style.em() * 0.4 - size,
+                },
+                y: line.y - size,
                 width: size,
                 height: size,
             };
@@ -1114,6 +1187,22 @@ impl<'a> Layout<'a> {
         if content.empty {
             content.empty = false;
             content.height = above + below;
+        }
+        let is_open = kind == ListStyle::DisclosureOpen;
+        if (is_open || kind == ListStyle::DisclosureClosed)
+            && custom_image.is_none()
+            && custom_text.is_none()
+            && style.list_style_text.is_none()
+        {
+            let size = style.em() * TRIANGLE;
+            let rect = Rect {
+                x: if rtl { right + 8.0 } else { left - size - 8.0 },
+                y: baseline - size,
+                width: size,
+                height: size,
+            };
+            let marker = Piece::Triangle(Rc::clone(&style), rect, is_open);
+            return self.put_marker(&style, vec![marker], line, content);
         }
         if let Some(BgImage::Url { link, base }) = custom_image {
             let from = if base.is_empty() {
@@ -1258,6 +1347,22 @@ impl<'a> Layout<'a> {
         free: Vec<Free>,
     ) -> Result<Vec<Free>, PaintError> {
         let style = Rc::clone(&fragment.style);
+        if let Some(legend) = fragment.node.and_then(|node| self.legend(node)) {
+            let is_it =
+                |piece: &&Piece| matches!(piece, Piece::Block(one) if one.node == Some(legend));
+            if let Some(Piece::Block(one)) = fragment.pieces.iter().find(is_it) {
+                let more = (one.rect.height - edges.border[0]).max(0.0);
+                fragment.look.legend = Some(Box::new(Legend {
+                    // As browsers, which start it at a whole pixel.
+                    less: ((more / 2.0).round(), 0.0),
+                    gap: Rect {
+                        y: 0.0,
+                        height: edges.border[0].max(one.rect.height),
+                        ..one.rect
+                    },
+                }));
+            }
+        }
         // What is `fixed` is only in one that is moved or turned, and else in the page.
         let (free, mut rest): (Vec<Free>, Vec<Free>) = free.into_iter().partition(|one| {
             let is_fixed = self.style(one.node).position == Position::Fixed;
@@ -1836,6 +1941,7 @@ impl<'a> Layout<'a> {
         let style = self.style(node);
         style.clips()
             || node == 0
+            || self.name(node) == "fieldset"
             || self.is_replaced(node)
             || is_table(style.display)
             || style.display.has_boxes()
@@ -1857,6 +1963,9 @@ impl<'a> Layout<'a> {
         let end = self.floats_end(Clear::Both);
         (self.floats, self.flow) = (floats, flow);
         content.height = content.height.max(end - edges.top());
+        if let Some(legend) = self.legend(node) {
+            self.put_legend((node, legend), width, edges, &mut content)?;
+        }
         Ok(content)
     }
 
@@ -4490,6 +4599,34 @@ impl<'a> Layout<'a> {
             }
         };
 
+        // What is too wide goes over the end, which is on the left here.
+        if row.para_rtl && rest < -TINY {
+            x = rest;
+        }
+        // Where the text ends if `…` comes after it, and where the first thing without room starts.
+        let mut dots = Vec::new();
+        if style.text_ellipsis && style.clips() && rest < -TINY {
+            dots = self.small(row.container, &style, "…")?;
+        }
+        let dots_width: f64 = dots.iter().map(|one| one.width).sum();
+        let ended = Cell::new(None);
+        // The first one is always there.
+        let is_over = |at: usize, from: f64, width: f64| {
+            let to = from + width;
+            let is_over = match row.para_rtl {
+                true => from < dots_width - TINY,
+                false => to > row.room - dots_width + TINY,
+            };
+            let is_over = is_over && !dots.is_empty() && first != Some(at);
+            if is_over {
+                ended.set(Some(match (row.para_rtl, ended.get()) {
+                    (true, before) => before.map_or(to, |before: f64| before.max(to)),
+                    (false, before) => before.map_or(from, |before: f64| before.min(from)),
+                }));
+            }
+            is_over
+        };
+
         let line_start_x = x;
         // A line with nothing in it has no height, but what is free still gets its place from it.
         let has_edges = row
@@ -4905,6 +5042,14 @@ impl<'a> Layout<'a> {
                             Unit::Noted(_) => {
                                 line_x += row.sizes[u_at];
                             }
+                            Unit::Note(_) if is_over(u_at, noted_x, line_x - noted_x) => {
+                                line_x += row.sizes[u_at];
+                            }
+                            Unit::Letters(one)
+                                if is_there(u_at) && is_over(u_at, line_x, one.width) =>
+                            {
+                                line_x += one.width;
+                            }
                             Unit::Note(note) => {
                                 let note_style = self.style(note.node);
                                 let (dx, dy) = rel_shift(stack);
@@ -4992,6 +5137,14 @@ impl<'a> Layout<'a> {
                 owners.resize(front.len(), owner);
                 owner = owner_of(&row.units[start_at]);
                 match &row.units[start_at] {
+                    Unit::Letters(one) if is_over(start_at, line_x, one.width) => {
+                        line_x += one.width;
+                    }
+                    Unit::Atom(_) | Unit::Picture(_)
+                        if is_over(start_at, line_x, row.sizes[start_at]) =>
+                    {
+                        line_x += row.sizes[start_at];
+                    }
                     Unit::Letters(letters) => {
                         if let Some(stop) = letters.tab_stop {
                             let rel = line_x - row.indent;
@@ -5204,6 +5357,7 @@ impl<'a> Layout<'a> {
                     x += row.sizes[at];
                     noted = x;
                 }
+                Unit::Note(_) if is_over(at, noted, x - noted) => x += row.sizes[at],
                 Unit::Note(note) => {
                     let note_style = self.style(note.node);
                     let (dx, dy) = rel_shift(open);
@@ -5252,6 +5406,14 @@ impl<'a> Layout<'a> {
                         let place = (row.place.0 + noted + dx, baseline + far.baseline + dy);
                         self.annotate(row.container, note, place, x - wider - noted, &mut front)?;
                     }
+                    x += row.sizes[at];
+                }
+                Unit::Letters(one)
+                    if is_there(at) && one.hyphen.is_none() && is_over(at, x, one.width) =>
+                {
+                    x += one.width;
+                }
+                Unit::Atom(_) | Unit::Picture(_) if is_over(at, x, row.sizes[at]) => {
                     x += row.sizes[at];
                 }
                 Unit::Open(node) => {
@@ -5541,8 +5703,28 @@ impl<'a> Layout<'a> {
             out.pieces
                 .push(Piece::Inline(Rc::clone(fl), rect, [0.0; 4], 0.0));
         }
-        // The outer elements are behind the inner ones, which end first.
         owners.resize(front.len(), owner);
+        if let Some(ended) = ended.get() {
+            let mut x = match row.para_rtl {
+                true => ended - dots_width,
+                false => ended,
+            };
+            // They are not a part of the text of the book.
+            let mut own = Vec::new();
+            for one in &dots {
+                let place = (row.place.0 + x, baseline);
+                self.write(row.container, one, &style, place, &mut own)?;
+                x += one.width;
+            }
+            front.extend(own.into_iter().map(|mut piece| {
+                if let Piece::Text(text) = &mut piece {
+                    text.words.clear();
+                }
+                piece
+            }));
+            owners.resize(front.len(), row.container);
+        }
+        // The outer elements are behind the inner ones, which end first.
         let back = back.into_iter().rev();
         let back = back.filter_map(|(node, piece)| Some((node, piece?)));
         let mut all: Vec<_> = back.chain(owners.into_iter().zip(front)).collect();
@@ -6154,6 +6336,10 @@ impl<'a> Layout<'a> {
                     }
                 }
             }
+        }
+        if let Some(legend) = self.legend(node) {
+            let (least, most) = self.outside_widths(legend)?;
+            widths = (widths.0.max(least), widths.1.max(most));
         }
         self.widths.insert(node, widths);
         Ok(widths)

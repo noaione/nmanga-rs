@@ -43,9 +43,11 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("clip", &["auto"]),
     ("column-count", &["auto", "1"]),
     ("column-width", &["auto"]),
+    ("box-reflect", &["none"]),
     ("columns", &["auto"]),
     ("empty-cells", &["show"]),
     ("mask", &["none"]),
+    ("mask-box-image", &["none"]),
     ("mask-image", &["none"]),
     ("offset-path", &["none"]),
     ("perspective", &["none"]),
@@ -65,10 +67,12 @@ const PREFIXED: &[&str] = &[
     "background-size",
     "border-bottom-left-radius",
     "border-bottom-right-radius",
+    "border-image",
     "border-radius",
     "border-top-left-radius",
     "border-top-right-radius",
     "box-decoration-break",
+    "box-reflect",
     "box-shadow",
     "box-sizing",
     "column-count",
@@ -88,6 +92,7 @@ const PREFIXED: &[&str] = &[
     "justify-content",
     "line-break",
     "mask",
+    "mask-box-image",
     "mask-image",
     "opacity",
     "order",
@@ -1273,6 +1278,8 @@ fn later(name: &str, text: &str) -> Option<Action> {
             forms.iter().any(|one| lower.contains(one))
                 || has(&["margin-box", "border-box", "padding-box", "content-box"])
         }
+        // A text of its own at the end, or something at the start too.
+        "text-overflow" => !lower.is_empty(),
         "word-break" => has(&["auto-phrase"]),
         "list-style-type" | "list-style" => {
             // `list-style-type` accepts any quoted string marker.
@@ -1813,7 +1820,7 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 if let Ok(found) = input.try_parse(|input| word(input, ListPlace::parse)) {
                     place = Some(found);
                 } else if image.is_none()
-                    && let Ok(found) = input.try_parse(|input| bg_image(input, base))
+                    && let Ok(found) = input.try_parse(|input| mark_image(input, base))
                 {
                     image = Some(Some(found));
                 } else {
@@ -1914,6 +1921,11 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "background-attachment" => Set::BackgroundAttachment(word(input, |w| match w {
             "fixed" => Some(true),
             "scroll" | "local" => Some(false),
+            _ => None,
+        })?),
+        "text-overflow" => Set::TextOverflow(word(input, |w| match w {
+            "ellipsis" => Some(true),
+            "clip" => Some(false),
             _ => None,
         })?),
         "paint-order" => Set::PaintOrder(paint_order(input)?),
@@ -2018,7 +2030,7 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
             let none = input.try_parse(|input| input.expect_ident_matching("none"));
             Set::ListStyleImage(match none {
                 Ok(()) => None,
-                Err(_) => Some(bg_image(input, base)?),
+                Err(_) => Some(mark_image(input, base)?),
             })
         }
         "text-align-last" => {
@@ -3681,6 +3693,14 @@ fn shadow(input: &mut Parser, allow_box: bool) -> Parsed<Shadow> {
         color: shade.unwrap_or(Color::Current),
         inset,
     })
+}
+
+/// The image next to a part of a list. A gradient has no size there that all browsers agree on.
+fn mark_image(input: &mut Parser, base: &str) -> Parsed<BgImage> {
+    match bg_image(input, base)? {
+        BgImage::Gradient(_) => Err(input.new_error_for_next_token()),
+        image => Ok(image),
+    }
 }
 
 fn bg_image(input: &mut Parser, base: &str) -> Parsed<BgImage> {

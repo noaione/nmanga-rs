@@ -1301,6 +1301,7 @@ properties! {
     "paint-order" PaintOrder paint_order_stroke: bool = false, true;
     "background-attachment" BackgroundAttachment background_fixed: bool = false, false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
+    "text-overflow" TextOverflow text_ellipsis: bool = false, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
     "clip-path" ClipPath clip_path: Option<ClipPath> = None, false;
     "isolation" Isolation isolated: bool = false, false;

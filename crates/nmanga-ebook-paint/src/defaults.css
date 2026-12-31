@@ -1,13 +1,19 @@
 /* What browsers have for each document, but without the margin of `body`: a page has its own size, and
    one that sets no margin wants none. */
 area, audio:not([controls]), base, datalist, defs, head, link, meta, param, rp, script, style,
-template, title, [hidden] { display: none }
+template, title, [hidden], dialog:not([open]) { display: none }
 
 address, article, aside, blockquote, body, center, dd, details, dialog, div, dl, dt, fieldset,
 figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, html, legend, main,
 nav, ol, p, pre, section, summary, ul { display: block }
 li { display: list-item }
-details > summary { padding-inline-start: 1em }
+dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em;
+  border: solid; background-color: #ffffff; color: #000000 }
+fieldset { margin-inline: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove #f0f0f0 }
+legend { padding-inline: 2px }
+legend[align="center"] { margin-inline: auto }
+legend[align="right"] { margin-inline-start: auto }
+details > summary { padding-inline-start: 1.06em }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-color: #808080; text-indent: 0 }
 caption { display: table-caption; text-align: center; break-after: avoid }

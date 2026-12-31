@@ -372,6 +372,31 @@ fn a_page_says_what_it_cannot_draw() {
             "`display: -webkit-box` in <p class=\"a\">",
         ),
         (
+            "p { -webkit-box-reflect: below 2px }",
+            "<p/>",
+            "`box-reflect: below 2px`",
+        ),
+        (
+            "p { -webkit-border-image: url(a.png) 3 }",
+            "<p/>",
+            "`border-image: url(a.png) 3`",
+        ),
+        (
+            "p { -webkit-mask-box-image: url(a.png) }",
+            "<p/>",
+            "`mask-box-image: url(a.png)`",
+        ),
+        (
+            "p { list-style-image: linear-gradient(red, blue) }",
+            "<p/>",
+            "`list-style-image: linear-gradient(red, blue)`",
+        ),
+        (
+            "p { border-image: url(a.png) 3 }",
+            "<p/>",
+            "`border-image: url(a.png) 3`",
+        ),
+        (
             "p { z-index: calc(1 + 2) }",
             "<p/>",
             "`z-index: calc(1 + 2)`",
@@ -3815,4 +3840,120 @@ fn words_are_in_the_order_of_the_text() {
             "{css}"
         );
     }
+}
+
+#[test]
+fn a_line_without_room_can_end_in_dots() {
+    let font =
+        "@font-face { font-family: A; src: url(font.ttf) } body { margin: 0; font: 20px/20px A }";
+    let shown = |css: &str, body: &str| {
+        let css = format!("{font} div {{ width: 50px; white-space: nowrap; {css} }}");
+        let page = draw(&css, body).unwrap();
+        let words = page.words.iter().map(|word| word.text.clone());
+        (words.collect::<Vec<_>>().join(" "), page.image().unwrap())
+    };
+    let dots = "overflow: hidden; text-overflow: ellipsis";
+    let (words, image) = shown(dots, "<div>ab cd ef gh ij kl</div>");
+    assert!(
+        "ab cd ef gh".starts_with(words.trim()) && words.len() < 9,
+        "{words}"
+    );
+    let is_white = |x: usize| (0..20).all(|y| color(&image, x, y) == WHITE);
+    assert!(!(0..50).all(is_white) && (50..100).all(is_white));
+    // It needs something that cuts it, and is not there if all has room.
+    for (css, body) in [
+        ("text-overflow: ellipsis", "<div>ab cd ef gh ij kl</div>"),
+        ("overflow: hidden", "<div>ab cd ef gh ij kl</div>"),
+        (dots, "<div>ab</div>"),
+    ] {
+        let (words, _) = shown(css, body);
+        assert!(body.contains(&format!(">{words}<")), "{css}: {words}");
+    }
+    // The first letter is always there.
+    assert_eq!(
+        shown(&format!("{dots}; width: 3px"), "<div>abc</div>").0,
+        "a"
+    );
+    // What is too wide goes to the left in text from right to left.
+    let css = "div { width: 20px; margin-left: 50px; white-space: nowrap; direction: rtl } \
+         i { display: inline-block; width: 30px; height: 10px; background: red }";
+    check(
+        css,
+        "<div><i/></div>",
+        &[(41, 5, RED), (69, 5, RED), (71, 5, WHITE)],
+    );
+    for value in ["'x'", "clip ellipsis", "fade"] {
+        let found = draw(&format!("div {{ text-overflow: {value} }}"), "<div/>");
+        assert!(
+            matches!(found, Err(PaintError::Unsupported { .. })),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_fieldset_has_its_legend_on_its_border() {
+    let css = "fieldset { margin: 0; border: 4px solid blue; padding: 6px; background: red } \
+         legend { width: 20px; height: 24px; padding: 0 } p { height: 10px; margin: 0; background: lime }";
+    let body = "<fieldset><p/><legend/></fieldset>";
+    // The legend is on the border and 24 pixels high, so that starts 10 pixels lower.
+    check(
+        css,
+        body,
+        &[
+            (50, 5, WHITE),
+            (50, 12, BLUE),
+            (20, 12, RED),
+            (20, 5, WHITE),
+            (50, 20, RED),
+            (50, 35, GREEN),
+            (50, 42, RED),
+            (50, 48, BLUE),
+            (50, 51, WHITE),
+        ],
+    );
+    for (place, x) in [("center", 50), ("right", 85)] {
+        let body = format!("<fieldset><legend align=\"{place}\"/><p/></fieldset>");
+        check(css, &body, &[(20, 12, BLUE), (x, 12, RED)]);
+    }
+    // One that is not high does not move the border.
+    let low = format!("{css} legend {{ height: 2px }}");
+    check(&low, body, &[(50, 1, BLUE), (50, 15, GREEN)]);
+    let cut = format!("{css} fieldset {{ overflow: hidden }}");
+    assert!(matches!(
+        draw(&cut, body),
+        Err(PaintError::Unsupported { .. })
+    ));
+
+    // One that is on two pages has it only on the first.
+    let lines: String = (0..15).map(|at| format!("<p>w{at}</p>")).collect();
+    let css = "fieldset { margin: 0; border: 4px solid blue; padding: 6px }";
+    let body = format!("<fieldset><legend>a</legend>{lines}</fieldset>");
+    let pages = flow(css, &body).unwrap();
+    assert_eq!(
+        text(&pages)[0].split(' ').take(2).collect::<Vec<_>>(),
+        ["a", "w0"]
+    );
+    assert_eq!(pages.len(), 2);
+    assert_eq!(text(&pages).join(" ").split(' ').count(), 16);
+}
+
+#[test]
+fn a_dialog_is_only_there_if_it_is_open() {
+    let css = "dialog { padding: 0; border: 0; background: red; width: 20px; height: 20px }";
+    check(css, "<dialog/>", &[(50, 10, WHITE)]);
+    check(
+        css,
+        "<dialog open=\"\"/>",
+        &[(50, 10, RED), (35, 10, WHITE)],
+    );
+}
+
+#[test]
+fn an_outline_can_look_carved() {
+    let css = "div { margin: 20px; width: 20px; height: 20px; outline: 8px inset #808080 }";
+    let page = draw(css, "<div/>").unwrap().image().unwrap();
+    let (above, below) = (color(&page, 30, 15), color(&page, 30, 45));
+    assert!(above[0] < below[0], "{above:?} {below:?}");
+    assert_eq!(color(&page, 30, 30), WHITE);
 }

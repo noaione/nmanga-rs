@@ -399,7 +399,11 @@ fn ops<'a>(page: &'a Fragment, images: &'a [(String, Image)], bg_images: &'a BgM
         let shape = area(page.rect).to_path(0.1);
         let place = area(root.map_or(page.rect, |root| root.rect));
         // Each page has all of it, but what is only there once is on the first one.
-        let goes_on = canvas.look.slice.is_some_and(|slice| slice.above > 0.0);
+        let goes_on = canvas
+            .look
+            .slice
+            .as_ref()
+            .is_some_and(|slice| slice.above > 0.0);
         let is_there = |what: &What| match what {
             What::Tiles(_, _, [_, down], ..) | What::BgPicture(_, _, [_, down], _) => {
                 !goes_on || down.is_some()
@@ -763,14 +767,20 @@ impl Collect<'_> {
         if fragment.style.visibility != Visibility::Visible {
             return;
         }
+        let less = fragment
+            .look
+            .legend
+            .as_ref()
+            .map_or((0.0, 0.0), |legend| legend.less);
         let rect = Rect {
             x: 0.0,
-            y: 0.0,
-            ..fragment.rect
+            y: less.0,
+            width: fragment.rect.width,
+            height: fragment.rect.height - less.0 - less.1,
         };
         let is_drawn = self.canvas == Some(std::ptr::from_ref(fragment));
         let border = fragment.style.border();
-        let uncut = match fragment.look.slice {
+        let uncut = match &fragment.look.slice {
             Some(slice) => {
                 let mut whole = area(rect);
                 whole.y0 -= slice.above;
@@ -822,6 +832,15 @@ impl Collect<'_> {
             self.bg_images,
             out,
         );
+        let mut state = state.clone();
+        if let Some(legend) = &fragment.look.legend {
+            let mut path = area(rect).to_path(0.1);
+            path.extend(area(legend.gap).to_path(0.1));
+            let mut clips = (*state.clips).clone();
+            clips.push((state.place, Clip::Path(path, Fill::EvenOdd)));
+            state.clips = Rc::new(clips);
+        }
+        borders(&fragment.style, rect, border, &state, out);
     }
 
     fn inside<'a>(
@@ -982,18 +1001,17 @@ impl Collect<'_> {
                 }
                 Piece::Triangle(style, rect, open) if is_shown => {
                     let color = style.rgba(style.color);
-                    let (x0, y0, x1, y1) =
-                        (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
                     let mut path = BezPath::new();
-                    if *open {
-                        path.move_to((x0, y0 + rect.height * 0.15));
-                        path.line_to((x1, y0 + rect.height * 0.15));
-                        path.line_to(((x0 + x1) / 2.0, y1 - rect.height * 0.1));
-                    } else {
-                        path.move_to((x0 + rect.width * 0.15, y0));
-                        path.line_to((x1 - rect.width * 0.1, (y0 + y1) / 2.0));
-                        path.line_to((x0 + rect.width * 0.15, y1));
-                    }
+                    let points = match open {
+                        true => [(0.0, 0.07), (0.5, 0.93), (1.0, 0.07)],
+                        false if style.is_rtl() => [(1.0, 0.0), (0.14, 0.5), (1.0, 1.0)],
+                        false => [(0.0, 0.0), (0.86, 0.5), (0.0, 1.0)],
+                    };
+                    let [a, b, c] =
+                        points.map(|(x, y)| (rect.x + x * rect.width, rect.y + y * rect.height));
+                    path.move_to(a);
+                    path.line_to(b);
+                    path.line_to(c);
                     path.close_path();
                     group.front.push(op(What::Shape(path, color)));
                 }
@@ -1170,6 +1188,7 @@ fn look<'a>(
         bg_images,
         out,
     );
+    borders(style, rect, border, state, out);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1187,6 +1206,7 @@ fn look_sliced<'a>(
     look_inner(
         style, rect, border, fill, true, uncut, state, images, bg_images, out,
     );
+    borders(style, rect, border, state, out);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1366,6 +1386,37 @@ fn look_inner<'a>(
         };
         let color = style.rgba(style.outline_color);
         let path = match style.outline_style {
+            line @ (BorderStyle::Inset
+            | BorderStyle::Outset
+            | BorderStyle::Groove
+            | BorderStyle::Ridge) => {
+                let (area, corners) = grow(offset + width);
+                let [top_left, top_right, bottom_right, bottom_left] =
+                    corners.map(|(x, y)| [px(x), px(y)]);
+                let color = Color::Rgba(color);
+                let own = Style {
+                    border_top_style: line,
+                    border_right_style: line,
+                    border_bottom_style: line,
+                    border_left_style: line,
+                    border_top_color: color,
+                    border_right_color: color,
+                    border_bottom_color: color,
+                    border_left_color: color,
+                    top_left,
+                    top_right,
+                    bottom_right,
+                    bottom_left,
+                    ..Style::default()
+                };
+                let rect = Rect {
+                    x: area.x0,
+                    y: area.y0,
+                    width: area.width(),
+                    height: area.height(),
+                };
+                return borders(&own, rect, [width; 4], state, out);
+            }
             style @ (BorderStyle::Dashed | BorderStyle::Dotted) => {
                 let (area, corners) = grow(offset + width / 2.0);
                 dashed(&rounded(area, corners), width, style)
@@ -1404,9 +1455,23 @@ fn look_inner<'a>(
         };
         add(What::Shape(path, color));
     }
-    if !draw_chrome || border == [0.0; 4] {
+}
+
+/// The borders of a box.
+fn borders<'a>(style: &Style, rect: Rect, border: [f64; 4], state: &State, out: &mut Vec<Op<'a>>) {
+    if border == [0.0; 4] {
         return;
     }
+    let mut add = |what| {
+        out.push(Op {
+            place: state.place,
+            clips: Rc::clone(&state.clips),
+            what,
+        });
+    };
+    let whole = area(rect);
+    let round = style.corners((rect.width, rect.height));
+    let is_round = style.is_round();
     // What is left of a box without a part of its borders, from its outside.
     let inset = |part: f64| {
         let [top, right, bottom, left] = border.map(|side| side * part);
