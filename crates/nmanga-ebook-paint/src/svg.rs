@@ -3,13 +3,12 @@
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use nmanga_image::codec;
 use usvg::tiny_skia_path::PathSegment;
 use usvg::{BlendMode, Group, ImageKind, Node, Options, Paint, Resolvers, Transform, Tree};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Rect, Shape, Stroke};
 use vello_cpu::peniko::{
-    ColorStop, Compose, Extend, Fill, Gradient, ImageQuality, ImageSampler,
+    ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageQuality, ImageSampler,
     InterpolationAlphaSpace, Mix,
 };
 use vello_cpu::{Image as Brush, ImageSource, Mask, Pixmap, RenderContext, Resources};
@@ -18,6 +17,7 @@ use crate::css::{self, FontFace, Item};
 use crate::doc::{Document, Kind};
 use crate::font::{Chosen, Fonts, TextKind};
 use crate::paint::pixmap;
+use crate::pixels::{Images, Pixels};
 use crate::style::{Caps, FontStyle, Style};
 use crate::{Files, PaintError, open};
 
@@ -34,6 +34,7 @@ pub struct Svg(Tree);
 #[derive(Clone, Copy)]
 pub struct Book<'a> {
     pub files: &'a Files<'a>,
+    pub images: &'a dyn Images,
     pub fonts: &'a Fonts,
     pub text: TextKind<'a>,
 }
@@ -64,44 +65,35 @@ impl Svg {
     }
 
     /// Draws it with its corner at the start of `place`.
-    pub fn draw(&self, context: &mut RenderContext, place: Affine) -> Result<(), PaintError> {
-        group(context, self.0.root(), place)
+    pub fn draw(
+        &self,
+        context: &mut RenderContext,
+        library: &dyn Images,
+        place: Affine,
+    ) -> Result<(), PaintError> {
+        group(context, library, self.0.root(), place)
     }
 
-    /// Rasterizes this SVG into an unpremultiplied RGBA image, `scale` times as large as it is.
+    /// The pixels of it, `scale` times as large as it is.
     pub fn to_image(
         &self,
-        path: &str,
+        library: &dyn Images,
         scale: (f64, f64),
         (width, height): (u32, u32),
-    ) -> Result<codec::Image, PaintError> {
-        let (w, h) = (width.max(1) as u16, height.max(1) as u16);
+    ) -> Result<Pixels, PaintError> {
+        let size = (width.max(1), height.max(1));
+        let (w, h) = (size.0 as u16, size.1 as u16);
         let mut context = RenderContext::new(w, h);
-        self.draw(&mut context, Affine::scale_non_uniform(scale.0, scale.1))?;
+        self.draw(
+            &mut context,
+            library,
+            Affine::scale_non_uniform(scale.0, scale.1),
+        )?;
         context.flush();
         let mut pixmap = Pixmap::new(w, h);
         context.render(&mut pixmap, &mut Resources::default());
-        let rgba: Vec<u8> = pixmap
-            .data()
-            .iter()
-            .flat_map(|p| {
-                if p.a == 0 {
-                    [0, 0, 0, 0]
-                } else {
-                    let a = f32::from(p.a) / 255.0;
-                    [
-                        (f32::from(p.r) / a).round().clamp(0.0, 255.0) as u8,
-                        (f32::from(p.g) / a).round().clamp(0.0, 255.0) as u8,
-                        (f32::from(p.b) / a).round().clamp(0.0, 255.0) as u8,
-                        p.a,
-                    ]
-                }
-            })
-            .collect();
-        codec::from_pixels(rgba, (width.max(1), height.max(1))).map_err(|error| PaintError::Image {
-            path: path.to_owned(),
-            error,
-        })
+        let data = pixmap.take_rgba8(ImageAlphaType::Alpha);
+        Ok(Pixels { data, size })
     }
 }
 
@@ -248,7 +240,7 @@ fn read(
     resolvers.image_href.resolve_data = Box::new(|kind, data, _, _| {
         let found = match kind {
             "image/svg+xml" => nested(&data, base, book, depth),
-            _ => raster(&data, "a `data:` link"),
+            _ => raster(data.to_vec(), "a `data:` link", book),
         };
         found.map_or_else(
             |error| {
@@ -282,18 +274,26 @@ fn image(link: &str, base: &str, book: Book, depth: usize) -> Result<ImageKind, 
     let file = open(book.files, base, link).ok_or_else(missing)?;
     match is_svg(&file.data) {
         true => nested(&file.data, &file.path, book, depth),
-        false => raster(&file.data, &file.path),
+        false => raster(file.data, &file.path, book),
     }
 }
 
-/// `usvg` wants one of its formats, and only a PNG keeps the pixels of all that `nmanga-image` reads.
-fn raster(data: &[u8], path: &str) -> Result<ImageKind, PaintError> {
-    let png = codec::open_bytes(data.to_vec()).and_then(|image| codec::encode_png_fast(&image));
-    let png = png.map_err(|error| PaintError::Image {
-        path: path.to_owned(),
-        error,
-    })?;
-    Ok(ImageKind::PNG(Arc::new(png)))
+/// What a PNG starts with, until its width.
+const PNG: [u8; 16] = *b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+
+/// `usvg` wants one of its formats, but only reads the size. So it gets the start of a PNG with that, and
+/// then the file as it is.
+fn raster(data: Vec<u8>, path: &str, book: Book) -> Result<ImageKind, PaintError> {
+    let image = book.images.open(data.clone());
+    let (width, height) = match image {
+        Ok(image) => image.size(),
+        Err(error) => {
+            let path = path.to_owned();
+            return Err(PaintError::Image { path, error });
+        }
+    };
+    let all = [&PNG[..], &width.to_be_bytes(), &height.to_be_bytes(), &data];
+    Ok(ImageKind::PNG(Arc::new(all.concat())))
 }
 
 fn nested(data: &[u8], base: &str, book: Book, depth: usize) -> Result<ImageKind, PaintError> {
@@ -364,7 +364,12 @@ fn affine(transform: Transform) -> Affine {
     Affine::new(all.map(f64::from))
 }
 
-fn group(context: &mut RenderContext, found: &Group, place: Affine) -> Result<(), PaintError> {
+fn group(
+    context: &mut RenderContext,
+    library: &dyn Images,
+    found: &Group,
+    place: Affine,
+) -> Result<(), PaintError> {
     if !found.filters().is_empty() {
         return Err(PaintError::Unsupported {
             what: "a `filter`".into(),
@@ -374,11 +379,11 @@ fn group(context: &mut RenderContext, found: &Group, place: Affine) -> Result<()
     let place = place * affine(found.transform());
     let mut layers = 0;
     if let Some(clip) = found.clip_path() {
-        context.push_mask_layer(clip_mask(context, clip, place)?);
+        context.push_mask_layer(clip_mask(context, library, clip, place)?);
         layers += 1;
     }
     if let Some(found) = found.mask() {
-        context.push_mask_layer(mask(context, found, place)?);
+        context.push_mask_layer(mask(context, library, found, place)?);
         layers += 1;
     }
     let opacity = found.opacity().get();
@@ -390,14 +395,14 @@ fn group(context: &mut RenderContext, found: &Group, place: Affine) -> Result<()
     }
     for child in found.children() {
         match child {
-            Node::Group(child) => group(context, child, place)?,
-            Node::Path(child) => path(context, child, place)?,
-            Node::Image(child) if child.is_visible() => image_node(context, child, place)?,
+            Node::Group(child) => group(context, library, child, place)?,
+            Node::Path(child) => path(context, library, child, place)?,
+            Node::Image(child) if child.is_visible() => image_node(context, library, child, place)?,
             Node::Image(_) => {}
             Node::Text(child) => {
                 check(child)?;
                 // Its letters as shapes.
-                group(context, child.flattened(), place)?;
+                group(context, library, child.flattened(), place)?;
             }
         }
     }
@@ -449,6 +454,7 @@ fn apart(
 
 fn clip_mask(
     context: &RenderContext,
+    library: &dyn Images,
     clip: &usvg::ClipPath,
     place: Affine,
 ) -> Result<Mask, PaintError> {
@@ -456,10 +462,10 @@ fn clip_mask(
     let pixels = apart(context, |inner| {
         let around = clip.clip_path();
         if let Some(around) = around {
-            let around = clip_mask(inner, around, place)?;
+            let around = clip_mask(inner, library, around, place)?;
             inner.push_mask_layer(around);
         }
-        group(inner, clip.root(), place)?;
+        group(inner, library, clip.root(), place)?;
         if around.is_some() {
             inner.pop_layer();
         }
@@ -468,11 +474,16 @@ fn clip_mask(
     Ok(Mask::new_alpha(&pixels))
 }
 
-fn mask(context: &RenderContext, found: &usvg::Mask, place: Affine) -> Result<Mask, PaintError> {
+fn mask(
+    context: &RenderContext,
+    library: &dyn Images,
+    found: &usvg::Mask,
+    place: Affine,
+) -> Result<Mask, PaintError> {
     let pixels = apart(context, |inner| {
         let around = found.mask();
         if let Some(around) = around {
-            let around = mask(inner, around, place)?;
+            let around = mask(inner, library, around, place)?;
             inner.push_mask_layer(around);
         }
         let area = found.rect();
@@ -484,7 +495,7 @@ fn mask(context: &RenderContext, found: &usvg::Mask, place: Affine) -> Result<Ma
         );
         inner.set_transform(place);
         inner.push_clip_path(&area.to_path(0.1));
-        group(inner, found.root(), place)?;
+        group(inner, library, found.root(), place)?;
         inner.pop_clip();
         if around.is_some() {
             inner.pop_layer();
@@ -520,7 +531,12 @@ fn blend(mode: BlendMode) -> Option<vello_cpu::peniko::BlendMode> {
     Some(mix.into())
 }
 
-fn path(context: &mut RenderContext, found: &usvg::Path, place: Affine) -> Result<(), PaintError> {
+fn path(
+    context: &mut RenderContext,
+    library: &dyn Images,
+    found: &usvg::Path,
+    place: Affine,
+) -> Result<(), PaintError> {
     if !found.is_visible() {
         return Ok(());
     }
@@ -539,7 +555,7 @@ fn path(context: &mut RenderContext, found: &usvg::Path, place: Affine) -> Resul
         let Some(fill) = found.fill() else {
             return Ok(());
         };
-        set_paint(context, fill.paint(), fill.opacity().get(), place)?;
+        set_paint(context, library, fill.paint(), fill.opacity().get(), place)?;
         context.set_fill_rule(match fill.rule() {
             usvg::FillRule::NonZero => Fill::NonZero,
             usvg::FillRule::EvenOdd => Fill::EvenOdd,
@@ -553,7 +569,13 @@ fn path(context: &mut RenderContext, found: &usvg::Path, place: Affine) -> Resul
         let Some(stroke) = found.stroke() else {
             return Ok(());
         };
-        set_paint(context, stroke.paint(), stroke.opacity().get(), place)?;
+        set_paint(
+            context,
+            library,
+            stroke.paint(),
+            stroke.opacity().get(),
+            place,
+        )?;
         let mut line = Stroke::new(f64::from(stroke.width().get()))
             .with_miter_limit(f64::from(stroke.miterlimit().get()))
             .with_caps(match stroke.linecap() {
@@ -584,6 +606,7 @@ fn path(context: &mut RenderContext, found: &usvg::Path, place: Affine) -> Resul
 
 fn set_paint(
     context: &mut RenderContext,
+    library: &dyn Images,
     paint: &Paint,
     opacity: f32,
     place: Affine,
@@ -638,7 +661,7 @@ fn set_paint(
             let to_tile = Affine::scale_non_uniform(width / wide, height / high)
                 * Affine::translate((-x, -y));
             let mut tile = RenderContext::new(width as u16, height as u16);
-            group(&mut tile, found.root(), to_tile)?;
+            group(&mut tile, library, found.root(), to_tile)?;
             tile.flush();
             let mut pixels = Pixmap::new(width as u16, height as u16);
             tile.render(&mut pixels, &mut Resources::default());
@@ -659,18 +682,21 @@ fn set_paint(
 
 fn image_node(
     context: &mut RenderContext,
+    library: &dyn Images,
     found: &usvg::Image,
     place: Affine,
 ) -> Result<(), PaintError> {
     let data = match found.kind() {
-        ImageKind::SVG(tree) => return group(context, tree.root(), place),
+        ImageKind::SVG(tree) => return group(context, library, tree.root(), place),
         ImageKind::JPEG(data)
         | ImageKind::PNG(data)
         | ImageKind::GIF(data)
         | ImageKind::WEBP(data) => data,
     };
-    let image = codec::open_bytes(data.to_vec()).map_err(PaintError::Edit)?;
+    // From `raster`, with the width and height before it.
+    let data = data.get(PNG.len() + 8..).unwrap_or_default().to_vec();
+    let image = library.open(data).map_err(PaintError::Edit)?;
     let size = found.size();
     let rect = Rect::new(0.0, 0.0, size.width().into(), size.height().into());
-    pixmap(context, &image, rect, rect, place)
+    pixmap(context, (&*image, library), &mut None, rect, rect, place)
 }

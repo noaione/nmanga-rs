@@ -5,6 +5,8 @@
 //! With `--flow 1400x2000` before all of that, the text goes on as many pages of that size as it needs.
 //! It prints each word with its place in CSS pixels, to compare them with a browser.
 
+mod library;
+
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
@@ -26,7 +28,7 @@ fn main() -> ExitCode {
         eprintln!("usage: draw <folder for the images> <page.xhtml>...");
         return ExitCode::FAILURE;
     };
-    let painter = Painter::default();
+    let painter = Painter::new(library::Library);
     let mut result = ExitCode::SUCCESS;
     for page in all {
         if let Err(error) = draw(&painter, &folder, &page, paper) {
@@ -77,7 +79,7 @@ fn draw(
 
 fn save(folder: &Path, name: &str, page: &Page) -> Result<(), Box<dyn std::error::Error>> {
     let to = folder.join(format!("{name}.png"));
-    std::fs::write(&to, codec::encode_png_fast(&page.image()?)?)?;
+    std::fs::write(&to, codec::encode_png_fast(&library::whole(page)?)?)?;
     for word in &page.words {
         let (x, y, width, height) = (word.x, word.y, word.width, word.height);
         println!(

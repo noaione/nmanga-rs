@@ -1,6 +1,9 @@
 //! Draws a document of an EPUB as pixels, without a browser.
 //!
 //! What it cannot draw is an error that says what and where, and never a page that looks wrong.
+//!
+//! It does not open files or images itself. [`Files`] finds a file of the book, and [`Images`] is for the
+//! image library of whoever uses this. `examples/library/mod.rs` has all that this takes.
 
 mod boxes;
 mod calc;
@@ -10,20 +13,22 @@ mod font;
 mod layout;
 mod pages;
 mod paint;
+mod pixels;
 mod style;
 mod svg;
 mod vars;
 
 use std::collections::HashMap;
-
-use nmanga_image::codec::{self, Image, ImageError};
+use std::sync::Arc;
 
 pub use crate::paint::{MAX_SIDE, Scale};
+pub use crate::pixels::{Flat, Images, Picture, Pixels, Under};
 
 use crate::css::{FontFace, Item, Rule};
 use crate::doc::Document;
 use crate::font::{Fonts, TextKind};
 use crate::layout::{Around, Fragment, Layout};
+use crate::pixels::Loaded;
 use crate::style::{FontUnit, Style};
 
 /// How deep style sheets can import others.
@@ -50,11 +55,11 @@ pub enum PaintError {
     #[error("the page is too large: {0}")]
     Size(String),
     #[error("cannot read {path}: {error}")]
-    Image { path: String, error: ImageError },
+    Image { path: String, error: String },
     #[error("the SVG cannot be drawn: {0}")]
     Svg(String),
     #[error("cannot put the page together: {0}")]
-    Edit(ImageError),
+    Edit(String),
 }
 
 /// A file of the book.
@@ -102,9 +107,10 @@ impl Default for Options {
 /// A page that is drawn.
 pub struct Page {
     /// The image that is all of the page, if there is one, with the pixels that it has in the book.
-    pub under: Option<Image>,
-    /// What is on top of that with alpha, or all of a page without such an image.
-    pub over: Option<Image>,
+    pub under: Option<Arc<dyn Picture>>,
+    /// What is on top of that with alpha, or all of a page without such an image. See [`Pixels::flat`]
+    /// to make both one.
+    pub over: Option<Pixels>,
     /// In CSS pixels.
     pub view: (f64, f64),
     /// In the order they are drawn.
@@ -119,41 +125,6 @@ pub struct Word {
     pub y: f64,
     pub width: f64,
     pub height: f64,
-}
-
-impl Page {
-    /// The page as one image. It is only in color if something on it is.
-    pub fn image(&self) -> Result<Image, PaintError> {
-        let edit = |error: codec::ImageError| PaintError::Edit(error);
-        let paste = |under: &Image, over: &Image| {
-            let whole = under.paste(over, (0, 0), Some(over));
-            whole.map_err(|error| PaintError::Edit(ImageError::Edit(error.to_string())))
-        };
-        match (&self.under, &self.over) {
-            (Some(under), None) => Ok(under.clone()),
-            (Some(under), Some(over)) if codec::is_stored_gray(under) && has_color(over)? => {
-                paste(&codec::to_rgb(under).map_err(edit)?, over)
-            }
-            (Some(under), Some(over)) => paste(under, over),
-            (None, Some(over)) => {
-                let flat = codec::to_rgb(over).map_err(edit)?;
-                match has_color(over)? {
-                    true => Ok(flat),
-                    false => codec::to_gray(&flat).map_err(edit),
-                }
-            }
-            (None, None) => Err(PaintError::NoSize),
-        }
-    }
-}
-
-/// Whether something that can be seen in 8 bits of RGB with alpha is not gray.
-fn has_color(image: &Image) -> Result<bool, PaintError> {
-    let pixels = image.tobytes();
-    let pixels = pixels.map_err(|error| PaintError::Edit(ImageError::Edit(error.to_string())))?;
-    let (pixels, _) = pixels.as_chunks::<4>();
-    let colored = |&[r, g, b, a]: &[u8; 4]| a > 0 && (r != g || g != b);
-    Ok(pixels.iter().any(colored))
 }
 
 /// The pages of a document whose text goes on as many of them as it needs.
@@ -179,17 +150,30 @@ impl Paper {
 }
 
 /// Draws pages. It keeps the fonts, so use one for all pages of a book, and not for two books.
-#[derive(Default)]
 pub struct Painter {
     /// The language of the book, for text that does not say its own.
     pub language: String,
     /// Makes colors black that are the dark gray of black ink on paper.
     // shortcut: not those of shapes in an SVG, which needs a pass through its paints once a book has one.
     pub fix_black: bool,
+    images: Box<dyn Images>,
     fonts: Fonts,
+    /// See [`Self::reuse`].
+    spare: paint::Spare,
 }
 
 impl Painter {
+    /// `images` is for the images in the book.
+    pub fn new(images: impl Images + 'static) -> Self {
+        Self {
+            language: String::new(),
+            fix_black: false,
+            images: Box::new(images),
+            fonts: Fonts::default(),
+            spare: paint::Spare::default(),
+        }
+    }
+
     /// Draws the document `text`, which is at `path` in the book.
     pub fn paint(
         &self,
@@ -199,7 +183,13 @@ impl Painter {
         options: Options,
     ) -> Result<Page, PaintError> {
         self.lay_out(path, text, files, options.view, |page, images, bg| {
-            let drawn = paint::draw(page, images, bg, files, options.scale)?;
+            let drawn = paint::draw(
+                page,
+                images,
+                bg,
+                (&*self.images, &self.spare),
+                options.scale,
+            )?;
             Ok(Page {
                 under: drawn.under,
                 over: drawn.over,
@@ -207,6 +197,12 @@ impl Painter {
                 words: paint::words(page),
             })
         })
+    }
+
+    /// Gives the memory of a page back that is not needed anymore, such as that of [`Flat`]. The next page is
+    /// drawn in it, which takes less time and memory than to ask the system for it again.
+    pub fn reuse(&self, data: Vec<u8>) {
+        paint::reuse(&self.spare, data);
     }
 
     /// How large the image of a document is, without drawing it.
@@ -244,6 +240,8 @@ impl Painter {
         mut done: impl FnMut(usize, Page) -> Result<(), PaintError>,
     ) -> Result<(), PaintError> {
         let (view, _, margin) = paper.views();
+        let library = (&*self.images, &self.spare);
+        let scale = Scale::Width(paper.size.0);
         self.flow(path, text, files, paper, |column, images, bg, parts| {
             let whole = match column.style.is_vertical() {
                 true => (view.1, view.0),
@@ -254,7 +252,7 @@ impl Painter {
                     continue;
                 }
                 let page = pages::page(column, part, whole, (margin, margin));
-                let drawn = paint::draw(&page, images, bg, files, Scale::Width(paper.size.0))?;
+                let drawn = paint::draw(&page, images, bg, library, scale)?;
                 let page = Page {
                     under: drawn.under,
                     over: drawn.over,
@@ -273,12 +271,7 @@ impl Painter {
         text: &str,
         files: &Files,
         paper: &Paper,
-        work: impl FnOnce(
-            &Fragment,
-            &[(String, Image)],
-            &paint::BgMap,
-            &[pages::Part],
-        ) -> Result<T, PaintError>,
+        work: impl FnOnce(&Fragment, &[Loaded], &paint::BgMap, &[pages::Part]) -> Result<T, PaintError>,
     ) -> Result<T, PaintError> {
         let document = Document::read(text)?;
         let (view, inside, _) = paper.views();
@@ -299,7 +292,7 @@ impl Painter {
         text: &str,
         files: &Files,
         view: Option<(f64, f64)>,
-        work: impl FnOnce(&Fragment, &[(String, Image)], &paint::BgMap) -> Result<T, PaintError>,
+        work: impl FnOnce(&Fragment, &[Loaded], &paint::BgMap) -> Result<T, PaintError>,
     ) -> Result<T, PaintError> {
         let document = Document::read(text)?;
         let view = viewport(&document).or(view).ok_or(PaintError::NoSize)?;
@@ -314,7 +307,7 @@ impl Painter {
         files: &Files,
         view: (f64, f64),
         inside: Option<(f64, f64)>,
-        work: impl FnOnce(&Fragment, &[(String, Image)], &paint::BgMap) -> Result<T, PaintError>,
+        work: impl FnOnce(&Fragment, &[Loaded], &paint::BgMap) -> Result<T, PaintError>,
     ) -> Result<T, PaintError> {
         let mut sheets = Sheets {
             files,
@@ -382,6 +375,7 @@ impl Painter {
                 faces: &sheets.faces,
                 css: &sheets.css,
                 files,
+                images: &*self.images,
                 fonts: &self.fonts,
                 path,
                 language: &self.language,

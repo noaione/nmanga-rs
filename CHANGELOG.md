@@ -21,6 +21,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `epub render` takes half of the time for a novel, and a third less for manga with text on its images. It needs
+  about a third less memory, and the pages of a novel are up to a tenth smaller.
 - `epub render` no longer needs a size for a book that gives none. It takes the one that most pages with only
   an image have, or 1200x1800. `--size` replaces `--default-w` and `--default-h`, which are deprecated.
 - `epub render --no-fix-black` replaces `--no-autolevel`, which is deprecated.

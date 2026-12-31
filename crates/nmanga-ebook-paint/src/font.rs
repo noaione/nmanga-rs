@@ -1,6 +1,7 @@
 //! Finds the font for each character, and places glyphs.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fontdb::{Database, FaceInfo, ID, Source as Place};
@@ -675,7 +676,7 @@ impl Fonts {
                 };
                 let mut faces = system.faces().filter(plain);
                 let found =
-                    faces.find(|face| read(system, face).is_some_and(|one| one.has(letter)));
+                    faces.find(|face| read(system, face, None).is_some_and(|one| one.has(letter)));
                 found.map(|face| face.id)
             });
             has(self.of_system(system.face((*id)?)?, style))
@@ -769,8 +770,17 @@ impl Fonts {
         }
         let system = self.system();
         let mut installed = lock(&self.installed);
-        let face = installed.entry(info.id);
-        let Some(face) = face.or_insert_with(|| read(system, info)) else {
+        if !installed.contains_key(&info.id) {
+            // Many files have more than one font, and are large.
+            let is_same = |id: &ID| {
+                let face = system.face(*id).and_then(|face| path_of(&face.source));
+                face.is_some() && face == path_of(&info.source)
+            };
+            let mut others = installed.iter().filter(|(id, _)| is_same(id));
+            let other = others.find_map(|(_, face)| face.clone());
+            installed.insert(info.id, read(system, info, other.as_deref()));
+        }
+        let Some(Some(face)) = installed.get(&info.id) else {
             let name = info.families.first().map_or("", |(name, _)| name);
             return Err(PaintError::Font(format!(
                 "the font `{name}` cannot be read"
@@ -997,14 +1007,29 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn read(system: &Database, face: &FaceInfo) -> Option<Arc<Face>> {
+fn path_of(place: &Place) -> Option<&Path> {
+    match place {
+        Place::File(path) | Place::SharedFile(path, _) => Some(path),
+        Place::Binary(_) => None,
+    }
+}
+
+/// `other` is a font that is in the same file.
+fn read(system: &Database, face: &FaceInfo, other: Option<&Face>) -> Option<Arc<Face>> {
     // Not from memory that is shared with the file, which would need `unsafe`.
-    let data = match &face.source {
-        Place::File(path) | Place::SharedFile(path, _) => std::fs::read(path).ok()?,
-        Place::Binary(_) => system.with_face_data(face.id, |data, _| data.to_vec())?,
+    let font = match (
+        other.map(|other| other.font.source()),
+        path_of(&face.source),
+    ) {
+        (Some(Bytes::Blob(data)), _) => Font::new(data.clone(), face.index),
+        (_, Some(path)) => Font::new(std::fs::read(path).ok()?, face.index),
+        _ => {
+            let data = system.with_face_data(face.id, |data, _| data.to_vec())?;
+            Font::new(data, face.index)
+        }
     };
     let name = face.families.first().map(|(name, _)| name.clone());
-    let found = Face::new(Font::new(data, face.index)?)?;
+    let found = Face::new(font?)?;
     Some(Arc::new(Face {
         name: name.unwrap_or_default(),
         index: face.index,

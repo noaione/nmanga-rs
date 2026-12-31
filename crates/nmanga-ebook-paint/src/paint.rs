@@ -3,10 +3,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use nmanga_image::codec::{self, Image};
-use nmanga_image::resize::{ResizeTarget, resize};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_cpu::kurbo::{
@@ -20,13 +18,14 @@ use vello_cpu::peniko::{
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
+use crate::pixels::{self, Drawn as Made, Images, Loaded, Pixels};
 use crate::style::{
     BasicShape, BgBox, BgImage, BgSize, BlendMode, BorderStyle, ClipPath, Color, FilterOp,
     GradientKind, ImageSide, Length, LineStyle, ListStyle, Repeat, Style, Visibility, WritingMode,
     fitting, px,
 };
 use crate::svg::Svg;
-use crate::{Files, PaintError, Word};
+use crate::{PaintError, Word};
 
 /// The longest side of a page, as in `epub render`.
 pub const MAX_SIDE: u32 = 16_384;
@@ -113,9 +112,9 @@ impl<'a> Group<'a> {
 /// The result, before the image under it and the rest are one.
 pub struct Drawn {
     /// An image that is all of the page, with its own pixels.
-    pub under: Option<Image>,
+    pub under: Option<Arc<dyn pixels::Picture>>,
     /// What is on top of it, or all of the page.
-    pub over: Option<Image>,
+    pub over: Option<Pixels>,
 }
 
 pub fn words(page: &Fragment) -> Vec<Word> {
@@ -184,7 +183,7 @@ struct Plan {
 /// How large a page is in pixels, see [`draw`].
 pub fn size(
     page: &Fragment,
-    images: &[(String, Image)],
+    images: &[Loaded],
     bg_images: &BgMap,
     scale: Scale,
 ) -> Result<(u32, u32), PaintError> {
@@ -204,7 +203,7 @@ pub enum Scale {
 fn plan(
     ops: &mut Vec<Op>,
     whole: Area,
-    images: &[(String, Image)],
+    images: &[Loaded],
     scale: Scale,
 ) -> Result<Plan, PaintError> {
     let covers = |op: &Op| match &op.what {
@@ -231,7 +230,7 @@ fn plan(
     if let Some(at) = ops.iter().rposition(covers) {
         ops.drain(..at);
         if let What::Picture(picture) = &ops[0].what {
-            let width = images[picture.image].1.width();
+            let width = images[picture.image].1.size().0;
             if matches!(scale, Scale::Times(_)) || scale == Scale::Width(width) {
                 let rect = ops[0].place.transform_rect_bbox(area(picture.rect));
                 under = Some((picture.image, rect));
@@ -278,18 +277,24 @@ fn plan(
 
 pub fn draw(
     page: &Fragment,
-    images: &[(String, Image)],
+    images: &[Loaded],
     bg_images: &BgMap,
-    files: &Files,
+    (library, spare): (&dyn Images, &Spare),
     scale: Scale,
 ) -> Result<Drawn, PaintError> {
     let mut ops = ops(page, bg_images);
     let Plan { under, size, view } = plan(&mut ops, area(whole(page)), images, scale)?;
-    let under = under.map(|image| images[image].1.clone());
+    let under = under.map(|image| Arc::clone(&images[image].1));
     let over = if ops.is_empty() && under.is_some() {
         None
     } else {
-        Some(render(&ops, (images, files), size, view, under.is_none())?)
+        Some(render(
+            &ops,
+            (images, library),
+            (size, spare),
+            view,
+            under.is_none(),
+        )?)
     };
     Ok(Drawn { under, over })
 }
@@ -348,7 +353,7 @@ fn is_moved(place: Affine) -> bool {
     place.as_coeffs()[..4] == [1.0, 0.0, 0.0, 1.0]
 }
 
-fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
+fn sharpest(ops: &[Op], images: &[Loaded], most: &mut f64) {
     for op in ops {
         match &op.what {
             What::Together(_, ops) | What::Blend(_, ops) | What::Filtered(_, _, ops) => {
@@ -356,7 +361,7 @@ fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
             }
             What::Picture(picture) if picture.rect.width >= 1.0 => {
                 let times = op.place.determinant().abs().sqrt();
-                let width = f64::from(images[picture.image].1.width());
+                let width = f64::from(images[picture.image].1.size().0);
                 if times > 0.0 {
                     *most = most.max(width / (picture.rect.width * times));
                 }
@@ -1948,16 +1953,29 @@ fn dashed(line: &BezPath, width: f64, style: BorderStyle) -> BezPath {
     kurbo::stroke(line.iter(), &stroke_of, &StrokeOpts::default(), 0.05)
 }
 
-/// The images of a page by their number, and the files of its book.
-type Book<'a> = (&'a [(String, Image)], &'a Files<'a>);
+/// The images of a page by their number, and what resizes them.
+type Book<'a> = (&'a [Loaded], &'a dyn Images);
+
+/// The memory of pages that are done.
+pub type Spare = Mutex<Vec<Vec<u8>>>;
+
+/// As many are kept as there could be threads that draw. The others have nothing to draw in anyway.
+const MOST_SPARE: usize = 8;
+
+pub fn reuse(spare: &Spare, data: Vec<u8>) {
+    let mut spare = spare.lock().unwrap_or_else(PoisonError::into_inner);
+    if spare.len() < MOST_SPARE {
+        spare.push(data);
+    }
+}
 
 fn render(
     ops: &[Op],
     book: Book,
-    size: (u32, u32),
+    (size, spare): ((u32, u32), &Spare),
     view: Affine,
     white: bool,
-) -> Result<Image, PaintError> {
+) -> Result<Pixels, PaintError> {
     // `MAX_SIDE` fits.
     let (width, height) = (size.0 as u16, size.1 as u16);
     let mut context = RenderContext::new(width, height);
@@ -1968,10 +1986,31 @@ fn render(
     }
     render_ops(&mut context, ops, book, view)?;
     context.flush();
-    let mut pixmap = Pixmap::new(width, height);
+    let ready = spare.lock().unwrap_or_else(PoisonError::into_inner).pop();
+    let needs = usize::from(width) * usize::from(height) * 4;
+    // `vello_cpu` writes all pixels, and needs a capacity that it can take four bytes at a time from.
+    // One that is much larger would never be free again.
+    let fits = |data: &Vec<u8>| {
+        (needs..=needs * 2).contains(&data.capacity()) && data.capacity().is_multiple_of(4)
+    };
+    let mut pixmap = match ready.filter(fits) {
+        Some(mut data) => {
+            data.resize(needs, 0);
+            let kind = PixelMetadata {
+                may_have_transparency: true,
+                alpha_type: ImageAlphaType::AlphaPremultiplied,
+            };
+            Pixmap::from_parts(data, width, height, kind)
+        }
+        None => Pixmap::new(width, height),
+    };
     context.render(&mut pixmap, &mut Resources::default());
-    let pixels = pixmap.take_rgba8(ImageAlphaType::Alpha);
-    codec::from_pixels(pixels, size).map_err(PaintError::Edit)
+    let data = pixmap.take_rgba8(match white {
+        // Nothing can be seen through, so the two are the same.
+        true => ImageAlphaType::AlphaPremultiplied,
+        false => ImageAlphaType::Alpha,
+    });
+    Ok(Pixels { data, size })
 }
 
 fn paint([r, g, b, a]: [u8; 4]) -> AlphaColor<Srgb> {
@@ -2052,13 +2091,14 @@ fn render_ops(
                 context.pop_clip();
             }
             What::BgPicture(shape, tile, repeat, idx, part) => {
-                let image = &book.0[*idx].1;
+                let image = &*book.0[*idx].1;
                 let image = match part {
-                    Some(part) => &cut_out(image, *part)?,
+                    Some(part) => &Made(cut_out(image, *part)?),
                     None => image,
                 };
                 context.push_clip_path(shape);
                 let inside = shape.bounding_box();
+                let image = (image, book.1);
                 render_bg_picture(context, inside, *tile, *repeat, image, view * op.place)?;
                 context.pop_clip();
             }
@@ -2127,7 +2167,8 @@ fn render_ops(
                 let clip = picture.clip.map_or(rect, area);
                 pixmap(
                     context,
-                    &book.0[picture.image].1,
+                    (&*book.0[picture.image].1, book.1),
+                    &mut None,
                     rect,
                     clip,
                     view * op.place,
@@ -2136,7 +2177,7 @@ fn render_ops(
             What::Svg(drawing, rect, clip) => {
                 context.push_clip_path(&clip.to_path(0.1));
                 let place = Affine::translate(rect.origin().to_vec2());
-                drawing.draw(context, view * op.place * place)?;
+                drawing.draw(context, book.1, view * op.place * place)?;
                 context.pop_clip();
             }
             What::Text(text) => render_text(context, text),
@@ -2202,16 +2243,22 @@ fn render_ops(
 }
 
 /// The part of an image between these shares of its sides, with at least one pixel.
-fn cut_out(image: &Image, part: Area) -> Result<Image, PaintError> {
+fn cut_out(image: &dyn pixels::Picture, part: Area) -> Result<Pixels, PaintError> {
     let side = |from: f64, to: f64, size: u32| {
         let at = |share: f64| (share * f64::from(size)).round() as u32;
         let from = at(from).min(size - 1);
-        (from, size - at(to).clamp(from + 1, size))
+        from as usize..at(to).clamp(from + 1, size) as usize
     };
     let (width, height) = image.size();
-    let (left, right) = side(part.x0, part.x1, width);
-    let (top, bottom) = side(part.y0, part.y1, height);
-    codec::chop(image, left, top, right, bottom).map_err(PaintError::Edit)
+    let across = side(part.x0, part.x1, width);
+    let down = side(part.y0, part.y1, height);
+    let size = (across.len() as u32, down.len() as u32);
+    let pixels = image.pixels().map_err(PaintError::Edit)?.data;
+    let rows = pixels.chunks(width as usize * 4).skip(down.start);
+    let rows = rows.take(down.len());
+    let data = rows.flat_map(|row| &row[across.start * 4..across.end * 4]);
+    let data = data.copied().collect();
+    Ok(Pixels { data, size })
 }
 
 fn render_tiles(
@@ -2282,7 +2329,7 @@ fn render_bg_picture(
     inside: Area,
     tile: Area,
     [along, down]: [Option<f64>; 2],
-    image: &Image,
+    image: Source,
     place: Affine,
 ) -> Result<(), PaintError> {
     if place.determinant() == 0.0 {
@@ -2303,6 +2350,7 @@ fn render_bg_picture(
             element: "a background".into(),
         });
     }
+    let mut ready = None;
     for y in top as i64..bottom as i64 {
         for x in left as i64..right as i64 {
             let by = (
@@ -2310,7 +2358,7 @@ fn render_bg_picture(
                 y as f64 * down.unwrap_or_default(),
             );
             let rect = tile + kurbo::Vec2::from(by);
-            pixmap(context, image, rect, inside, place)?;
+            pixmap(context, image, &mut ready, rect, inside, place)?;
         }
     }
     Ok(())
@@ -2523,10 +2571,15 @@ fn render_text(context: &mut RenderContext, text: &Text) {
     render_lines(context, text, &path, true);
 }
 
-/// Draws `image` in `rect`, as far as that is in `clip`.
+/// An image, and what resizes it.
+pub type Source<'a> = (&'a dyn pixels::Picture, &'a dyn Images);
+
+/// Draws an image in `rect`, as far as that is in `clip`. `ready` keeps it for the next time that it is
+/// drawn as large.
 pub fn pixmap(
     context: &mut RenderContext,
-    image: &Image,
+    (image, library): Source,
+    ready: &mut Option<Arc<Pixmap>>,
     rect: Area,
     clip: Area,
     place: Affine,
@@ -2539,23 +2592,37 @@ pub fn pixmap(
     let [a, b, c, d, ..] = place.as_coeffs();
     let natural = image.size();
     let side = |length: f64, most: u32| (length.round() as u32).clamp(1, most.min(MAX_SIDE));
-    let target = ResizeTarget::Exact {
-        width: side(rect.width() * a.hypot(b), natural.0),
-        height: side(rect.height() * c.hypot(d), natural.1),
+    let (width, height) = (
+        side(rect.width() * a.hypot(b), natural.0),
+        side(rect.height() * c.hypot(d), natural.1),
+    );
+    let same = |ready: &Arc<Pixmap>| {
+        (u32::from(ready.width()), u32::from(ready.height())) == (width, height)
     };
-    let image = codec::rgba8(image).map_err(PaintError::Edit)?;
-    let image = resize(&image, target, "lanczos3").map_err(PaintError::Edit)?;
-    let (width, height) = image.size();
-    // `vello_cpu` needs a length and capacity that it can take four bytes at a time from.
-    let pixels = image
-        .tobytes()
-        .map_err(|error| PaintError::Edit(codec::ImageError::Edit(error.to_string())))?;
-    let pixels = pixels.into_boxed_slice().into_vec();
-    let kind = PixelMetadata {
-        may_have_transparency: true,
-        alpha_type: ImageAlphaType::Alpha,
+    let pixmap = match ready.take().filter(same) {
+        Some(ready) => ready,
+        None => {
+            let mut pixels = image.pixels().map_err(PaintError::Edit)?;
+            if pixels.size != (width, height) {
+                let resized = library.resize(pixels, (width, height));
+                pixels = resized.map_err(PaintError::Edit)?;
+            }
+            let Pixels { data, size } = pixels;
+            if size != (width, height) || data.len() != width as usize * height as usize * 4 {
+                let what = "an image did not get the size that it needs";
+                return Err(PaintError::Edit(what.into()));
+            }
+            let kind = PixelMetadata {
+                may_have_transparency: true,
+                alpha_type: ImageAlphaType::Alpha,
+            };
+            // `vello_cpu` needs a capacity that it can take four bytes at a time from.
+            let data = data.into_boxed_slice().into_vec();
+            let made = Pixmap::from_parts(data, width as u16, height as u16, kind);
+            Arc::new(made)
+        }
     };
-    let pixmap = Pixmap::from_parts(pixels, width as u16, height as u16, kind);
+    *ready = Some(Arc::clone(&pixmap));
 
     // One that has its pixels now goes on whole pixels of the page, as in a browser. Anything between
     // them would make it blurry.
@@ -2565,7 +2632,7 @@ pub fn pixmap(
     let is_exact =
         is_upright && (on_page.width().round(), on_page.height().round()) == (wide, high);
     context.set_paint(Brush {
-        image: ImageSource::Pixmap(Arc::new(pixmap)),
+        image: ImageSource::Pixmap(pixmap),
         sampler: ImageSampler {
             x_extend: Extend::Pad,
             y_extend: Extend::Pad,

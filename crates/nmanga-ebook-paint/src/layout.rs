@@ -17,7 +17,6 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, VerticalOrientation};
 use icu_segmenter::LineSegmenter;
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
-use nmanga_image::codec::{self, Image};
 use unicode_bidi::{BidiInfo, Level};
 
 use crate::css::FontFace;
@@ -25,6 +24,7 @@ use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::pages::Rooms;
 use crate::paint::BgMap;
+use crate::pixels::{Drawn, Images, Loaded};
 use crate::style::{
     Auto, BasicShape, BgBox, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color,
     Display, Float, Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle,
@@ -489,6 +489,7 @@ pub struct Around<'a> {
     /// The style sheets as text, for `usvg`.
     pub css: &'a str,
     pub files: &'a Files<'a>,
+    pub images: &'a dyn Images,
     pub fonts: &'a Fonts,
     /// The path of the document.
     pub path: &'a str,
@@ -518,7 +519,7 @@ pub struct Layout<'a> {
     vertical: bool,
     /// Which way the lines go that are laid out now.
     mode: WritingMode,
-    pub images: Vec<(String, Image)>,
+    pub images: Vec<Loaded>,
     /// Loaded background images keyed by `(base, link)`.
     /// Each background image by `(base, link)`, pointing into `images` plus ratio-only SVG flag.
     pub bg_images: BgMap,
@@ -709,9 +710,10 @@ impl<'a> Layout<'a> {
                     // One without a `viewBox` does not get larger with its size.
                     let drawing = Svg::of_file(&found, &link, (sw, sh), self.svg_book(node))?;
                     let scale = (w / sw, h / sh);
-                    let image = drawing.to_image(&link, scale, (w as u32, h as u32))?;
+                    let size = (w as u32, h as u32);
+                    let image = Drawn(drawing.to_image(self.book.images, scale, size)?);
                     let at = self.images.len();
-                    self.images.push((link.to_string(), image));
+                    self.images.push((link.to_string(), Arc::new(image)));
                     self.bg_images.insert(key, (at, (sw, sh), ratio_only));
                 }
             }
@@ -6557,11 +6559,11 @@ impl<'a> Layout<'a> {
             self.svgs.insert(file.path, Rc::clone(&found));
             return Ok(Source::Svg(found));
         }
-        let image = codec::open_bytes(file.data).map_err(|error| PaintError::Image {
-            path: file.path.clone(),
-            error,
-        })?;
-        self.images.push((file.path, image));
+        let path = file.path;
+        match self.book.images.open(file.data) {
+            Ok(image) => self.images.push((path, image)),
+            Err(error) => return Err(PaintError::Image { path, error }),
+        }
         Ok(Source::Pixels(self.images.len() - 1))
     }
 
@@ -6688,6 +6690,7 @@ impl<'a> Layout<'a> {
     fn svg_book(&self, node: usize) -> svg::Book<'a> {
         svg::Book {
             files: self.book.files,
+            images: self.book.images,
             fonts: self.book.fonts,
             text: self.text_kind(node),
         }

@@ -730,19 +730,28 @@ fn composite(
 }
 
 /// Makes the black of the text black, if it has one that is dark enough.
-pub(super) fn level(over: Image, options: &PeakOptions, offset: i64) -> Result<Image, String> {
+fn level(over: Image, options: &PeakOptions, offset: i64) -> Result<Image, String> {
     let flat = over.flatten(None).map_err(say)?;
-    let peaks = levels::measure(&flat, options).map_err(say)?.peaks;
+    match levels_of(&flat, options, offset)? {
+        Some(found) => levels::apply(&over, found).map_err(say),
+        None => Ok(over),
+    }
+}
+
+/// The levels that `flat`, what is on top of an image on white, needs to be black.
+pub(super) fn levels_of(
+    flat: &Image,
+    options: &PeakOptions,
+    offset: i64,
+) -> Result<Option<Levels>, String> {
+    let peaks = levels::measure(flat, options).map_err(say)?.peaks;
     let dark = peaks.black > 0 && peaks.black <= u16::from(options.upper_limit);
-    let Some(gamma) = levels::gamma(peaks).filter(|_| dark) else {
-        return Ok(over);
-    };
-    let found = Levels {
+    let gamma = levels::gamma(peaks).filter(|_| dark);
+    Ok(gamma.map(|gamma| Levels {
         black: levels::black_point(peaks, offset),
         white: u8::MAX,
         gamma,
-    };
-    levels::apply(&over, found).map_err(say)
+    }))
 }
 
 #[cfg(test)]

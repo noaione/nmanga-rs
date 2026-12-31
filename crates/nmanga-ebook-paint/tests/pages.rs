@@ -1,11 +1,27 @@
 //! Pages that are drawn, compared with what a browser makes of them.
 
+#[path = "../examples/library/mod.rs"]
+mod library;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nmanga_ebook_paint::{File, Options, Page, PaintError, Painter, Paper, Scale};
 use nmanga_image::codec::{self, Image};
+
+use library::Library;
+
+/// So that a test can go on with the image.
+trait Whole {
+    fn image(&self) -> Result<Image, String>;
+}
+
+impl Whole for Page {
+    fn image(&self) -> Result<Image, String> {
+        library::whole(self)
+    }
+}
 
 const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
@@ -52,7 +68,7 @@ fn draw_as(view: &str, css: &str, body: &str) -> Result<Page, PaintError> {
         scale: Scale::Times(1.0),
         ..Options::default()
     };
-    Painter::default().paint("page.xhtml", &text, &files, options)
+    Painter::new(Library).paint("page.xhtml", &text, &files, options)
 }
 
 fn tests() -> PathBuf {
@@ -88,7 +104,7 @@ fn text_is_where_a_browser_has_it() {
         let path = link.to_owned();
         Some(File { path, data })
     };
-    let page = Painter::default()
+    let page = Painter::new(Library)
         .paint("text.xhtml", &text, &files, Options::default())
         .unwrap();
     assert_eq!(page.image().unwrap().size(), (1875, 2500), "300 DPI");
@@ -647,7 +663,7 @@ fn a_document_that_is_an_svg_is_drawn() {
             data: picture(),
         })
     };
-    let page = Painter::default().paint("page.svg", text, &files, Options::default());
+    let page = Painter::new(Library).paint("page.svg", text, &files, Options::default());
     let page = page.unwrap();
     assert_eq!(page.view, (20.0, 30.0));
     assert_eq!(page.image().unwrap().size(), (40, 60));
@@ -655,7 +671,7 @@ fn a_document_that_is_an_svg_is_drawn() {
         scale: Scale::Width(30),
         ..Options::default()
     };
-    let small = Painter::default().paint("page.svg", text, &files, options);
+    let small = Painter::new(Library).paint("page.svg", text, &files, options);
     assert_eq!(small.unwrap().image().unwrap().size(), (30, 45));
     assert!(page.over.is_none() && asked.load(Ordering::Relaxed) > 0);
 }
@@ -679,7 +695,7 @@ fn the_black_of_a_press_becomes_black() {
         ..Options::default()
     };
     let colors = |fix_black: bool| {
-        let mut painter = Painter::default();
+        let mut painter = Painter::new(Library);
         painter.fix_black = fix_black;
         let page = painter.paint("page.xhtml", text, &files, options);
         let page = page.unwrap().image().unwrap();
@@ -781,7 +797,7 @@ fn an_image_with_its_own_size_keeps_its_pixels() {
              <meta name=\"viewport\" content=\"width=60, height=40\"/></head>\
              <body style=\"margin: 0\">{body}</body></html>"
         );
-        let page = Painter::default().paint("page.xhtml", &text, &files, options);
+        let page = Painter::new(Library).paint("page.xhtml", &text, &files, options);
         let page = page.unwrap().image().unwrap();
         for (x, y) in [(10, 4), (11, 4), (29, 23), (28, 23), (17, 12)] {
             let expected = if (x + y) % 2 == 0 { [0; 3] } else { WHITE };
@@ -860,7 +876,7 @@ fn flow(css: &str, body: &str) -> Result<Vec<Page>, PaintError> {
         dpi: 96.0,
         margin: 0.1,
     };
-    let painter = Painter::default();
+    let painter = Painter::new(Library);
     let count = painter.count("page.xhtml", &text, &files, &paper)?;
     let mut pages = Vec::new();
     painter.pages(

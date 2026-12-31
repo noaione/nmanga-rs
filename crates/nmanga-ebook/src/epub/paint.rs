@@ -1,20 +1,27 @@
 //! The pages of an unpacked EPUB as images, drawn by `nmanga-ebook-paint` and not by a browser.
 
+use std::any::Any;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use nmanga_core::cancel::CancelToken;
-use nmanga_ebook_paint::{File, Options, Page, Painter, Paper, Scale, size_of};
-use nmanga_image::codec;
+use nmanga_ebook_paint::{
+    File, Images, Options, Page, Painter, Paper, Picture, Pixels, Scale, Under, size_of,
+};
+use nmanga_image::codec::{self, Image};
+use nmanga_image::levels;
+use nmanga_image::png::PngWriter;
 use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_image::threads::{limit, share_of};
 use sha1::{Digest, Sha1};
 
-use super::render::{Made, inside, is_picked, level, only_image, page_size, read, save, say};
+use super::render::{Made, inside, is_picked, levels_of, only_image, page_size, read, save, say};
 use super::{EpubError, Node, Package, PageLayout, RenderOptions, decode, get, resolve, scan};
 
 /// How many pages are drawn at once. Each has all of its pixels in memory.
@@ -28,6 +35,71 @@ const HEIGHT: f64 = 6.0;
 const SIZE: (u32, u32) = (1200, 1800);
 
 pub(super) const ENCRYPTION: &str = "META-INF/encryption.xml";
+
+thread_local! {
+    /// Each thread that draws keeps its own from page to page.
+    static WRITER: RefCell<PngWriter> = RefCell::default();
+}
+
+/// Reads and resizes the images of a book for `nmanga-ebook-paint`.
+struct Library;
+
+/// An image of the book. It is only decoded while it is drawn, as a chapter can have many of them.
+struct Loaded {
+    file: Arc<[u8]>,
+    size: (u32, u32),
+    has_alpha: bool,
+}
+
+impl Loaded {
+    fn image(&self) -> Result<Image, String> {
+        codec::open_bytes(Arc::clone(&self.file)).map_err(say)
+    }
+}
+
+impl Images for Library {
+    fn open(&self, data: Vec<u8>) -> Result<Arc<dyn Picture>, String> {
+        let file: Arc<[u8]> = data.into();
+        let image = codec::open_bytes(Arc::clone(&file)).map_err(say)?;
+        Ok(Arc::new(Loaded {
+            size: image.size(),
+            has_alpha: image.has_alpha(),
+            file,
+        }))
+    }
+
+    fn resize(&self, pixels: Pixels, (width, height): (u32, u32)) -> Result<Pixels, String> {
+        let image = codec::from_pixels(pixels.data, pixels.size).map_err(say)?;
+        let target = ResizeTarget::Exact { width, height };
+        let resized = resize(&image, target, "lanczos3").map_err(say)?;
+        drop(image);
+        pixels_of(resized)
+    }
+}
+
+impl Picture for Loaded {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn has_alpha(&self) -> bool {
+        self.has_alpha
+    }
+
+    fn pixels(&self) -> Result<Pixels, String> {
+        let image = self.image()?;
+        let changed = codec::rgba8(&image).map_err(say)?;
+        drop(image);
+        pixels_of(changed)
+    }
+}
+
+/// Of an image that has 8 bits of RGB with alpha.
+fn pixels_of(image: Image) -> Result<Pixels, String> {
+    let size = image.size();
+    let data = codec::into_pixels(image).map_err(say)?;
+    Ok(Pixels { data, size })
+}
 
 /// How the start of a font is scrambled, so that nobody can copy it out of the book as it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -204,7 +276,7 @@ impl<'a> Book<'a> {
         output: &'a Path,
         options: &'a RenderOptions,
     ) -> Self {
-        let mut painter = Painter::default();
+        let mut painter = Painter::new(Library);
         painter.language = package.language.clone().unwrap_or_default();
         painter.fix_black = options.levels.is_some();
         Self {
@@ -253,16 +325,16 @@ impl<'a> Book<'a> {
         let mut counts = vec![1; total];
         let count = |at| Ok(self.count(at));
         each(total, cancel, count, |at, count| counts[at] = count)?;
-        let mut starts = Vec::with_capacity(total);
+        let mut numbers = Vec::with_capacity(total);
         let mut pages = 0;
         for count in counts {
-            starts.push(pages);
+            numbers.push(pages..pages + count);
             pages += count;
         }
 
         let picked = (0..pages).filter(|&number| self.is_picked(number)).count();
         let mut made = Vec::with_capacity(picked);
-        let draw = |at: usize| self.draw(at, starts[at]);
+        let draw = |at: usize| self.draw(at, numbers[at].clone());
         each(total, cancel, draw, |_, found| {
             made.extend(found);
             progress(made.len(), picked);
@@ -400,13 +472,15 @@ impl<'a> Book<'a> {
         }
     }
 
-    /// Draws the pages of a document, the first of which has the number `start`.
-    fn draw(&self, at: usize, start: usize) -> Result<Vec<(usize, Made)>, EpubError> {
-        let (path, source) = self.source(at);
-        let is_one = !matches!(&source, Source::Document(text) if matches!(self.way(at, text), Way::Flows(_)));
-        if is_one && !self.is_picked(start) {
+    /// Draws the pages of a document, which have these numbers.
+    fn draw(&self, at: usize, numbers: Range<usize>) -> Result<Vec<(usize, Made)>, EpubError> {
+        let start = numbers.start;
+        let picked = numbers.filter(|&number| self.is_picked(number));
+        let mut picked = picked.peekable();
+        if picked.peek().is_none() {
             return Ok(Vec::new());
         }
+        let (path, source) = self.source(at);
         let fail = |reason| vec![(start, Made::Failed(path.to_owned(), reason))];
         let text = match source {
             Source::Broken(reason) => return Ok(fail(reason)),
@@ -441,13 +515,7 @@ impl<'a> Book<'a> {
         let is_done = |number: usize| self.is_done(&self.target(number, "png"));
         let mut skipped = Vec::new();
         let found = if let Way::Flows(paper) = way {
-            let count = match self.painter.count(path, &text, &files, &paper) {
-                Ok(count) => count,
-                Err(_) if !self.is_picked(start) => return Ok(Vec::new()),
-                Err(error) => return Ok(fail(error.to_string())),
-            };
             let mut goes_on = true;
-            let picked = (start..start + count).filter(|&number| self.is_picked(number));
             let (done, left): (Vec<_>, Vec<_>) = picked.partition(|&number| is_done(number));
             skipped = done;
             let wants = |number: usize| left.contains(&(start + number));
@@ -520,14 +588,76 @@ impl<'a> Book<'a> {
     }
 
     /// The page as a PNG.
-    fn finish(&self, mut page: Page) -> Result<Vec<u8>, String> {
-        if let (Some(_), Some((peaks, offset))) = (&page.under, self.options.levels)
-            && let Some(over) = page.over.take()
-        {
-            page.over = Some(level(over, &peaks, offset)?);
-        }
-        codec::encode_png(&page.image().map_err(say)?).map_err(say)
+    fn finish(&self, page: Page) -> Result<Vec<u8>, String> {
+        let write = |mut rows: Vec<u8>, size, from: Option<&Image>| {
+            let made = WRITER.with_borrow_mut(|writer| writer.write(&mut rows, size, from));
+            self.painter.reuse(rows);
+            made.map_err(say)
+        };
+        let Some(under) = page.under else {
+            let over = page.over.ok_or("it has nothing on it")?;
+            let size = over.size;
+            return write(over.flat(None, true).data, size, None);
+        };
+        let of_library: &dyn Any = &*under;
+        let image = match of_library.downcast_ref::<Loaded>() {
+            Some(loaded) => loaded.image()?,
+            None => {
+                let Pixels { data, size } = under.pixels()?;
+                codec::from_pixels(data, size).map_err(say)?
+            }
+        };
+        let over = page.over.map(|over| self.level(over)).transpose()?;
+        let Some(plain) = codec::plain(&image).map_err(say)? else {
+            return codec::encode_png(&paste(image, over)?).map_err(say);
+        };
+        let rows = match over {
+            Some(over) => {
+                let (data, channels) = (&plain.data[..], plain.channels);
+                over.flat(Some(Under { data, channels }), true).data
+            }
+            None => {
+                let rows = plain.data.chunks(image.width() as usize * plain.channels);
+                let mut all = Vec::with_capacity(plain.data.len() + image.height() as usize);
+                for row in rows {
+                    all.push(0);
+                    all.extend_from_slice(row);
+                }
+                all
+            }
+        };
+        write(rows, image.size(), Some(&image))
     }
+
+    /// Makes text black that is the dark gray of black ink on paper.
+    fn level(&self, over: Pixels) -> Result<Pixels, String> {
+        let Some((peaks, offset)) = self.options.levels else {
+            return Ok(over);
+        };
+        let size = over.size;
+        let flat = codec::from_pixels(over.on_white().data, size).map_err(say)?;
+        let Some(found) = levels_of(&flat, &peaks, offset)? else {
+            return Ok(over);
+        };
+        let over = codec::from_pixels(over.data, size).map_err(say)?;
+        let changed = levels::apply(&over, found).map_err(say)?;
+        drop(over);
+        pixels_of(changed)
+    }
+}
+
+/// For an image with more than 8 bits for a color, a palette or anything else that is not plain.
+fn paste(under: Image, over: Option<Pixels>) -> Result<Image, String> {
+    let Some(over) = over else {
+        return Ok(under);
+    };
+    let is_colored = || over.on_white().channels == 3;
+    let under = match codec::is_stored_gray(&under) && is_colored() {
+        true => codec::to_rgb(&under).map_err(say)?,
+        false => under,
+    };
+    let over = codec::from_pixels(over.data, over.size).map_err(say)?;
+    under.paste(&over, (0, 0), Some(&over)).map_err(say)
 }
 
 fn extension(path: &str) -> Option<String> {
