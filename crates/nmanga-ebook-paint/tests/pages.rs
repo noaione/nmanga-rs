@@ -953,6 +953,17 @@ fn text_goes_on_as_many_pages_as_it_needs() {
 }
 
 #[test]
+fn a_margin_at_a_forced_break_keeps_its_percentage() {
+    let top = |margin: &str| {
+        let css = format!("div {{ break-before: always; margin-top: {margin} }}");
+        let pages = flow(&css, "<div>a</div><div>b</div>").unwrap();
+        let word = pages[1].words.iter().find(|word| word.text == "b").unwrap();
+        word.y
+    };
+    assert!((top("10%") - top("20px")).abs() < 0.01);
+}
+
+#[test]
 fn a_page_ends_where_it_should() {
     let lines = |names: std::ops::Range<usize>| {
         let all: Vec<String> = names.map(|name| format!("l{name}")).collect();
