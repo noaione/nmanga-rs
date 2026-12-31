@@ -321,18 +321,24 @@ Not supported:
 
 Remove [all of it](#what-is-thrown-away), and update the guides and `CHANGELOG.md`.
 
-Both on an M-series Mac on 2026-12-30, with the 211 pages of Sora & Haena!, of which 193 have text on their image. The
-time is the middle one of three runs:
+Both on an M-series Mac on 2026-12-31, with Chrome Headless Shell 159. The time is the middle one of three runs, and the
+memory is that of all processes added up:
 
 | | browser | nmanga |
 | --- | --- | --- |
-| time | 15.6 s | 9.4 s |
-| most memory, with the processes of the browser | 616 MB | 423 MB |
-| size of all pages | 447 MB | 448 MB |
+| Sora & Haena!, 211 pages, 190 drawn | 13.9 s, 860 MB | 8.3 s, 416 MB |
+| 月刊Gファンタジー, 585 pages, 1 drawn | 2.9 s, 348 MB | 2.2 s, 110 MB |
+| 東京エイリアンズ 12, 253 pages, 1 drawn | 1.7 s, 343 MB | 1.4 s, 93 MB |
+| size of the pages of Sora & Haena! | 447 MB | 447 MB |
 | what it needs next to nmanga | 206 MB | nothing |
 
-The size is that of the art, which both keep as it is. Most of the time that is left goes into compressing the PNGs.
-Novels cannot be compared, as the browser way makes their text white pages.
+The size is that of the art, which both keep as it is. On the 48 drawn pages of Sora & Haena! that were compared, at
+most 0.5% of the pixels are different, all on the edges of letters on the one that was looked at. Most of the time that
+is left goes into compressing the PNGs.
+
+Manga that only have images are copied by both, in the same time. Novels cannot be compared, as the browser way makes
+their text white pages. Ours draws each of the 12 in the sandbox in 1.7 to 4.1 seconds with 227 to 412 MB, as 276 to 582
+pages that are 82 to 102 MB.
 
 ### later
 
