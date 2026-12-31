@@ -338,31 +338,29 @@ mod tests {
 
     #[test]
     fn a_short_box_follows_the_page() {
-        let (sin, cos) = 0.1f32.sin_cos();
-        let mut long = Vec::new();
-        for step in 0..50 {
-            for off in [-2.0f32, 0.0, 2.0] {
-                let along = step as f32;
-                let x = along * cos - off * sin;
-                let y = along * sin + off * cos;
-                long.push((x, y));
+        let line_at = |angle: f32| {
+            let (sin, cos) = angle.sin_cos();
+            let mut points = Vec::new();
+            for step in 0..50 {
+                for off in [-1.0f32, 0.0, 1.0] {
+                    let along = step as f32;
+                    points.push((along * cos - off * sin, along * sin + off * cos));
+                }
+            }
+            Component {
+                points,
+                probability: 0.9,
+            }
+        };
+        let mut short = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                short.push((x as f32, y as f32));
             }
         }
-        let short = vec![
-            (0.0, 0.0),
-            (1.0, 0.0),
-            (2.0, 0.0),
-            (3.0, 0.0),
-            (0.0, 1.0),
-            (1.0, 1.0),
-            (2.0, 1.0),
-            (3.0, 1.0),
-        ];
         let components = vec![
-            Component {
-                points: long,
-                probability: 0.9,
-            },
+            line_at(0.2),
+            line_at(0.3),
             Component {
                 points: short,
                 probability: 0.9,
@@ -373,12 +371,16 @@ mod tests {
             },
         ];
         let boxes = components_to_boxes(components, 1.0, 1.0);
-        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes.len(), 3);
+        let mut angles: Vec<f32> = boxes.iter().map(|box_| box_.angle).collect();
+        angles.sort_by(f32::total_cmp);
+        assert!((angles[0] - 0.2).abs() < 1e-4);
+        assert!((angles[1] - 0.3).abs() < 1e-4);
         let short_box = boxes
             .iter()
-            .find(|box_| box_.center[0] < 10.0 && box_.center[1] < 10.0);
-        // The filters keep the long line first; the short one is the one that is not long.
-        assert!(boxes.iter().any(|box_| (box_.angle - 0.1).abs() < 1e-4));
-        let _ = short_box;
+            .find(|box_| box_.size[0] < 20.0)
+            .expect("the short box is there");
+        assert!((short_box.angle - 0.3).abs() < 1e-4);
+        assert!(short_box.size[0] > 3.0);
     }
 }
