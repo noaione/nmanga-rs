@@ -176,6 +176,8 @@ fn find_words(ops: &[Op], order: &HashMap<*const Text, usize>, all: &mut Vec<(us
 struct Plan {
     /// The image that is all of the page, and keeps its pixels.
     under: Option<usize>,
+    /// Where that image was on the page.
+    under_rect: Option<Area>,
     size: (u32, u32),
     view: Affine,
 }
@@ -274,8 +276,47 @@ fn plan(
             size.0, size.1
         )));
     }
+    let under_rect = under.map(|(_, rect)| rect);
     let under = under.map(|(image, _)| image);
-    Ok(Plan { under, size, view })
+    Ok(Plan {
+        under,
+        under_rect,
+        size,
+        view,
+    })
+}
+
+/// The path of the image that a page shows and nothing else, if it has one.
+pub fn only_image(
+    page: &Fragment,
+    images: &[Loaded],
+    bg_images: &BgMap,
+    scale: Scale,
+) -> Result<Option<String>, PaintError> {
+    let mut ops = ops(page, bg_images);
+    let Plan {
+        under, under_rect, ..
+    } = plan(&mut ops, area(whole(page)), images, scale)?;
+    let Some(image) = under else {
+        return Ok(None);
+    };
+    if !ops.is_empty() {
+        return Ok(None);
+    }
+    let rect = under_rect.unwrap_or_default();
+    let (width, height) = images[image].1.size();
+    if width == 0 || height == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return Ok(None);
+    }
+    let (across, down) = (
+        f64::from(width) / rect.width(),
+        f64::from(height) / rect.height(),
+    );
+    // A stretched image would keep its old shape when its bytes are copied.
+    if (across - down).abs() > across.max(down) * 0.01 {
+        return Ok(None);
+    }
+    Ok(Some(images[image].0.clone()))
 }
 
 pub fn draw(
@@ -286,7 +327,9 @@ pub fn draw(
     scale: Scale,
 ) -> Result<Drawn, PaintError> {
     let mut ops = ops(page, bg_images);
-    let Plan { under, size, view } = plan(&mut ops, area(whole(page)), images, scale)?;
+    let Plan {
+        under, size, view, ..
+    } = plan(&mut ops, area(whole(page)), images, scale)?;
     let under = under.map(|image| Arc::clone(&images[image].1));
     let over = if ops.is_empty() && under.is_some() {
         None

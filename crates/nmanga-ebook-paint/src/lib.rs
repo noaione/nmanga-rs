@@ -218,6 +218,19 @@ impl Painter {
         })
     }
 
+    /// The path of the image that a page shows and nothing else, if it has one.
+    pub fn only_image(
+        &self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        options: Options,
+    ) -> Result<Option<String>, PaintError> {
+        self.lay_out(path, text, files, options.view, |page, images, bg| {
+            paint::only_image(page, images, bg, options.scale)
+        })
+    }
+
     /// How many pages a document needs whose text flows.
     pub fn count(
         &self,

@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use nmanga_core::cancel::CancelToken;
@@ -223,6 +223,8 @@ pub(super) struct Book<'a> {
     size: OnceLock<Option<(u32, u32)>>,
     /// Whether a page needed that, and nothing did.
     is_guessed: AtomicBool,
+    /// Whether a document is only one image that fills its page, by its number in the spine.
+    whole: Mutex<HashMap<usize, bool>>,
 }
 
 /// Does `work` for each number below `total` on a few threads. `done` gets the results as they come.
@@ -288,6 +290,7 @@ impl<'a> Book<'a> {
             roll: OnceLock::new(),
             size: OnceLock::new(),
             is_guessed: AtomicBool::new(false),
+            whole: Mutex::default(),
         }
     }
 
@@ -425,11 +428,54 @@ impl<'a> Book<'a> {
         let exists = |path: &str| inside(self.files.root, path).is_some();
         let image = only_image(&text).and_then(|link| resolve(path, &link, exists));
         // An SVG is drawn like any other page.
-        let source = match image.filter(|image| is_image(image)) {
+        let source = match image
+            .filter(|image| is_image(image))
+            .filter(|image| self.whole_image(at, path, &text, image))
+        {
             Some(image) => Source::Image(image),
             None => Source::Document(text),
         };
         (path, source)
+    }
+
+    /// Whether the document draws only the image in `image`, as large as its page and without a look of its own.
+    fn whole_image(&self, at: usize, path: &str, text: &str, image: &str) -> bool {
+        if let Some(&found) = self
+            .whole
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&at)
+        {
+            return found;
+        }
+        let found = self.check_whole_image(path, text, image);
+        self.whole
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(at, found);
+        found
+    }
+
+    fn check_whole_image(&self, path: &str, text: &str, image: &str) -> bool {
+        let Some(file) = self.files.open("", image) else {
+            return false;
+        };
+        let Ok(decoded) = codec::open_bytes(file.data) else {
+            return false;
+        };
+        let (width, height) = decoded.size();
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let files = |base: &str, link: &str| self.files.open(base, link);
+        let options = Options {
+            view: Some((f64::from(width), f64::from(height))),
+            scale: Scale::Times(1.0),
+        };
+        matches!(
+            self.painter.only_image(path, text, &files, options),
+            Ok(Some(found)) if found == image
+        )
     }
 
     fn paint_options(&self, way: Way) -> Options {
@@ -792,7 +838,7 @@ mod tests {
         let done = draw(folder, "pre-paginated", &files, &spine);
         assert_eq!(
             (done.rendered, done.copied, done.failed.len()),
-            (2, 2, 2),
+            (3, 1, 2),
             "{done:?}"
         );
         assert_eq!(done.failed[0].0, "bad.xhtml");
@@ -826,6 +872,53 @@ mod tests {
 
         let again = draw(folder, "pre-paginated", &files, &spine);
         assert_eq!((again.rendered, again.copied, again.skipped), (0, 0, 4));
+    }
+
+    #[test]
+    fn a_page_that_styles_its_image_is_drawn() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let folder = folder.path();
+        let font =
+            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../nmanga-gui/fonts/Inter.ttf"))
+                .unwrap();
+        let narrow = white((40, 60));
+        let wide = white((80, 60));
+        let files = [
+            ("a.ttf", font),
+            ("image.png", narrow.clone()),
+            ("wide.png", wide),
+            ("plain.xhtml", page("<img src=\"image.png\"/>")),
+            (
+                "sized.xhtml",
+                page("<img src=\"image.png\" style=\"width: 20px; height: 60px\"/>"),
+            ),
+            (
+                "turned.xhtml",
+                page(
+                    "<img src=\"image.png\" style=\"width: 40px; height: 60px; transform: rotate(90deg)\"/>",
+                ),
+            ),
+            (
+                "stretched.xhtml",
+                page("<img src=\"wide.png\" style=\"width: 40px; height: 60px\"/>"),
+            ),
+        ];
+        let spine = [
+            "plain.xhtml",
+            "sized.xhtml",
+            "turned.xhtml",
+            "stretched.xhtml",
+        ];
+        let done = draw(folder, "pre-paginated", &files, &spine);
+        assert_eq!(
+            (done.rendered, done.copied, done.failed),
+            (3, 1, Vec::new())
+        );
+        assert_eq!(
+            fs::read(folder.join("out/i_0000.png")).unwrap(),
+            narrow,
+            "the plain image page keeps its bytes"
+        );
     }
 
     #[test]
