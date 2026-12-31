@@ -66,8 +66,14 @@ struct Entry {
   resizing rows run in parallel.
 - The reader reads lines of similar width together, up to 8 in one run of the model, padded to the
   widest line of the batch.
-- On the Easy Kana contents page, finding the 65 boxes went from about 2.2 seconds to about 0.24
-  seconds, and reading its 64 lines from about 16 seconds to about 2.2 seconds, on the development
+- The five nodes of each GELU (div, erf, add, mul, mul) are fused into one pass. `exp`, `erf` and
+  `sigmoid` use a small in-crate approximation instead of the system math library, `Pow` with a
+  scalar 2, 3 or 0.5 is a multiply or a square root, `ReduceMean` over the last axis or the whole
+  plane of a four dimensional tensor averages each chunk in parallel, and two dimensional
+  convolutions of a batch are done as an im2col matrix product. A broadcast where one operand
+  repeats a block, such as a channel gate, copies over contiguous chunks.
+- On the Easy Kana contents page, finding the 65 boxes went from about 2.2 seconds to about 0.2
+  seconds, and reading its 64 lines from about 16 seconds to about 1.0 second, on the development
   machine.
 
 Settings that worked in the tests:

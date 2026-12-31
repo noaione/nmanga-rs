@@ -212,6 +212,7 @@ impl Model {
         for output in &mut self.outputs {
             *output = resolve(output, &rename);
         }
+        fuse_gelu(&mut nodes, &self.initializers);
         self.nodes = nodes;
     }
 
@@ -347,6 +348,87 @@ impl Model {
             .or_else(|| self.initializers.get(output).cloned())
             .ok_or_else(|| OnnxError::Input(output.clone()))
     }
+}
+
+/// Turns the five nodes of a GELU into one, so that its tensor is read and written once.
+fn fuse_gelu(nodes: &mut Vec<Node>, initializers: &HashMap<String, Value>) {
+    let scalar = |name: &str| -> Option<f32> {
+        match initializers.get(name)? {
+            Value::Float(tensor) if tensor.data.len() == 1 => Some(tensor.data[0]),
+            _ => None,
+        }
+    };
+    let mut fused = Vec::with_capacity(nodes.len());
+    let mut at = 0;
+    while at < nodes.len() {
+        if at + 4 < nodes.len()
+            && nodes[at].op == "Div"
+            && nodes[at + 1].op == "Erf"
+            && nodes[at + 2].op == "Add"
+            && nodes[at + 3].op == "Mul"
+            && nodes[at + 4].op == "Mul"
+        {
+            let div = &nodes[at];
+            let erf = &nodes[at + 1];
+            let add = &nodes[at + 2];
+            let first = &nodes[at + 3];
+            let last = &nodes[at + 4];
+            if div.inputs.len() == 2
+                && div.outputs.len() == 1
+                && erf.inputs.len() == 1
+                && erf.inputs[0] == div.outputs[0]
+                && erf.outputs.len() == 1
+                && add.inputs.len() == 2
+                && add.outputs.len() == 1
+                && first.inputs.len() == 2
+                && first.outputs.len() == 1
+                && first.inputs[0] != first.inputs[1]
+                && last.inputs.len() == 2
+                && last.outputs.len() == 1
+            {
+                let add_constant = if add.inputs[0] == erf.outputs[0] {
+                    Some(add.inputs[1].clone())
+                } else if add.inputs[1] == erf.outputs[0] {
+                    Some(add.inputs[0].clone())
+                } else {
+                    None
+                };
+                let first_add = first.inputs.iter().any(|name| name == &add.outputs[0]);
+                let first_x = first.inputs.iter().any(|name| name == &div.inputs[0]);
+                let last_constant = if last.inputs[0] == first.outputs[0] {
+                    Some(last.inputs[1].clone())
+                } else if last.inputs[1] == first.outputs[0] {
+                    Some(last.inputs[0].clone())
+                } else {
+                    None
+                };
+                if let (Some(c2_name), true, true, Some(c3_name)) =
+                    (add_constant, first_add, first_x, last_constant)
+                    && scalar(&div.inputs[1]).is_some()
+                    && scalar(&c2_name).is_some()
+                    && scalar(&c3_name).is_some()
+                {
+                    fused.push(Node {
+                        name: format!("{}.gelu", last.name),
+                        op: "Gelu".to_owned(),
+                        inputs: vec![
+                            div.inputs[0].clone(),
+                            div.inputs[1].clone(),
+                            c2_name,
+                            c3_name,
+                        ],
+                        outputs: last.outputs.clone(),
+                        attrs: HashMap::new(),
+                    });
+                    at += 5;
+                    continue;
+                }
+            }
+        }
+        fused.push(nodes[at].clone());
+        at += 1;
+    }
+    *nodes = fused;
 }
 
 fn shape_count(shape: &[usize]) -> Option<usize> {
@@ -903,20 +985,70 @@ fn eval(node: &Node, inputs: &[Option<&Value>]) -> Result<Vec<Value>, OnnxError>
             );
             let a = float_of(node, a)?;
             let b = float_of(node, b)?;
-            let (shape, pairs) = broadcast_float(node, a, b)?;
-            Value::Float(FloatTensor {
-                shape,
-                data: pairs.map(|(a, b)| a.powf(b)).collect(),
-            })
+            if b.data.len() == 1 {
+                let exponent = b.data[0];
+                let shape = broadcast_shapes(node, &a.shape, &b.shape)?;
+                let apply = |x: f32| match exponent {
+                    2.0 => x * x,
+                    3.0 => x * x * x,
+                    0.5 => x.sqrt(),
+                    _ => x.powf(exponent),
+                };
+                let data = if shape == a.shape && a.data.len() >= 65_536 {
+                    a.data.par_iter().map(|&x| apply(x)).collect()
+                } else if shape == a.shape {
+                    a.data.iter().map(|&x| apply(x)).collect()
+                } else {
+                    let (_, pairs) = broadcast_float(node, a, b)?;
+                    pairs.map(|(x, y)| x.powf(y)).collect()
+                };
+                Value::Float(FloatTensor { shape, data })
+            } else {
+                let (shape, pairs) = broadcast_float(node, a, b)?;
+                Value::Float(FloatTensor {
+                    shape,
+                    data: pairs.map(|(a, b)| a.powf(b)).collect(),
+                })
+            }
         }
         "Sqrt" => unary_float(node, inputs, |x| x.sqrt())?,
-        "Erf" => unary_float(node, inputs, |x| erf(f64::from(x)) as f32)?,
+        "Erf" => unary_float(node, inputs, erf_f32)?,
         "Relu" => unary_float(node, inputs, |x| x.max(0.0))?,
-        "Sigmoid" => unary_float(node, inputs, |x| 1.0 / (1.0 + (-x).exp()))?,
+        "Sigmoid" => unary_float(node, inputs, |x| {
+            if x >= 0.0 {
+                1.0 / (1.0 + fast_exp_neg(-x))
+            } else {
+                let e = fast_exp_neg(x);
+                e / (1.0 + e)
+            }
+        })?,
         "HardSigmoid" => {
             let alpha = attr_float(node, "alpha", 0.2)?;
             let beta = attr_float(node, "beta", 0.5)?;
             unary_float(node, inputs, |x| (alpha * x + beta).clamp(0.0, 1.0))?
+        }
+        "Gelu" => {
+            let input = float_of(node, require_input(node, inputs, 0)?)?;
+            let scalar = |at: usize| -> Result<f32, OnnxError> {
+                let value = float_of(node, require_input(node, inputs, at)?)?;
+                value
+                    .data
+                    .first()
+                    .copied()
+                    .ok_or_else(|| node_error(node, "a GELU constant is empty"))
+            };
+            let (c1, c2, c3) = (scalar(1)?, scalar(2)?, scalar(3)?);
+            let scale = 1.0 / c1;
+            let apply = |value: f32| c3 * value * (erf_f32(value * scale) + c2);
+            let data = if input.data.len() >= 65_536 {
+                input.data.par_iter().map(|&value| apply(value)).collect()
+            } else {
+                input.data.iter().map(|&value| apply(value)).collect()
+            };
+            Value::Float(FloatTensor {
+                shape: input.shape.clone(),
+                data,
+            })
         }
         "Identity" => require_input(node, inputs, 0)?.clone(),
         "Softmax" => softmax(node, inputs)?,
@@ -975,16 +1107,39 @@ fn unary_float(
     }))
 }
 
-fn erf(x: f64) -> f64 {
-    // Abramowitz and Stegun, 7.1.26. Good to about 1.5e-7.
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+/// exp of a non-positive number, without calling the system math library.
+fn fast_exp_neg(x: f32) -> f32 {
+    if x <= -87.0 {
+        return 0.0;
+    }
+    const LOG2_E: f32 = std::f32::consts::LOG2_E;
+    const LN_2: f32 = std::f32::consts::LN_2;
+    let k = (x * LOG2_E).floor() as i32;
+    let r = x - k as f32 * LN_2;
+    let p = 1.0
+        + r * (1.0
+            + r * (0.5
+                + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0 + r * (1.0 / 720.0))))));
+    let scale = f32::from_bits(((k + 127).clamp(1, 254) as u32) << 23);
+    p * scale
+}
+
+fn erf_f32(x: f32) -> f32 {
+    if x == 0.0 {
+        return x;
+    }
+    let sign = x.signum();
     let x = x.abs();
+    if x >= 4.0 {
+        return sign;
+    }
+    // Abramowitz and Stegun, 7.1.26.
     let t = 1.0 / (1.0 + 0.327_591_1 * x);
     let y = 1.0
-        - (((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t - 0.284_496_736) * t
-            + 0.254_829_592)
+        - (((((1.061_405_4 * t - 1.453_152) * t + 1.421_413_7) * t - 0.284_496_72) * t
+            + 0.254_829_6)
             * t
-            * (-x * x).exp());
+            * fast_exp_neg(-x * x));
     sign * y
 }
 
@@ -1052,87 +1207,155 @@ fn broadcast_float<'a>(
     Ok((shape, pairs))
 }
 
+/// Where a smaller operand repeats over a larger one. Its non-singleton dimensions have to be
+/// next to each other in the larger shape, which covers a bias, a layer norm and a channel gate.
+fn repeat_layout(large: &[usize], small: &[usize]) -> Option<(usize, usize)> {
+    if small.is_empty() || small.len() > large.len() {
+        return None;
+    }
+    let offset = large.len() - small.len();
+    let mut first = None;
+    let mut last = None;
+    let mut count = 0;
+    for (at, &dim) in small.iter().enumerate() {
+        if dim > 1 {
+            let out_at = offset + at;
+            first.get_or_insert(out_at);
+            last = Some(out_at);
+            count += 1;
+        }
+    }
+    let (first, last) = (first?, last?);
+    if last + 1 - first != count {
+        return None;
+    }
+    for (at, &dim) in small.iter().enumerate() {
+        let out_at = offset + at;
+        if out_at >= first && out_at <= last {
+            if dim <= 1 || large[out_at] != dim {
+                return None;
+            }
+        } else if dim > 1 {
+            return None;
+        }
+    }
+    let block: usize = small.iter().product();
+    let inner: usize = large[last + 1..].iter().product();
+    Some((block, inner))
+}
+
+fn repeat_binary(
+    large: &FloatTensor,
+    small: &FloatTensor,
+    block: usize,
+    inner: usize,
+    small_first: bool,
+    f: &(impl Fn(f32, f32) -> f32 + Sync),
+) -> Vec<f32> {
+    let count = large.data.len();
+    let mut data = vec![0f32; count];
+    let combine = |x: f32, y: f32| if small_first { f(y, x) } else { f(x, y) };
+    if inner == 1 {
+        let fill = |(out, source): (&mut [f32], &[f32])| {
+            for (to, (&value, &other)) in out.iter_mut().zip(source.iter().zip(&small.data)) {
+                *to = combine(value, other);
+            }
+        };
+        if count >= 32_768 {
+            data.par_chunks_mut(block)
+                .zip(large.data.par_chunks(block))
+                .for_each(fill);
+        } else {
+            data.chunks_mut(block)
+                .zip(large.data.chunks(block))
+                .for_each(fill);
+        }
+    } else {
+        let fill = |((at, out), source): ((usize, &mut [f32]), &[f32])| {
+            let other = small.data[at % block];
+            for (to, &value) in out.iter_mut().zip(source) {
+                *to = combine(value, other);
+            }
+        };
+        if count >= 32_768 {
+            data.par_chunks_mut(inner)
+                .enumerate()
+                .zip(large.data.par_chunks(inner))
+                .for_each(fill);
+        } else {
+            data.chunks_mut(inner)
+                .enumerate()
+                .zip(large.data.chunks(inner))
+                .for_each(fill);
+        }
+    }
+    data
+}
+
 fn binary(
     node: &Node,
     a: &Value,
     b: &Value,
-    f: impl Fn(f32, f32) -> f32,
+    f: impl Fn(f32, f32) -> f32 + Sync,
 ) -> Result<Value, OnnxError> {
     let a_tensor = float_of(node, a)?;
     let b_tensor = float_of(node, b)?;
     let shape = broadcast_shapes(node, &a_tensor.shape, &b_tensor.shape)?;
     let count = shape_count(&shape).ok_or_else(|| node_error(node, "the shape is too large"))?;
-    let mut data = Vec::with_capacity(count);
     if a_tensor.shape == shape && b_tensor.shape == shape {
-        for (&x, &y) in a_tensor.data.iter().zip(&b_tensor.data) {
-            data.push(f(x, y));
-        }
+        let data = if count >= 32_768 {
+            a_tensor
+                .data
+                .par_iter()
+                .zip(&b_tensor.data)
+                .map(|(&x, &y)| f(x, y))
+                .collect()
+        } else {
+            a_tensor
+                .data
+                .iter()
+                .zip(&b_tensor.data)
+                .map(|(&x, &y)| f(x, y))
+                .collect()
+        };
         return Ok(Value::Float(FloatTensor { shape, data }));
     }
-    if a_tensor.data.len() == 1 && a_tensor.shape.iter().all(|&dim| dim <= 1) {
+    let scalar =
+        |tensor: &FloatTensor| tensor.data.len() == 1 && tensor.shape.iter().all(|&dim| dim <= 1);
+    if scalar(a_tensor) {
         let x = a_tensor.data.first().copied().unwrap_or(0.0);
-        data.extend(b_tensor.data.iter().map(|&y| f(x, y)));
+        let data = if count >= 32_768 {
+            b_tensor.data.par_iter().map(|&y| f(x, y)).collect()
+        } else {
+            b_tensor.data.iter().map(|&y| f(x, y)).collect()
+        };
         return Ok(Value::Float(FloatTensor { shape, data }));
     }
-    if b_tensor.data.len() == 1 && b_tensor.shape.iter().all(|&dim| dim <= 1) {
+    if scalar(b_tensor) {
         let y = b_tensor.data.first().copied().unwrap_or(0.0);
-        data.extend(a_tensor.data.iter().map(|&x| f(x, y)));
+        let data = if count >= 32_768 {
+            a_tensor.data.par_iter().map(|&x| f(x, y)).collect()
+        } else {
+            a_tensor.data.iter().map(|&x| f(x, y)).collect()
+        };
         return Ok(Value::Float(FloatTensor { shape, data }));
     }
-    // One operand can be a single line or plane that repeats, such as a channel bias, a
-    // layer norm scale, or a vector over the last dimension.
-    let one_dim = |small: &FloatTensor| -> Option<usize> {
-        let non_one: Vec<usize> = small
-            .shape
-            .iter()
-            .enumerate()
-            .filter(|&(_, &dim)| dim > 1)
-            .map(|(at, _)| at)
-            .collect();
-        if non_one.len() != 1 {
-            return None;
-        }
-        let at = non_one[0];
-        let out_at = shape.len().checked_sub(small.shape.len())? + at;
-        if shape[out_at] != small.shape[at] {
-            return None;
-        }
-        Some(out_at)
-    };
     if a_tensor.shape == shape
-        && let Some(axis) = one_dim(b_tensor)
+        && let Some((block, inner)) = repeat_layout(&shape, &b_tensor.shape)
+        && b_tensor.data.len() == block
     {
-        let inner: usize = shape[axis + 1..].iter().product();
-        let outer: usize = shape[..axis].iter().product();
-        let mut a_at = 0;
-        for _ in 0..outer {
-            for &y in &b_tensor.data {
-                for _ in 0..inner {
-                    data.push(f(a_tensor.data[a_at], y));
-                    a_at += 1;
-                }
-            }
-        }
+        let data = repeat_binary(a_tensor, b_tensor, block, inner, false, &f);
         return Ok(Value::Float(FloatTensor { shape, data }));
     }
     if b_tensor.shape == shape
-        && let Some(axis) = one_dim(a_tensor)
+        && let Some((block, inner)) = repeat_layout(&shape, &a_tensor.shape)
+        && a_tensor.data.len() == block
     {
-        let inner: usize = shape[axis + 1..].iter().product();
-        let outer: usize = shape[..axis].iter().product();
-        let mut b_at = 0;
-        for _ in 0..outer {
-            for &x in &a_tensor.data {
-                for _ in 0..inner {
-                    data.push(f(x, b_tensor.data[b_at]));
-                    b_at += 1;
-                }
-            }
-        }
+        let data = repeat_binary(b_tensor, a_tensor, block, inner, true, &f);
         return Ok(Value::Float(FloatTensor { shape, data }));
     }
     let (shape, pairs) = broadcast_float(node, a_tensor, b_tensor)?;
-    data.extend(pairs.map(|(x, y)| f(x, y)));
+    let data: Vec<f32> = pairs.map(|(x, y)| f(x, y)).collect();
     Ok(Value::Float(FloatTensor { shape, data }))
 }
 
@@ -1182,7 +1405,7 @@ fn softmax_row(row: &mut [f32]) {
     let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut sum = 0.0;
     for value in row.iter_mut() {
-        *value = (*value - max).exp();
+        *value = fast_exp_neg(*value - max);
         sum += *value;
     }
     if sum != 0.0 {
@@ -1583,30 +1806,62 @@ fn unsqueeze(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError>
 fn reduce_mean(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
     let input = float_of(node, require_input(node, inputs, 0)?)?;
     let rank = input.shape.len();
-    let axes = match attr_ints(node, "axes")? {
+    let mut axes = match attr_ints(node, "axes")? {
         Some(values) => values
             .into_iter()
             .map(|value| normalize_axis(node, value, rank))
             .collect::<Result<Vec<_>, _>>()?,
         None => (0..rank).collect(),
     };
+    axes.sort_unstable();
+    axes.dedup();
     let keepdims = attr_int(node, "keepdims", 1)? != 0;
     let mut shape = Vec::new();
-    let mut out_strides = vec![0usize; rank];
-    let mut stride = 1usize;
-    for at in (0..rank).rev() {
+    for (at, &dim) in input.shape.iter().enumerate() {
         if axes.contains(&at) {
             if keepdims {
                 shape.push(1);
             }
-            out_strides[at] = 0;
         } else {
-            shape.push(input.shape[at]);
+            shape.push(dim);
+        }
+    }
+    let average = |chunk: &[f32]| -> f32 {
+        let sum: f64 = chunk.iter().map(|&value| f64::from(value)).sum();
+        (sum / chunk.len().max(1) as f64) as f32
+    };
+    if axes == [rank - 1] && rank > 0 {
+        let width = input.shape[rank - 1];
+        let data = if input.data.len() >= 32_768 {
+            input.data.par_chunks(width).map(average).collect()
+        } else {
+            input.data.chunks(width).map(average).collect()
+        };
+        return Ok(Value::Float(FloatTensor { shape, data }));
+    }
+    if rank == 4 && axes == [2, 3] {
+        let plane = input.shape[2] * input.shape[3];
+        let data = if input.data.len() >= 32_768 {
+            input.data.par_chunks(plane).map(average).collect()
+        } else {
+            input.data.chunks(plane).map(average).collect()
+        };
+        return Ok(Value::Float(FloatTensor { shape, data }));
+    }
+    if axes.is_empty() {
+        return Ok(Value::Float(FloatTensor {
+            shape,
+            data: input.data.clone(),
+        }));
+    }
+    let mut out_strides = vec![0usize; rank];
+    let mut stride = 1usize;
+    for at in (0..rank).rev() {
+        if !axes.contains(&at) {
             out_strides[at] = stride;
             stride *= input.shape[at];
         }
     }
-    shape.reverse();
     let out_count =
         shape_count(&shape).ok_or_else(|| node_error(node, "the shape is too large"))?;
     let mut sums = vec![0f64; out_count];
@@ -1715,6 +1970,95 @@ fn matmul(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
         shape: output_shape,
         data,
     }))
+}
+
+/// Makes the patches of a convolution into a matrix of `k` rows and `n` columns, so that the
+/// convolution is a matrix product with the weights.
+#[allow(clippy::too_many_arguments)]
+fn im2col_row(
+    input: &[f32],
+    height: usize,
+    width: usize,
+    out_h: usize,
+    out_w: usize,
+    kernel_h: usize,
+    kernel_w: usize,
+    stride_h: usize,
+    stride_w: usize,
+    dilation_h: usize,
+    dilation_w: usize,
+    pad_top: usize,
+    pad_left: usize,
+    at: usize,
+    row: &mut [f32],
+) {
+    let kx = at % kernel_w;
+    let rest = at / kernel_w;
+    let ky = rest % kernel_h;
+    let channel = rest / kernel_h;
+    let base = &input[channel * height * width..(channel + 1) * height * width];
+    let y_offset = ky as isize * dilation_h as isize - pad_top as isize;
+    let x_offset = kx as isize * dilation_w as isize - pad_left as isize;
+    for oy in 0..out_h {
+        let iy = oy as isize * stride_h as isize + y_offset;
+        if iy < 0 || iy >= height as isize {
+            continue;
+        }
+        let source_row = &base[iy as usize * width..(iy as usize + 1) * width];
+        let out_row = &mut row[oy * out_w..(oy + 1) * out_w];
+        if stride_w == 1 {
+            let start = (-x_offset).max(0) as usize;
+            let end = (width as isize - x_offset).min(out_w as isize).max(0) as usize;
+            if start >= end {
+                continue;
+            }
+            let source_start = (start as isize + x_offset) as usize;
+            out_row[start..end]
+                .copy_from_slice(&source_row[source_start..source_start + (end - start)]);
+        } else {
+            for (ox, out) in out_row.iter_mut().enumerate() {
+                let ix = ox as isize * stride_w as isize + x_offset;
+                if ix >= 0 && ix < width as isize {
+                    *out = source_row[ix as usize];
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn im2col(
+    input: &[f32],
+    channels: usize,
+    height: usize,
+    width: usize,
+    out_h: usize,
+    out_w: usize,
+    kernel_h: usize,
+    kernel_w: usize,
+    stride_h: usize,
+    stride_w: usize,
+    dilation_h: usize,
+    dilation_w: usize,
+    pad_top: usize,
+    pad_left: usize,
+    parallel: bool,
+) -> Vec<f32> {
+    let n = out_h * out_w;
+    let k = channels * kernel_h * kernel_w;
+    let mut col = vec![0f32; k * n];
+    let fill = |(at, row): (usize, &mut [f32])| {
+        im2col_row(
+            input, height, width, out_h, out_w, kernel_h, kernel_w, stride_h, stride_w, dilation_h,
+            dilation_w, pad_top, pad_left, at, row,
+        );
+    };
+    if parallel && k * n >= 65_536 {
+        col.par_chunks_mut(n).enumerate().for_each(fill);
+    } else {
+        col.chunks_mut(n).enumerate().for_each(fill);
+    }
+    col
 }
 
 fn conv(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
@@ -1861,6 +2205,61 @@ fn conv(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
         }
         return Ok(Value::Float(FloatTensor {
             shape: vec![*batch, *out_channels, *height, out_w],
+            data,
+        }));
+    }
+    if group == 1 && (*k_height > 1 || *k_width > 1) && *batch > 1 {
+        let n = out_h * out_w;
+        let k = *channels * *k_height * *k_width;
+        let mut data = vec![0f32; *batch * *out_channels * n];
+        let add_bias = |out: &mut [f32]| {
+            if let Some(bias) = bias {
+                for (out_channel, row) in out.chunks_mut(n).enumerate() {
+                    let value = bias.data[out_channel];
+                    if value != 0.0 {
+                        for entry in row {
+                            *entry += value;
+                        }
+                    }
+                }
+            }
+        };
+        let one_batch = |n_batch: usize, out: &mut [f32], parallel: bool| {
+            let input_start = n_batch * *channels * *height * *width;
+            let input_plane = &input.data[input_start..input_start + *channels * *height * *width];
+            let col = im2col(
+                input_plane,
+                *channels,
+                *height,
+                *width,
+                out_h,
+                out_w,
+                *k_height,
+                *k_width,
+                stride_h,
+                stride_w,
+                dilation_h,
+                dilation_w,
+                pad_top,
+                pad_left,
+                parallel,
+            );
+            if parallel {
+                gemm_columns_into(*out_channels, k, n, &weight.data, &col, out);
+            } else {
+                gemm_into(*out_channels, k, n, &weight.data, &col, out);
+            }
+            add_bias(out);
+        };
+        if *batch > 1 {
+            data.par_chunks_mut(*out_channels * n)
+                .enumerate()
+                .for_each(|(n_batch, out)| one_batch(n_batch, out, false));
+        } else {
+            one_batch(0, &mut data, true);
+        }
+        return Ok(Value::Float(FloatTensor {
+            shape: vec![*batch, *out_channels, out_h, out_w],
             data,
         }));
     }
@@ -2645,5 +3044,111 @@ mod tests {
                 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 3.0, 3.0, 4.0, 4.0,
             ]
         );
+    }
+    #[test]
+    fn a_batch_and_channel_gate_broadcast() {
+        let node = Node {
+            name: "gate".to_owned(),
+            op: "Mul".to_owned(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            attrs: HashMap::new(),
+        };
+        let a = Value::Float(FloatTensor {
+            shape: vec![2, 2, 2, 2],
+            data: (0..16).map(|v| v as f32).collect(),
+        });
+        let b = Value::Float(FloatTensor {
+            shape: vec![2, 2, 1, 1],
+            data: vec![10.0, 20.0, 30.0, 40.0],
+        });
+        let out = eval(&node, &[Some(&a), Some(&b)]).unwrap().remove(0);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        assert_eq!(out.shape, [2, 2, 2, 2]);
+        let gates = [10.0, 20.0, 30.0, 40.0];
+        for (at, &value) in out.data.iter().enumerate() {
+            let gate = gates[(at / 4) % 4];
+            assert_eq!(value, at as f32 * gate);
+        }
+    }
+
+    #[test]
+    fn gelu_is_fused_into_one_node() {
+        let float = |data: Vec<f32>| {
+            Value::Float(FloatTensor {
+                shape: vec![data.len()],
+                data,
+            })
+        };
+        let initializers = HashMap::from([
+            ("c1".to_owned(), float(vec![1.0])),
+            ("c2".to_owned(), float(vec![1.0])),
+            ("c3".to_owned(), float(vec![0.5])),
+        ]);
+        let node = |op: &str, name: &str, inputs: &[&str], outputs: &[&str]| Node {
+            name: name.to_owned(),
+            op: op.to_owned(),
+            inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+            outputs: outputs.iter().map(|s| (*s).to_owned()).collect(),
+            attrs: HashMap::new(),
+        };
+        let mut nodes = vec![
+            node("Div", "div", &["x", "c1"], &["d"]),
+            node("Erf", "erf", &["d"], &["e"]),
+            node("Add", "add", &["e", "c2"], &["a"]),
+            node("Mul", "mul1", &["x", "a"], &["m1"]),
+            node("Mul", "mul2", &["m1", "c3"], &["y"]),
+        ];
+        fuse_gelu(&mut nodes, &initializers);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].op, "Gelu");
+        assert_eq!(nodes[0].outputs, ["y"]);
+        let x = Value::Float(FloatTensor {
+            shape: vec![2],
+            data: vec![0.5, -1.0],
+        });
+        let constants: Vec<Value> = ["c1", "c2", "c3"]
+            .iter()
+            .map(|name| initializers[*name].clone())
+            .collect();
+        let out = eval(
+            &nodes[0],
+            &[
+                Some(&x),
+                Some(&constants[0]),
+                Some(&constants[1]),
+                Some(&constants[2]),
+            ],
+        )
+        .unwrap()
+        .remove(0);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        let reference = |value: f64| 0.5 * value * (1.0 + erf64(value));
+        assert!((out.data[0] as f64 - reference(0.5)).abs() < 1e-5);
+        assert!((out.data[1] as f64 - reference(-1.0)).abs() < 1e-5);
+    }
+
+    fn erf64(x: f64) -> f64 {
+        // Simpson's rule with many steps, only for the test.
+        let steps = 20_000;
+        let dx = x / steps as f64;
+        let mut sum = 0.5 * ((0.0f64).exp() + (-(x * x)).exp());
+        for step in 1..steps {
+            let at = x * step as f64 / steps as f64;
+            sum += (-(at * at)).exp();
+        }
+        sum * dx * 2.0 / std::f64::consts::PI.sqrt()
+    }
+
+    #[test]
+    fn fast_math_functions_are_close() {
+        assert!((erf_f32(1.0) - 0.842_700_8).abs() < 1e-5);
+        assert!((erf_f32(-0.5) + 0.520_499_9).abs() < 1e-5);
+        assert!((fast_exp_neg(-1.0) - 0.367_879_4).abs() < 1e-5);
+        assert!((fast_exp_neg(-10.0) - 4.539_993e-5).abs() < 1e-8);
     }
 }
