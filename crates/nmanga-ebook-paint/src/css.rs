@@ -18,14 +18,14 @@ use crate::boxes;
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BasicShape, BgBox, BgImage, BgSize, BlendMode, BorderStyle, BoxDecorationBreak,
+    Auto, BOLDER, BasicShape, BgBox, BgImage, BgSize, BlendMode, BorderStyle, BoxDecorationBreak,
     BoxSizing, Break, Caps, CaptionSide, Case, Clear, ClipPath, Collapse, Color, ContainerType,
     Counters, Display, Emphasis, FilterOp, Float, FontFeatures, FontKerning, FontStyle, FontUnit,
     FontVariations, Gradient, GradientKind, HangingPunctuation, Hyphens, ImageSide, ImageSlice,
-    Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, Matrix, ObjectFit,
-    Overflow, OverflowWrap, Place, Position, Property, Quotes, RadialSize, Radius, Repeat,
-    RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize,
-    TableLayout, TextAlign, TextAutospace, TextCombine, TextDirection, TextOrientation,
+    LIGHTER, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, Matrix,
+    ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, RadialSize, Radius,
+    Repeat, RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow, Shape, SkipInk,
+    TabSize, TableLayout, TextAlign, TextAutospace, TextCombine, TextDirection, TextOrientation,
     TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
     UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, matrix, px,
 };
@@ -1010,8 +1010,8 @@ impl<'i> DeclarationParser<'i> for Face {
         match name.to_ascii_lowercase().as_str() {
             "font-family" => self.family = Some(family(input)?),
             "font-weight" => {
-                let first = weight(input)?;
-                let second = input.try_parse(weight).unwrap_or(first);
+                let first = absolute_weight(input)?;
+                let second = input.try_parse(absolute_weight).unwrap_or(first);
                 self.weight = (first.min(second), first.max(second));
             }
             "font-style" => self.style = word(input, FontStyle::parse)?,
@@ -1752,7 +1752,7 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 one(Set::BackgroundClip(clip)),
             ])
         }
-        "font" => font(input).map(|all| all.map(one).to_vec()),
+        "font" => font(input).map(|all| all.into_iter().map(one).collect()),
         "font-variant" => {
             let mut caps = Caps::Normal;
             let mut ligs: Vec<([u8; 4], u32)> = Vec::new();
@@ -3121,8 +3121,21 @@ fn families(input: &mut Parser) -> Parsed<Rc<[String]>> {
 fn weight(input: &mut Parser) -> Parsed<u16> {
     let named = |name: &str| match name {
         "normal" => Some(400),
-        "bold" | "bolder" => Some(700),
-        "lighter" => Some(300),
+        "bold" => Some(700),
+        "bolder" => Some(BOLDER),
+        "lighter" => Some(LIGHTER),
+        _ => None,
+    };
+    match input.try_parse(|input| word(input, named)) {
+        Ok(weight) => Ok(weight),
+        Err(_) => absolute_weight(input),
+    }
+}
+
+fn absolute_weight(input: &mut Parser) -> Parsed<u16> {
+    let named = |name: &str| match name {
+        "normal" => Some(400),
+        "bold" => Some(700),
         _ => None,
     };
     match input.try_parse(|input| word(input, named)) {
@@ -3176,7 +3189,7 @@ fn line_height(input: &mut Parser) -> Parsed<LineHeight> {
     not_negative(input).map(LineHeight::Is)
 }
 
-fn font(input: &mut Parser) -> Parsed<[Set; 6]> {
+fn font(input: &mut Parser) -> Parsed<Vec<Set>> {
     let (mut style, mut caps, mut bold) = (FontStyle::Normal, Caps::Normal, 400);
     let is_small = |word: &str| (word == "small-caps").then_some(Caps::Small);
     loop {
@@ -3197,10 +3210,19 @@ fn font(input: &mut Parser) -> Parsed<[Set; 6]> {
         Ok(()) => line_height(input)?,
         Err(_) => LineHeight::Normal,
     };
-    Ok([
+    Ok(vec![
         Set::FontStyle(style),
         Set::Caps(caps),
+        Set::FontVariantLigatures(Rc::new([])),
+        Set::FontVariantNumeric(Rc::new([])),
+        Set::FontVariantEastAsian(Rc::new([])),
+        Set::FontVariantPosition(Rc::new([])),
         Set::FontWeight(bold),
+        Set::FontFeatureSettings(Rc::new([])),
+        Set::FontVariationSettings(Rc::new([])),
+        Set::FontKerning(FontKerning::Auto),
+        Set::FontStretch(100.0),
+        Set::FontSizeAdjust(None),
         Set::FontSize(size),
         Set::LineHeight(height),
         Set::FontFamily(families(input)?),

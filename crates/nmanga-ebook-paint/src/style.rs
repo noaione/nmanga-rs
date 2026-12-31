@@ -22,6 +22,9 @@ use crate::vars::Variables;
 /// The size of text that a document does not give.
 pub const MEDIUM: f64 = 16.0;
 const MONOSPACE: f64 = 13.0;
+/// Font weight keywords that depend on the one around them.
+pub const BOLDER: u16 = 0;
+pub const LIGHTER: u16 = u16::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Unit {
@@ -1624,6 +1627,9 @@ impl Style {
 
     fn apply(&mut self, action: &Action, around: &Self, first: &Self) {
         match action {
+            Action::Set(Set::FontWeight(weight)) => {
+                self.font_weight = resolve_weight(*weight, around.font_weight);
+            }
             Action::Set(set) => self.set(set),
             Action::Wide(property, wide) => {
                 let inherit = match wide {
@@ -1947,6 +1953,25 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
         }
     }
     Ok(mode != WritingMode::Horizontal)
+}
+
+/// How heavy text is from `bolder` or `lighter`, with the weight around it.
+fn resolve_weight(weight: u16, around: u16) -> u16 {
+    match weight {
+        BOLDER => match around {
+            ..350 => 400,
+            ..550 => 700,
+            ..=900 => 900,
+            _ => around,
+        },
+        LIGHTER => match around {
+            ..=100 => around,
+            ..550 => 100,
+            ..750 => 400,
+            _ => 700,
+        },
+        weight => weight,
+    }
 }
 
 /// Whether a color is what black ink is on paper, as a book has it that was exported for a press:
@@ -3163,4 +3188,29 @@ fn sizes(document: &Document, at: usize, element: &Element) -> Vec<Declaration> 
         }
     }
     crate::css::declarations(&css)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heavier_and_lighter_follow_the_weight_around_them() {
+        for (weight, bolder, lighter) in [
+            (100, 400, 100),
+            (349, 400, 100),
+            (350, 700, 100),
+            (549, 700, 100),
+            (550, 900, 400),
+            (700, 900, 400),
+            (749, 900, 400),
+            (750, 900, 700),
+            (900, 900, 700),
+            (901, 901, 700),
+            (1000, 1000, 700),
+        ] {
+            assert_eq!(resolve_weight(BOLDER, weight), bolder, "{weight}");
+            assert_eq!(resolve_weight(LIGHTER, weight), lighter, "{weight}");
+        }
+    }
 }
