@@ -68,6 +68,10 @@ struct Entry {
 - The reader reads lines of similar width together, up to 4 in one run of the model, padded to the
   widest line of the batch. Four keeps the wide output rows small enough in memory while staying
   fast.
+- A line box turned past 45 degrees does not say which way its letters run, so the reader reads it
+  both ways up and keeps the surer one. It also takes such a box 1.5 times as long and 0.85 times as
+  thin, because the detector clips the ends of sideways lettering such as chapter banners and keeps
+  their arrows or borders across the line.
 - The five nodes of each GELU (div, erf, add, mul, mul) are fused into one pass, and the last
   linear, its bias and the softmax are fused into `LinearSoftmax`, which does the product, bias and
   softmax per class row without three very wide tensors. A bias that follows a convolution or a
@@ -138,7 +142,9 @@ the fewest lines left over is kept.
    Side Story, Extra Story and Bonus/Extra/Special Chapter are known as two-word labels. Any other word
    that repeats with different numbers becomes a label too.
 3. Try a few layouts, with the title and the page number beside, below or above the label. Keep the one where
-   most entries have one page number, the numbers go up, and few lines are left over.
+   most entries have one page number, the numbers go up, and few lines are left over. A page with sideways
+   headings also tries a column layout, where each heading heads the lines below it and the page numbers
+   share a row further down, leaving out anything above the headings or below the numbers.
 4. Sort by the page number, which also handles columns that are read from right to left.
 
 ## what goes into the book

@@ -98,6 +98,7 @@ pub fn parse(lines: &[Line]) -> Parsed {
                 y,
                 width: line.size[0].max(1.0),
                 height: line.size[1].max(1.0),
+                angle: line.angle,
             })
         })
         .collect();
@@ -110,6 +111,162 @@ pub fn parse(lines: &[Line]) -> Parsed {
     let height = median(work.iter().map(|line| line.height));
     let labels = find_labels(&work);
     let skip_words = skip_rows(&work, &rows);
+    let (mut best_score, mut best_parsed) =
+        parse_rows(&work, &rows, &skip_words, &labels, height, all_end_dots);
+    let has_turned_label = work.iter().enumerate().any(|(at, line)| {
+        labels.contains_key(&at) && line.angle.abs() > std::f32::consts::FRAC_PI_4
+    });
+    if has_turned_label
+        && let Some((score, parsed)) = parse_columns(&work, &labels, height, all_end_dots)
+        && score > best_score
+    {
+        best_score = score;
+        best_parsed = parsed;
+    }
+    let _ = best_score;
+    best_parsed
+}
+
+/// Reads a contents page whose chapters stand in columns under turned headings, with their page
+/// numbers in a row further down.
+fn parse_columns(
+    work: &[WorkLine],
+    labels: &BTreeMap<usize, Anchor>,
+    height: f32,
+    all_end_dots: bool,
+) -> Option<(i64, Parsed)> {
+    struct Column {
+        line: usize,
+        anchor: Anchor,
+        lines: Vec<usize>,
+    }
+    let mut columns: Vec<Column> = labels
+        .iter()
+        .filter(|&(at, _)| work[*at].angle.abs() > std::f32::consts::FRAC_PI_4)
+        .map(|(&at, anchor)| Column {
+            line: at,
+            anchor: anchor.clone(),
+            lines: Vec::new(),
+        })
+        .collect();
+    if columns.len() < 2 {
+        return None;
+    }
+    columns.sort_by(|a, b| work[a.line].x.total_cmp(&work[b.line].x));
+    let anchor_lines: BTreeSet<usize> = columns.iter().map(|column| column.line).collect();
+    let top = columns
+        .iter()
+        .map(|column| work[column.line].y - work[column.line].height / 2.0)
+        .fold(f32::INFINITY, f32::min);
+    // The page numbers that share a row below the columns end the entries; anything further down
+    // is a footer.
+    let mut page_rows: Vec<(f32, usize)> = Vec::new();
+    for (at, line) in work.iter().enumerate() {
+        if anchor_lines.contains(&at) || line.y < top {
+            continue;
+        }
+        let (title, page) = split_page(&line.text);
+        if title.is_empty() && page.is_some() {
+            if let Some(row) = page_rows
+                .iter_mut()
+                .find(|(y, _)| (line.y - *y).abs() <= height)
+            {
+                row.1 += 1;
+                row.0 = (row.0 * (row.1 - 1) as f32 + line.y) / row.1 as f32;
+            } else {
+                page_rows.push((line.y, 1));
+            }
+        }
+    }
+    let page_row = page_rows
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .max_by_key(|(_, count)| *count)
+        .map(|(y, _)| y + height * 2.0);
+    let mut spacing: Vec<f32> = columns
+        .windows(2)
+        .map(|pair| work[pair[1].line].x - work[pair[0].line].x)
+        .filter(|gap| *gap > 0.0)
+        .collect();
+    spacing.sort_by(f32::total_cmp);
+    let reach = if let Some(median) = spacing.get(spacing.len() / 2) {
+        median * 1.5
+    } else {
+        height * 8.0
+    };
+    let mut skipped = Vec::new();
+    let mut leftover = 0usize;
+    for (at, line) in work.iter().enumerate() {
+        if anchor_lines.contains(&at) {
+            continue;
+        }
+        let (title, _) = split_page(&line.text);
+        if skip_heading(&title).is_some() {
+            if !skipped.iter().any(|seen| seen == &title) {
+                skipped.push(title);
+            }
+            continue;
+        }
+        if line.y < top || page_row.is_some_and(|row| line.y > row) {
+            leftover += 1;
+            continue;
+        }
+        let nearest = columns
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (line.x - work[a.line].x)
+                    .abs()
+                    .total_cmp(&(line.x - work[b.line].x).abs())
+            })
+            .map(|(index, column)| (index, (line.x - work[column.line].x).abs()));
+        match nearest {
+            Some((index, distance)) if distance <= reach => columns[index].lines.push(at),
+            _ => leftover += 1,
+        }
+    }
+    let mut raw = Vec::with_capacity(columns.len());
+    for column in columns {
+        let anchor_line = &work[column.line];
+        let mut entry = RawEntry {
+            y: anchor_line.y,
+            kind: Some(column.anchor.kind),
+            titles: Vec::new(),
+            pages: Vec::new(),
+            notes: Vec::new(),
+            span: [f32::INFINITY, f32::NEG_INFINITY],
+        };
+        add_text(
+            &mut entry,
+            anchor_line,
+            &column.anchor.remainder,
+            anchor_line.x + 0.1,
+        );
+        let mut lines = column.lines;
+        lines.sort_by(|&a, &b| {
+            work[a]
+                .y
+                .total_cmp(&work[b].y)
+                .then(work[a].x.total_cmp(&work[b].x))
+        });
+        for line in lines {
+            add_text(&mut entry, &work[line], &work[line].text, work[line].x);
+        }
+        raw.push(entry);
+    }
+    let entries = resolve(raw, all_end_dots);
+    let score = score(&entries, leftover);
+    Some((score, Parsed { entries, skipped }))
+}
+
+fn parse_rows(
+    work: &[WorkLine],
+    rows: &[Row],
+    skip_words: &[Option<String>],
+    labels: &BTreeMap<usize, Anchor>,
+    height: f32,
+    all_end_dots: bool,
+) -> (i64, Parsed) {
     let mut skipped = Vec::new();
     let mut anchored = Vec::new();
     let mut loose = Vec::new();
@@ -195,14 +352,14 @@ pub fn parse(lines: &[Line]) -> Parsed {
             }
         }
         for ((_, anchor), segment) in anchors.into_iter().zip(segments) {
-            anchored.push(anchored_entry(&work, &segment, anchor));
+            anchored.push(anchored_entry(work, &segment, anchor));
         }
     }
 
     let strategies = [Loose::Below, Loose::Above, Loose::Nearest, Loose::Ignore];
     let mut best: Option<(i64, Parsed)> = None;
     for strategy in strategies {
-        let (entries, leftover) = build(&anchored, &loose, &work, height, strategy, all_end_dots);
+        let (entries, leftover) = build(&anchored, &loose, work, height, strategy, all_end_dots);
         let score = score(&entries, leftover);
         if best
             .as_ref()
@@ -217,7 +374,15 @@ pub fn parse(lines: &[Line]) -> Parsed {
             ));
         }
     }
-    best.map_or_else(Parsed::default, |(_, parsed)| parsed)
+    best.unwrap_or_else(|| {
+        (
+            0,
+            Parsed {
+                entries: Vec::new(),
+                skipped,
+            },
+        )
+    })
 }
 
 /// The lines turned back by `tilt`, around the origin. Translation does not matter to the layouts.
@@ -255,6 +420,7 @@ struct WorkLine {
     y: f32,
     width: f32,
     height: f32,
+    angle: f32,
 }
 
 struct Row {
@@ -417,7 +583,13 @@ fn find_labels(work: &[WorkLine]) -> BTreeMap<usize, Anchor> {
                 .and_then(parse_number_token)
                 .map_or(LabelKind::Missing, LabelKind::Number),
         };
-        let remainder = strip_label_separators(&rest);
+        let mut remainder = strip_label_separators(&rest);
+        if matches!(kind, LabelKind::Extra(_, "Special")) {
+            let lower = remainder.to_ascii_lowercase();
+            if lower == "short story" || lower == "short stories" {
+                remainder.clear();
+            }
+        }
         labels.insert(at, Anchor { kind, remainder });
     }
     // Labels of two words, which are often side stories.
@@ -1125,11 +1297,20 @@ fn resolve(raw: Vec<RawEntry>, all_end_dots: bool) -> Vec<Entry> {
     for (at, entry) in raw.iter().enumerate() {
         let mut parts = entry.titles.clone();
         parts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let joined = parts
-            .into_iter()
-            .map(|(_, _, text)| text)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut joined = String::new();
+        for (_, _, text) in parts {
+            if joined.ends_with('-')
+                && text
+                    .chars()
+                    .next()
+                    .is_some_and(|first| first.is_lowercase())
+            {
+                joined.pop();
+            } else if !joined.is_empty() {
+                joined.push(' ');
+            }
+            joined.push_str(&text);
+        }
         if !joined.trim().is_empty() {
             let (title, was_caps) = clean_title_with(&joined, all_end_dots);
             if was_caps {
@@ -1668,6 +1849,82 @@ mod tests {
         assert_eq!(entries[0].number, Some(n("0.5")));
         assert_eq!(entries[0].title.as_deref(), Some("Manga"));
         assert_eq!(entries[0].printed, Some(291));
+    }
+
+    #[test]
+    fn reads_columns_under_turned_headings() {
+        let turned = |text: &str, x: f32, y: f32, angle: f32| {
+            let mut line = line(text, x, y);
+            line.size = [200.0, 60.0];
+            line.angle = angle;
+            line
+        };
+        let lines = [
+            line("Level 2 ~", 913.0, 256.0),
+            line("Contents", 927.0, 609.0),
+            turned("CHAPTER 40", 626.0, 859.0, 1.567),
+            turned("CHAPTER 39", 829.0, 880.0, 1.496),
+            turned("CHAPTER 36", 1409.0, 888.0, 1.555),
+            turned("CHAPTER 38", 1021.0, 901.0, 1.541),
+            turned("CHAPTER 37", 1214.0, 903.0, 1.542),
+            turned("SPECIAL SHORT STORY", 432.0, 923.0, -1.569),
+            line("Suppres-", 625.0, 1155.0),
+            line("The", 824.0, 1165.0),
+            line("Research", 1016.0, 1176.0),
+            line("The", 1409.0, 1190.0),
+            line("sion", 627.0, 1200.0),
+            line("Dark", 824.0, 1212.0),
+            line("Those", 1215.0, 1233.0),
+            line("Cost", 1410.0, 1235.0),
+            line("Line", 821.0, 1257.0),
+            line("Who", 1212.0, 1278.0),
+            line("of", 1412.0, 1279.0),
+            line("The", 429.0, 1298.0),
+            line("Were", 1215.0, 1323.0),
+            line("Control", 1408.0, 1326.0),
+            line("Right", 433.0, 1341.0),
+            line("Saved", 1212.0, 1368.0),
+            line("Cat for", 431.0, 1387.0),
+            line("the Job", 431.0, 1432.0),
+            line("035", 1212.0, 2045.0),
+            line("003", 1408.0, 2046.0),
+            line("156", 433.0, 2046.0),
+            line("065", 1017.0, 2046.0),
+            line("095", 821.0, 2046.0),
+            line("125", 627.0, 2046.0),
+            line(
+                "Chillin' in Another World with Level 2 Super Cheat Powers",
+                934.0,
+                2426.0,
+            ),
+        ];
+        let parsed = parse(&lines);
+        let entries: Vec<_> = parsed
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.number.unwrap().to_string(),
+                    entry.title.as_deref().unwrap_or_default().to_owned(),
+                    entry.printed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("36".to_owned(), "The Cost of Control".to_owned(), Some(3)),
+                ("37".to_owned(), "Those Who Were Saved".to_owned(), Some(35)),
+                ("38".to_owned(), "Research".to_owned(), Some(65)),
+                ("39".to_owned(), "The Dark Line".to_owned(), Some(95)),
+                ("40".to_owned(), "Suppression".to_owned(), Some(125)),
+                (
+                    "40.5".to_owned(),
+                    "The Right Cat for the Job".to_owned(),
+                    Some(156),
+                ),
+            ]
+        );
     }
 
     #[test]

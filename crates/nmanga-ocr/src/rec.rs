@@ -16,6 +16,12 @@ const HEIGHT: usize = 48;
 const WIDEST: usize = 3200;
 /// How many lines are read in one run of the model.
 const MAX_BATCH: usize = 4;
+/// For a turned box, how much longer its line is taken to be than the box, because the detector
+/// clips the ends of sideways lettering such as a vertical chapter heading.
+const TURNED_LONGER: f32 = 1.5;
+/// For a turned box, how much thinner its line is taken across the letters, to leave out the
+/// banner or arrow around them.
+const TURNED_THINNER: f32 = 0.85;
 
 /// The reader model that the user points to.
 #[derive(Debug)]
@@ -67,29 +73,40 @@ impl Reader {
     ) -> Result<Vec<Option<Line>>, OcrError> {
         image.check()?;
         let mut results: Vec<Option<Line>> = vec![None; boxes.len()];
-        let mut work: Vec<(usize, usize, &TextBox)> = boxes
-            .iter()
-            .enumerate()
-            .filter_map(|(at, text_box)| {
-                if text_box.size[0] <= 0.0 || text_box.size[1] <= 0.0 {
-                    return None;
-                }
-                let width = ((text_box.size[0] / text_box.size[1]) * HEIGHT as f32)
-                    .round()
-                    .clamp(1.0, WIDEST as f32) as usize;
-                Some((at, width, text_box))
-            })
-            .collect();
-        work.sort_by_key(|&(at, width, _)| (width, at));
+        let mut work: Vec<(usize, usize, &TextBox, bool)> = Vec::new();
+        for (at, text_box) in boxes.iter().enumerate() {
+            if text_box.size[0] <= 0.0 || text_box.size[1] <= 0.0 {
+                continue;
+            }
+            let turned = text_box.angle.abs() > std::f32::consts::FRAC_PI_4;
+            let (longer, thinner) = if turned {
+                (TURNED_LONGER, TURNED_THINNER)
+            } else {
+                (1.0, 1.0)
+            };
+            let width = ((text_box.size[0] * longer / (text_box.size[1] * thinner)) * HEIGHT as f32)
+                .round()
+                .clamp(1.0, WIDEST as f32) as usize;
+            work.push((at, width, text_box, false));
+            if turned {
+                // The angle of a turned box does not say which way the letters run.
+                work.push((at, width, text_box, true));
+            }
+        }
+        work.sort_by_key(|&(at, width, _, flipped)| (width, at, flipped));
         let classes = self.keys.len() + 2;
         for chunk in work.chunks(MAX_BATCH) {
             let batch = chunk.len();
-            let width = chunk.iter().map(|&(_, width, _)| width).max().unwrap_or(1);
+            let width = chunk
+                .iter()
+                .map(|&(_, width, _, _)| width)
+                .max()
+                .unwrap_or(1);
             let mut data = vec![0f32; batch * 3 * HEIGHT * width];
             data.par_chunks_mut(3 * HEIGHT * width)
                 .zip(chunk.par_iter())
-                .for_each(|(out, &(_, line_width, text_box))| {
-                    crop_into(image, text_box, line_width, width, out);
+                .for_each(|(out, &(_, line_width, text_box, flipped))| {
+                    crop_into(image, text_box, line_width, width, flipped, out);
                 });
             let output = self.model.run(Value::Float(FloatTensor {
                 shape: vec![batch, 3, HEIGHT, width],
@@ -110,11 +127,15 @@ impl Reader {
                 )));
             }
             let steps = tensor.shape[1];
-            for (at, &(original, _, text_box)) in chunk.iter().enumerate() {
+            for (at, &(original, _, text_box, _)) in chunk.iter().enumerate() {
                 let start = at * steps * classes;
                 let probabilities = &tensor.data[start..start + steps * classes];
                 let (text, confidence) = decode(probabilities, steps, classes, &self.keys);
-                if !text.is_empty() {
+                if !text.is_empty()
+                    && results[original]
+                        .as_ref()
+                        .is_none_or(|line| confidence > line.confidence)
+                {
                     results[original] = Some(Line {
                         text,
                         confidence,
@@ -163,12 +184,31 @@ fn decode(probabilities: &[f32], steps: usize, classes: usize, keys: &[&str]) ->
 
 /// Crops the tilted box from the page, straightens it, resizes it to 48 pixels high, and makes
 /// the normalized BGR planes of the reader in `out`, which has room for `stride` pixels in each
-/// row. What is past the line stays zero, as padding.
-fn crop_into(image: &Image<'_>, text_box: &TextBox, width: usize, stride: usize, out: &mut [f32]) {
+/// row. What is past the line stays zero, as padding. A turned box is widened along its letters
+/// and thinned across them, and `flipped` reads it the other way up.
+fn crop_into(
+    image: &Image<'_>,
+    text_box: &TextBox,
+    width: usize,
+    stride: usize,
+    flipped: bool,
+    out: &mut [f32],
+) {
     let (original_w, original_h) = (image.width as usize, image.height as usize);
-    let (sin, cos) = text_box.angle.sin_cos();
-    let half_w = text_box.size[0] / 2.0;
-    let half_h = text_box.size[1] / 2.0;
+    let turned = text_box.angle.abs() > std::f32::consts::FRAC_PI_4;
+    let angle = if flipped {
+        text_box.angle + std::f32::consts::PI
+    } else {
+        text_box.angle
+    };
+    let (sin, cos) = angle.sin_cos();
+    let (longer, thinner) = if turned {
+        (TURNED_LONGER, TURNED_THINNER)
+    } else {
+        (1.0, 1.0)
+    };
+    let half_w = text_box.size[0] * longer / 2.0;
+    let half_h = text_box.size[1] * thinner / 2.0;
     let plane = HEIGHT * stride;
     for (channel, plane) in out.chunks_mut(plane).enumerate() {
         let source_channel = 2 - channel;
