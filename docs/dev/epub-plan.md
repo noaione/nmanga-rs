@@ -532,7 +532,7 @@ at `pages/side-00.png` and the ones after it, as numbers do not say who is right
 - A new page is a new line in the JSON file: a name, its CSS and what is in `<body>`. `QQ` is a picture with four
   colors, `TT` a small tile and `SV` an SVG. One thing for each page is best, as one that is refused hides the rest.
 - The pages use fonts of macOS, so the numbers are only worth something there.
-- Both draw with 300 DPI. If they do not, the one that is resized looks blurry, though it is not.
+- Both draw with 300 DPI. A page whose images do not have that size has its size listed as wrong.
 - Chrome on a Mac makes letters bolder than the font says. The pages turn that off with `-webkit-font-smoothing`. With
   that, both have the same amount of black, to 0.3 percent.
 

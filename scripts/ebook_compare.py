@@ -193,6 +193,16 @@ def words_off(text, chrome):
     return off
 
 
+def size_off(*paths):
+    """What is wrong with the sizes of the images, if they are not the same as the first."""
+    expected = Image.open(paths[0]).size
+    for path in paths[1:]:
+        found = Image.open(path).size
+        if found != expected:
+            return f"size {found[0]}x{found[1]}, Chrome {expected[0]}x{expected[1]}"
+    return None
+
+
 def pixels_off(*paths):
     """How many CSS pixels are clearly not the same. The sides of letters never are, so both are blurred first."""
     images = [Image.open(path).convert("RGB").resize((WIDTH, HEIGHT), Image.BOX) for path in paths]
@@ -205,15 +215,26 @@ def side_by_side(names, folder, number):
     sheet = Image.new("RGB", (2 * width + 10, len(names) * (height + 40)), "#999")
     write = ImageDraw.Draw(sheet)
     for row, name in enumerate(names):
+        sizes = []
+        for side in ("chrome", "ours"):
+            path = folder / side / f"{name}.png"
+            sizes.append(Image.open(path).size if path.exists() else None)
+        note = ""
+        if sizes[0] and sizes[1] and sizes[0] != sizes[1]:
+            note = f" (Chrome {sizes[0][0]}x{sizes[0][1]}, ours {sizes[1][0]}x{sizes[1][1]})"
         write.text(
-            (6, row * (height + 40) + 8), f"{name}: Chrome on the left, ours on the right", fill="black", font_size=22
+            (6, row * (height + 40) + 8),
+            f"{name}: Chrome on the left, ours on the right{note}",
+            fill="black",
+            font_size=22,
         )
         for column, side in enumerate(("chrome", "ours")):
             path = folder / side / f"{name}.png"
             if path.exists():
                 image = Image.open(path).convert("RGB")
-                # Only a page that is one image has another size.
-                image = image if abs(image.width - width) < 3 else image.resize((width, height))
+                # A wrong size stays visible: smaller images are not scaled up, larger ones only fit.
+                if image.width > width or image.height > height:
+                    image.thumbnail((width, height))
                 sheet.paste(image, (column * (width + 10), row * (height + 40) + 40))
     sheet.save(folder / f"side-{number}.png")
 
@@ -240,8 +261,14 @@ def pages(args):
             text, error = "", "HANGS"
         if error:
             return path.stem, float("inf"), [error]
-        pixels = pixels_off(folder / "chrome" / f"{path.stem}.png", folder / "ours" / f"{path.stem}.png")
-        return path.stem, pixels, words_off(text, theirs[path.stem])
+        chrome = folder / "chrome" / f"{path.stem}.png"
+        ours = folder / "ours" / f"{path.stem}.png"
+        off = words_off(text, theirs[path.stem])
+        size = size_off(chrome, ours)
+        if size:
+            off.insert(0, size)
+        pixels = pixels_off(chrome, ours)
+        return path.stem, pixels, off
 
     with ThreadPoolExecutor(THREADS) as pool:
         found = sorted(pool.map(compare, paths), key=lambda one: (-one[1], -len(one[2])))
