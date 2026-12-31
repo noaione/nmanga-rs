@@ -12,7 +12,7 @@ use std::sync::Arc;
 use flpdf::{ObjectHandle, ObjectRef};
 use fontdb::{Database, FaceInfo, ID, Source, Stretch, Style, Weight};
 use hayro::hayro_interpret::font::{FontData, FontQuery};
-use nmanga_core::fonts::{Families, JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL};
+use nmanga_fonts::{Families, JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL};
 
 use super::{PdfError, PdfFile, number};
 

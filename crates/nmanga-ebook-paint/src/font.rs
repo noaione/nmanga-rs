@@ -9,7 +9,7 @@ use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use harfrust::font::metrics::LineBox;
 use harfrust::font::variation::Variation;
 use harfrust::{Buffer, Direction, Feature, Font, GlyphId, ShapeOptions, ShaperFont, Tag, shape};
-use nmanga_core::fonts::{JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL, of_language};
+use nmanga_fonts::{JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL, of_language};
 use usvg::{FontData, FontFamily, FontKey, FontResolver};
 use vello_cpu::kurbo::BezPath;
 

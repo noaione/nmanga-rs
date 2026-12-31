@@ -5,6 +5,7 @@ members = [
     "crates/nmanga-core",
     "crates/nmanga-ebook",
     "crates/nmanga-ebook-paint",
+    "crates/nmanga-fonts",
     "crates/nmanga-gui",
     "crates/nmanga-image",
     "crates/nmanga-infer",
@@ -27,6 +28,7 @@ publish = false
 nmanga-core = { path = "crates/nmanga-core" }
 nmanga-ebook = { path = "crates/nmanga-ebook" }
 nmanga-ebook-paint = { path = "crates/nmanga-ebook-paint" }
+nmanga-fonts = { path = "crates/nmanga-fonts" }
 nmanga-gui = { path = "crates/nmanga-gui" }
 nmanga-image = { path = "crates/nmanga-image" }
 nmanga-infer = { path = "crates/nmanga-infer" }
@@ -203,13 +205,13 @@ jiff = "1.1.1"
 regex = "1.13.1"
 roxmltree = "0.21.3"
 serde = "1.0.230"
-serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_json = { version = "1.0.158", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 
 ## Error handling
 # Without tracing, which nothing here uses
 color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }
-thiserror = "2.0.27"
+thiserror = "2.0.28"
 
 [profile.release]
 opt-level = 3

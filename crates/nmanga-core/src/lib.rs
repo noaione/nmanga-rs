@@ -10,7 +10,6 @@ pub mod cancel;
 pub mod chapters;
 pub mod config;
 pub mod export;
-pub mod fonts;
 pub mod naming;
 pub mod number;
 pub mod release;
