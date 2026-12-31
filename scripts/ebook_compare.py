@@ -271,6 +271,11 @@ def break_pages():
     lines = "The international communication of extraordinary circumstances. " * 5
     return {
         "background": (box + "background:QQ 0 0/90px} .x p{background:#fff}", boxes),
+        "border-image": (".x{border:12px solid;border-image:TT 4 round;padding:9px;margin:14px}", boxes),
+        "border-image-clone": (
+            ".x{border:12px solid;border-image:TT 4 round;padding:9px;margin:14px;box-decoration-break:clone}",
+            boxes,
+        ),
         "clone": (box + "box-decoration-break:clone}", boxes),
         "inset": (".x{box-shadow:inset 0 0 0 6px red;margin:14px;padding:10px}", boxes),
         "outline": (".x{outline:4px solid red;margin:14px}", boxes),
@@ -344,6 +349,10 @@ def extreme_pages():
         "stroke": ("p{-webkit-text-stroke:1e6px red}", "<p>x</p>"),
         "tile-tiny": ("div{background:TT 0 0/.01px;height:150px}", "<div></div>"),
         "tile-zero": ("div{background:TT 0 0/0;height:150px}", "<div></div>"),
+        "border-image-tiny": ("div{border:9px solid;border-image:TT 4/.01px repeat;height:90px}", "<div></div>"),
+        "border-image-many": ("div{border:9px solid;border-image:TT 4/.5px round;height:90px}", "<div></div>"),
+        "border-image-huge": ("div{border:9px solid;border-image:TT 1e9 fill/1e9px/1e9px;height:9px}", "<div></div>"),
+        "border-image-thin": ("div{border:9px solid;border-image:TT .01 fill/1e-9px repeat;height:9px}", "<div></div>"),
         "radius": (
             "div{overflow:hidden;border-radius:1e9px;height:9px}",
             many(60, "<div>", "") + "x" + many(60, "</div>", ""),
