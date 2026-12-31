@@ -17,8 +17,8 @@ use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContex
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
 use crate::style::{
-    BgBox, BgImage, BgSize, BorderStyle, Length, LineStyle, ListStyle, Repeat, Style, Transform,
-    Visibility, WritingMode, px,
+    BgBox, BgImage, BgSize, BorderStyle, Color, GradientKind, Length, LineStyle, ListStyle, Repeat,
+    Style, Transform, Visibility, WritingMode, px,
 };
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
@@ -55,8 +55,8 @@ enum What<'a> {
     Fill(Area, [u8; 4]),
     Shape(BezPath, [u8; 4]),
     /// The colors in the box, inside of the shape. It can be there again and again along its sides, each as
-    /// far from the one before.
-    Tiles(BezPath, Area, [Option<f64>; 2], Gradient),
+    /// far from the one before, with an optional extra transform (for elliptical radial gradients).
+    Tiles(BezPath, Area, [Option<f64>; 2], Gradient, Affine),
     /// A raster image tiled inside of the shape.
     BgPicture(BezPath, Area, [Option<f64>; 2], usize),
     /// A rounded box shadow (`blur` is the CSS blur radius, `inset` clips inside the box).
@@ -431,17 +431,65 @@ fn tiles<'a, 'b>(
         let tile = Area::new(x, y, x + width, y + height);
         match image {
             BgImage::Gradient(image) => {
-                let ([from, to], stops) = image.along((width, height));
-                let stops: Vec<ColorStop> = stops
-                    .into_iter()
-                    .map(|(at, color)| (at as f32, paint(style.rgba(color))).into())
-                    .collect();
-                let gradient = Gradient::new_linear((x + from.0, y + from.1), (x + to.0, y + to.1));
+                let to_stops = |stops: Vec<(f64, Color)>| -> Vec<ColorStop> {
+                    stops
+                        .into_iter()
+                        .map(|(at, color)| (at as f32, paint(style.rgba(color))).into())
+                        .collect()
+                };
+                let (mut gradient, xform) = match image.kind {
+                    GradientKind::Linear(_) => {
+                        let ([from, to], stops) = image.along((width, height));
+                        let stops = to_stops(stops);
+                        (
+                            Gradient::new_linear((x + from.0, y + from.1), (x + to.0, y + to.1))
+                                .with_stops(&*stops),
+                            Affine::IDENTITY,
+                        )
+                    }
+                    GradientKind::Radial { .. } => {
+                        let ((cx, cy), (rx, ry), from, to, stops) = image.radial((width, height));
+                        let (center_x, center_y) = (x + cx, y + cy);
+                        let g = if image.repeat {
+                            let stops = to_stops(stops);
+                            Gradient::new_two_point_radial(
+                                (center_x, center_y),
+                                from.max(0.0) as f32,
+                                (center_x, center_y),
+                                to.max(0.001) as f32,
+                            )
+                            .with_stops(&*stops)
+                        } else {
+                            let stops = to_stops(stops);
+                            Gradient::new_radial((center_x, center_y), to.max(0.001) as f32)
+                                .with_stops(&*stops)
+                        };
+                        let xform = if (ry - rx).abs() > 1e-4 {
+                            Affine::translate((center_x, center_y))
+                                * Affine::scale_non_uniform(1.0, ry / rx)
+                                * Affine::translate((-center_x, -center_y))
+                        } else {
+                            Affine::IDENTITY
+                        };
+                        (g, xform)
+                    }
+                    GradientKind::Conic { .. } => {
+                        let ((cx, cy), (start, end), stops) = image.conic((width, height));
+                        let stops = to_stops(stops);
+                        let g = Gradient::new_sweep((x + cx, y + cy), start as f32, end as f32)
+                            .with_stops(&*stops);
+                        (g, Affine::IDENTITY)
+                    }
+                };
+                if image.repeat {
+                    gradient = gradient.with_extend(Extend::Repeat);
+                }
                 Some(What::Tiles(
                     shape.clone(),
                     tile,
                     [step_x, step_y],
-                    gradient.with_stops(&*stops),
+                    gradient,
+                    xform,
                 ))
             }
             BgImage::Url { .. } => {
@@ -1500,10 +1548,18 @@ fn render_ops(
                 context.set_paint(paint(*color));
                 context.fill_path(path);
             }
-            What::Tiles(shape, tile, repeat, gradient) => {
+            What::Tiles(shape, tile, repeat, gradient, xform) => {
                 context.push_clip_path(shape);
                 let inside = shape.bounding_box();
-                render_tiles(context, inside, *tile, *repeat, gradient, view * op.place)?;
+                render_tiles(
+                    context,
+                    inside,
+                    *tile,
+                    *repeat,
+                    gradient,
+                    *xform,
+                    view * op.place,
+                )?;
                 context.pop_clip();
             }
             What::BgPicture(shape, tile, repeat, idx) => {
@@ -1619,6 +1675,7 @@ fn render_tiles(
     tile: Area,
     [along, down]: [Option<f64>; 2],
     gradient: &Gradient,
+    xform: Affine,
     place: Affine,
 ) -> Result<(), PaintError> {
     if place.determinant() == 0.0 {
@@ -1666,7 +1723,7 @@ fn render_tiles(
                 x as f64 * along.unwrap_or_default(),
                 y as f64 * down.unwrap_or_default(),
             );
-            context.set_paint_transform(Affine::translate(by));
+            context.set_paint_transform(Affine::translate(by) * xform);
             context.fill_rect(&whole(tile + kurbo::Vec2::from(by)));
         }
     }

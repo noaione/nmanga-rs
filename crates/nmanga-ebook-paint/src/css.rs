@@ -19,13 +19,14 @@ use crate::doc::{Document, Element};
 use crate::style::{
     Auto, BgBox, BgImage, BgSize, BorderStyle, BoxDecorationBreak, BoxSizing, Break, Caps,
     CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis, Float,
-    FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient, HangingPunctuation,
-    Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
-    Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyAlign, RubyMerge,
-    RubyOverhang, RubyPosition, Say, Set, Shadow, Shape, ShapeOutside, SkipInk, TabSize,
-    TableLayout, TextAlign, TextAutospace, TextCombine, TextDirection, TextOrientation,
-    TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
-    UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient, GradientKind,
+    HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace,
+    ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, RadialSize,
+    Repeat, RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow, Shape,
+    ShapeOutside, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace, TextCombine,
+    TextDirection, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle,
+    Thickness, Toward, Transform, UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -3438,18 +3439,133 @@ fn bg_repeat(input: &mut Parser) -> Parsed<[Repeat; 2]> {
 }
 
 fn gradient(input: &mut Parser) -> Parsed<Gradient> {
-    input.expect_function_matching("linear-gradient")?;
+    let name = input.expect_function()?.to_ascii_lowercase();
+    let (kind_tag, repeat) = match name.as_str() {
+        "linear-gradient" => (0u8, false),
+        "repeating-linear-gradient" => (0, true),
+        "radial-gradient" => (1, false),
+        "repeating-radial-gradient" => (1, true),
+        "conic-gradient" => (2, false),
+        "repeating-conic-gradient" => (2, true),
+        _ => return Err(input.new_error_for_next_token()),
+    };
     input.parse_nested_block(|input| {
-        let to = input.try_parse(|input| {
-            let to = toward(input)?;
-            input.expect_comma()?;
-            Ok::<_, ParseError<()>>(to)
-        });
+        let half = Length {
+            value: 0.5,
+            unit: Unit::Percent,
+        };
+        let kind = match kind_tag {
+            0 => {
+                let to = input.try_parse(|input| {
+                    let to = toward(input)?;
+                    input.expect_comma()?;
+                    Ok::<_, ParseError<()>>(to)
+                });
+                GradientKind::Linear(to.unwrap_or(Toward::Side(0.0, 1.0)))
+            }
+            1 => {
+                let prelude = input.try_parse(|input| {
+                    let mut circle = None;
+                    let mut size = None;
+                    let mut explicit = None;
+                    let mut at = None;
+                    loop {
+                        if circle.is_none() {
+                            if input
+                                .try_parse(|i| i.expect_ident_matching("circle"))
+                                .is_ok()
+                            {
+                                circle = Some(true);
+                                continue;
+                            }
+                            if input
+                                .try_parse(|i| i.expect_ident_matching("ellipse"))
+                                .is_ok()
+                            {
+                                circle = Some(false);
+                                continue;
+                            }
+                        }
+                        if size.is_none() && explicit.is_none() {
+                            if let Ok(found) = input.try_parse(|i| {
+                                word(i, |w| match w {
+                                    "closest-side" => Some(RadialSize::ClosestSide),
+                                    "farthest-side" => Some(RadialSize::FarthestSide),
+                                    "closest-corner" => Some(RadialSize::ClosestCorner),
+                                    "farthest-corner" => Some(RadialSize::FarthestCorner),
+                                    _ => None,
+                                })
+                            }) {
+                                size = Some(found);
+                                continue;
+                            }
+                            if let Ok(l1) = input.try_parse(length) {
+                                let l2 = input.try_parse(length).ok();
+                                explicit = Some([l1, l2.unwrap_or(l1)]);
+                                if circle.is_none() {
+                                    circle = Some(l2.is_none());
+                                }
+                                continue;
+                            }
+                        }
+                        if at.is_none()
+                            && input.try_parse(|i| i.expect_ident_matching("at")).is_ok()
+                        {
+                            at = Some(position(input)?);
+                            continue;
+                        }
+                        break;
+                    }
+                    input.expect_comma()?;
+                    Ok::<_, ParseError<()>>((
+                        circle.unwrap_or(false),
+                        size.unwrap_or(RadialSize::FarthestCorner),
+                        at.unwrap_or([half, half]),
+                        explicit,
+                    ))
+                });
+                let (circle, size, at, explicit) =
+                    prelude.unwrap_or((false, RadialSize::FarthestCorner, [half, half], None));
+                GradientKind::Radial {
+                    circle,
+                    size,
+                    at,
+                    explicit,
+                }
+            }
+            _ => {
+                let prelude = input.try_parse(|input| {
+                    let mut from = 0.0;
+                    let mut at = [half, half];
+                    if input.try_parse(|i| i.expect_ident_matching("from")).is_ok() {
+                        from = angle(input)?;
+                    }
+                    if input.try_parse(|i| i.expect_ident_matching("at")).is_ok() {
+                        at = position(input)?;
+                    }
+                    input.expect_comma()?;
+                    Ok::<_, ParseError<()>>((from, at))
+                });
+                let (from, at) = prelude.unwrap_or((0.0, [half, half]));
+                GradientKind::Conic { from, at }
+            }
+        };
+        let stop_pos = |input: &mut Parser| -> Parsed<Length> {
+            if kind_tag == 2
+                && let Ok(rad) = input.try_parse(angle)
+            {
+                return Ok(Length {
+                    value: rad / std::f64::consts::TAU,
+                    unit: Unit::Percent,
+                });
+            }
+            length(input)
+        };
         // Each color has up to two places, between which nothing changes.
         let stops = input.parse_comma_separated(|input| {
             let color = color(input)?;
-            let first = input.try_parse(length).ok();
-            let second = input.try_parse(length).ok();
+            let first = input.try_parse(stop_pos).ok();
+            let second = input.try_parse(stop_pos).ok();
             let second = second.map(|place| (color, Some(place)));
             Ok::<_, ParseError<()>>([Some((color, first)), second])
         })?;
@@ -3458,7 +3574,8 @@ fn gradient(input: &mut Parser) -> Parsed<Gradient> {
             return Err(input.new_error_for_next_token());
         }
         Ok(Gradient {
-            to: to.unwrap_or(Toward::Side(0.0, 1.0)),
+            kind,
+            repeat,
             stops,
         })
     })

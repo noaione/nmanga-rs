@@ -382,23 +382,13 @@ fn a_page_says_what_it_cannot_draw() {
             "text that goes another way and is not in a line in <p>",
         ),
         (
-            "p { background-image: radial-gradient(red, blue) }",
-            "<p/>",
-            "`background-image: radial-gradient(red, blue)`",
-        ),
-        (
             "div { width: 99px; height: 99px; background-image: linear-gradient(red, blue); \
              background-size: 0.1px 0.1px }",
             "<div/>",
             "a gradient that is there so often",
         ),
         (
-            "body { writing-mode: vertical-rl } p { background: linear-gradient(red, blue) }",
-            "<p/>",
-            "`linear-gradient` behind vertical text in <p>",
-        ),
-        (
-            "p::first-letter { rotate: 3deg }",
+            "p::first-letter { filter: blur(2px) }",
             "<p>x</p>",
             "in `::first-letter` of <p>",
         ),

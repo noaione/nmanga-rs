@@ -668,11 +668,37 @@ impl Compute for VerticalAlign {
     }
 }
 
-/// A `linear-gradient`: where it goes to, and its colors with their places.
+/// A `linear-gradient`, `radial-gradient`, or `conic-gradient` (optionally repeating).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gradient {
-    pub to: Toward,
+    pub kind: GradientKind,
+    pub repeat: bool,
     pub stops: Vec<(Color, Auto)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientKind {
+    Linear(Toward),
+    Radial {
+        circle: bool,
+        size: RadialSize,
+        at: [Length; 2],
+        /// Explicit `<length>` (for circle) or `<length-percentage>{2}` (for ellipse).
+        explicit: Option<[Length; 2]>,
+    },
+    Conic {
+        /// Clockwise from top (12 o'clock), in radians.
+        from: f64,
+        at: [Length; 2],
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadialSize {
+    FarthestCorner,
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -686,10 +712,56 @@ pub enum Toward {
 /// Each color, and where it is from 0 to 1.
 type Stops = Vec<(f64, Color)>;
 
+fn resolve_stops(stops: &[(Color, Auto)], length: f64, repeat: bool) -> (f64, f64, Stops) {
+    let mut places: Vec<_> = stops
+        .iter()
+        .map(|one| one.1.map(|at| at.of(length)))
+        .collect();
+    if let Some(first) = places.first_mut() {
+        first.get_or_insert(0.0);
+    }
+    if let Some(last) = places.last_mut() {
+        last.get_or_insert(length);
+    }
+    let mut most = f64::MIN;
+    for place in places.iter_mut().flatten() {
+        most = most.max(*place);
+        *place = most;
+    }
+    let mut before = 0.0;
+    let mut all = Vec::with_capacity(places.len());
+    for (at, (place, (color, _))) in places.iter().zip(stops).enumerate() {
+        let next = places[at..]
+            .iter()
+            .enumerate()
+            .find_map(|(by, one)| Some((by, (*one)?)));
+        let (by, next) = next.unwrap_or((0, before));
+        before = place.unwrap_or(before + (next - before) / (by as f64 + 1.0));
+        all.push((before, *color));
+    }
+    let (from, to) = if repeat {
+        let f = all.first().map_or(0.0, |one| one.0);
+        let t = before;
+        (f, if (t - f).abs() < 1e-6 { f + 1.0 } else { t })
+    } else {
+        let f = all.first().map_or(0.0, |one| one.0.min(0.0));
+        let t = before.max(length);
+        (f, if (t - f).abs() < 1e-6 { f + 1.0 } else { t })
+    };
+    for (place, _) in &mut all {
+        *place = (*place - from) / (to - from);
+    }
+    (from, to, all)
+}
+
 impl Gradient {
-    /// Where it starts and ends in a box of this size, and the color at each part of the way.
+    /// Where a linear gradient starts and ends in a box of this size, and its normalized color stops.
     pub fn along(&self, (width, height): (f64, f64)) -> ([(f64, f64); 2], Stops) {
-        let (x, y) = match self.to {
+        let to = match self.kind {
+            GradientKind::Linear(to) => to,
+            _ => Toward::Side(0.0, 1.0),
+        };
+        let (x, y) = match to {
             Toward::Angle(angle) => (angle.sin(), -angle.cos()),
             // Its middle goes through the other two corners.
             Toward::Side(x, y) => {
@@ -698,45 +770,81 @@ impl Gradient {
             }
         };
         let length = (width * x).abs() + (height * y).abs();
-        let mut places: Vec<_> = self
-            .stops
-            .iter()
-            .map(|one| one.1.map(|at| at.of(length)))
-            .collect();
-        if let Some(first) = places.first_mut() {
-            first.get_or_insert(0.0);
-        }
-        if let Some(last) = places.last_mut() {
-            last.get_or_insert(length);
-        }
-        // None is before the one that it comes after.
-        let mut most = f64::MIN;
-        for place in places.iter_mut().flatten() {
-            most = most.max(*place);
-            *place = most;
-        }
-        let mut before = 0.0;
-        let mut all = Vec::with_capacity(places.len());
-        for (at, (place, (color, _))) in places.iter().zip(&self.stops).enumerate() {
-            // Those without a place are as far from each other.
-            let next = places[at..]
-                .iter()
-                .enumerate()
-                .find_map(|(by, one)| Some((by, (*one)?)));
-            let (by, next) = next.unwrap_or((0, before));
-            before = place.unwrap_or(before + (next - before) / (by as f64 + 1.0));
-            all.push((before, *color));
-        }
-        let from = all.first().map_or(0.0, |one| one.0.min(0.0));
-        let to = before.max(length);
-        for (place, _) in &mut all {
-            *place = (*place - from) / (to - from);
-        }
+        let (from, to, all) = resolve_stops(&self.stops, length, self.repeat);
         let point = |at: f64| {
             let at = at - length / 2.0;
             (width / 2.0 + x * at, height / 2.0 + y * at)
         };
         ([point(from), point(to)], all)
+    }
+
+    /// Center, radius `(rx, ry)`, and `(start, end, stops)` for a radial gradient.
+    pub fn radial(&self, (width, height): (f64, f64)) -> ((f64, f64), (f64, f64), f64, f64, Stops) {
+        let GradientKind::Radial {
+            circle,
+            size,
+            at,
+            explicit,
+        } = self.kind
+        else {
+            return ((0.0, 0.0), (1.0, 1.0), 0.0, 1.0, Vec::new());
+        };
+        let (cx, cy) = (at[0].of(width), at[1].of(height));
+        let (rx, ry) = if let Some([rw, rh]) = explicit {
+            let rx = rw.of(width).max(0.001);
+            let ry = if circle { rx } else { rh.of(height).max(0.001) };
+            (rx, ry)
+        } else {
+            let (dx0, dx1) = (cx.abs(), (width - cx).abs());
+            let (dy0, dy1) = (cy.abs(), (height - cy).abs());
+            let min_dx = dx0.min(dx1);
+            let max_dx = dx0.max(dx1);
+            let min_dy = dy0.min(dy1);
+            let max_dy = dy0.max(dy1);
+            let (rx, ry) = match (circle, size) {
+                (true, RadialSize::ClosestSide) => {
+                    let r = min_dx.min(min_dy);
+                    (r, r)
+                }
+                (true, RadialSize::FarthestSide) => {
+                    let r = max_dx.max(max_dy);
+                    (r, r)
+                }
+                (true, RadialSize::ClosestCorner) => {
+                    let r = min_dx.hypot(min_dy);
+                    (r, r)
+                }
+                (true, RadialSize::FarthestCorner) => {
+                    let r = max_dx.hypot(max_dy);
+                    (r, r)
+                }
+                (false, RadialSize::ClosestSide) => (min_dx, min_dy),
+                (false, RadialSize::FarthestSide) => (max_dx, max_dy),
+                (false, RadialSize::ClosestCorner) => {
+                    let s = std::f64::consts::SQRT_2;
+                    (min_dx * s, min_dy * s)
+                }
+                (false, RadialSize::FarthestCorner) => {
+                    let s = std::f64::consts::SQRT_2;
+                    (max_dx * s, max_dy * s)
+                }
+            };
+            (rx.max(0.001), ry.max(0.001))
+        };
+        let (from, to, all) = resolve_stops(&self.stops, rx, self.repeat);
+        ((cx, cy), (rx, ry), from, to, all)
+    }
+
+    /// Center, `(start_rad, end_rad)`, and stops for a conic gradient.
+    pub fn conic(&self, (width, height): (f64, f64)) -> ((f64, f64), (f64, f64), Stops) {
+        let GradientKind::Conic { from, at } = self.kind else {
+            return ((0.0, 0.0), (0.0, std::f64::consts::TAU), Vec::new());
+        };
+        let (cx, cy) = (at[0].of(width), at[1].of(height));
+        let (s, e, all) = resolve_stops(&self.stops, 1.0, self.repeat);
+        let base = from - std::f64::consts::FRAC_PI_2;
+        let tau = std::f64::consts::TAU;
+        ((cx, cy), (base + s * tau, base + e * tau), all)
     }
 }
 
@@ -744,6 +852,16 @@ impl Compute for Gradient {
     fn compute(&mut self, units: &Units) {
         for (_, place) in &mut self.stops {
             place.compute(units);
+        }
+        match &mut self.kind {
+            GradientKind::Linear(_) => {}
+            GradientKind::Radial { at, explicit, .. } => {
+                at.compute(units);
+                explicit.compute(units);
+            }
+            GradientKind::Conic { at, .. } => {
+                at.compute(units);
+            }
         }
     }
 }
@@ -1555,16 +1673,6 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
             }
         }
         if style.is_vertical() {
-            if style
-                .background_image
-                .iter()
-                .any(|one| matches!(one, BgImage::Gradient(_)))
-            {
-                return Err(PaintError::Unsupported {
-                    what: "`linear-gradient` behind vertical text".into(),
-                    element: document.tag(at),
-                });
-            }
             // A line is always from its right to its left, so what is only a part of one is too.
             let is_box = !matches!(
                 style.display,
