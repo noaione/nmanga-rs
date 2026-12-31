@@ -152,6 +152,28 @@ A page is on its own here, so nodes that need all pages do less than in a run:
 | Spread | the selected pages are one picture, or are not any more if the button is lit |
 | Color | the selected pages are in color, or are not any more if the button is lit |
 | Name | gives them the name in the field, such as `Cover` |
+| Read text | finds the lines of text on the large page and draws boxes over them |
+| Fill in chapters | turns the lines of the large page into a table of chapters, when they are a contents page |
+
+When no field is typed into, `C`, `O` and `S` do Start a chapter, Color and Spread for the selected
+pages.
+
+Double-click a page to see it large, with the chapter list next to it. The arrow keys go on to the
+other pages, and select them on the way if you hold Shift. `Z`, or "Actual size", shows the page at
+its own size and "Fit page" shows all of it again. Scroll or drag a page that is larger than its
+room to move it. Escape or another double click goes back. Manual split has the same large view.
+
+"Read text" needs a PP-OCRv6 reader model chosen in Settings. A click on a box puts its text into the
+field that was typed into last, such as the title of a chapter. A drag over the page reads only the
+lines inside it.
+
+If the lines are a contents page, "Fill in chapters" shows a table in place of the chapters. Each
+row has a tick, the number, the title and the first page. A click on a box corrects the field that
+was typed into last. A row that is unsure is marked below it. "Use these" replaces the chapters of
+the volume with the ticked rows, and names the page `ToC` if it has no name yet. "Undo" takes both
+back. "Start on the selected page" in the row menu fills a row without a printed page. The first
+entry always starts on page 0; changing a start moves those after it by the same shift. A line below
+the table says what was skipped, such as an afterword or credits.
 
 What a page is stands on it, and its chapter below it. On the right are the same facts as text, with the
 others that a volume can have. A field that is empty shows what is taken instead.
@@ -209,6 +231,9 @@ The numbers come from the file names, such as `001`, `p001` or `p001-002`. For o
 ## settings
 
 Changes are saved by themselves after a moment.
+
+"Text" chooses the PP-OCRv6 small ONNX reader model that "Read text" uses. It is kept in `gui.json`
+and is not downloaded; without it the button says what is missing.
 
 "Releases" is the [config file](configuration.md#defaults), which `nmanga config` changes too. A credit or an
 email that is empty is not saved. If the file cannot be read, "Start over with the defaults" replaces it, and

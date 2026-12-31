@@ -8,6 +8,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The Book tab of the window can find the text lines of a large page and draw their boxes over
+  it, with a PP-OCRv6 reader ONNX file chosen in Settings. A click on a box puts its cleaned text
+  into the field that was typed into last, and a drag over the page reads only the lines inside it.
+- The Book tab can fill in chapters from a contents page: "Fill in chapters" shows a table with a
+  tick, the number, the title and the first page of each entry, marks what is unsure, and "Use
+  these" replaces the chapters and names the page `ToC` if it has no name yet. Undo takes both back.
+- The large page of the Book tab and Manual split can be shown at its real size with `Z` or a
+  button, and scrolled or dragged when it is larger than the window.
+- `C`, `O` and `S` start a chapter and toggle Color and Spread for the selected pages in the Book
+  tab, while no field is typed into.
+- Settings has a Text section to choose the PP-OCRv6 reader model file. It is not downloaded.
+
 - `epub render` draws the pages without a browser, with all text, SVG and the fonts of the book, also if they
   are scrambled. It knows fixed pages, rolls and novels, with tables and text around images and large
   first letters, and also in Japanese with vertical text in both directions and furigana, and says what it

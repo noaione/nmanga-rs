@@ -1,7 +1,7 @@
 # contents page plan
 
 Fill in the chapters of a book from its contents page: the number, the title and the first page of each.
-The parser and the OCR crate are built. The window part is still to do.
+The parser, the OCR crate and the window part are built.
 
 ## how it fits together
 
@@ -16,7 +16,8 @@ page image -> detector -> tilted boxes -> reader -> lines -> parser -> entries -
 | text on the large page | Book tab of `nmanga-gui` | writes `chapters` of the volume |
 
 The detector and reader are in `crates/nmanga-ocr`. The parser and its text cleaning are in
-`crates/nmanga-core/src/contents.rs`. The window part is not built yet.
+`crates/nmanga-core/src/contents.rs`. The window part is in `crates/nmanga-gui/src/book/text.rs`,
+`book.rs` and `pages.rs`.
 
 Only two types go between them:
 
@@ -173,10 +174,13 @@ row, and their pages stay with the chapter before them. A line below the table n
 The parser knows afterword, author's notes, translation notes, translator's notes, credits, copyright,
 acknowledgements and about the author/creator, and leaves those rows out.
 
-### what is not built yet
+### in the table of the window
 
-The first entry starting on page 0, the shift when a start changes and filling a missing first page
-from the selected page belong to the window and book file, which are still to do.
+The first entry starts on page 0, and the others on their printed page. Changing a start moves those
+after it by the same shift. A missing page stays empty and the row menu fills it from the selected
+page. The rows that are ticked go into `chapters`; the page is named `ToC` if it has no name yet, and
+Undo takes both back. What is unsure is marked below the row, and the skipped headings are named
+below the table.
 
 ## cleaning up text
 
@@ -208,9 +212,7 @@ The first titles of 12 test pages came out as the maintainer named them.
 
 ## in the window
 
-The window part is not built yet.
-
-The large page of the Book tab becomes the place to tag and to read text. There is no separate reader. It
+The large page of the Book tab is the place to tag and to read text. There is no separate reader. It
 already has the buttons above it, the chapters next to it, and the arrow keys. Three things are added.
 
 ### zoom
@@ -253,10 +255,11 @@ They do what the buttons do, for the pages that are selected, and only while no 
 1. Built: the parser, with tests of lines without images and the first titles of the 12 test pages.
 2. Built: the ONNX parser and the detector, checked against `onnxruntime` outside of the repository.
 3. Built: the text reader, checked the same way and on the Easy Kana contents page.
-4. Still to do: the text on the page and the table.
+4. Built: the text on the page, the boxes, the contents table and the reader model setting. The
+   reader path lives in the window state (`gui.json`), not the shared config.
 
-The zoom and the keys need none of this, so they can come at any time. They are not built yet.
-The optimized runtime is built; see [optimized runtime](#optimized-runtime).
+The zoom and the keys are built in `PageGrid::large` and the Book tab, and the optimized runtime is
+built; see [optimized runtime](#optimized-runtime).
 
 ## known weak spots
 
