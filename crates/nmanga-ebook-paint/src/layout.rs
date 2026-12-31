@@ -1829,7 +1829,7 @@ impl<'a> Layout<'a> {
     /// Where the floats of a side end, and less than all places if there are none.
     fn floats_end(&self, side: Clear) -> f64 {
         let floats = self.floats.iter().filter(|one| match side {
-            Clear::None => false,
+            Clear::None | Clear::InlineStart | Clear::InlineEnd => false,
             Clear::Left => one.is_left,
             Clear::Right => !one.is_left,
             Clear::Both => true,
@@ -4037,14 +4037,15 @@ impl<'a> Layout<'a> {
                     .filter(|&&n| self.style(n).box_decoration_break == BoxDecorationBreak::Clone)
                     .map(|&n| {
                         // `Unit::Close` already counts the trailing edge if the span closes on this line.
+                        let rtl = self.style(n).is_rtl();
                         let closes = units.all[start..]
                             .iter()
                             .any(|u| matches!(u, Unit::Close(c) if *c == n));
-                        let left = self.side(n, width, true);
+                        let lead = self.side(n, width, !rtl);
                         if closes {
-                            left
+                            lead
                         } else {
-                            left + self.side(n, width, false)
+                            lead + self.side(n, width, rtl)
                         }
                     })
                     .sum();
@@ -4323,10 +4324,50 @@ impl<'a> Layout<'a> {
                 _ => None,
             });
         let sizes = row.sizes.iter().enumerate();
+        let has_bidi = row.para_rtl || row.levels.iter().any(|&l| l > 0);
+        // In the bidi path, `box-decoration-break: clone` draws both edges on every fragment,
+        // so include any edge that was not already represented by `Unit::Open` / `Unit::Close`.
+        let extra_clone = if has_bidi {
+            let mut opened = HashSet::new();
+            let mut closed = HashSet::new();
+            let mut active: Vec<usize> = open.clone();
+            for unit in row.units {
+                match unit {
+                    Unit::Open(n) => {
+                        opened.insert(*n);
+                        if !active.contains(n) {
+                            active.push(*n);
+                        }
+                    }
+                    Unit::Close(n) => {
+                        closed.insert(*n);
+                    }
+                    _ => {}
+                }
+            }
+            active
+                .into_iter()
+                .filter(|&n| self.style(n).box_decoration_break == BoxDecorationBreak::Clone)
+                .map(|n| {
+                    let rtl = self.style(n).is_rtl();
+                    let mut add = 0.0;
+                    if !opened.contains(&n) {
+                        add += self.side(n, row.width, !rtl);
+                    }
+                    if !closed.contains(&n) {
+                        add += self.side(n, row.width, rtl);
+                    }
+                    add
+                })
+                .sum()
+        } else {
+            0.0
+        };
         let used: f64 = sizes
             .map(|(at, size)| if is_there(at) { *size } else { 0.0 })
             .sum::<f64>()
-            + hyphen.unwrap_or(0.0);
+            + hyphen.unwrap_or(0.0)
+            + extra_clone;
         let style = self.style(row.container);
         let mut rest = row.room - row.indent - used;
         if rest < -TINY
@@ -4344,7 +4385,8 @@ impl<'a> Layout<'a> {
             // They only do that if there is no room.
             rest += hanging.min(-rest).max(0.0);
             tail = row.units.len();
-        } else {
+        } else if !row.para_rtl {
+            // In RTL, hanging spaces sit at the visual left (end) and must not push start_x right.
             rest += hanging;
         }
         // What a line that is justified gets wider after.
@@ -4629,12 +4671,14 @@ impl<'a> Layout<'a> {
         let mut front: Vec<Piece> = Vec::new();
         // Where each element that is open started, and whether that was in this line.
         let mut started: Vec<(usize, f64, bool)> = Vec::new();
-        for &node in open.iter() {
-            let start = x;
-            if self.style(node).box_decoration_break == BoxDecorationBreak::Clone {
-                x += self.side(node, row.width, true);
+        if !has_bidi {
+            for &node in open.iter() {
+                let start = x;
+                if self.style(node).box_decoration_break == BoxDecorationBreak::Clone {
+                    x += self.side(node, row.width, true);
+                }
+                started.push((node, start, false));
             }
-            started.push((node, start, false));
         }
         let rel_shift = |open: &[usize]| -> (f64, f64) {
             let mut sum = (0.0, 0.0);
@@ -4661,7 +4705,6 @@ impl<'a> Layout<'a> {
         // Cache merged `::first-line` styles per node so `write()` keeps consecutive letters
         // in the same `Piece::Text` run (`Rc::ptr_eq`).
         let mut fl_cache: HashMap<usize, Rc<Style>> = HashMap::new();
-        let has_bidi = row.para_rtl || row.levels.iter().any(|&l| l > 0);
         if has_bidi {
             let mut cur_open = open.clone();
             let mut items: Vec<(usize, usize, u8, Vec<usize>)> = Vec::new();

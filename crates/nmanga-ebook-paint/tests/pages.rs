@@ -3412,4 +3412,40 @@ fn rtl_and_bidi_layout_works() {
         !(0..line1_mid).any(|y| (0..6).any(|x| red(x, y))),
         "unexpected red border on left of line 1"
     );
+
+    // 10. `float: inline-start` floats right in RTL.
+    let p = draw(
+        &format!("{face} p {{ margin: 0; width: 100px }} b {{ float: inline-start; width: 20px }}"),
+        "<p dir='rtl'><b>ab</b>cd</p>",
+    )
+    .unwrap();
+    assert!(
+        find(&p, "ab").x > find(&p, "cd").x,
+        "expected inline-start float on right in RTL: {:?}",
+        p.words
+    );
+
+    // 11. `box-decoration-break: clone` keeps RTL lines within the right edge.
+    let p = draw(
+        &format!("{face} p {{ margin: 0; width: 50px; line-height: 20px }} span {{ padding: 0 5px; border: 2px solid red; box-decoration-break: clone }}"),
+        "<p dir='rtl'>a <span>bb cc dd</span></p>",
+    )
+    .unwrap();
+    let a = find(&p, "a");
+    assert!(
+        a.x + a.width <= 50.5,
+        "expected cloned RTL span to stay within width 50: {a:?}"
+    );
+
+    // 12. `white-space: pre-wrap` hanging spaces do not push RTL text past the right edge.
+    let p = draw(
+        &format!("{face} pre {{ margin: 0; width: 45px; white-space: pre-wrap; direction: rtl }}"),
+        "<pre>aaaa   bbbb   cccc</pre>",
+    )
+    .unwrap();
+    let aaaa = find(&p, "aaaa");
+    assert!(
+        aaaa.x + aaaa.width <= 45.5,
+        "expected pre-wrap RTL line to stay within width 45: {aaaa:?}"
+    );
 }

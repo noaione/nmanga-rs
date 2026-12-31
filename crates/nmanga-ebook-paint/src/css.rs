@@ -1837,18 +1837,9 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "position" => Set::Position(word(input, |word| {
             Position::parse(word.strip_prefix("-webkit-").unwrap_or(word))
         })?),
-        // Text only goes from the left to the right.
-        "float" => Set::Float(word(input, |word| match word {
-            "inline-start" => Some(Float::Left),
-            "inline-end" => Some(Float::Right),
-            _ => Float::parse(word),
-        })?),
+        "float" => Set::Float(word(input, Float::parse)?),
         "shape-outside" => Set::ShapeOutside(shape_outside(input)?),
-        "clear" => Set::Clear(word(input, |word| match word {
-            "inline-start" => Some(Clear::Left),
-            "inline-end" => Some(Clear::Right),
-            _ => Clear::parse(word),
-        })?),
+        "clear" => Set::Clear(word(input, Clear::parse)?),
         "top" => Set::Top(auto(input)?),
         "right" => Set::Right(auto(input)?),
         "bottom" => Set::Bottom(auto(input)?),

@@ -253,8 +253,8 @@ words! {
     Collapse { "separate" Separate, "collapse" Collapse }
     CaptionSide { "top" Top, "bottom" Bottom }
     TableLayout { "auto" Auto, "fixed" Fixed }
-    Float { "none" None, "left" Left, "right" Right }
-    Clear { "none" None, "left" Left, "right" Right, "both" Both }
+    Float { "none" None, "left" Left, "right" Right, "inline-start" InlineStart, "inline-end" InlineEnd }
+    Clear { "none" None, "left" Left, "right" Right, "both" Both, "inline-start" InlineStart, "inline-end" InlineEnd }
     /// Lines from left to right below each other, or from top to bottom with the next one on the left or
     /// on the right. The last two are the first one, turned to the right or left.
     WritingMode {
@@ -1773,10 +1773,44 @@ pub fn styles(
                 style.font_size = px((cap_h / cap_ratio).max(1.0));
                 style.line_height = LineHeight::Times(0.9);
                 if style.float == Float::None {
-                    style.float = Float::Left;
+                    style.float = Float::InlineStart;
                 }
             }
         }
+        style.float = match style.float {
+            Float::InlineStart => {
+                if style.is_rtl() {
+                    Float::Right
+                } else {
+                    Float::Left
+                }
+            }
+            Float::InlineEnd => {
+                if style.is_rtl() {
+                    Float::Left
+                } else {
+                    Float::Right
+                }
+            }
+            other => other,
+        };
+        style.clear = match style.clear {
+            Clear::InlineStart => {
+                if style.is_rtl() {
+                    Clear::Right
+                } else {
+                    Clear::Left
+                }
+            }
+            Clear::InlineEnd => {
+                if style.is_rtl() {
+                    Clear::Left
+                } else {
+                    Clear::Right
+                }
+            }
+            other => other,
+        };
         let is_empty = element.is_generated()
             && !is_letter
             && !is_marker
