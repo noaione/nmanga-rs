@@ -899,9 +899,10 @@ impl Gradient {
         };
         let (cx, cy) = (at[0].of(width), at[1].of(height));
         let (s, e, all) = resolve_stops(&self.stops, 1.0, self.repeat);
-        let base = from - std::f64::consts::FRAC_PI_2;
         let tau = std::f64::consts::TAU;
-        ((cx, cy), (base + s * tau, base + e * tau), all)
+        let start = from - std::f64::consts::FRAC_PI_2 + s * tau;
+        let end = from - std::f64::consts::FRAC_PI_2 + e * tau;
+        ((cx, cy), (start, end), all)
     }
 }
 

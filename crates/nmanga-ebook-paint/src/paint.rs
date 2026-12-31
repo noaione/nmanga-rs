@@ -484,10 +484,17 @@ fn tiles<'a, 'b>(
                     }
                     GradientKind::Conic { .. } => {
                         let ((cx, cy), (start, end), stops) = image.conic((width, height));
+                        let (center_x, center_y) = (x + cx, y + cy);
                         let stops = to_stops(stops);
-                        let g = Gradient::new_sweep((x + cx, y + cy), start as f32, end as f32)
-                            .with_stops(&*stops);
-                        (g, Affine::IDENTITY)
+                        // Sweep from 0 and rotate via paint_transform so `vello_cpu` does not
+                        // clamp angles crossing the 0/2π seam.
+                        let g =
+                            Gradient::new_sweep((center_x, center_y), 0.0, (end - start) as f32)
+                                .with_stops(&*stops);
+                        let xform = Affine::translate((center_x, center_y))
+                            * Affine::rotate(start)
+                            * Affine::translate((-center_x, -center_y));
+                        (g, xform)
                     }
                 };
                 if image.repeat {
