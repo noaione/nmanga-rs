@@ -378,7 +378,7 @@ what is still wrong with it:
 | 1 | `outline`, `aspect-ratio` and `object-position` | done | `outline` shorthand and longhands draw outside the border box (solid, dashed, dotted, double, respecting `border-radius` and `outline-offset`). `aspect-ratio` applies to blocks, out-of-flow boxes, inline-blocks, and replaced elements. `object-position` positions `<img>`, `<svg>`, and `content: url(...)`. |
 | 2 | font features | done | `font-feature-settings`, `font-kerning`, `font-variant-ligatures`, `font-variant-numeric`, `font-variant-east-asian`, `font-variant-position`, `font-variation-settings`, `font-stretch`, `font-size-adjust`, and `petite-caps`, `all-petite-caps`, `unicase`, and `titling-caps` via `harfrust`. |
 | 3 | `initial-letter` and ruby properties | done | `initial-letter` floats and scales `::first-letter` (with raised cap offset when sink is smaller than size). `ruby-align`, `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are supported. |
-| 4 | columns | refused | `column-count`, `column-width` and `columns`. |
+| 4 | columns | done | `columns` with its longer forms, `column-gap`, `column-rule`, `column-fill`, `column-span`, and `break-*` for columns, also with `-webkit-`, in all directions, and from one page to the next. Columns in columns, `column-span` on something that is not directly in the box, a new page in columns, and a `float` that is higher than a column are refused. |
 | 5 | `scale`, `rotate` and `translate` properties | done | Applied before `transform` in CSS Transforms 2 order (`translate`, `rotate`, `scale`, `transform`), respecting `transform-origin`. Fixes the silent drop of `translate`. |
 | 6 | other gradients, vertical gradients, and `border-image` | done | `radial-gradient`, `conic-gradient`, `repeating-*` gradients, and gradients behind vertical text are done, and go on from one page to the next. So is `border-image` with all of its parts, also with `-webkit-`, but not on an element in more than one line. `-webkit-linear-gradient` and the other old forms, and a hint between two colors are refused. |
 | 7 | `clip-path`, `mask`, `filter` and blend modes | partial | `clip-path` (all shapes but `shape()`, with `padding-box` and such), `isolation`, all 16 `mix-blend-mode` values, and `filter` (`blur`, `drop-shadow`, `opacity`) are done, also for a part of a line. `clip-path: url()`, `mask`, `background-blend-mode`, `-webkit-box-reflect` and color-matrix `filter` functions are refused, and so are these effects on an element in a line that has a block, a float or an absolute position in it. |
@@ -535,11 +535,11 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 
 ### what it found
 
-Updated on 2026-12-31, after looking for what was ignored or drawn wrong without a message. Of 327 pages, **252** match
-Chrome Headless Shell (203 of the 269 that were there before, and 49 of 58 new ones), **0** hang, **0** crash, and
-**1** is refused (`wm-table`). Of the 33 `extreme` pages, 31 are drawn, and `tile-tiny` and `border-image-thin` are
-refused. No page and no word of the 26 books changed (each 6th document of them), and 193 of the 209 books of the W3C
-are drawn as before.
+Updated on 2026-12-31, after looking for what was ignored or drawn wrong without a message, and with columns. Of 389
+pages, **305** match Chrome Headless Shell (203 of the first 269, 49 of the next 58, and 53 of the 62 for columns and
+`<hr>`), **0** hang, **0** crash, and **1** is refused (`wm-table`). Of the 40 `extreme` pages, 36 are drawn, and
+`tile-tiny`, `border-image-thin`, `columns-in-columns` and `columns-low-empty` are refused. No page and no word of the
+26 books changed (each 6th document of them), and 193 of the 209 books of the W3C are drawn as before.
 
 #### fixed
 
@@ -562,6 +562,8 @@ are drawn as before.
   - `vertical-lr` text in a block of `vertical-rl` had its lines the wrong way around, and is refused now.
   - With `box-decoration-break: clone`, the borders and paddings where a page ends and the next one starts had no room,
     so text was over them (`breaks/clone`, `breaks/vertical-clone`). If they leave no room for a line, it is an error.
+  - An `<hr>`, and each border with `inset`, `outset`, `groove` or `ridge` without a color, had the color of the text
+    (`hr`, `border-3d`).
   - The words of a page are in the order of the text, and not in the one in which they are drawn.
 
 - **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` and added the missing test glyphs
@@ -638,6 +640,8 @@ are drawn as before.
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
 | `rel-inline` is off by +8.9 px (Chrome 147 anchors `right: 0` to `b`'s unshifted line-1 end instead of its `left: 10px`-shifted padding box), `sh-inline` has a 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
 | A `drop-shadow()` on a part of a text that has more than one line is over the line before, as each line is drawn on its own. | `in-lines` |
+| A background that goes on from one column to the next starts the height of the upper border too late in Chrome. | `col-box` |
+| A text that is too short for both `orphans` and `widows` is cut in columns, as in Chrome, but not at the end of a page. | |
 | `…` in vertical text is in the middle of the line, where Chrome has it more to the left. | `ell-vert` |
 | A box in the middle can be half a pixel off, as Chrome starts boxes at whole pixels. | `dialog` |
 | The marker of `list-style: inside` with `disclosure-*` is a letter of the font, which is smaller. | |
