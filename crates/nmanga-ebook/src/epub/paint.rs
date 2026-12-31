@@ -460,8 +460,9 @@ impl<'a> Book<'a> {
         let Some(file) = self.files.open("", image) else {
             return false;
         };
+        // An image that cannot be read here may still be what another program shows.
         let Ok(decoded) = codec::open_bytes(file.data) else {
-            return false;
+            return true;
         };
         let (width, height) = decoded.size();
         if width == 0 || height == 0 {
