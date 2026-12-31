@@ -2154,7 +2154,7 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "text-autospace" => Set::TextAutospace(autospace(input)?),
         "hanging-punctuation" => Set::HangingPunctuation(hanging_punctuation(input)?),
         "overflow-wrap" => Set::OverflowWrap(word(input, OverflowWrap::parse)?),
-        "text-align" => Set::TextAlign(word(input, TextAlign::parse)?),
+        "text-align" => Set::TextAlign(text_align(input)?),
         "text-indent" => Set::TextIndent(length(input)?),
         "text-transform" => Set::TextTransform(text_transform(input)?),
         "text-decoration-line" => Set::TextDecoration(lines(input)?),
@@ -2176,7 +2176,7 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
             let auto = input.try_parse(|input| input.expect_ident_matching("auto"));
             Set::TextAlignLast(match auto {
                 Ok(()) => None,
-                Err(_) => Some(word(input, TextAlign::parse)?),
+                Err(_) => Some(text_align(input)?),
             })
         }
         "word-break" => Set::WordBreak(word(input, WordBreak::parse)?),
@@ -2234,6 +2234,12 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
             }
         }
         _ => return Err(input.new_error_for_next_token()),
+    })
+}
+
+fn text_align(input: &mut Parser) -> Parsed<TextAlign> {
+    word(input, |word| {
+        TextAlign::parse(word.strip_prefix("-webkit-").unwrap_or(word))
     })
 }
 

@@ -1241,6 +1241,7 @@ fn values_can_be_said_in_other_ways() {
             "一 90,5",
         ),
         ("p { display: inline flow-root }", "一 0,5"),
+        ("p { text-align: -webkit-center }", "一 45,5"),
     ] {
         assert_eq!(places(css, "<p>一</p>"), expected, "{css}");
     }
