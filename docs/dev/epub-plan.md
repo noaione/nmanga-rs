@@ -380,7 +380,7 @@ what is still wrong with it:
 | 3 | `initial-letter` and ruby properties | done | `initial-letter` floats and scales `::first-letter` (with raised cap offset when sink is smaller than size). `ruby-align`, `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are supported. |
 | 4 | columns | refused | `column-count`, `column-width` and `columns`. |
 | 5 | `scale`, `rotate` and `translate` properties | done | Applied before `transform` in CSS Transforms 2 order (`translate`, `rotate`, `scale`, `transform`), respecting `transform-origin`. Fixes the silent drop of `translate`. |
-| 6 | other gradients, vertical gradients, and `border-image` | partial | `radial-gradient`, `conic-gradient`, `repeating-*` gradients, and gradients behind vertical text are done, and go on from one page to the next. `border-image`, `-webkit-linear-gradient` and the other old forms, and a hint between two colors are refused. |
+| 6 | other gradients, vertical gradients, and `border-image` | done | `radial-gradient`, `conic-gradient`, `repeating-*` gradients, and gradients behind vertical text are done, and go on from one page to the next. So is `border-image` with all of its parts, also with `-webkit-`, but not on an element in more than one line. `-webkit-linear-gradient` and the other old forms, and a hint between two colors are refused. |
 | 7 | `clip-path`, `mask`, `filter` and blend modes | partial | `clip-path` (all shapes but `shape()`, with `padding-box` and such), `isolation`, all 16 `mix-blend-mode` values, and `filter` (`blur`, `drop-shadow`, `opacity`) are done, also for a part of a line. `clip-path: url()`, `mask`, `background-blend-mode`, `-webkit-box-reflect` and color-matrix `filter` functions are refused, and so are these effects on an element in a line that has a block, a float or an absolute position in it. |
 | 8 | SVG gaps | partial | Filters, HTML (`<foreignObject>`) and small capitals in an SVG are refused. Its text is drawn by `usvg` with our choice of fonts; if a text has letters of two scripts, all of them take the font of the second one if that has them all, where a browser uses two fonts. |
 | 9 | `text-overflow: ellipsis` | done | In each direction. A text of its own, such as `text-overflow: "-"`, is refused. |
@@ -535,9 +535,10 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 
 ### what it found
 
-Updated on 2026-12-31, after looking for what was ignored or drawn wrong without a message. Of 314 pages, **240** match
-Chrome Headless Shell (203 of the 269 that were there before, and 37 of 45 new ones), **0** hang, **0** crash, and
-**1** is refused (`wm-table`). Of the 29 `extreme` pages, 28 are drawn and `tile-tiny` is refused. No page and no word
+Updated on 2026-12-31, after looking for what was ignored or drawn wrong without a message. Of 327 pages, **252** match
+Chrome Headless Shell (203 of the 269 that were there before, and 49 of 58 new ones), **0** hang, **0** crash, and
+**1** is refused (`wm-table`). Of the 33 `extreme` pages, 31 are drawn, and `tile-tiny` and `border-image-thin` are
+refused. No page and no word
 of the 26 books changed (each 6th document of them), and 193 of the 209 books of the W3C are drawn as before.
 
 #### fixed
@@ -556,6 +557,9 @@ of the 26 books changed (each 6th document of them), and 193 of the 209 books of
   - `text-overflow: ellipsis` (`ell*`). A line from right to left that is too wide goes over the left end.
   - `<fieldset>` with `<legend>` (`fs-*`), a closed `<dialog>`, `inset`, `outset`, `groove` and `ridge` for `outline`
     (`ol-3d`), and the size of the triangles of `<summary>` and lists (`ls-open`, `details` 934 → 524 px).
+  - An SVG behind a box or next to a list that has its own `width` and `height` was drawn into a corner of its place
+    (`bg-svgsize`).
+  - `vertical-lr` text in a block of `vertical-rl` had its lines the wrong way around, and is refused now.
   - The words of a page are in the order of the text, and not in the one in which they are drawn.
 
 - **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` and added the missing test glyphs
@@ -632,6 +636,7 @@ of the 26 books changed (each 6th document of them), and 193 of the 209 books of
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
 | `rel-inline` is off by +8.9 px (Chrome 147 anchors `right: 0` to `b`'s unshifted line-1 end instead of its `left: 10px`-shifted padding box), `sh-inline` has a 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
 | A `drop-shadow()` on a part of a text that has more than one line is over the line before, as each line is drawn on its own. | `in-lines` |
+| With `box-decoration-break: clone`, the borders at the end of a page and the start of the next one have no room, so text is over them. | `breaks/clone`, `breaks/border-image-clone` |
 | `…` in vertical text is in the middle of the line, where Chrome has it more to the left. | `ell-vert` |
 | A box in the middle can be half a pixel off, as Chrome starts boxes at whole pixels. | `dialog` |
 | The marker of `list-style: inside` with `disclosure-*` is a letter of the font, which is smaller. | |
