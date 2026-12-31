@@ -9,6 +9,7 @@ pub mod archive;
 pub mod cancel;
 pub mod chapters;
 pub mod config;
+pub mod contents;
 pub mod export;
 pub mod naming;
 pub mod number;
