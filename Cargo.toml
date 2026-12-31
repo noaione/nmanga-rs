@@ -8,6 +8,7 @@ members = [
     "crates/nmanga-image",
     "crates/nmanga-infer",
     "crates/nmanga-orchestra",
+    "crates/nmanga-ocr",
 ]
 exclude = ["compat/windows-sys-0.61"]
 

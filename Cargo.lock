@@ -3532,6 +3532,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmanga-ocr"
+version = "0.2.0"
+dependencies = [
+ "nmanga-core",
+ "rayon",
+ "thiserror 2.0.28",
+]
+
+[[package]]
 name = "nmanga-orchestra"
 version = "0.2.0"
 dependencies = [

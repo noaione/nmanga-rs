@@ -1,0 +1,16 @@
+[package]
+name = "nmanga-ocr"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+keywords.workspace = true
+publish.workspace = true
+description = "Reading text lines from page images for nmanga, without an image library"
+
+[dependencies]
+nmanga-core.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
