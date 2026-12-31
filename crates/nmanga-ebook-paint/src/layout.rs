@@ -22,12 +22,12 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BasicShape, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display,
-    Float, Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
-    OverflowWrap, Position, RubyAlign, RubyOverhang, RubyPosition, Say, SkipInk, Style, Styles,
-    TabSize, TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextWrapMode,
-    TextWrapStyle, UnicodeBidi, Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak,
-    WritingMode, px,
+    Auto, BasicShape, BgBox, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color,
+    Display, Float, Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle,
+    ObjectFit, OverflowWrap, Position, RubyAlign, RubyOverhang, RubyPosition, Say, SkipInk, Style,
+    Styles, TabSize, TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim,
+    TextWrapMode, TextWrapStyle, UnicodeBidi, Unit as LengthUnit, VerticalAlign, WhiteSpace,
+    WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -124,8 +124,6 @@ pub struct Text {
     pub metrics: Metrics,
     pub lines: Vec<(Line, [u8; 4])>,
     pub words: Vec<Word>,
-    /// Of the elements around it that are in the same line.
-    pub opacity: f64,
 }
 
 /// Where a word is.
@@ -811,8 +809,12 @@ impl<'a> Layout<'a> {
                     || !style.box_shadow.is_empty()
                     || style.padding(0.0) != [0.0; 4]
                     || style.margin() != plain.margin()
-                    || style.opacity < 1.0
                     || style.is_positioned();
+                if style.has_effects() {
+                    return Err(
+                        self.unsupported(child, "`opacity`, `filter` or such around a block")
+                    );
+                }
                 if looks {
                     let start = line.len();
                     let active_len = splits.len();
@@ -4105,9 +4107,7 @@ impl<'a> Layout<'a> {
                 });
                 if let Some((at, node)) = next {
                     floated = at + 1;
-                    if self.opacity(container, node) < 1.0 {
-                        return Err(self.unsupported(node, "`opacity` of a line around"));
-                    }
+                    self.is_plain(container, node)?;
                     if let Some(atom) = atoms.remove(&node) {
                         let used = used(at);
                         let wide = self.atom_width(node, &atom, width);
@@ -4704,6 +4704,18 @@ impl<'a> Layout<'a> {
         let baseline = row.place.1 + shift + top;
         let mut back = Vec::new();
         let mut front: Vec<Piece> = Vec::new();
+        // The element that each of them is in, once the next one is looked at.
+        let mut owners: Vec<usize> = Vec::new();
+        let mut owner = row.container;
+        let owner_of = |unit: &Unit| match unit {
+            Unit::Letters(one) => one.node,
+            Unit::Note(note) => note.node,
+            Unit::Picture(pic) => pic.node,
+            Unit::Atom(node) => doc.nodes[*node].parent.unwrap_or(row.container),
+            _ => row.container,
+        };
+        // Where those are that have a look for all that is in them.
+        let mut places: HashMap<usize, Rect> = HashMap::new();
         // Where each element that is open started, and whether that was in this line.
         let mut started: Vec<(usize, f64, bool)> = Vec::new();
         if !has_bidi {
@@ -4736,7 +4748,7 @@ impl<'a> Layout<'a> {
                 .copied()
                 .find(|&node| style_of(node).position == Position::Sticky)
         };
-        let mut sticky_runs: Vec<(usize, f64, f64, Vec<Piece>)> = Vec::new();
+        let mut sticky_runs: Vec<(usize, usize, f64, f64, Vec<Piece>)> = Vec::new();
         // Cache merged `::first-line` styles per node so `write()` keeps consecutive letters
         // in the same `Piece::Text` run (`Rc::ptr_eq`).
         let mut fl_cache: HashMap<usize, Rc<Style>> = HashMap::new();
@@ -4774,6 +4786,7 @@ impl<'a> Layout<'a> {
                         at = end_at;
                     }
                     Unit::Free(node) => {
+                        self.is_plain(row.container, *node)?;
                         free_nodes.push((*node, cur_open.clone()));
                         at += 1;
                     }
@@ -4886,6 +4899,8 @@ impl<'a> Layout<'a> {
                     let noted_x = line_x;
                     let mut inner_wider = 0.0;
                     for u_at in start_at..end_at {
+                        owners.resize(front.len(), owner);
+                        owner = owner_of(&row.units[u_at]);
                         match &row.units[u_at] {
                             Unit::Noted(_) => {
                                 line_x += row.sizes[u_at];
@@ -4974,6 +4989,8 @@ impl<'a> Layout<'a> {
                     }
                     continue;
                 }
+                owners.resize(front.len(), owner);
+                owner = owner_of(&row.units[start_at]);
                 match &row.units[start_at] {
                     Unit::Letters(letters) => {
                         if let Some(stop) = letters.tab_stop {
@@ -5026,6 +5043,7 @@ impl<'a> Layout<'a> {
                             self.emphasize(row.container, letters, place, &mut own)?;
                             sticky_runs.push((
                                 sticky,
+                                letters.node,
                                 row.place.0 + line_x + dx,
                                 letters.width,
                                 own,
@@ -5074,9 +5092,6 @@ impl<'a> Layout<'a> {
                             }
                         };
                         let mut fragment = atom.fragment;
-                        if self.opacity(row.container, *node) < 1.0 {
-                            return Err(self.unsupported(*node, "`opacity` of a line around"));
-                        }
                         let (dx, dy) = rel_shift(stack);
                         fragment.rect.x += row.place.0 + line_x + dx;
                         fragment.rect.y += baseline - above + dy;
@@ -5134,7 +5149,8 @@ impl<'a> Layout<'a> {
                         *piece = shift_piece(piece.clone(), 0.0, -by);
                     }
                 }
-                if self.style(node).position == Position::Relative {
+                let is_relative = self.style(node).position == Position::Relative;
+                if is_relative || self.style(node).has_effects() {
                     let (height, metrics) = self.heights(row.container, node)?;
                     let edges = Edges::of(&self.style(node), row.width);
                     let rect = Rect {
@@ -5143,9 +5159,13 @@ impl<'a> Layout<'a> {
                         width: (span.1 - span.0).max(0.0),
                         height: metrics.ascent + metrics.descent + edges.high(),
                     };
-                    row_state.rel_boxes.entry(node).or_insert(rect);
+                    if is_relative {
+                        row_state.rel_boxes.entry(node).or_insert(rect);
+                    }
+                    let y = rect.y - inline_shift(node);
+                    places.insert(node, Rect { y, ..rect });
                 }
-                back.push(piece);
+                back.push((node, piece));
             }
             for (free_node, f_stack) in free_nodes {
                 let free = Free {
@@ -5177,6 +5197,8 @@ impl<'a> Layout<'a> {
             if has_bidi {
                 break;
             }
+            owners.resize(front.len(), owner);
+            owner = owner_of(unit);
             match unit {
                 Unit::Noted(_) => {
                     x += row.sizes[at];
@@ -5278,7 +5300,8 @@ impl<'a> Layout<'a> {
                                 *piece = shift_piece(piece.clone(), 0.0, -by);
                             }
                         }
-                        if self.style(node).position == Position::Relative {
+                        let is_relative = self.style(node).position == Position::Relative;
+                        if is_relative || self.style(node).has_effects() {
                             let (height, metrics) = self.heights(row.container, node)?;
                             let edges = Edges::of(&self.style(node), row.width);
                             let rect = Rect {
@@ -5287,9 +5310,13 @@ impl<'a> Layout<'a> {
                                 width: (span.1 - span.0).max(0.0),
                                 height: metrics.ascent + metrics.descent + edges.high(),
                             };
-                            row_state.rel_boxes.entry(node).or_insert(rect);
+                            if is_relative {
+                                row_state.rel_boxes.entry(node).or_insert(rect);
+                            }
+                            let y = rect.y - inline_shift(node);
+                            places.insert(node, Rect { y, ..rect });
                         }
-                        back.push(piece);
+                        back.push((node, piece));
                     }
                 }
                 Unit::Letters(letters)
@@ -5341,7 +5368,13 @@ impl<'a> Layout<'a> {
                         let mut own = Vec::new();
                         self.write(row.container, letters, &style, place, &mut own)?;
                         self.emphasize(row.container, letters, place, &mut own)?;
-                        sticky_runs.push((sticky, row.place.0 + x + dx, letters.width, own));
+                        sticky_runs.push((
+                            sticky,
+                            letters.node,
+                            row.place.0 + x + dx,
+                            letters.width,
+                            own,
+                        ));
                     } else {
                         self.write(row.container, letters, &style, place, &mut front)?;
                         self.emphasize(row.container, letters, place, &mut front)?;
@@ -5385,9 +5418,6 @@ impl<'a> Layout<'a> {
                         }
                     };
                     let mut fragment = atom.fragment;
-                    if self.opacity(row.container, *node) < 1.0 {
-                        return Err(self.unsupported(*node, "`opacity` of a line around"));
-                    }
                     fragment.rect.x += row.place.0 + x;
                     fragment.rect.y += baseline - above;
                     let (dx, dy) = rel_shift(open);
@@ -5405,6 +5435,7 @@ impl<'a> Layout<'a> {
                     }
                 }
                 Unit::Free(node) => {
+                    self.is_plain(row.container, *node)?;
                     let free = Free {
                         node: *node,
                         share: (0.0, 0.0),
@@ -5465,7 +5496,8 @@ impl<'a> Layout<'a> {
                     *piece = shift_piece(piece.clone(), 0.0, -by);
                 }
             }
-            if self.style(node).position == Position::Relative {
+            let is_relative = self.style(node).position == Position::Relative;
+            if is_relative || self.style(node).has_effects() {
                 let (height, metrics) = self.heights(row.container, node)?;
                 let edges = Edges::of(&self.style(node), row.width);
                 let rect = Rect {
@@ -5474,9 +5506,13 @@ impl<'a> Layout<'a> {
                     width: (end - start).max(0.0),
                     height: metrics.ascent + metrics.descent + edges.high(),
                 };
-                row_state.rel_boxes.entry(node).or_insert(rect);
+                if is_relative {
+                    row_state.rel_boxes.entry(node).or_insert(rect);
+                }
+                let y = rect.y - inline_shift(node);
+                places.insert(node, Rect { y, ..rect });
             }
-            back.push(piece);
+            back.push((node, piece));
         }
         if !is_real {
             return Ok(0.0);
@@ -5506,27 +5542,35 @@ impl<'a> Layout<'a> {
                 .push(Piece::Inline(Rc::clone(fl), rect, [0.0; 4], 0.0));
         }
         // The outer elements are behind the inner ones, which end first.
-        out.pieces.extend(back.into_iter().rev().flatten());
-        out.pieces.extend(front);
-        for (node, sx, sw, pieces) in sticky_runs {
+        owners.resize(front.len(), owner);
+        let back = back.into_iter().rev();
+        let back = back.filter_map(|(node, piece)| Some((node, piece?)));
+        let mut all: Vec<_> = back.chain(owners.into_iter().zip(front)).collect();
+        for (node, inner, sx, sw, pieces) in sticky_runs {
             let rect = Rect {
                 x: sx,
                 y: start,
                 width: sw,
                 height: top + bottom,
             };
-            let pieces = pieces
-                .into_iter()
-                .map(|piece| shift_piece(piece, -rect.x, -rect.y))
-                .collect();
-            out.pieces.push(Piece::Atom(Fragment {
+            let around = self.effects(node, inner);
+            let pieces = pieces.into_iter().map(|one| (around.clone(), one));
+            let pieces = self.grouped(pieces.collect(), 0, &places)?.into_iter();
+            let fragment = Fragment {
                 node: Some(node),
                 style: self.style(node),
                 rect,
                 look: Look::default(),
-                pieces,
-            }));
+                pieces: pieces
+                    .map(|piece| shift_piece(piece, -rect.x, -rect.y))
+                    .collect(),
+            };
+            let outer = self.document.nodes[node].parent.unwrap_or(row.container);
+            all.push((outer, Piece::Atom(fragment)));
         }
+        let all = all.into_iter();
+        let all = all.map(|(node, piece)| (self.effects(row.container, node), piece));
+        out.pieces.extend(self.grouped(all.collect(), 0, &places)?);
         if out.first.is_none() {
             out.first = Some(line);
             out.notes.above = above;
@@ -5795,15 +5839,91 @@ impl<'a> Layout<'a> {
         Ok(Some(Piece::Inline(style, rect, border, bg_offset)))
     }
 
-    /// Of all elements around `node` that are in the same line.
-    fn opacity(&self, container: usize, node: usize) -> f64 {
-        let mut opacity = 1.0;
-        let mut around = self.document.nodes[node].parent;
-        while let Some(one) = around.filter(|&one| one != container) {
-            opacity *= self.style(one).opacity;
-            around = self.document.nodes[one].parent;
+    /// An error if an element around one that has its own place has a look for all that is in it.
+    fn is_plain(&self, container: usize, node: usize) -> Result<(), PaintError> {
+        let parent = self.document.nodes[node].parent;
+        match parent.is_none_or(|parent| self.effects(container, parent).is_empty()) {
+            true => Ok(()),
+            false => Err(self.unsupported(node, "`opacity`, `filter` or such of a line around")),
         }
-        opacity
+    }
+
+    /// The elements around `node` in the same line that have a look for all that is in them, with itself. The
+    /// first one is around the others.
+    fn effects(&self, container: usize, node: usize) -> Vec<usize> {
+        let up = std::iter::successors(Some(node), |&one| self.document.nodes[one].parent);
+        let mut all: Vec<usize> = up
+            .take_while(|&one| one != container)
+            .filter(|&one| self.style(one).has_effects())
+            .collect();
+        all.reverse();
+        all
+    }
+
+    /// Puts what is in elements with such a look into a box for each of them, with the place that this has in
+    /// the line.
+    // shortcut: each line has its own box, so the shadow of one is over the line before. All lines of an element
+    // have to be known first to do it like a browser, once a book has such a shadow.
+    fn grouped(
+        &self,
+        pieces: Vec<Inside>,
+        depth: usize,
+        places: &HashMap<usize, Rect>,
+    ) -> Result<Vec<Piece>, PaintError> {
+        let mut out = Vec::new();
+        // Where each of them goes: at its first text and not at what is behind that, so the words stay in order.
+        let mut inside: Vec<(usize, Option<usize>, Vec<Inside>)> = Vec::new();
+        for (around, piece) in pieces {
+            let Some(&node) = around.get(depth) else {
+                out.push(piece);
+                continue;
+            };
+            let known = inside.iter().position(|one| one.0 == node);
+            let known = known.unwrap_or_else(|| {
+                inside.push((node, None, Vec::new()));
+                inside.len() - 1
+            });
+            if !matches!(piece, Piece::Inline(..)) {
+                inside[known].1.get_or_insert(out.len());
+            }
+            inside[known].2.push((around, piece));
+        }
+        inside.sort_by_key(|one| one.1.unwrap_or(usize::MAX));
+        for (node, at, pieces) in inside.into_iter().rev() {
+            let style = self.style(node);
+            let place = places.get(&node).copied();
+            if let Some(clip) = &style.clip_path
+                && (place.is_none() || clip.area != BgBox::Border)
+            {
+                return Err(self.unsupported(node, "such a `clip-path` in a line"));
+            }
+            let rect = place.unwrap_or(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            });
+            let pieces = self.grouped(pieces, depth + 1, places)?.into_iter();
+            let group = Piece::Atom(Fragment {
+                node: Some(node),
+                style: Rc::new(Style {
+                    opacity: style.opacity,
+                    clip_path: style.clip_path.clone(),
+                    mix_blend_mode: style.mix_blend_mode,
+                    filter: Rc::clone(&style.filter),
+                    color: style.color,
+                    writing_mode: style.writing_mode,
+                    ..Style::default()
+                }),
+                rect,
+                look: Look::default(),
+                pieces: pieces
+                    .map(|piece| shift_piece(piece, -rect.x, -rect.y))
+                    .collect(),
+            });
+            out.insert(at.unwrap_or(out.len()), group);
+        }
+        Ok(out)
     }
 
     /// The lines that go with a text, which all elements around it can say.
@@ -5941,11 +6061,6 @@ impl<'a> Layout<'a> {
         };
         if !out.last().is_some_and(fits) {
             let size = letters.size;
-            let own = if container == letters.node {
-                1.0
-            } else {
-                style.opacity
-            };
             out.push(Piece::Text(Text {
                 face: Arc::clone(&letters.face),
                 size,
@@ -5957,7 +6072,6 @@ impl<'a> Layout<'a> {
                 metrics: self.around(letters.face.metrics(size)),
                 lines: self.decorations(container, letters.node, &letters.face, style.em())?,
                 words: Vec::new(),
-                opacity: own * self.opacity(container, letters.node),
                 style: Rc::clone(style),
             }));
         }
@@ -6516,6 +6630,9 @@ impl<'a> Layout<'a> {
 
 type Auto2 = Option<f64>;
 
+/// A piece of a line, with the elements around it that have a look for all that is in them.
+type Inside = (Vec<usize>, Piece);
+
 /// One line of text and what it needs.
 struct Row<'a> {
     container: usize,
@@ -6900,6 +7017,9 @@ fn shift_piece(mut piece: Piece, dx: f64, dy: f64) -> Piece {
             for (_, gx, gy) in &mut text.glyphs {
                 *gx += dx;
                 *gy += dy;
+            }
+            for word in &mut text.words {
+                word.x += dx;
             }
         }
         Piece::Line(above, below, middle) => {

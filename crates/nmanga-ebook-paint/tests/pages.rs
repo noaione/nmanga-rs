@@ -3727,7 +3727,7 @@ fn a_box_goes_on_over_pages_with_its_look() {
     // A smaller one that is turned stays in one piece.
     let small = format!("<p>a</p><p>b</p>{body}").replace("<p>w9</p>", "</div><p>x</p><div>");
     let pages = flow("div { rotate: 1deg }", &small).unwrap();
-    assert_eq!(text(&pages)[..2], ["a b", "x w0 w1 w2 w3 w4 w5 w6 w7 w8"]);
+    assert_eq!(text(&pages)[..2], ["a b", "w0 w1 w2 w3 w4 w5 w6 w7 w8 x"]);
 
     // What is behind it goes on from where the page before ended, over 250 pixels in all.
     let shades = "linear-gradient(red 100px, lime 100px 200px, blue 200px)";
@@ -3748,4 +3748,71 @@ fn a_box_goes_on_over_pages_with_its_look() {
     assert_eq!(look(css, end), [WHITE, WHITE, RED]);
     let css = "div { background: linear-gradient(red, red) 0 0 / 100% 20px no-repeat }";
     assert_eq!(look(css, corner), [RED, WHITE, WHITE]);
+}
+
+#[test]
+fn a_part_of_a_line_has_a_look_of_its_own() {
+    // The letter is a square, and so is what is behind it.
+    let css = "@font-face { font-family: A; src: url(font.ttf) } body { font: 20px/20px A } b { font-weight: normal; background: red; color: red;";
+    let page = |css: &str, body: &str| {
+        let page = draw(css, body).unwrap();
+        (page.image().unwrap(), page.words)
+    };
+    let (plain, words) = page(&format!("{css} }}"), "a <b>b</b> c");
+    let x = words.iter().find(|word| word.text == "b").unwrap().x as usize;
+    assert_eq!(color(&plain, x + 1, 2), RED);
+    for (look, over) in [
+        ("opacity: 0.5", [255, 128, 128]),
+        ("filter: opacity(50%)", [255, 128, 128]),
+        ("clip-path: inset(0 0 10px 0)", RED),
+        ("mix-blend-mode: multiply", RED),
+    ] {
+        let (image, moved) = page(&format!("{css} {look} }}"), "a <b>b</b> c");
+        let found = color(&image, x + 1, 2);
+        let off = found.iter().zip(over).map(|(a, b)| a.abs_diff(b)).max();
+        assert!(off <= Some(1), "{look}: {found:?}");
+        let places = |words: &[nmanga_ebook_paint::Word]| {
+            let place =
+                |word: &nmanga_ebook_paint::Word| (word.x.round() as i64, word.y.round() as i64);
+            words.iter().map(place).collect::<Vec<_>>()
+        };
+        assert_eq!(places(&moved), places(&words), "{look}");
+    }
+    // One in another is less visible than each of them.
+    let (image, _) = page(
+        &format!("{css} opacity: 0.5 }} i {{ font-style: normal; opacity: 0.5 }}"),
+        "a <i><b>b</b></i> c",
+    );
+    assert!(color(&image, x + 1, 2)[1].abs_diff(191) <= 1);
+    // They do not go around a block, a float, or what has its own place.
+    for body in [
+        "<b><div>a</div></b>",
+        "<b>a <i style=\"float: left\">b</i></b>",
+        "<b>a <i style=\"position: absolute\">b</i></b>",
+    ] {
+        let found = draw(&format!("{css} opacity: 0.5 }}"), body);
+        assert!(
+            matches!(found, Err(PaintError::Unsupported { .. })),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn words_are_in_the_order_of_the_text() {
+    let body = "<p>one</p><p class=\"x\">two</p><p>three <b class=\"y\">four</b> five</p>";
+    for css in [
+        ".x { opacity: 0.5 }",
+        ".x { position: relative; z-index: 3 } .y { opacity: 0.5 }",
+        ".x { transform: rotate(3deg) } .y { filter: blur(1px) }",
+        ".x { position: relative; z-index: -1 }",
+        ".y { position: relative; left: 3px }",
+        ".y { display: inline-block }",
+    ] {
+        assert_eq!(
+            text(&flow(css, body).unwrap()),
+            ["one two three four five"],
+            "{css}"
+        );
+    }
 }

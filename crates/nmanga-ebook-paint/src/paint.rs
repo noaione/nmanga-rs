@@ -120,31 +120,53 @@ pub struct Drawn {
 }
 
 pub fn words(page: &Fragment) -> Vec<Word> {
+    let mut order = HashMap::new();
+    text_order(page, &mut order);
     let mut all = Vec::new();
     let empty_bg = BgMap::new();
-    find_words(&ops(page, &[], &empty_bg), &mut all);
-    all
+    find_words(&ops(page, &[], &empty_bg), &order, &mut all);
+    // What is drawn later is not always what is read later.
+    all.sort_by_key(|(at, _)| *at);
+    all.into_iter().map(|(_, word)| word).collect()
 }
 
-fn find_words(ops: &[Op], all: &mut Vec<Word>) {
+/// The number of each text on a page in the order of the document.
+fn text_order(fragment: &Fragment, order: &mut HashMap<*const Text, usize>) {
+    for piece in &fragment.pieces {
+        match piece {
+            Piece::Text(text) => {
+                order.insert(std::ptr::from_ref(text), order.len());
+            }
+            Piece::Block(child) | Piece::Atom(child) | Piece::Turned(_, child) => {
+                text_order(child, order);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn find_words(ops: &[Op], order: &HashMap<*const Text, usize>, all: &mut Vec<(usize, Word)>) {
     for op in ops {
         match &op.what {
             What::Together(_, ops) | What::Blend(_, ops) | What::Filtered(_, _, ops) => {
-                find_words(ops, all)
+                find_words(ops, order, all)
             }
             What::Text(text) => {
                 let top = text.baseline - text.metrics.ascent;
                 let height = text.metrics.ascent + text.metrics.descent;
+                let at = order.get(&std::ptr::from_ref(*text)).copied();
+                let at = at.unwrap_or(usize::MAX);
                 for word in text.words.iter().filter(|word| !word.text.is_empty()) {
                     let area = Area::new(word.x, top, word.x + word.width, top + height);
                     let area = op.place.transform_rect_bbox(area);
-                    all.push(Word {
+                    let word = Word {
                         text: word.text.clone(),
                         x: area.x0,
                         y: area.y0,
                         width: area.width(),
                         height: area.height(),
-                    });
+                    };
+                    all.push((at, word));
                 }
             }
             _ => {}
@@ -2140,11 +2162,8 @@ fn render_lines(context: &mut RenderContext, text: &Text, path: &BezPath, throug
 }
 
 fn render_text(context: &mut RenderContext, text: &Text) {
-    if text.style.visibility != Visibility::Visible || text.opacity == 0.0 {
+    if text.style.visibility != Visibility::Visible {
         return;
-    }
-    if text.opacity < 1.0 {
-        context.push_opacity_layer(text.opacity as f32);
     }
     let mut path = BezPath::new();
     for &(glyph, x, y) in &text.glyphs {
@@ -2210,9 +2229,6 @@ fn render_text(context: &mut RenderContext, text: &Text) {
         context.stroke_path(&path);
     }
     render_lines(context, text, &path, true);
-    if text.opacity < 1.0 {
-        context.pop_layer();
-    }
 }
 
 /// Draws `image` in `rect`, as far as that is in `clip`.
