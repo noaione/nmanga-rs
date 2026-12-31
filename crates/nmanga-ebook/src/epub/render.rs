@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nmanga_core::cancel::CancelToken;
 use nmanga_core::export::write_bytes;
-use nmanga_image::codec::{self, Image};
-use nmanga_image::levels::{self, Levels, PeakOptions};
+use nmanga_image::codec;
 
 pub use super::RenderOptions;
 use super::paint::{Book, ENCRYPTION, Scramble, scrambled};
@@ -238,22 +237,6 @@ pub(super) fn only_image(text: &str) -> Option<String> {
 
 pub(super) fn say(error: impl std::fmt::Display) -> String {
     error.to_string()
-}
-
-/// The levels that `flat`, what is on top of an image on white, needs to be black.
-pub(super) fn levels_of(
-    flat: &Image,
-    options: &PeakOptions,
-    offset: i64,
-) -> Result<Option<Levels>, String> {
-    let peaks = levels::measure(flat, options).map_err(say)?.peaks;
-    let dark = peaks.black > 0 && peaks.black <= u16::from(options.upper_limit);
-    let gamma = levels::gamma(peaks).filter(|_| dark);
-    Ok(gamma.map(|gamma| Levels {
-        black: levels::black_point(peaks, offset),
-        white: u8::MAX,
-        gamma,
-    }))
 }
 
 #[cfg(test)]

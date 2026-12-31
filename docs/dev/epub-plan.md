@@ -233,7 +233,9 @@ an EPUB does not have those. So a color of the CSS becomes black if all of its c
 than 16 apart. That has the blacks of InDesign (35, 31, 32), Japan (35, 24, 21) and Europe (29, 29, 27), and leaves
 `#333` alone, which is meant to be gray. Pixels of images and shapes in an SVG are not changed.
 
-Text that is itself an image with alpha on top of the art is still made black by its pixels, as with a browser.
+Until 2026-12-31 the pixels on top of an image were leveled after that too, as with a browser. That is gone. Of 5,172
+pages in 14 books, it only changed 5: it made the titles of Sora & Haena! black, which are `#2d3036`, and also changed
+the orange next to them. Text that is itself an image with alpha keeps its gray now, which changed no page of these books.
 
 #### what the book does not say
 

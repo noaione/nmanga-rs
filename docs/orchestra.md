@@ -542,11 +542,7 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `load_epub` | `mode` | one of `extract`, `render` | `extract` | `extract` takes the images as they are. `render` also draws pages with text, and the parameters below are only for it |
 | `load_epub` | `default_w` | a whole number from 1 to 16384 |  | The width of a page that does not give one, instead of that of most pages with only an image, or 1200. It needs `default_h` |
 | `load_epub` | `default_h` | a whole number from 1 to 16384 |  | The height of such a page, or 1800. It needs `default_w` |
-| `load_epub` | `upper_limit` | a whole number from 1 to 255 | `60` | The darkest black of the text that is leveled |
-| `load_epub` | `peak_min_pct` | a number from 0 to 100 | `0.25` | The percentage of the pixels that a peak needs to be preferred over the others |
-| `load_epub` | `peak_prominence_pct` | a number from 0 to 100 |  | The percentage of the pixels by which such a peak has to stand out from nearby shades |
-| `load_epub` | `peak_offset` | a whole number from -100 to 100 | `0` | Added to the black that was found |
-| `load_epub` | `no_autolevel` | `true` or `false` | `false` | Leave text at the dark gray that black ink has on paper |
+| `load_epub` | `no_fix_black` | `true` or `false` | `false` | Leave text at the dark gray that black ink has on paper |
 | `save_folder` | `path` | a folder | required | The folder to save into |
 | `save_archive` | `path` | a folder | required | The folder to save the archive into |
 | `save_archive` | `format` | one of `cbz`, `cb7`, `epub` | `cbz` | The kind of archive |

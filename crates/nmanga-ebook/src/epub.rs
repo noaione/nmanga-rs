@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use nmanga_core::archive::decode_name;
 use nmanga_core::number::PageSelection;
-use nmanga_image::levels::PeakOptions;
 use quick_xml::escape;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -40,8 +39,8 @@ pub struct RenderOptions {
     pub margin: f64,
     /// The pages to draw by their numbers in the result, or all of them.
     pub pages: Option<PageSelection>,
-    /// How the black of the text is found, and what is added to it. `None` leaves it as it is.
-    pub levels: Option<(PeakOptions, i64)>,
+    /// Make text black that is the dark gray of black ink on paper.
+    pub fix_black: bool,
     /// Replace files that are there already.
     pub force: bool,
 }

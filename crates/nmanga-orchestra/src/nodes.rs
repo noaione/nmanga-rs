@@ -272,32 +272,8 @@ pub const NODES: &[NodeType] = &[
                 DefaultValue::Unset,
                 "The height of such a page, or 1800. It needs `default_w`",
             ),
-            param(
-                "upper_limit",
-                ParamKind::Int(1, 255),
-                DefaultValue::Int(60),
-                "The darkest black of the text that is leveled",
-            ),
-            param(
-                "peak_min_pct",
-                PERCENT,
-                DefaultValue::Float(0.25),
-                "The percentage of the pixels that a peak needs to be preferred over the others",
-            ),
-            param(
-                "peak_prominence_pct",
-                PERCENT,
-                DefaultValue::Unset,
-                "The percentage of the pixels by which such a peak has to stand out from nearby shades",
-            ),
-            param(
-                "peak_offset",
-                ParamKind::Int(-100, 100),
-                DefaultValue::Int(0),
-                "Added to the black that was found",
-            ),
             flag(
-                "no_autolevel",
+                "no_fix_black",
                 false,
                 "Leave text at the dark gray that black ink has on paper",
             ),
@@ -1503,13 +1479,6 @@ fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
             "`default_w` and `default_h` have to be given together".into(),
         ]);
     }
-    let peaks = PeakOptions {
-        upper_limit: args.int("upper_limit").unwrap_or_default(),
-        peak_percentage: args.float("peak_min_pct"),
-        peak_prominence: args.float("peak_prominence_pct"),
-        skip_white: true,
-    };
-    let offset = args.int("peak_offset").unwrap_or_default();
     Ok(LoadEpub {
         path,
         render: Some(RenderOptions {
@@ -1518,7 +1487,7 @@ fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
             scale: 1.0,
             margin: RenderOptions::MARGIN,
             pages: None,
-            levels: (!args.flag("no_autolevel")).then_some((peaks, offset)),
+            fix_black: !args.flag("no_fix_black"),
             force: false,
         }),
     })

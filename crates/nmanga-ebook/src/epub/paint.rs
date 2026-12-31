@@ -15,13 +15,12 @@ use nmanga_ebook_paint::{
     File, Images, Options, Page, Painter, Paper, Picture, Pixels, Scale, Under, size_of,
 };
 use nmanga_image::codec::{self, Image};
-use nmanga_image::levels;
 use nmanga_image::png::PngWriter;
 use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_image::threads::{limit, share_of};
 use sha1::{Digest, Sha1};
 
-use super::render::{Made, inside, is_picked, levels_of, only_image, page_size, read, save, say};
+use super::render::{Made, inside, is_picked, only_image, page_size, read, save, say};
 use super::{EpubError, Node, Package, PageLayout, RenderOptions, decode, get, resolve, scan};
 
 /// How many pages are drawn at once. Each has all of its pixels in memory.
@@ -280,7 +279,7 @@ impl<'a> Book<'a> {
     ) -> Self {
         let mut painter = Painter::new(Library);
         painter.language = package.language.clone().unwrap_or_default();
-        painter.fix_black = options.levels.is_some();
+        painter.fix_black = options.fix_black;
         Self {
             files: Files::new(root, package),
             painter,
@@ -656,11 +655,10 @@ impl<'a> Book<'a> {
                 codec::from_pixels(data, size).map_err(say)?
             }
         };
-        let over = page.over.map(|over| self.level(over)).transpose()?;
         let Some(plain) = codec::plain(&image).map_err(say)? else {
-            return codec::encode_png(&paste(image, over)?).map_err(say);
+            return codec::encode_png(&paste(image, page.over)?).map_err(say);
         };
-        let rows = match over {
+        let rows = match page.over {
             Some(over) => {
                 let (data, channels) = (&plain.data[..], plain.channels);
                 over.flat(Some(Under { data, channels }), true).data
@@ -676,22 +674,6 @@ impl<'a> Book<'a> {
             }
         };
         write(rows, image.size(), Some(&image))
-    }
-
-    /// Makes text black that is the dark gray of black ink on paper.
-    fn level(&self, over: Pixels) -> Result<Pixels, String> {
-        let Some((peaks, offset)) = self.options.levels else {
-            return Ok(over);
-        };
-        let size = over.size;
-        let flat = codec::from_pixels(over.on_white().data, size).map_err(say)?;
-        let Some(found) = levels_of(&flat, &peaks, offset)? else {
-            return Ok(over);
-        };
-        let over = codec::from_pixels(over.data, size).map_err(say)?;
-        let changed = levels::apply(&over, found).map_err(say)?;
-        drop(over);
-        pixels_of(changed)
     }
 }
 
@@ -746,7 +728,7 @@ mod tests {
             scale: 1.0,
             margin: RenderOptions::MARGIN,
             pages: None,
-            levels: None,
+            fix_black: false,
             force: false,
         };
         draw_with(folder, layout, files, spine, &options)
@@ -943,7 +925,7 @@ mod tests {
             scale: 1.0,
             margin: RenderOptions::MARGIN,
             pages: None,
-            levels: None,
+            fix_black: false,
             force: false,
         };
         let spine = ["cover.png", "novel.xhtml"];

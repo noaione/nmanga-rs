@@ -28,6 +28,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `epub render` no longer needs a size for a book that gives none. It takes the one that most pages with only
   an image have, or 1200x1800. `--size` replaces `--default-w` and `--default-h`, which are deprecated.
 - `epub render --no-fix-black` replaces `--no-autolevel`, which is deprecated.
+- `no_fix_black` of `load_epub` replaces `no_autolevel`, as in `load_pdf`.
 - `epub render` says so if a book is protected against copies.
 - `epub render` uses the first layout, and not the last, if a book gives more than one.
 
@@ -36,6 +37,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - nmanga neither uses nor downloads a browser anymore, also not in the settings of the window. If it downloaded
   one before, you can delete `~/.cache/nmanga/chromium`, or `AppData/Local/nmanga/chromium` on Windows.
 - The Cargo feature `epub-render`. All builds have `epub render` now.
+- `--upper-limit`, `--peak-min-pct`, `--peak-prominence-pct` and `--peak-offset` of `epub render`, and the same
+  parameters of `load_epub`. The black of text comes from its color now, and is not measured in the pixels.
 
 ### Fixed
 
