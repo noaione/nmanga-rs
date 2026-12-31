@@ -96,6 +96,7 @@ pub fn parse(lines: &[Line]) -> Parsed {
                 text,
                 x,
                 y,
+                width: line.size[0].max(1.0),
                 height: line.size[1].max(1.0),
             })
         })
@@ -138,41 +139,62 @@ pub fn parse(lines: &[Line]) -> Parsed {
             continue;
         }
         skipping = false;
-        for (at, anchor) in anchors {
-            let anchor_line = row.lines[at];
-            let x = work[anchor_line].x;
-            let other_anchors: Vec<f32> = row
-                .lines
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != at && labels.contains_key(&row.lines[*other]))
-                .map(|(_, &line)| work[line].x)
-                .collect();
-            let mut segment = vec![anchor_line];
-            for &line in &row.lines {
-                if line == anchor_line {
-                    continue;
-                }
-                if labels.contains_key(&line) {
-                    continue;
-                }
-                let lx = work[line].x;
-                let left_bound = other_anchors
-                    .iter()
-                    .copied()
-                    .filter(|&ox| ox < x)
-                    .reduce(f32::max)
-                    .map_or(f32::NEG_INFINITY, |ox| (ox + x) / 2.0);
-                let right_bound = other_anchors
-                    .iter()
-                    .copied()
-                    .filter(|&ox| ox > x)
-                    .reduce(f32::min)
-                    .map_or(f32::INFINITY, |ox| (ox + x) / 2.0);
-                if lx > left_bound && lx < right_bound {
+        let anchor_lines: Vec<usize> = anchors.iter().map(|(at, _)| row.lines[*at]).collect();
+        let mut segments: Vec<Vec<usize>> =
+            anchors.iter().map(|(at, _)| vec![row.lines[*at]]).collect();
+        let others: Vec<usize> = row
+            .lines
+            .iter()
+            .copied()
+            .filter(|line| !anchor_lines.contains(line))
+            .collect();
+        let is_page_only = |line: usize| {
+            let (title, page) = split_page(&work[line].text);
+            page.is_some() && title.is_empty()
+        };
+        let page_only: Vec<usize> = others
+            .iter()
+            .copied()
+            .filter(|&line| is_page_only(line))
+            .collect();
+        let rest: Vec<usize> = others
+            .iter()
+            .copied()
+            .filter(|&line| !is_page_only(line))
+            .collect();
+        if anchors.len() > 1 && page_only.len() == anchors.len() {
+            for (segment, line) in segments.iter_mut().zip(page_only) {
+                segment.push(line);
+            }
+            if rest.len() == anchors.len() {
+                for (segment, line) in segments.iter_mut().zip(rest) {
                     segment.push(line);
                 }
+            } else {
+                let anchor_x: Vec<f32> = anchor_lines.iter().map(|&line| work[line].x).collect();
+                for line in rest {
+                    let x = work[line].x;
+                    let nearest = anchor_x
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| (x - *a).abs().total_cmp(&(x - *b).abs()))
+                        .map_or(0, |(at, _)| at);
+                    segments[nearest].push(line);
+                }
             }
+        } else {
+            let anchor_x: Vec<f32> = anchor_lines.iter().map(|&line| work[line].x).collect();
+            for line in others {
+                let x = work[line].x;
+                let nearest = anchor_x
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| (x - *a).abs().total_cmp(&(x - *b).abs()))
+                    .map_or(0, |(at, _)| at);
+                segments[nearest].push(line);
+            }
+        }
+        for ((_, anchor), segment) in anchors.into_iter().zip(segments) {
             anchored.push(anchored_entry(&work, &segment, anchor));
         }
     }
@@ -231,6 +253,7 @@ struct WorkLine {
     text: String,
     x: f32,
     y: f32,
+    width: f32,
     height: f32,
 }
 
@@ -251,12 +274,12 @@ fn make_rows(work: &[WorkLine]) -> Vec<Row> {
     for (at, line) in work.iter().enumerate() {
         if let Some(row) = rows.last_mut()
             && (line.y - row.y).abs()
-                <= 0.6
+                <= 0.5
                     * heights
                         .last()
                         .copied()
                         .unwrap_or(line.height)
-                        .max(line.height)
+                        .min(line.height)
         {
             let count = row.lines.len() as f32;
             row.y = (row.y * count + line.y) / (count + 1.0);
@@ -307,6 +330,8 @@ struct RawEntry {
     /// Pages found, with where they is.
     pages: Vec<PagePart>,
     notes: Vec<Note>,
+    /// The left and right edge of what was read for this entry.
+    span: [f32; 2],
 }
 
 /// Finds which leading words are labels, including ones that only repeat with different numbers.
@@ -900,6 +925,7 @@ fn anchored_entry(work: &[WorkLine], segment: &[usize], anchor: Anchor) -> RawEn
         titles: Vec::new(),
         pages: Vec::new(),
         notes: Vec::new(),
+        span: [f32::INFINITY, f32::NEG_INFINITY],
     };
     add_text(
         &mut entry,
@@ -914,7 +940,25 @@ fn anchored_entry(work: &[WorkLine], segment: &[usize], anchor: Anchor) -> RawEn
     entry
 }
 
+fn include_span(span: &mut [f32; 2], work: &WorkLine) {
+    span[0] = span[0].min(work.x - work.width / 2.0);
+    span[1] = span[1].max(work.x + work.width / 2.0);
+}
+
+fn row_span(work: &[WorkLine], lines: &[usize]) -> [f32; 2] {
+    let mut span = [f32::INFINITY, f32::NEG_INFINITY];
+    for &line in lines {
+        include_span(&mut span, &work[line]);
+    }
+    span
+}
+
+fn spans_overlap(a: [f32; 2], b: [f32; 2]) -> bool {
+    a[0] <= b[1] && b[0] <= a[1]
+}
+
 fn add_text(entry: &mut RawEntry, work: &WorkLine, text: &str, x: f32) {
+    include_span(&mut entry.span, work);
     let (title, page) = split_page(text);
     if !title.is_empty() {
         entry.titles.push((work.y, x, title));
@@ -965,6 +1009,7 @@ fn build(
             titles: entry.titles.clone(),
             pages: entry.pages.clone(),
             notes: entry.notes.clone(),
+            span: entry.span,
         })
         .collect();
     let mut leftover = 0;
@@ -987,23 +1032,43 @@ fn build(
             .filter(|(_, entry)| entry.y >= row.y)
             .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
             .map(|(at, entry)| (at, entry.y - row.y));
-        let limit = height * 8.0;
+        let limit = height * 3.0;
         let below = before.filter(|(_, gap)| *gap <= limit);
         let above = after.filter(|(_, gap)| *gap <= limit);
         let chosen = match strategy {
-            Loose::Below => below,
-            Loose::Above => above,
+            Loose::Below => below.map(|(at, gap)| (at, gap, false)),
+            Loose::Above => above.map(|(at, gap)| (at, gap, true)),
             Loose::Nearest => match (below, above) {
-                (Some(a), Some(b)) => Some(if a.1 <= b.1 { a } else { b }),
-                (a, b) => a.or(b),
+                (Some(a), Some(b)) => Some(if a.1 <= b.1 {
+                    (a.0, a.1, false)
+                } else {
+                    (b.0, b.1, true)
+                }),
+                (Some(a), None) => Some((a.0, a.1, false)),
+                (None, Some(b)) => Some((b.0, b.1, true)),
+                (None, None) => None,
             },
             Loose::Ignore => None,
         };
-        if let Some((at, _)) = chosen
+        let has_titles = !titles.is_empty();
+        let mut chosen = chosen;
+        if let Some((at, _, from_above)) = chosen
+            && has_titles
+            && !raw[at].titles.is_empty()
+        {
+            let overlap = spans_overlap(raw[at].span, row_span(work, &row.lines));
+            if from_above || !overlap {
+                chosen = None;
+            }
+        }
+        if let Some((at, _, _)) = chosen
             && (pages.is_empty() || raw[at].pages.is_empty())
         {
             raw[at].titles.extend(titles);
             raw[at].pages.extend(pages);
+            for &line in &row.lines {
+                include_span(&mut raw[at].span, &work[line]);
+            }
         } else if !pages.is_empty() {
             // A line with only a page number can be an entry too.
             raw.push(RawEntry {
@@ -1012,6 +1077,7 @@ fn build(
                 titles,
                 pages,
                 notes: Vec::new(),
+                span: row_span(work, &row.lines),
             });
         } else {
             leftover += row.lines.len();
@@ -1547,6 +1613,61 @@ mod tests {
         ]);
         let pages: Vec<Option<u32>> = entries.iter().map(|entry| entry.printed).collect();
         assert_eq!(pages, [Some(5), Some(12), Some(30), Some(40)]);
+    }
+
+    #[test]
+    fn columns_pair_their_pages_in_order() {
+        let entries = page(&[
+            ("Chapter 15  Kanan Ecstasy", 758.0, 775.0),
+            ("149", 2205.0, 775.0),
+            ("Chapter 1  Easy Kana", 3250.0, 777.0),
+            ("009", 4756.0, 774.0),
+            ("Chapter 16  Kanan's Pool Trouble", 840.0, 952.0),
+            ("159", 2203.0, 952.0),
+            ("Chapter 2  Goes on a Walk", 3518.0, 955.0),
+            ("019", 4755.0, 952.0),
+        ]);
+        assert_eq!(entries.len(), 4);
+        let pages: Vec<(u32, String)> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.printed.unwrap(),
+                    entry.title.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pages,
+            [
+                (9, "Easy Kana".to_owned()),
+                (19, "Goes on a Walk".to_owned()),
+                (149, "Kanan Ecstasy".to_owned()),
+                (159, "Kanan's Pool Trouble".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn stray_lines_are_not_added_to_the_title() {
+        let tall = Line {
+            text: "湖".to_owned(),
+            confidence: 0.5,
+            center: [100.0, 170.0],
+            size: [200.0, 140.0],
+            angle: 0.0,
+        };
+        let lines = [
+            line("Bonus Manga", 100.0, 100.0),
+            line("291", 800.0, 100.0),
+            line("A", 3000.0, 140.0),
+            tall,
+        ];
+        let entries = parse(&lines).entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].number, Some(n("0.5")));
+        assert_eq!(entries[0].title.as_deref(), Some("Manga"));
+        assert_eq!(entries[0].printed, Some(291));
     }
 
     #[test]
