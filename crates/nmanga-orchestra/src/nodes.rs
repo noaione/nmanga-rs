@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use nmanga_core::export::ExportFormat;
 use nmanga_core::number::{PageSelection, parse_spread};
-use nmanga_ebook::epub::{Engine, RenderOptions};
+use nmanga_ebook::epub::RenderOptions;
 use nmanga_ebook::pdf::{BoxKind, CropTo, render};
 use nmanga_image::codec::JxlTarget;
 use nmanga_image::color::Model;
@@ -1513,7 +1513,6 @@ fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
     Ok(LoadEpub {
         path,
         render: Some(RenderOptions {
-            engine: Engine::Nmanga,
             default_size: width.zip(height),
             dpi: None,
             scale: 1.0,

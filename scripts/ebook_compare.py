@@ -516,7 +516,7 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 commands = parser.add_subparsers(required=True)
 one = commands.add_parser("pages")
 one.add_argument("names", nargs="*", metavar="NAME", help="only pages whose name starts like this")
-one.add_argument("--chrome", help="Chrome Headless Shell, else the newest that nmanga downloaded")
+one.add_argument("--chrome", help="Chrome Headless Shell, else the one that nmanga downloaded before 0.3.0")
 one.set_defaults(run=pages)
 commands.add_parser("breaks").set_defaults(run=breaks)
 one = commands.add_parser("extreme")

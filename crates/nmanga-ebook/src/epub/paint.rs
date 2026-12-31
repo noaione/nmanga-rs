@@ -1,4 +1,4 @@
-//! The pages of an unpacked EPUB as images, drawn by `nmanga-ebook-paint` and not by a browser.
+//! The pages of an unpacked EPUB as images, drawn by `nmanga-ebook-paint`.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -339,8 +339,10 @@ impl<'a> Book<'a> {
         let mut made = Vec::with_capacity(picked);
         let draw = |at: usize| self.draw(at, numbers[at].clone());
         each(total, cancel, draw, |_, found| {
-            made.extend(found);
-            progress(made.len(), picked);
+            for page in found {
+                made.push(page);
+                progress(made.len(), picked);
+            }
         })?;
         Ok((made, pages))
     }
@@ -723,8 +725,8 @@ mod tests {
     use std::fmt::Write;
     use std::fs;
 
+    use super::super::CONTAINER;
     use super::super::render::{Rendered, render};
-    use super::super::{CONTAINER, Engine};
     use super::*;
 
     /// Makes a book of these files, in the order of `spine`, and draws it.
@@ -739,7 +741,6 @@ mod tests {
         spine: &[&str],
     ) -> Result<Rendered, EpubError> {
         let options = RenderOptions {
-            engine: Engine::Nmanga,
             default_size: None,
             dpi: None,
             scale: 1.0,
@@ -778,8 +779,7 @@ mod tests {
         fs::write(root.join("content.opf"), package).unwrap();
         let cancel = CancelToken::default();
         let out = folder.join("out");
-        let browser = || panic!("no browser is needed");
-        render(&root, &out, options, &cancel, browser, |_, _| ())
+        render(&root, &out, options, &cancel, |_, _| ())
     }
 
     fn page(body: &str) -> Vec<u8> {
@@ -802,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn a_book_is_drawn_without_a_browser() {
+    fn a_book_is_drawn() {
         let folder = tempfile::TempDir::new().unwrap();
         let folder = folder.path();
         let mut font =
@@ -938,7 +938,6 @@ mod tests {
             ("novel.xhtml", novel.into_bytes()),
         ];
         let first = RenderOptions {
-            engine: Engine::Nmanga,
             default_size: None,
             dpi: None,
             scale: 1.0,

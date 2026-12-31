@@ -64,14 +64,6 @@ pub trait Observer: Sync {
     fn confirm(&self, _node: &str, _text: &str) -> Result<bool, String> {
         Err("there is nobody to ask".into())
     }
-    /// The browser for a node that draws the pages of an EPUB. `None` if there is none, and an error
-    /// says why nobody could look for one.
-    fn find_browser(&self) -> Result<Option<PathBuf>, String> {
-        #[cfg(feature = "epub-render")]
-        return Ok(nmanga_ebook::epub::render::find_browser());
-        #[cfg(not(feature = "epub-render"))]
-        Ok(None)
-    }
     /// Something about one node, such as the black that most pages share.
     fn note(&self, _node: &str, _text: &str) {}
     fn warning(&self, _text: &str) {}
@@ -114,11 +106,6 @@ pub enum RunError {
          It needs to be built with the `vulkan`, `cuda`, `hip` or `metal` feature."
     )]
     NoInference { node: String },
-    #[error(
-        "`{node}`: this build of nmanga cannot draw the pages of an EPUB\n\
-         It needs to be built with the `epub-render` feature."
-    )]
-    NoBrowserSupport { node: String },
     #[error("{}\nUse another folder, or `-f` to replace files of the same name.", full(.0))]
     NotEmpty(Vec<(String, PathBuf)>),
     #[error(transparent)]

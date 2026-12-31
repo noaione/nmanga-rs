@@ -153,14 +153,9 @@ wuff = "0.2.10"
 # MIT or Apache-2.0. Unicode Bidirectional Algorithm (already in lockfile via `usvg`).
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 
-## EPUB rendering; only in builds with the `epub-render` feature
-# MIT or Apache-2.0. Fonts in an EPUB are scrambled with it. `tungstenite` has it too
+## EPUB rendering
+# MIT or Apache-2.0. Fonts in an EPUB are scrambled with it
 sha1 = "0.11.0"
-# The types of the DevTools protocol, MIT or Apache-2.0. Not `chromey` itself, which needs tokio
-chromey_cdp = "3.0.0"
-chromey_types = "3.0.0"
-tungstenite = "0.30.0"
-base64 = "0.23.1"
 
 # Only for macOS, whose own one keeps much of the memory that is free again. Drawing a book took twice as much.
 mimalloc = "3.7.3"

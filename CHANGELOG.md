@@ -11,7 +11,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `epub render` draws the pages without a browser, with all text, SVG and the fonts of the book, also if they
   are scrambled. It knows fixed pages, rolls and novels, with tables and text around images and large
   first letters, and also in Japanese with vertical text in both directions and furigana, and says what it
-  cannot draw. `--engine browser` still uses a browser.
+  cannot draw.
 - `epub render` takes more than one book, and only needs `-o` for another folder than one with the name of the
   book. `--pages` draws only some pages.
 - `epub render --dpi` and `--size` say how sharp the pages of a novel are, and `--scale` and `--margin` how
@@ -21,13 +21,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- `epub render` takes half of the time for a novel, and a third less for manga with text on its images. It needs
-  about a third less memory, and the pages of a novel are up to a tenth smaller.
+- `epub render` takes less than half of the time and memory that it did with a browser, for manga with text on its
+  images.
+- `load_epub` of `orchestra` with `mode` `render` draws the pages without a browser too, also those of a novel.
+  `default_w` and `default_h` are optional now.
 - `epub render` no longer needs a size for a book that gives none. It takes the one that most pages with only
   an image have, or 1200x1800. `--size` replaces `--default-w` and `--default-h`, which are deprecated.
 - `epub render --no-fix-black` replaces `--no-autolevel`, which is deprecated.
 - `epub render` says so if a book is protected against copies.
 - `epub render` uses the first layout, and not the last, if a book gives more than one.
+
+### Removed
+
+- nmanga neither uses nor downloads a browser anymore, also not in the settings of the window. If it downloaded
+  one before, you can delete `~/.cache/nmanga/chromium`, or `AppData/Local/nmanga/chromium` on Windows.
+- The Cargo feature `epub-render`. All builds have `epub render` now.
 
 ### Fixed
 

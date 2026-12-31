@@ -1,4 +1,4 @@
-//! Downloads, for `update` and for the browser of `epub render`.
+//! Downloads, for `update`.
 
 use std::io::Read;
 use std::time::Duration;
@@ -104,9 +104,7 @@ pub mod tests {
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
                 );
-                if !asked.starts_with("HEAD ") {
-                    let _ = stream.write_all(body);
-                }
+                let _ = stream.write_all(body);
             }
         });
         address

@@ -18,8 +18,6 @@ use crate::settings::SETTINGS;
 use crate::{console, jobs};
 
 pub mod autosplit;
-#[cfg(feature = "epub-render")]
-mod browser;
 pub mod calc;
 pub mod colorama;
 pub mod completion;
@@ -41,7 +39,6 @@ pub mod pgrt;
 pub mod posterize;
 pub mod questions;
 pub mod releases;
-#[cfg(feature = "epub-render")]
 pub mod render;
 #[cfg(feature = "self-update")]
 mod self_update;

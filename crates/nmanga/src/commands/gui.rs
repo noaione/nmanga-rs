@@ -37,9 +37,5 @@ fn host() -> Host {
         update: Some(|| super::self_update::look().map_err(|error| format!("{error:#}"))),
         #[cfg(not(feature = "self-update"))]
         update: None,
-        #[cfg(feature = "epub-render")]
-        browser: Some(|| super::browser::look().map_err(|error| format!("{error:#}"))),
-        #[cfg(not(feature = "epub-render"))]
-        browser: None,
     }
 }

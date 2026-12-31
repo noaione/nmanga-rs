@@ -83,11 +83,6 @@ impl Observer for Warnings {
         let mut warnings = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         warnings.push(in_window(text));
     }
-
-    #[cfg(feature = "epub-render")]
-    fn find_browser(&self) -> Result<Option<std::path::PathBuf>, String> {
-        Ok(super::run::browser())
-    }
 }
 
 /// The last page that was made. Another node of it can be looked at without making it again.

@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
-FEATURES = "cuda,hip,metal,vulkan,epub-render,gui,self-update"
+FEATURES = "cuda,hip,metal,vulkan,gui,self-update"
 # Not from Cargo, see `scripts/build-dav1d.sh` and `crates/nmanga-gui/src/look.rs`.
 OTHERS = {
     "dav1d": ROOT / "licenses/dav1d.txt",

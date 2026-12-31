@@ -36,7 +36,7 @@ without a terminal. `nmanga update` installs newer releases of both. On Windows 
 AVX2, which most have since 2013 (Intel) or 2015 (AMD).
 
 Release binaries include GPU inference (`nmanga pgrt`), EPUB page rendering (`nmanga epub render`),
-a window (`nmanga gui`) and `nmanga update`. For GPU runtime setup, EPUB browser details or building from source with Cargo,
+a window (`nmanga gui`) and `nmanga update`. For GPU runtime setup or building from source with Cargo,
 see [installation and setup](docs/setup.md).
 
 ## quick start

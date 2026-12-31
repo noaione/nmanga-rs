@@ -92,8 +92,7 @@ export VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd
 ## rendering EPUB pages
 
 Many EPUB files are not only images: manga with text on top of the art, and novels. `nmanga epub render`
-draws the pages of those too. It takes `.epub` files, or the folders of unpacked ones. It is included in
-release binaries; from source it requires the `epub-render` feature.
+draws the pages of those too. It takes `.epub` files, or the folders of unpacked ones, and needs no browser.
 
 ```sh
 nmanga epub render novel.epub                    # saves to a folder named novel
@@ -117,21 +116,8 @@ larger would not make them sharper.
 Some publishers leave text at the dark gray that black ink has on paper, such as (35, 31, 32). It becomes
 black, unless you use `--no-fix-black`. Images are not changed.
 
-A page with something that nmanga cannot draw yet, such as a table, fails and says what it is. The others are
+A page with something that nmanga cannot draw, such as MathML, fails and says what it is. The others are
 still saved. At the end it says which fonts of your system it used, as most novels have none.
-
-### with a browser
-
-`--engine browser` draws the pages with a Chromium, Google Chrome, Microsoft Edge, Vivaldi or Helium that you
-already have. It is there for pages of manga that nmanga cannot draw itself, and makes the text of a novel
-blank pages. If it does not find your browser, or to pick another, set `CHROME` to the path of its program.
-
-Without any of them, it asks in a terminal whether to download Chrome Headless Shell from Google
-(about 100 MB). The [settings](gui.md#settings) of the window can download it too. The browser goes to
-`~/.cache/nmanga/chromium` on Linux and macOS, or `AppData/Local/nmanga/chromium` on Windows, and stays there
-until you delete that folder. Page scripts do not run and nothing outside the book is loaded.
-
-The `load_epub` node of `orchestra` always uses a browser for now.
 
 ## building from source
 
@@ -171,14 +157,13 @@ Pass any combination with `--features`:
 | `cuda` | `nmanga pgrt` and `infer` over CUDA; needs CUDA 13.2+ headers and NVRTC to build |
 | `hip` | `nmanga pgrt` and `infer` over AMD HIP; needs the ROCm 10.2 SDK to build |
 | `pgrt` | `nmanga pgrt peek` without compiling a GPU backend |
-| `epub-render` | `nmanga epub render` and `mode` `render` of `orchestra`'s `load_epub` node |
 | `gui` | `nmanga gui`, [the window](gui.md) |
 | `self-update` | `nmanga update` (for release builds; source builds are updated with Cargo) |
 
-For example, to build with Vulkan inference and EPUB rendering:
+For example, to build with Vulkan inference and the window:
 
 ```sh
-cargo install --path crates/nmanga --locked --features vulkan,epub-render
+cargo install --path crates/nmanga --locked --features vulkan,gui
 ```
 
 For `cuda` and `hip` build environment variables (`PGRT_CUDA_ROOT`, `PGRT_HIP_ROOT`,

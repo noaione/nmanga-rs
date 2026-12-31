@@ -17,42 +17,26 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use zip::ZipArchive;
 
-#[cfg(feature = "epub-render")]
-mod chromium;
 pub mod diff;
 pub mod extract;
 pub mod merge;
-#[cfg(feature = "epub-render")]
 mod paint;
-#[cfg(feature = "epub-render")]
 pub mod render;
 
 const CONTAINER: &str = "META-INF/container.xml";
 
-/// What draws the pages that are not only an image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Engine {
-    /// A Chromium browser.
-    #[default]
-    Browser,
-    /// `nmanga` itself.
-    Nmanga,
-}
-
-/// How `render` draws, which only builds with a browser have. Others can still check it.
+/// How `render` draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderOptions {
-    pub engine: Engine,
-    /// The width and height of a page that does not give them, and of a blank one. `None` is the size that
+    /// The width and height of a page that does not give them. `None` is the size that
     /// most of the pages have that are only an image.
     pub default_size: Option<(u32, u32)>,
     /// How many pixels an inch has, for pages that no image gives a size in pixels. A page with text is 6
-    /// inches high, and has as many pixels as `default_size` without this. Not for a browser.
+    /// inches high, and has as many pixels as `default_size` without this.
     pub dpi: Option<f64>,
-    /// How large text is that goes on as many pages as it needs, where 1 is what the book says. Not for a
-    /// browser.
+    /// How large text is that goes on as many pages as it needs, where 1 is what the book says.
     pub scale: f64,
-    /// How much room is around such text, as a part of the width of the page. Not for a browser.
+    /// How much room is around such text, as a part of the width of the page.
     pub margin: f64,
     /// The pages to draw by their numbers in the result, or all of them.
     pub pages: Option<PageSelection>,
@@ -101,13 +85,6 @@ pub enum EpubError {
     Cancelled(#[from] nmanga_core::cancel::Cancelled),
     #[error(transparent)]
     Merge(#[from] merge::MergeError),
-    #[cfg(feature = "epub-render")]
-    #[error(
-        "no Chromium browser was found. Install one, such as Chromium, Google Chrome, Microsoft \
-         Edge, Vivaldi or Helium, or set the CHROME environment variable to its program"
-    )]
-    NoBrowser,
-    #[cfg(feature = "epub-render")]
     #[error(
         "{} is protected against copies{kind}, so nobody but the app of its shop can read {name}",
         path.display()
@@ -118,12 +95,6 @@ pub enum EpubError {
         kind: &'static str,
         name: String,
     },
-    #[cfg(feature = "epub-render")]
-    #[error("nothing in {} says how large its pages are, so it has to be given, such as `--size 1400x2000`", path.display())]
-    NoSize { path: PathBuf },
-    #[cfg(feature = "epub-render")]
-    #[error("cannot start the browser {}: {reason}", path.display())]
-    Browser { path: PathBuf, reason: String },
 }
 
 /// Where `href`, as written in the document `base`, leads inside the EPUB. `base` and the result

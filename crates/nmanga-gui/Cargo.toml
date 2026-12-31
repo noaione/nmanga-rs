@@ -11,9 +11,8 @@ publish.workspace = true
 description = "The windows of nmanga"
 
 [features]
-# These are the ones of `nmanga`, for the `infer` node and for `mode` `render` of `load_epub`.
+# These are the ones of `nmanga`, for the `infer` node.
 cuda = ["pgrt", "nmanga-infer/cuda"]
-epub-render = ["dep:nmanga-ebook", "nmanga-ebook/epub-render", "nmanga-orchestra/epub-render"]
 hip = ["pgrt", "nmanga-infer/hip"]
 metal = ["pgrt", "nmanga-infer/metal"]
 pgrt = ["dep:nmanga-infer", "nmanga-orchestra/pgrt"]
@@ -24,7 +23,6 @@ eframe.workspace = true
 egui-scale.workspace = true
 egui-snarl.workspace = true
 nmanga-core.workspace = true
-nmanga-ebook = { workspace = true, optional = true }
 nmanga-image.workspace = true
 nmanga-infer = { workspace = true, optional = true }
 nmanga-orchestra.workspace = true

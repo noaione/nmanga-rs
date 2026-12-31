@@ -30,10 +30,10 @@ The release binaries have it since 0.1.0. A build [from source](setup.md#buildin
 the `gui` feature:
 
 ```sh
-cargo install --path crates/nmanga --locked --features gui,vulkan,epub-render
+cargo install --path crates/nmanga --locked --features gui,vulkan
 ```
 
-`infer` needs a GPU backend such as `vulkan` or `metal`, and drawing the pages of an EPUB needs `epub-render`.
+`infer` needs a GPU backend such as `vulkan` or `metal`.
 
 ## without a console
 
@@ -232,5 +232,3 @@ the size too. "Folders" shows where the config and the cache are.
   "Settings". Nothing is downloaded until you choose "Download and install". It does the same as
   [`nmanga update`](setup.md#updating), and "Restart nmanga" then opens the new one. Turn off "Look for updates
   when the window opens" to only look when you press the button.
-- **EPUB browser**: what draws the pages of an EPUB. Without one, Chrome Headless Shell can be downloaded from
-  Google, as in [setup](setup.md#rendering-epub-pages).

@@ -38,7 +38,7 @@ pub struct Order {
 }
 
 /// What the messages say to those who use the command line, and what that is in the window.
-const WORDS: [(&str, &str); 8] = [
+const WORDS: [(&str, &str); 7] = [
     ("no value for the inputs", "Fill in the inputs"),
     (", give each with `--set NAME=VALUE`", ""),
     (", or a book given with `--book`", ", or a book file"),
@@ -49,10 +49,6 @@ const WORDS: [(&str, &str); 8] = [
     (", given with `--book`,", ""),
     ("`--recursive`", "\"Once for each volume inside\""),
     ("`-f`", "\"Replace files that exist\""),
-    (
-        "no Chromium browser was found. Install one,",
-        "no Chromium browser was found. Download one in the settings, or install one,",
-    ),
 ];
 /// How the only mistake starts that is not one of the workflow.
 const NO_VALUE: &str = "Fill in";
@@ -238,14 +234,6 @@ impl Teller {
     }
 }
 
-#[cfg(feature = "epub-render")]
-pub fn browser() -> Option<PathBuf> {
-    use nmanga_ebook::epub::render::{downloaded_browser, find_browser};
-
-    let folder = config::local_folder().map(|folder| folder.join("chromium"));
-    find_browser().or_else(|| downloaded_browser(&folder?))
-}
-
 /// Where models keep what they made for the GPU.
 pub fn cache_dir() -> Option<PathBuf> {
     config::local_folder().map(|folder| folder.join("pgrt"))
@@ -263,11 +251,6 @@ impl Observer for Teller {
         let (reply, answer) = channel();
         self.tell(Told::Ask(text.to_owned(), reply));
         Ok(answer.recv().unwrap_or(false))
-    }
-
-    #[cfg(feature = "epub-render")]
-    fn find_browser(&self) -> Result<Option<PathBuf>, String> {
-        Ok(browser())
     }
 
     fn note(&self, node: &str, text: &str) {

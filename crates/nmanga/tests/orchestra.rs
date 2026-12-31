@@ -802,8 +802,7 @@ fn a_preview_keeps_a_pdf_open() {
     assert_eq!(look(1, json!({"reverse": true})), (1, 30));
 }
 
-/// The pages of a chapter come all at once, and each has to be counted.
-#[cfg(feature = "epub-render")]
+/// The pages of a chapter are saved together, and each has to be counted.
 #[test]
 fn a_novel_is_drawn_without_a_size() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -946,20 +945,16 @@ fn a_pdf_and_an_epub_are_what_their_commands_give() {
             node("load_epub", json!({"path": "in.epub"})),
         ),
     ];
-    if cfg!(feature = "epub-render") {
-        // Pages with only an image need no browser.
-        zip::ZipArchive::new(fs::File::open(path("in.epub")).unwrap())
-            .unwrap()
-            .extract(path("book"))
-            .unwrap();
-        for command in [
-            "epub render in.epub --default-w 40 --default-h 60",
-            "epub render book --default-w 40 --default-h 60",
-        ] {
-            let params =
-                json!({"path": "in.epub", "mode": "render", "default_w": 40, "default_h": 60});
-            cases.push((command, node("load_epub", params)));
-        }
+    zip::ZipArchive::new(fs::File::open(path("in.epub")).unwrap())
+        .unwrap()
+        .extract(path("book"))
+        .unwrap();
+    for command in [
+        "epub render in.epub --default-w 40 --default-h 60",
+        "epub render book --default-w 40 --default-h 60",
+    ] {
+        let params = json!({"path": "in.epub", "mode": "render", "default_w": 40, "default_h": 60});
+        cases.push((command, node("load_epub", params)));
     }
     for (at, (command, load)) in cases.into_iter().enumerate() {
         let (theirs, ours) = (format!("command{at}"), format!("node{at}"));

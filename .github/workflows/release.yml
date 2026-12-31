@@ -83,7 +83,7 @@ jobs:
 
       - name: build
         run: |
-          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,gui,self-update
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,gui,self-update
           # Starts `nmanga gui` without a terminal.
           cargo build --release --locked -p nmanga-gui
           mkdir dist
@@ -169,7 +169,7 @@ jobs:
       - name: build
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,epub-render,gui,self-update
+          cargo build --release --locked -p nmanga --features cuda,hip,vulkan,gui,self-update
           # Starts `nmanga gui` without a console.
           cargo build --release --locked -p nmanga-gui
           New-Item -ItemType Directory dist | Out-Null
@@ -227,7 +227,7 @@ jobs:
 
       - name: build
         run: |
-          cargo build --release --locked -p nmanga --features metal,vulkan,epub-render,gui,self-update
+          cargo build --release --locked -p nmanga --features metal,vulkan,gui,self-update
           # Starts `nmanga gui` without a terminal.
           cargo build --release --locked -p nmanga-gui
           mkdir dist

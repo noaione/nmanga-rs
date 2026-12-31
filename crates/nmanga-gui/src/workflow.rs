@@ -33,8 +33,6 @@ use preview::{Choice, PreviewPanel};
 pub use queue::Request;
 use queue::{Entry, Queue, Stage};
 pub use run::GONE;
-#[cfg(feature = "epub-render")]
-pub use run::browser;
 use run::{Board, Checker, Findings, Order, clock};
 
 use crate::drops::dropped_on;

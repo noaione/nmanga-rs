@@ -1,4 +1,4 @@
-//! Downloads that are asked for in the settings: a new version of nmanga, and a browser.
+//! The download that is asked for in the settings: a new version of nmanga.
 //!
 //! The program that the window is part of does them, as it already can for the command line.
 
@@ -35,7 +35,6 @@ pub type Look = fn() -> Result<Option<Offer>, String>;
 #[derive(Clone, Copy, Default)]
 pub struct Host {
     pub update: Option<Look>,
-    pub browser: Option<Look>,
 }
 
 #[derive(Default)]

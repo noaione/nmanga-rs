@@ -379,8 +379,7 @@ fn diff() {
     assert!(broken.err.contains("cannot open"), "{}", broken.err);
 }
 
-/// Image-only pages need no browser, and keep the number of their place in the spine.
-#[cfg(feature = "epub-render")]
+/// Image-only pages keep their bytes, and the number of their place in the spine.
 #[test]
 fn render_copies_image_only_pages() {
     let home = TempDir::new().unwrap();
@@ -419,7 +418,6 @@ fn render_copies_image_only_pages() {
     assert_eq!(fs::read(out.join("i_0000.jpg")).unwrap(), jpg);
 }
 
-#[cfg(feature = "epub-render")]
 #[test]
 fn render_needs_only_the_books() {
     let home = TempDir::new().unwrap();
@@ -469,11 +467,6 @@ fn render_needs_only_the_books() {
         (&["in/two.epub"], "--size 5x", "such as 1400x2000"),
         (&["in/two.epub"], "--margin 50%", "from 0 to 40"),
         (&["in/two.epub"], "--dpi 300 --size 5x5", "--size"),
-        (
-            &["in/two.epub"],
-            "--dpi 300 --engine browser",
-            "does nothing",
-        ),
         (&["in"], "", "need another folder"),
     ] {
         let done = run(books, options);

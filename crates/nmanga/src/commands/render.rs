@@ -3,15 +3,14 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::cancel::CancelToken;
 use nmanga_core::number::{PageSelection, format_page_numbers};
-use nmanga_ebook::epub::render::{Engine, MAX_SIDE, RenderOptions, render, unpack};
+use nmanga_ebook::epub::render::{MAX_SIDE, RenderOptions, render, unpack};
 use nmanga_image::levels::PeakOptions;
 use tempfile::TempDir;
 
-use super::browser::find_or_download;
 use super::epub::{check_extension, step};
 use super::plural;
 use crate::UsageError;
@@ -22,22 +21,6 @@ use crate::options::{ForceArg, existing_path, output_folder, percentage};
 const SIDE: &str = "INTEGER RANGE 1<=x<=16384";
 const PAGE: &str = "Page Options";
 const COLOR: &str = "Color Options";
-
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-enum EngineArg {
-    Browser,
-    #[default]
-    Nmanga,
-}
-
-impl From<EngineArg> for Engine {
-    fn from(engine: EngineArg) -> Self {
-        match engine {
-            EngineArg::Browser => Self::Browser,
-            EngineArg::Nmanga => Self::Nmanga,
-        }
-    }
-}
 
 /// `1400x2000`, in pixels.
 fn size(text: &str) -> Result<(u32, u32), String> {
@@ -162,10 +145,6 @@ pub struct Render {
         help_heading = COLOR
     )]
     peak_offset: i64,
-    /// What draws the pages. `browser` is for what `nmanga` cannot draw yet, but it makes the text of a
-    /// novel blank pages
-    #[arg(long, value_enum, default_value_t)]
-    engine: EngineArg,
     #[command(flatten)]
     force: ForceArg,
     /// The width in `--size`
@@ -227,17 +206,6 @@ impl Render {
     }
 
     pub fn run(self) -> color_eyre::Result<()> {
-        let is_browser = matches!(self.engine, EngineArg::Browser);
-        let unused = [
-            (self.dpi.is_some(), "--dpi"),
-            (self.scale.is_some(), "--scale"),
-            (self.margin.is_some(), "--margin"),
-        ];
-        if let Some((_, name)) = unused.iter().find(|(given, _)| *given && is_browser) {
-            return Err(
-                UsageError(format!("`{name}` does nothing with `--engine browser`")).into(),
-            );
-        }
         let old_size = self.default_w.zip(self.default_h);
         if let Some((width, height)) = old_size {
             console::deprecated("--default-w", &format!("`--size {width}x{height}`"));
@@ -252,7 +220,6 @@ impl Render {
             skip_white: true,
         };
         let options = RenderOptions {
-            engine: self.engine.into(),
             default_size: self.size.or(old_size),
             dpi: self.dpi.map(f64::from),
             scale: self.scale.unwrap_or(1.0),
@@ -262,7 +229,7 @@ impl Render {
             force: self.force.force,
         };
         let outputs = self.outputs()?;
-        // Without this, Ctrl+C would leave the browser and its profile behind.
+        // Without this, Ctrl+C would leave the unpacked book behind.
         let cancel = console::watch_ctrl_c()?;
         if let ([book], [output]) = (&*self.books, &*outputs) {
             return one(book, output, &options, &cancel);
@@ -309,20 +276,10 @@ fn one(
     };
 
     let mut bar: Option<Progress> = None;
-    let mut problem = None;
-    let find = || {
-        find_or_download(cancel).unwrap_or_else(|error| {
-            problem = Some(error);
-            None
-        })
-    };
-    let found = render(&folder, output, options, cancel, find, |_, total| {
+    let found = render(&folder, output, options, cancel, |_, total| {
         step("Rendering", &mut bar, total);
     });
     drop(bar);
-    if let Some(problem) = problem {
-        return Err(problem);
-    }
     let found = found.wrap_err_with(failed)?;
     if let Some(pages) = &options.pages {
         let total = u32::try_from(found.total).unwrap_or(u32::MAX);
@@ -340,16 +297,12 @@ fn one(
         }
     }
 
-    let made: Vec<String> = [
-        (found.rendered, "rendered"),
-        (found.copied, "copied"),
-        (found.blank.len(), "blank"),
-    ]
-    .into_iter()
-    .filter(|(count, _)| *count > 0)
-    .map(|(count, word)| format!("{count} {word}"))
-    .collect();
-    let total = found.rendered + found.copied + found.blank.len();
+    let made: Vec<String> = [(found.rendered, "rendered"), (found.copied, "copied")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, word)| format!("{count} {word}"))
+        .collect();
+    let total = found.rendered + found.copied;
     if total > 0 || found.skipped == 0 {
         let made = match made.is_empty() {
             true => String::new(),
@@ -383,20 +336,9 @@ fn one(
             plural(found.skipped, "page")
         ));
     }
-    if !found.blank.is_empty() {
-        console::warn(&format!(
-            "made {} with no image blank: {}",
-            plural(found.blank.len(), "page"),
-            console::few(found.blank.into_iter())
-        ));
-    }
     if let Some((_, first)) = found.failed.first() {
-        let hint = match options.engine {
-            Engine::Browser => "",
-            Engine::Nmanga => "\n`--engine browser` may be able to",
-        };
         console::warn(&format!(
-            "could not render {}: {}\nThe first one: {first}{hint}",
+            "could not render {}: {}\nThe first one: {first}",
             plural(found.failed.len(), "page"),
             console::few(found.failed.iter().map(|(page, _)| page.clone()))
         ));

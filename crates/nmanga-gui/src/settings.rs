@@ -37,9 +37,6 @@ pub struct SettingsView {
     error: Option<String>,
     host: Host,
     update: Fetch,
-    browser: Fetch,
-    /// The one that draws the pages of an EPUB.
-    browser_path: Option<PathBuf>,
 }
 
 /// What the rest of the window has to do.
@@ -84,23 +81,12 @@ impl SettingsView {
         self.config = config.unwrap_or_default();
         self.defaults = self.config.defaults.clone();
         (self.error, self.changed_since) = (None, None);
-        self.find_browser();
-    }
-
-    fn find_browser(&mut self) {
-        #[cfg(feature = "epub-render")]
-        if self.host.browser.is_some() {
-            self.browser_path = crate::workflow::browser();
-        }
     }
 
     /// Belongs into every frame, also while another tab is shown. Returns the defaults if they were saved.
     pub fn follow(&mut self, context: &Context) -> Option<Defaults> {
         self.kept.zoom = context.zoom_factor();
         self.update.update(context);
-        if self.browser.update(context) {
-            self.find_browser();
-        }
         if self.defaults == self.config.defaults {
             self.changed_since = None;
             return None;
@@ -161,13 +147,12 @@ impl SettingsView {
     }
 
     pub fn is_installing(&self) -> bool {
-        self.update.is_installing() || self.browser.is_installing()
+        self.update.is_installing()
     }
 
-    /// Stops the downloads.
+    /// Stops the download.
     pub fn stop(&self) {
         self.update.stop();
-        self.browser.stop();
     }
 
     /// `is_busy` is whether a restart would stop something.
@@ -313,26 +298,6 @@ impl SettingsView {
                 ui.checkbox(looks, "Look for updates when the window opens");
             });
         });
-        if let Some(look) = self.host.browser {
-            named(ui, NAMES, "EPUB browser", |ui| {
-                ui.vertical(|ui| {
-                    let folder = config::local_folder();
-                    let ours = |path: &Path| folder.is_some_and(|folder| path.starts_with(folder));
-                    let (says, ask) = match &self.browser_path {
-                        None => ("None found".to_owned(), Some("Download one from Google…")),
-                        Some(path) if ours(path) => {
-                            (path.display().to_string(), Some("Look for a newer one"))
-                        }
-                        Some(path) => (path.display().to_string(), None),
-                    };
-                    line(ui, &says)
-                        .on_hover_text("Draws the pages of an EPUB that are not only an image");
-                    if let Some(ask) = ask {
-                        self.browser.show(ui, look, ask);
-                    }
-                });
-            });
-        }
         wish
     }
 }
@@ -500,10 +465,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        let host = |look| Host {
-            update: Some(look),
-            browser: None,
-        };
+        let host = |look| Host { update: Some(look) };
         let path = dir.path().join("config.json");
         let mut harness = window(
             &path,

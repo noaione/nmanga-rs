@@ -809,56 +809,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chacha20"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
-dependencies = [
- "cfg-if",
- "cpufeatures",
- "rand_core",
-]
-
-[[package]]
-name = "chromey_cdp"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28fe21165db4e7ace4bfaee89cb8a3a94d9835fa42f26067b62069f1a926dbdb"
-dependencies = [
- "chromey_pdl",
- "chromey_types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "chromey_pdl"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e49247e51f9b2e1c0409b7b369376d2cedd60acda067a891b5bb779f78885b44"
-dependencies = [
- "chromey_types",
- "either",
- "heck",
- "once_cell",
- "proc-macro2",
- "quote",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "chromey_types"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b74129a0fe18d55de3e1036303c646d20f5de56edd1608a40e8b31e3c9664c0a"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1239,12 +1189,6 @@ name = "cvvdp-lite"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aaeb961ccb8f98e81997f0460b1b00bff87c6a031c37dfd50243b3cb42b53a47"
-
-[[package]]
-name = "data-encoding"
-version = "2.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "data-url"
@@ -2115,7 +2059,6 @@ dependencies = [
  "js-sys",
  "libc",
  "r-efi",
- "rand_core",
  "wasm-bindgen",
 ]
 
@@ -3490,9 +3433,6 @@ dependencies = [
 name = "nmanga-ebook"
 version = "0.2.0"
 dependencies = [
- "base64",
- "chromey_cdp",
- "chromey_types",
  "encoding_rs",
  "flpdf",
  "fontdb",
@@ -3502,12 +3442,10 @@ dependencies = [
  "nmanga-fonts",
  "nmanga-image",
  "quick-xml 0.43.0",
- "serde_json",
  "sha1",
  "similar",
  "tempfile",
  "thiserror 2.0.28",
- "tungstenite",
  "zip",
 ]
 
@@ -3547,7 +3485,6 @@ dependencies = [
  "egui-snarl",
  "egui_kittest",
  "nmanga-core",
- "nmanga-ebook",
  "nmanga-image",
  "nmanga-infer",
  "nmanga-orchestra",
@@ -4586,23 +4523,6 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
-
-[[package]]
-name = "rand"
-version = "0.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
-dependencies = [
- "chacha20",
- "getrandom 0.4.4",
- "rand_core",
-]
-
-[[package]]
-name = "rand_core"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "range-alloc"
@@ -5655,22 +5575,6 @@ dependencies = [
  "memchr",
  "nom",
  "petgraph",
-]
-
-[[package]]
-name = "tungstenite"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
-dependencies = [
- "bytes",
- "data-encoding",
- "http",
- "httparse",
- "log",
- "rand",
- "sha1",
- "thiserror 2.0.28",
 ]
 
 [[package]]
