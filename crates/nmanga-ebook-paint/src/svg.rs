@@ -142,9 +142,12 @@ fn inherited(style: &Style) -> Vec<(&'static str, String)> {
         ("font-style", italic.to_owned()),
         (
             "letter-spacing",
-            format!("{}px", style.letter_spacing.value),
+            format!("{}px", style.letter_spacing.of(style.em())),
         ),
-        ("word-spacing", format!("{}px", style.word_spacing.value)),
+        (
+            "word-spacing",
+            format!("{}px", style.word_spacing.of(style.em())),
+        ),
     ];
     if style.caps != Caps::Normal {
         all.push(("font-variant", "small-caps".to_owned()));

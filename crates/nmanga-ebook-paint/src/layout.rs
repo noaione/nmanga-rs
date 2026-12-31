@@ -3235,7 +3235,9 @@ impl<'a> Layout<'a> {
             }
         }
 
-        let spacing = style.letter_spacing.value;
+        let em = style.em();
+        let spacing = style.letter_spacing.of(em);
+        let word_spacing = style.word_spacing.of(em);
         let extra = style.font_features();
         for (number, (start, face, is_upright, is_made, level)) in runs.iter().enumerate() {
             let level = *level;
@@ -3339,7 +3341,7 @@ impl<'a> Layout<'a> {
                     return Err(self.unsupported(node, format!("`{letters}` in colors")));
                 }
                 if letters == " " || letters == "\u{A0}" {
-                    width += style.word_spacing.value;
+                    width += word_spacing;
                 }
                 let mut tab_stop = None;
                 if letters == "\t" {
@@ -3347,7 +3349,7 @@ impl<'a> Layout<'a> {
                         TabSize::Spaces(count) => {
                             let sp = face.shape(" ", style.em(), false)?;
                             let adv: f64 = sp.iter().map(|one| one.advance).sum();
-                            count * (adv + spacing + style.word_spacing.value)
+                            count * (adv + spacing + word_spacing)
                         }
                         TabSize::Length(length) => length.value,
                     };
@@ -3533,7 +3535,7 @@ impl<'a> Layout<'a> {
             face: Arc::clone(face),
             stand: Stand::Upright(times),
             glyphs: placed,
-            width: em + style.letter_spacing.value,
+            width: em + style.letter_spacing.of(em),
             text: text.to_owned(),
             space: false,
             hangs: false,
@@ -5973,7 +5975,7 @@ impl<'a> Layout<'a> {
         };
         let style = self.style(letters.node);
         let width: f64 = mark.letters.iter().map(|one| one.width).sum();
-        let mut x = x + (letters.width - style.letter_spacing.value - width) / 2.0;
+        let mut x = x + (letters.width - style.letter_spacing.of(style.em()) - width) / 2.0;
         for one in &mark.letters {
             self.write(
                 container,

@@ -2707,11 +2707,7 @@ pub fn size(input: &mut Parser, nothing: &str) -> Parsed<Auto> {
 fn spacing(input: &mut Parser) -> Parsed<Length> {
     match input.try_parse(|input| input.expect_ident_matching("normal")) {
         Ok(()) => Ok(px(0.0)),
-        Err(_) => match length(input)? {
-            // Of the width of a space, which nothing here needs yet.
-            length if length.has_part() => Err(input.new_error_for_next_token()),
-            length => Ok(length),
-        },
+        Err(_) => length(input),
     }
 }
 

@@ -1299,6 +1299,13 @@ fn a_length_can_be_calculated() {
         places(&deep.replace(": (", ": calc("), "<p>一</p>"),
         "一 0,5"
     );
+    let spacing = |css: &str| {
+        let page = draw(&format!("p {{ font-size: 20px; {css} }}"), "<p>ii</p>").unwrap();
+        page.words[0].width
+    };
+    let plain = spacing("");
+    assert!((spacing("letter-spacing: 10%") - plain - 4.0).abs() < 0.1);
+    assert!((spacing("letter-spacing: calc(10% + 2px)") - plain - 8.0).abs() < 0.1);
     check(
         "body { margin: 0; height: 100px; background: linear-gradient(red, red); background-repeat: no-repeat; \
          background-size: 20px 10px; background-position: right 10px bottom 5px }",
