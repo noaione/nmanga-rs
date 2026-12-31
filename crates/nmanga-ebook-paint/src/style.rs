@@ -9,6 +9,7 @@ use icu_properties::props::GeneralCategory;
 use icu_segmenter::GraphemeClusterSegmenter;
 
 use taffy::{AlignContent, AlignItems, FlexDirection, FlexWrap, GridAutoFlow, GridPlacement};
+use vello_cpu::kurbo::BezPath;
 
 use crate::PaintError;
 use crate::boxes::{Areas, Track, Tracks};
@@ -509,44 +510,104 @@ impl Compute for Rc<[FilterOp]> {
     }
 }
 
-/// Basic shapes for `shape-outside` on floats.
+/// How far a circle or an ellipse goes from its middle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Radius {
+    /// To the closest side of the box.
+    Near,
+    /// To the one that is farthest away.
+    Far,
+    Length(Length),
+}
+
+impl Radius {
+    /// `sides` are how far away those are that count, and `whole` is what it can be a part of.
+    pub fn of(self, sides: &[f64], whole: f64) -> f64 {
+        let sides = sides.iter().map(|side| side.abs());
+        match self {
+            Self::Near => sides.fold(f64::INFINITY, f64::min),
+            Self::Far => sides.fold(0.0, f64::max),
+            Self::Length(length) => length.of(whole).max(0.0),
+        }
+    }
+}
+
+impl Compute for Radius {
+    fn compute(&mut self, units: &Units) {
+        if let Self::Length(length) = self {
+            length.compute(units);
+        }
+    }
+}
+
+/// The shapes of `shape-outside` and `clip-path`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ShapeOutside {
+pub enum BasicShape {
     None,
     Circle {
-        radius: Auto,
+        radius: Radius,
         center: [Length; 2],
     },
     Ellipse {
-        rx: Auto,
-        ry: Auto,
+        radius: [Radius; 2],
         center: [Length; 2],
     },
-    Inset([Length; 4]),
-    Polygon(Vec<[Length; 2]>),
+    /// How far its sides are in the box, and how round its corners are.
+    Inset([Length; 4], Box<[[Length; 2]; 4]>),
+    /// Whether what is in it twice is outside, and its corners.
+    Polygon(bool, Vec<[Length; 2]>),
+    /// The same for a path in pixels.
+    Path(bool, BezPath),
 }
 
-impl Compute for ShapeOutside {
+impl Compute for BasicShape {
     fn compute(&mut self, units: &Units) {
         match self {
-            Self::None => {}
+            Self::None | Self::Path(..) => {}
             Self::Circle { radius, center } => {
                 radius.compute(units);
                 center.compute(units);
             }
-            Self::Ellipse { rx, ry, center } => {
-                rx.compute(units);
-                ry.compute(units);
+            Self::Ellipse { radius, center } => {
+                radius.compute(units);
                 center.compute(units);
             }
-            Self::Inset(sides) => sides.compute(units),
-            Self::Polygon(points) => {
+            Self::Inset(sides, corners) => {
+                sides.compute(units);
+                corners.compute(units);
+            }
+            Self::Polygon(_, points) => {
                 for point in points {
                     point.compute(units);
                 }
             }
         }
     }
+}
+
+/// What `clip-path` leaves of a box: a shape in one of its boxes, or all of that one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipPath {
+    pub shape: BasicShape,
+    pub area: BgBox,
+}
+
+impl Compute for ClipPath {
+    fn compute(&mut self, units: &Units) {
+        self.shape.compute(units);
+    }
+}
+
+/// Makes corners smaller until they fit next to each other.
+pub fn fitting(all: [(f64, f64); 4], (width, height): (f64, f64)) -> [(f64, f64); 4] {
+    let sides = [
+        width / (all[0].0 + all[1].0),
+        height / (all[1].1 + all[2].1),
+        width / (all[2].0 + all[3].0),
+        height / (all[3].1 + all[0].1),
+    ];
+    let times = sides.into_iter().fold(1.0, f64::min);
+    all.map(|(x, y)| (x * times, y * times))
 }
 
 /// How far apart tab stops are along a line.
@@ -1184,7 +1245,7 @@ properties! {
     "counter-set" CounterTo counter_set: Counters = Rc::default(), false;
     "position" Position position: Position = Position::Static, false;
     "float" Float float: Float = Float::None, false;
-    "shape-outside" ShapeOutside shape_outside: ShapeOutside = ShapeOutside::None, false;
+    "shape-outside" ShapeOutside shape_outside: BasicShape = BasicShape::None, false;
     "clear" Clear clear: Clear = Clear::None, false;
     "top" Top top: Auto = None, false;
     "right" Right right: Auto = None, false;
@@ -1241,7 +1302,8 @@ properties! {
     "background-attachment" BackgroundAttachment background_fixed: bool = false, false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
-    "clip-path" ClipPath clip_path: ShapeOutside = ShapeOutside::None, false;
+    "clip-path" ClipPath clip_path: Option<ClipPath> = None, false;
+    "isolation" Isolation isolated: bool = false, false;
     "mix-blend-mode" MixBlendMode mix_blend_mode: BlendMode = BlendMode::Normal, false;
     "filter" Filter filter: Rc<[FilterOp]> = Rc::new([]), false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;
@@ -1405,6 +1467,14 @@ impl Style {
             || self.rotate.is_some()
             || self.scale.is_some()
             || !self.transform.is_empty()
+    }
+
+    /// Whether it is drawn as one before it gets a look that is for all of it.
+    pub fn has_effects(&self) -> bool {
+        self.opacity < 1.0
+            || self.clip_path.is_some()
+            || self.mix_blend_mode != BlendMode::Normal
+            || !self.filter.is_empty()
     }
 
     /// The six numbers of an affine matrix for a box of this size, from all that moves or turns it.
@@ -1650,15 +1720,7 @@ impl Style {
             self.bottom_left,
         ];
         let all = all.map(|[x, y]| (x.of(width), y.of(height)));
-        // Those that do not fit next to each other all get smaller.
-        let sides = [
-            width / (all[0].0 + all[1].0),
-            height / (all[1].1 + all[2].1),
-            width / (all[2].0 + all[3].0),
-            height / (all[3].1 + all[0].1),
-        ];
-        let times = sides.into_iter().fold(1.0, f64::min);
-        all.map(|(x, y)| (x * times, y * times))
+        fitting(all, (width, height))
     }
 
     pub fn is_round(&self) -> bool {

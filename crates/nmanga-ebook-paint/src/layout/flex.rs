@@ -12,8 +12,8 @@ use taffy::{
 };
 
 use super::{
-    Auto2, Baseline, Child, Content, Edges, Fragment, Free, Layout, Piece, Rect, TINY, is_space,
-    is_table, resolve,
+    Auto2, Baseline, Child, Content, Edges, Fragment, Free, Layout, Look, Piece, Rect, TINY,
+    is_space, is_table, resolve,
 };
 use crate::PaintError;
 use crate::boxes::{Breadth, Part, Track, Tracks};
@@ -933,6 +933,7 @@ impl<'a> Layout<'a> {
                     node: None,
                     style: self.plain(container),
                     rect,
+                    look: Look::default(),
                     pieces,
                 };
                 return Ok((fragment, content.first, content.free));
@@ -976,6 +977,7 @@ impl<'a> Layout<'a> {
             node: Some(node),
             style,
             rect,
+            look: Look::default(),
             pieces: content.pieces,
         };
         let free = self.settle(&mut fragment, &edges, free)?;
@@ -1036,6 +1038,7 @@ impl<'a> Layout<'a> {
                     width: right - left,
                     height: bottom - top,
                 },
+                look: Look::default(),
                 pieces: boxes.into_iter().map(Piece::Block).collect(),
             }))
         };

@@ -3592,3 +3592,160 @@ fn boxes_can_be_turned_in_all_directions() {
         &[(59, 4, RED), (61, 4, WHITE)],
     );
 }
+
+#[test]
+fn a_box_can_be_cut_to_a_shape() {
+    let square = "div { width: 40px; height: 40px; background: red; clip-path:";
+    let hole = [(2, 2, RED), (20, 20, WHITE), (38, 38, RED)];
+    let middle = [(4, 4, WHITE), (20, 20, RED), (36, 36, WHITE)];
+    for (shape, places) in [
+        (
+            "polygon(evenodd, 0 0, 40px 0, 40px 40px, 0 40px, 0 0, 10px 10px, 30px 10px, 30px 30px, 10px 30px, 10px 10px)",
+            hole,
+        ),
+        ("path(evenodd, 'M0 0H40V40H0Z M10 10H30V30H10Z')", hole),
+        ("path('M10 10H30V30H10Z')", middle),
+        ("rect(10px 30px 75% 25%)", middle),
+        ("xywh(10px 10px 20px 50%)", middle),
+        ("inset(calc(5px * 2))", middle),
+        ("inset(0 round 50%)", middle),
+        (
+            "circle(farthest-side at 60px 20px)",
+            [(1, 1, WHITE), (20, 20, RED), (1, 20, RED)],
+        ),
+        // Two points have nothing between them.
+        (
+            "polygon(0 0, 40px 40px)",
+            [(4, 4, WHITE), (20, 19, WHITE), (36, 36, WHITE)],
+        ),
+    ] {
+        check(&format!("{square} {shape} }}"), "<div/>", &places);
+    }
+    check(
+        &format!("{square} padding-box; border: 10px solid blue }}"),
+        "<div/>",
+        &[(5, 30, WHITE), (12, 30, RED), (55, 30, WHITE)],
+    );
+    // Its shadow is cut too, and a shape can be larger than the box.
+    check(
+        &format!("{square} inset(0 -9px 0 0); box-shadow: 0 0 0 9px lime }}"),
+        "<div/>",
+        &[(45, 20, GREEN), (20, 45, WHITE)],
+    );
+    // The sides are those of the page and not of the text.
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let css = format!("{square} inset(0 10px 20px 0); writing-mode: {mode} }}");
+        check(
+            &css,
+            "<div/>",
+            &[(28, 18, RED), (32, 18, WHITE), (28, 22, WHITE)],
+        );
+    }
+    for shape in ["url(#a)", "shape(from 0 0, close)", "margin-box"] {
+        let found = draw(&format!("{square} {shape} }}"), "<div/>");
+        assert!(
+            matches!(found, Err(PaintError::Unsupported { .. })),
+            "{shape}"
+        );
+    }
+}
+
+#[test]
+fn colors_are_mixed_with_what_is_in_the_same_box() {
+    let css = "section { width: 40px; height: 40px; background: yellow } \
+         i { display: block; width: 20px; height: 20px; background: #0ff; mix-blend-mode: multiply }";
+    let body = "<section><div><i/></div></section>";
+    check(css, body, &[(9, 9, GREEN)]);
+    for apart in [
+        "isolation: isolate",
+        "position: relative; z-index: 0",
+        "transform: rotate(0deg)",
+        "opacity: 0.999",
+        "clip-path: inset(0)",
+        "mix-blend-mode: normal; will-change: auto; filter: blur(0)",
+    ] {
+        check(
+            &format!("{css} div {{ {apart} }}"),
+            body,
+            &[(9, 9, [0, 255, 255])],
+        );
+    }
+    // White paper is not a part of the page.
+    let same = "div { width: 9px; height: 9px; background: red; mix-blend-mode: difference }";
+    check(same, "<div/>", &[(4, 4, RED)]);
+    check(
+        &format!("body {{ background: white }} {same}"),
+        "<div/>",
+        &[(4, 4, [0, 255, 255])],
+    );
+}
+
+#[test]
+fn filters_come_one_after_the_other() {
+    let css = "div { margin: 20px; width: 20px; height: 20px; background: red;";
+    // The second shadow is also one of the first.
+    check(
+        &format!("{css} filter: drop-shadow(10px 0 blue) drop-shadow(0 10px lime) }}"),
+        "<div/>",
+        &[
+            (25, 25, RED),
+            (45, 25, BLUE),
+            (25, 45, GREEN),
+            (45, 45, GREEN),
+        ],
+    );
+    check(
+        &format!("{css} rotate: 90deg; filter: drop-shadow(10px 0 blue) }}"),
+        "<div/>",
+        &[(25, 45, BLUE), (45, 25, WHITE)],
+    );
+    check(
+        &format!("{css} writing-mode: vertical-rl; filter: drop-shadow(10px 0 blue) }}"),
+        "<div/>",
+        &[(45, 25, BLUE), (25, 45, WHITE)],
+    );
+}
+
+#[test]
+fn a_box_goes_on_over_pages_with_its_look() {
+    let body: String = (0..25).map(|at| format!("<p>w{at}</p>")).collect();
+    let body = format!("<div>{body}</div>");
+    let all: Vec<String> = (0..25).map(|at| format!("w{at}")).collect();
+    // One that is higher than a page has all of its text, however it looks.
+    for look in [
+        "opacity: 0.5",
+        "transform: translate(5px)",
+        "translate: 5px",
+        "filter: blur(1px)",
+        "mix-blend-mode: multiply",
+        "clip-path: inset(0)",
+    ] {
+        let pages = flow(&format!("div {{ {look} }}"), &body).unwrap();
+        assert_eq!(pages.len(), 3, "{look}");
+        assert_eq!(text(&pages).join(" "), all.join(" "), "{look}");
+    }
+    // A smaller one that is turned stays in one piece.
+    let small = format!("<p>a</p><p>b</p>{body}").replace("<p>w9</p>", "</div><p>x</p><div>");
+    let pages = flow("div { rotate: 1deg }", &small).unwrap();
+    assert_eq!(text(&pages)[..2], ["a b", "x w0 w1 w2 w3 w4 w5 w6 w7 w8"]);
+
+    // What is behind it goes on from where the page before ended, over 250 pixels in all.
+    let shades = "linear-gradient(red 100px, lime 100px 200px, blue 200px)";
+    let look = |css: &str, places: [(usize, usize); 3]| {
+        let pages = flow(css, &body).unwrap();
+        let at = |(page, (x, y)): (&Page, (usize, usize))| color(&page.image().unwrap(), x, y);
+        pages.iter().zip(places).map(at).collect::<Vec<_>>()
+    };
+    let corner = [(200, 30), (200, 30), (200, 30)];
+    let end = [(200, 120), (200, 120), (200, 70)];
+    let css = format!("div {{ background: {shades} }}");
+    assert_eq!(look(&css, corner), [RED, GREEN, BLUE]);
+    assert_eq!(look(&css, end), [RED, GREEN, BLUE]);
+    let css = format!("div {{ background: {shades}; box-decoration-break: clone }}");
+    assert_eq!(look(&css, corner), [RED, RED, RED]);
+    // One that is there once is not on each page.
+    let css = "div { background: linear-gradient(red, red) 0 100% / 100% 20px no-repeat }";
+    assert_eq!(look(css, end), [WHITE, WHITE, RED]);
+    let css = "div { background: linear-gradient(red, red) 0 0 / 100% 20px no-repeat }";
+    assert_eq!(look(css, corner), [RED, WHITE, WHITE]);
+}

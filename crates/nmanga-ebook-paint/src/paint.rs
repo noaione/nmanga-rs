@@ -1,5 +1,6 @@
 //! Puts boxes on top of each other in the order of CSS 2.1, appendix E, and draws them.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,15 +14,16 @@ use vello_cpu::kurbo::{
     Stroke, StrokeOpts, Vec2,
 };
 use vello_cpu::peniko::{
-    BlendMode as PenikoBlend, ColorStop, Compose, Extend, Gradient, ImageAlphaType, ImageQuality,
-    ImageSampler, Mix,
+    BlendMode as PenikoBlend, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType,
+    ImageQuality, ImageSampler, Mix,
 };
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
 use crate::style::{
-    BgBox, BgImage, BgSize, BlendMode, BorderStyle, Color, FilterOp, GradientKind, Length,
-    LineStyle, ListStyle, Repeat, ShapeOutside, Style, Visibility, WritingMode, px,
+    BasicShape, BgBox, BgImage, BgSize, BlendMode, BorderStyle, ClipPath, Color, FilterOp,
+    GradientKind, Length, LineStyle, ListStyle, Repeat, Style, Visibility, WritingMode, fitting,
+    px,
 };
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
@@ -38,7 +40,7 @@ const NEARLY: f64 = 1.0;
 #[derive(Clone)]
 enum Clip {
     Rect(Area),
-    Path(BezPath),
+    Path(BezPath, Fill),
 }
 
 type Clips = Rc<Vec<(Affine, Clip)>>;
@@ -334,7 +336,9 @@ fn is_moved(place: Affine) -> bool {
 fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
     for op in ops {
         match &op.what {
-            What::Together(_, ops) => sharpest(ops, images, most),
+            What::Together(_, ops) | What::Blend(_, ops) | What::Filtered(_, _, ops) => {
+                sharpest(ops, images, most);
+            }
             What::Picture(picture) if picture.rect.width >= 1.0 => {
                 let times = op.place.determinant().abs().sqrt();
                 let width = f64::from(images[picture.image].1.width());
@@ -372,13 +376,20 @@ fn ops<'a>(page: &'a Fragment, images: &'a [(String, Image)], bg_images: &'a BgM
         });
         let shape = area(page.rect).to_path(0.1);
         let place = area(root.map_or(page.rect, |root| root.rect));
-        all.extend(
-            tiles(&canvas.style, place, &shape, images, bg_images).map(|what| Op {
-                place: state.place,
-                clips: Rc::clone(&state.clips),
-                what,
-            }),
-        );
+        // Each page has all of it, but what is only there once is on the first one.
+        let goes_on = canvas.look.slice.is_some_and(|slice| slice.above > 0.0);
+        let is_there = |what: &What| match what {
+            What::Tiles(_, _, [_, down], ..) | What::BgPicture(_, _, [_, down], _) => {
+                !goes_on || down.is_some()
+            }
+            _ => true,
+        };
+        let there = tiles(&canvas.style, place, &shape, images, bg_images).filter(is_there);
+        all.extend(there.map(|what| Op {
+            place: state.place,
+            clips: Rc::clone(&state.clips),
+            what,
+        }));
     }
     let mut collect = Collect {
         canvas: canvas.map(std::ptr::from_ref),
@@ -386,7 +397,20 @@ fn ops<'a>(page: &'a Fragment, images: &'a [(String, Image)], bg_images: &'a BgM
         bg_images,
     };
     collect.context(page, state, &mut all);
+    // The colors of the page are only mixed with its own background, and not with the paper.
+    if has_blend(&all) {
+        all = vec![Op {
+            place: Affine::IDENTITY,
+            clips: Rc::default(),
+            what: What::Together(1.0, all),
+        }];
+    }
     all
+}
+
+/// Whether something is mixed with what is behind these.
+fn has_blend(ops: &[Op]) -> bool {
+    ops.iter().any(|op| matches!(op.what, What::Blend(..)))
 }
 
 fn as_block(piece: &Piece) -> Option<&Fragment> {
@@ -659,8 +683,13 @@ struct Collect<'b> {
 impl Collect<'_> {
     /// A box that keeps all that is in it together. `state` is where the box around it is.
     fn context<'a>(&mut self, fragment: &'a Fragment, state: State, out: &mut Vec<Op<'a>>) {
-        let clips = Rc::clone(&state.clips);
-        let state = enter(fragment, state);
+        let style = &fragment.style;
+        let mut state = enter(fragment, state);
+        // What a filter makes of it goes further than what is in it, so all of that is cut off after it.
+        let outer = match style.filter.is_empty() {
+            true => Rc::default(),
+            false => std::mem::take(&mut state.clips),
+        };
         let mut group = Group::default();
         let mut own = Vec::new();
         self.look(fragment, &state, &mut own);
@@ -671,54 +700,40 @@ impl Collect<'_> {
         let front = positioned.partition_point(|one| one.z < 0);
         let above = positioned.split_off(front);
 
-        let mut clips = clips;
-        if fragment.style.clip_path != ShapeOutside::None {
-            let (w, h) = (fragment.rect.width, fragment.rect.height);
-            if let Some(path) = clip_shape_path(&fragment.style.clip_path, w, h) {
-                let mut list = (*clips).clone();
-                list.push((state.place, Clip::Path(path)));
-                clips = Rc::new(list);
-            }
-        }
         let mut all = own;
         all.extend(positioned.into_iter().flat_map(|one| one.ops));
         all.extend(group.join());
         all.extend(above.into_iter().flat_map(|one| one.ops));
-        if fragment.style.opacity < 1.0 {
+        let op = |clips, what| Op {
+            place: Affine::IDENTITY,
+            clips,
+            what,
+        };
+        if !style.filter.is_empty() {
+            // Its shadows go to where they are on the page as it is seen.
+            let place = match style.is_vertical() {
+                true => state.place * off_page(fragment.rect, style),
+                false => state.place,
+            };
             all = vec![Op {
-                place: Affine::IDENTITY,
+                place,
                 clips: Rc::default(),
-                what: What::Together(fragment.style.opacity, all),
+                what: What::Filtered(Rc::clone(&style.filter), style, all),
             }];
         }
-        if !fragment.style.filter.is_empty() {
-            all = vec![Op {
-                place: Affine::IDENTITY,
-                clips: Rc::default(),
-                what: What::Filtered(Rc::clone(&fragment.style.filter), &fragment.style, all),
-            }];
+        let clip = clip_path(fragment);
+        // The page itself is one with what is behind it.
+        let is_alone = fragment.node.is_some() && has_blend(&all);
+        if clip.is_some() || style.opacity < 1.0 || is_alone {
+            let clips = clip.map(|clip| (state.place, clip)).into_iter().collect();
+            all = vec![op(Rc::new(clips), What::Together(style.opacity, all))];
         }
-        if fragment.style.mix_blend_mode != BlendMode::Normal {
-            all = vec![Op {
-                place: Affine::IDENTITY,
-                clips: Rc::default(),
-                what: What::Blend(fragment.style.mix_blend_mode, all),
-            }];
+        if style.mix_blend_mode != BlendMode::Normal {
+            all = vec![op(outer, What::Blend(style.mix_blend_mode, all))];
+        } else if !outer.is_empty() {
+            all = vec![op(outer, What::Together(1.0, all))];
         }
-        if fragment.style.clip_path != ShapeOutside::None
-            || (!clips.is_empty()
-                && (fragment.style.opacity < 1.0
-                    || !fragment.style.filter.is_empty()
-                    || fragment.style.mix_blend_mode != BlendMode::Normal))
-        {
-            out.push(Op {
-                place: Affine::IDENTITY,
-                clips,
-                what: What::Together(1.0, all),
-            });
-        } else {
-            out.extend(all);
-        }
+        out.extend(all);
     }
 
     /// The background and borders of a box.
@@ -733,12 +748,24 @@ impl Collect<'_> {
         };
         let is_drawn = self.canvas == Some(std::ptr::from_ref(fragment));
         let border = fragment.style.border();
+        let uncut = match fragment.look.slice {
+            Some(slice) => {
+                let mut whole = area(rect);
+                whole.y0 -= slice.above;
+                whole.y1 = whole.y0 + slice.height;
+                (
+                    whole,
+                    [slice.border.0, border[1], slice.border.1, border[3]],
+                )
+            }
+            None => (area(rect), border),
+        };
         let state = if fragment.style.background_clip == BgBox::Text && !is_drawn {
             let mut path = BezPath::new();
             text_clip_path(fragment, Affine::IDENTITY, &mut path);
             if !path.elements().is_empty() {
                 let mut clips = (*state.clips).clone();
-                clips.push((state.place, Clip::Path(path)));
+                clips.push((state.place, Clip::Path(path, Fill::NonZero)));
                 let clipped = State {
                     place: state.place,
                     clips: Rc::new(clips),
@@ -749,7 +776,7 @@ impl Collect<'_> {
                     border,
                     true,
                     false,
-                    0.0,
+                    uncut,
                     &clipped,
                     self.images,
                     self.bg_images,
@@ -767,7 +794,7 @@ impl Collect<'_> {
             border,
             fill,
             true,
-            0.0,
+            uncut,
             state,
             self.images,
             self.bg_images,
@@ -812,7 +839,7 @@ impl Collect<'_> {
                         (round[at].1 - less[at].1).max(0.0),
                     )
                 });
-                Clip::Path(rounded(inside, corners))
+                Clip::Path(rounded(inside, corners), Fill::NonZero)
             } else {
                 Clip::Rect(inside)
             };
@@ -835,10 +862,8 @@ impl Collect<'_> {
                         matches!(piece, Piece::Atom(_)) || fragment.style.display.has_boxes();
                     let is_float = child.is_float();
                     let keeps = style.has_transform()
-                        || style.opacity < 1.0
-                        || style.clip_path != ShapeOutside::None
-                        || style.mix_blend_mode != BlendMode::Normal
-                        || !style.filter.is_empty()
+                        || style.has_effects()
+                        || style.isolated
                         || (style.is_positioned() && style.z_index.is_some());
                     if keeps {
                         let mut ops = Vec::new();
@@ -874,12 +899,14 @@ impl Collect<'_> {
                 }
                 Piece::Inline(style, rect, border, bg_offset) => {
                     if style.visibility == Visibility::Visible {
+                        let mut whole = area(*rect);
+                        whole.x0 -= bg_offset;
                         look_sliced(
                             style,
                             *rect,
                             *border,
                             true,
-                            *bg_offset,
+                            (whole, *border),
                             &state,
                             self.images,
                             self.bg_images,
@@ -995,49 +1022,83 @@ fn enter(fragment: &Fragment, state: State) -> State {
     State { place, ..state }
 }
 
-fn clip_shape_path(shape: &ShapeOutside, width: f64, height: f64) -> Option<BezPath> {
-    match shape {
-        ShapeOutside::None => None,
-        ShapeOutside::Circle { radius, center } => {
-            let cx = center[0].of(width);
-            let cy = center[1].of(height);
-            let r = match radius {
-                Some(r) => r.of(width.hypot(height) / std::f64::consts::SQRT_2),
-                None => cx.min(width - cx).min(cy.min(height - cy)),
-            }
-            .max(0.0);
-            Some(Ellipse::new((cx, cy), (r, r), 0.0).to_path(0.1))
+/// What `clip-path` leaves of a box, in its coordinates.
+fn clip_path(fragment: &Fragment) -> Option<Clip> {
+    let style = &fragment.style;
+    let ClipPath { shape, area: kind } = style.clip_path.as_ref()?;
+    let own = area(Rect {
+        x: 0.0,
+        y: 0.0,
+        ..fragment.rect
+    });
+    let round = style.corners((own.width(), own.height()));
+    let (inside, corners) = bg_box(*kind, own, style.border(), round, style);
+    // The book says it for the page as it is seen.
+    let turn = match style.is_vertical() {
+        true => off_page(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                ..fragment.rect
+            },
+            style,
+        ),
+        false => Affine::IDENTITY,
+    };
+    let seen = turn.inverse().transform_rect_bbox(inside);
+    let (x, y, width, height) = (seen.x0, seen.y0, seen.width(), seen.height());
+    let round_path = |radius: (f64, f64), center: (f64, f64)| {
+        // An ellipse without a size would be no path, and that would not clip.
+        let radius = (radius.0.max(1e-6), radius.1.max(1e-6));
+        Ellipse::new((x + center.0, y + center.1), radius, 0.0).to_path(0.01)
+    };
+    let (mut path, rule) = match shape {
+        BasicShape::None => return Some(Clip::Path(rounded(inside, corners), Fill::NonZero)),
+        BasicShape::Circle { radius, center } => {
+            let (cx, cy) = (center[0].of(width), center[1].of(height));
+            let whole = width.hypot(height) / std::f64::consts::SQRT_2;
+            let radius = radius.of(&[cx, width - cx, cy, height - cy], whole);
+            (round_path((radius, radius), (cx, cy)), Fill::NonZero)
         }
-        ShapeOutside::Ellipse { rx, ry, center } => {
-            let cx = center[0].of(width);
-            let cy = center[1].of(height);
-            let rx = rx.map_or(cx.min(width - cx), |v| v.of(width)).max(0.0);
-            let ry = ry.map_or(cy.min(height - cy), |v| v.of(height)).max(0.0);
-            Some(Ellipse::new((cx, cy), (rx, ry), 0.0).to_path(0.1))
+        BasicShape::Ellipse { radius, center } => {
+            let (cx, cy) = (center[0].of(width), center[1].of(height));
+            let across = radius[0].of(&[cx, width - cx], width);
+            let down = radius[1].of(&[cy, height - cy], height);
+            (round_path((across, down), (cx, cy)), Fill::NonZero)
         }
-        ShapeOutside::Inset([top, right, bottom, left]) => {
-            let x0 = left.of(width);
-            let y0 = top.of(height);
+        BasicShape::Inset([top, right, bottom, left], corners) => {
+            let (x0, y0) = (left.of(width), top.of(height));
             let x1 = (width - right.of(width)).max(x0);
             let y1 = (height - bottom.of(height)).max(y0);
-            Some(Area::new(x0, y0, x1, y1).to_path(0.1))
+            let corners = (**corners).map(|[across, down]| (across.of(width), down.of(height)));
+            let corners = fitting(corners, (x1 - x0, y1 - y0));
+            let inside = Area::new(x + x0, y + y0, x + x1, y + y1);
+            (rounded(inside, corners), Fill::NonZero)
         }
-        ShapeOutside::Polygon(points) => {
-            if points.len() < 3 {
-                return None;
-            }
+        BasicShape::Polygon(is_even_odd, points) => {
             let mut path = BezPath::new();
-            for (idx, pt) in points.iter().enumerate() {
-                let (px, py) = (pt[0].of(width), pt[1].of(height));
-                if idx == 0 {
-                    path.move_to((px, py));
-                } else {
-                    path.line_to((px, py));
+            for (at, [across, down]) in points.iter().enumerate() {
+                let point = (x + across.of(width), y + down.of(height));
+                match at {
+                    0 => path.move_to(point),
+                    _ => path.line_to(point),
                 }
             }
             path.close_path();
-            Some(path)
+            (path, rule_of(*is_even_odd))
         }
+        BasicShape::Path(is_even_odd, path) => {
+            (Affine::translate((x, y)) * path, rule_of(*is_even_odd))
+        }
+    };
+    path.apply_affine(turn);
+    Some(Clip::Path(path, rule))
+}
+
+fn rule_of(is_even_odd: bool) -> Fill {
+    match is_even_odd {
+        true => Fill::EvenOdd,
+        false => Fill::NonZero,
     }
 }
 
@@ -1076,7 +1137,16 @@ fn look<'a>(
     out: &mut Vec<Op<'a>>,
 ) {
     look_inner(
-        style, rect, border, fill, true, 0.0, state, images, bg_images, out,
+        style,
+        rect,
+        border,
+        fill,
+        true,
+        (area(rect), border),
+        state,
+        images,
+        bg_images,
+        out,
     );
 }
 
@@ -1086,14 +1156,14 @@ fn look_sliced<'a>(
     rect: Rect,
     border: [f64; 4],
     fill: bool,
-    bg_offset: f64,
+    uncut: (Area, [f64; 4]),
     state: &State,
     images: &[(String, Image)],
     bg_images: &BgMap,
     out: &mut Vec<Op<'a>>,
 ) {
     look_inner(
-        style, rect, border, fill, true, bg_offset, state, images, bg_images, out,
+        style, rect, border, fill, true, uncut, state, images, bg_images, out,
     );
 }
 
@@ -1104,7 +1174,7 @@ fn look_inner<'a>(
     border: [f64; 4],
     fill: bool,
     draw_chrome: bool,
-    bg_offset: f64,
+    uncut: (Area, [f64; 4]),
     state: &State,
     images: &[(String, Image)],
     bg_images: &BgMap,
@@ -1169,10 +1239,7 @@ fn look_inner<'a>(
     }
     let mut vbg_ops: Vec<(Affine, What<'a>)> = Vec::new();
     if fill && !style.background_image.is_empty() {
-        let (mut origin_area, _) = bg_box(style.background_origin, whole, border, round, style);
-        if bg_offset != 0.0 {
-            origin_area.x0 -= bg_offset;
-        }
+        let (mut origin_area, _) = bg_box(style.background_origin, uncut.0, uncut.1, round, style);
         let (clip_area, clip_round) = bg_box(style.background_clip, whole, border, round, style);
         if style.background_fixed {
             let page_origin = state.place.inverse() * Point::ZERO;
@@ -1608,6 +1675,27 @@ fn paint([r, g, b, a]: [u8; 4]) -> AlphaColor<Srgb> {
     AlphaColor::from_rgba8(r, g, b, a)
 }
 
+fn mix(mode: BlendMode) -> Mix {
+    match mode {
+        BlendMode::Normal => Mix::Normal,
+        BlendMode::Multiply => Mix::Multiply,
+        BlendMode::Screen => Mix::Screen,
+        BlendMode::Overlay => Mix::Overlay,
+        BlendMode::Darken => Mix::Darken,
+        BlendMode::Lighten => Mix::Lighten,
+        BlendMode::ColorDodge => Mix::ColorDodge,
+        BlendMode::ColorBurn => Mix::ColorBurn,
+        BlendMode::HardLight => Mix::HardLight,
+        BlendMode::SoftLight => Mix::SoftLight,
+        BlendMode::Difference => Mix::Difference,
+        BlendMode::Exclusion => Mix::Exclusion,
+        BlendMode::Hue => Mix::Hue,
+        BlendMode::Saturation => Mix::Saturation,
+        BlendMode::Color => Mix::Color,
+        BlendMode::Luminosity => Mix::Luminosity,
+    }
+}
+
 fn render_ops(
     context: &mut RenderContext,
     ops: &[Op],
@@ -1615,12 +1703,26 @@ fn render_ops(
     view: Affine,
 ) -> Result<(), PaintError> {
     for op in ops {
+        if let What::Blend(mode, _) = &op.what {
+            context.push_blend_layer(PenikoBlend::new(mix(*mode), Compose::SrcOver));
+        }
+        // What is drawn as one is only cut off after that.
+        let is_one = matches!(
+            op.what,
+            What::Together(..) | What::Blend(..) | What::Filtered(..)
+        );
         for (place, clip) in op.clips.iter() {
             context.set_transform(view * *place);
-            match clip {
-                Clip::Rect(rect) => context.push_clip_path(&rect.to_path(0.1)),
-                Clip::Path(path) => context.push_clip_path(path),
+            let (path, rule) = match clip {
+                Clip::Rect(rect) => (Cow::Owned(rect.to_path(0.1)), Fill::NonZero),
+                Clip::Path(path, rule) => (Cow::Borrowed(path), *rule),
+            };
+            context.set_fill_rule(rule);
+            match is_one {
+                true => context.push_clip_layer(&path),
+                false => context.push_clip_path(&path),
             }
+            context.set_fill_rule(Fill::NonZero);
         }
         context.set_transform(view * op.place);
         match &op.what {
@@ -1668,9 +1770,6 @@ fn render_ops(
                 color,
                 inset,
             } => {
-                if color[3] == 0 {
-                    continue;
-                }
                 context.set_paint(paint(*color));
                 let std_dev = (*blur * 0.5).clamp(0.0, 256.0) as f32;
                 if *inset {
@@ -1741,40 +1840,17 @@ fn render_ops(
             }
             What::Text(text) => render_text(context, text),
             What::Together(opacity, ops) => {
-                if *opacity < 1.0 {
-                    context.push_opacity_layer(*opacity as f32);
-                }
-                render_ops(context, ops, book, view)?;
-                if *opacity < 1.0 {
-                    context.pop_layer();
-                }
-            }
-            What::Blend(mode, ops) => {
-                let mix = match mode {
-                    BlendMode::Normal => Mix::Normal,
-                    BlendMode::Multiply => Mix::Multiply,
-                    BlendMode::Screen => Mix::Screen,
-                    BlendMode::Overlay => Mix::Overlay,
-                    BlendMode::Darken => Mix::Darken,
-                    BlendMode::Lighten => Mix::Lighten,
-                    BlendMode::ColorDodge => Mix::ColorDodge,
-                    BlendMode::ColorBurn => Mix::ColorBurn,
-                    BlendMode::HardLight => Mix::HardLight,
-                    BlendMode::SoftLight => Mix::SoftLight,
-                    BlendMode::Difference => Mix::Difference,
-                    BlendMode::Exclusion => Mix::Exclusion,
-                    BlendMode::Hue => Mix::Hue,
-                    BlendMode::Saturation => Mix::Saturation,
-                    BlendMode::Color => Mix::Color,
-                    BlendMode::Luminosity => Mix::Luminosity,
-                };
-                context.push_blend_layer(PenikoBlend::new(mix, Compose::SrcOver));
+                context.push_opacity_layer(*opacity as f32);
                 render_ops(context, ops, book, view)?;
                 context.pop_layer();
             }
+            What::Blend(_, ops) => render_ops(context, ops, book, view)?,
             What::Filtered(ops_list, style, ops) => {
-                let mut pushed = 0usize;
-                for f in ops_list.iter() {
+                // One that does nothing still keeps what is in it apart from the rest.
+                context.push_opacity_layer(1.0);
+                let mut pushed = 1;
+                // The last one is the first that is pushed, as it is for what the others made.
+                for f in ops_list.iter().rev() {
                     match f {
                         FilterOp::Opacity(a) => {
                             context.push_opacity_layer(*a as f32);
@@ -1812,7 +1888,13 @@ fn render_ops(
             }
         }
         for _ in op.clips.iter() {
-            context.pop_clip();
+            match is_one {
+                true => context.pop_layer(),
+                false => context.pop_clip(),
+            }
+        }
+        if matches!(op.what, What::Blend(..)) {
+            context.pop_layer();
         }
     }
     Ok(())

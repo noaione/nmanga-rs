@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use crate::PaintError;
-use crate::layout::{Fragment, Piece, Rect};
+use crate::layout::{Fragment, Look, Piece, Rect, Slice};
 use crate::style::{BorderStyle, BoxDecorationBreak, Break, Display, Position, Style};
 
 /// Less than what can be seen, for sums that are not quite the same.
@@ -127,7 +127,9 @@ impl Cuts {
             return Ok(());
         }
 
-        if style.break_inside == Break::Avoid {
+        // What is turned only looks right as one, so it is only cut if it is higher than a page.
+        let is_whole = style.break_inside == Break::Avoid || style.has_transform();
+        if is_whole {
             self.whole.push(self.count);
         }
         let mut pieces = fragment.pieces.iter().peekable();
@@ -154,7 +156,7 @@ impl Cuts {
                 _ => {}
             }
         }
-        if style.break_inside == Break::Avoid {
+        if is_whole {
             self.whole.pop();
         }
         if let Some(last) = &mut self.last
@@ -175,10 +177,7 @@ fn can_be_cut(fragment: &Fragment) -> bool {
     let is_part = |piece: &Piece| matches!(piece, Piece::Block(_) | Piece::Line(..));
     // The cells of a row are next to each other, and rows that share a cell are a row with more than one.
     let is_row = fragment.style.display == Display::Row && fragment.pieces.len() > 1;
-    !is_row
-        && fragment.style.transform.is_empty()
-        && fragment.style.opacity >= 1.0
-        && fragment.pieces.iter().any(is_part)
+    !is_row && fragment.pieces.iter().any(is_part)
 }
 
 /// The pages of the column in `page`, which has pages of this height.
@@ -276,6 +275,7 @@ pub fn page(column: &Fragment, part: Part, view: (f64, f64), corner: (f64, f64))
             width: view.0,
             height: view.1,
         },
+        look: Look::default(),
         pieces,
     };
     mirror(&mut page);
@@ -309,6 +309,10 @@ pub fn mirror(fragment: &mut Fragment) {
         moved(piece, by)
     });
     fragment.pieces = turned.collect();
+    if let Some(slice) = &mut fragment.look.slice {
+        slice.above = slice.height - slice.above - whole;
+        slice.border = (slice.border.1, slice.border.0);
+    }
     fragment.style = Rc::new(fragment.style.mirrored());
 }
 
@@ -390,53 +394,19 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
         return None;
     }
     let mut style = Rc::clone(&fragment.style);
+    let mut look = fragment.look;
     if (above || below) && style.box_decoration_break != BoxDecorationBreak::Clone {
         let style: &mut Style = Rc::make_mut(&mut style);
+        let [top, _, bottom, _] = style.border();
+        look.slice = Some(Slice {
+            above: by.abs(),
+            height: fragment.rect.height,
+            border: (top, bottom),
+        });
         if above {
             style.border_top_style = BorderStyle::None;
             style.top_left = [crate::style::px(0.0); 2];
             style.top_right = [crate::style::px(0.0); 2];
-            // Do not repeat `no-repeat` backgrounds on continuation pages.
-            if !style.background_image.is_empty() {
-                let keep: Vec<_> = style
-                    .background_image
-                    .iter()
-                    .enumerate()
-                    .filter(|(at, _)| {
-                        style
-                            .background_repeat
-                            .iter()
-                            .cycle()
-                            .nth(*at)
-                            .is_none_or(|r| r[1] != crate::style::Repeat::Once)
-                    })
-                    .collect();
-                if keep.len() != style.background_image.len() {
-                    let imgs: Vec<_> = keep.iter().map(|(_, img)| (*img).clone()).collect();
-                    let sizes: Vec<_> = keep
-                        .iter()
-                        .filter_map(|(at, _)| {
-                            style.background_size.iter().cycle().nth(*at).copied()
-                        })
-                        .collect();
-                    let pos: Vec<_> = keep
-                        .iter()
-                        .filter_map(|(at, _)| {
-                            style.background_position.iter().cycle().nth(*at).copied()
-                        })
-                        .collect();
-                    let reps: Vec<_> = keep
-                        .iter()
-                        .filter_map(|(at, _)| {
-                            style.background_repeat.iter().cycle().nth(*at).copied()
-                        })
-                        .collect();
-                    style.background_image = imgs.into();
-                    style.background_size = sizes.into();
-                    style.background_position = pos.into();
-                    style.background_repeat = reps.into();
-                }
-            }
         }
         if below {
             style.border_bottom_style = BorderStyle::None;
@@ -452,6 +422,7 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
             height: (end - start).max(0.0),
             ..fragment.rect
         },
+        look,
         pieces,
     })
 }

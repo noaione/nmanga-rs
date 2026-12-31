@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::{Baseline, Content, Edges, Fragment, Free, Layout, Piece, Placed, Rect, moved};
+use super::{Baseline, Content, Edges, Fragment, Free, Layout, Look, Piece, Placed, Rect, moved};
 use crate::PaintError;
 use crate::doc::{Document, Kind};
 use crate::style::{
@@ -973,6 +973,7 @@ impl Layout<'_> {
                             node: None,
                             style: Rc::clone(&plain),
                             rect: before.rect,
+                            look: Look::default(),
                             pieces: Vec::new(),
                         };
                         let mut first = std::mem::replace(before, first);
@@ -1117,6 +1118,7 @@ impl Layout<'_> {
             node: Some(node),
             style,
             rect,
+            look: Look::default(),
             pieces,
         };
         let free = self.settle(&mut fragment, &edges, free)?;
@@ -1142,6 +1144,7 @@ impl Layout<'_> {
             node,
             style,
             rect,
+            look: Look::default(),
             pieces,
         };
         let free = self.settle(&mut fragment, &edges, free)?;
@@ -1176,6 +1179,7 @@ impl Layout<'_> {
                 height: 0.0,
                 ..whole
             },
+            look: Look::default(),
             pieces: Vec::new(),
         };
         let table = std::mem::replace(&mut placed.fragment, out);

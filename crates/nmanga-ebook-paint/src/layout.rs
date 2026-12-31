@@ -22,12 +22,12 @@ use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
 use crate::style::{
-    Auto, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display, Float,
-    Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
-    OverflowWrap, Position, RubyAlign, RubyOverhang, RubyPosition, Say, ShapeOutside, SkipInk,
-    Style, Styles, TabSize, TextAlign, TextAutospace, TextCombine, TextOrientation,
-    TextSpacingTrim, TextWrapMode, TextWrapStyle, UnicodeBidi, Unit as LengthUnit, VerticalAlign,
-    WhiteSpace, WordBreak, WritingMode, px,
+    Auto, BasicShape, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color, Display,
+    Float, Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
+    OverflowWrap, Position, RubyAlign, RubyOverhang, RubyPosition, Say, SkipInk, Style, Styles,
+    TabSize, TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim, TextWrapMode,
+    TextWrapStyle, UnicodeBidi, Unit as LengthUnit, VerticalAlign, WhiteSpace, WordBreak,
+    WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -57,7 +57,25 @@ pub struct Fragment {
     pub node: Option<usize>,
     pub style: Rc<Style>,
     pub rect: Rect,
+    pub look: Look,
     pub pieces: Vec<Piece>,
+}
+
+/// What a box looks like that its style does not say.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Look {
+    pub slice: Option<Slice>,
+}
+
+/// Which part of a box is on this page. What is behind it goes on from one page to the next.
+#[derive(Debug, Clone, Copy)]
+pub struct Slice {
+    /// How much of it is on the pages before.
+    pub above: f64,
+    /// Of all of it.
+    pub height: f64,
+    /// Its borders at the top and the bottom.
+    pub border: (f64, f64),
 }
 
 impl Fragment {
@@ -222,7 +240,7 @@ struct Content {
 struct Floated {
     is_left: bool,
     rect: Rect,
-    shape: Option<ShapeOutside>,
+    shape: Option<BasicShape>,
 }
 
 /// How far a box is laid out.
@@ -570,6 +588,7 @@ impl<'a> Layout<'a> {
                 width,
                 height,
             },
+            look: Look::default(),
             pieces: Vec::new(),
         };
         if self.styles[0].is_none() {
@@ -988,6 +1007,7 @@ impl<'a> Layout<'a> {
             node: Some(node),
             style: Rc::clone(&style),
             rect,
+            look: Look::default(),
             pieces: content.pieces,
         };
         let free = self.settle(&mut fragment, &edges, free)?;
@@ -1217,6 +1237,7 @@ impl<'a> Layout<'a> {
                     width: 0.0,
                     height: 0.0,
                 },
+                look: Look::default(),
                 pieces: Vec::new(),
             };
             let up = |piece| crate::pages::moved(piece, -line.middle);
@@ -1334,6 +1355,7 @@ impl<'a> Layout<'a> {
                     node: None,
                     style: Rc::new(wrapper),
                     rect,
+                    look: Look::default(),
                     pieces: vec![Piece::Turned(local, inside)],
                 },
                 Vec::new(),
@@ -1450,6 +1472,7 @@ impl<'a> Layout<'a> {
             node: Some(node),
             style,
             rect,
+            look: Look::default(),
             pieces: content.pieces,
         };
         let inner = self.settle(&mut fragment, &edges, inner)?;
@@ -1543,6 +1566,7 @@ impl<'a> Layout<'a> {
                 width: inside + edges.wide(),
                 height: tall + edges.high(),
             },
+            look: Look::default(),
             pieces: content.pieces,
         };
         if style.position == Position::Relative {
@@ -1645,6 +1669,7 @@ impl<'a> Layout<'a> {
                 node: None,
                 style: Rc::new(style),
                 rect: inside_box,
+                look: Look::default(),
                 pieces: vec![Piece::Turned(inside_box, inside)],
             },
             top,
@@ -1700,6 +1725,7 @@ impl<'a> Layout<'a> {
                 node: None,
                 style: Rc::new(style),
                 rect,
+                look: Look::default(),
                 pieces: vec![Piece::Turned(rect, inside)],
             },
             top: Margin::default(),
@@ -1910,7 +1936,7 @@ impl<'a> Layout<'a> {
             height: high,
         };
         let shape = match &style.shape_outside {
-            ShapeOutside::None => None,
+            BasicShape::None => None,
             other => Some(other.clone()),
         };
         self.floats.push(Floated {
@@ -5497,6 +5523,7 @@ impl<'a> Layout<'a> {
                 node: Some(node),
                 style: self.style(node),
                 rect,
+                look: Look::default(),
                 pieces,
             }));
         }
@@ -6390,6 +6417,7 @@ impl<'a> Layout<'a> {
                 node: None,
                 style: Rc::new(style),
                 rect: area,
+                look: Look::default(),
                 pieces,
             };
             pieces = vec![Piece::Turned(place, image)];
@@ -6709,7 +6737,7 @@ fn resolve(size: Auto, whole: Option<f64>) -> Option<f64> {
 
 /// How far `position: relative` moves a box.
 /// Horizontal span `(x_min, x_max)` of a float's `shape-outside` within `[y0, y1]`.
-fn shape_span(shape: &ShapeOutside, rect: Rect, y0: f64, y1: f64) -> Option<(f64, f64)> {
+fn shape_span(shape: &BasicShape, rect: Rect, y0: f64, y1: f64) -> Option<(f64, f64)> {
     let min_dy = |cy: f64| {
         if cy < y0 {
             y0 - cy
@@ -6721,18 +6749,17 @@ fn shape_span(shape: &ShapeOutside, rect: Rect, y0: f64, y1: f64) -> Option<(f64
     };
     let ref_len = ((rect.width * rect.width + rect.height * rect.height) / 2.0).sqrt();
     match shape {
-        ShapeOutside::None => Some((rect.x, rect.x + rect.width)),
-        ShapeOutside::Circle { radius, center } => {
+        BasicShape::None | BasicShape::Path(..) => Some((rect.x, rect.x + rect.width)),
+        BasicShape::Circle { radius, center } => {
             let cx = rect.x + center[0].of(rect.width);
             let cy = rect.y + center[1].of(rect.height);
-            let r = radius.map_or(
-                (cx - rect.x)
-                    .min(rect.x + rect.width - cx)
-                    .min(cy - rect.y)
-                    .min(rect.y + rect.height - cy)
-                    .max(0.0),
-                |r| r.of(ref_len),
-            );
+            let sides = [
+                cx - rect.x,
+                rect.x + rect.width - cx,
+                cy - rect.y,
+                rect.y + rect.height - cy,
+            ];
+            let r = radius.of(&sides, ref_len);
             let dy = min_dy(cy);
             if dy >= r {
                 return None;
@@ -6740,15 +6767,11 @@ fn shape_span(shape: &ShapeOutside, rect: Rect, y0: f64, y1: f64) -> Option<(f64
             let dx = (r * r - dy * dy).sqrt();
             Some((cx - dx, cx + dx))
         }
-        ShapeOutside::Ellipse { rx, ry, center } => {
+        BasicShape::Ellipse { radius, center } => {
             let cx = rect.x + center[0].of(rect.width);
             let cy = rect.y + center[1].of(rect.height);
-            let rx = rx.map_or((cx - rect.x).min(rect.x + rect.width - cx).max(0.0), |r| {
-                r.of(rect.width)
-            });
-            let ry = ry.map_or((cy - rect.y).min(rect.y + rect.height - cy).max(0.0), |r| {
-                r.of(rect.height)
-            });
+            let rx = radius[0].of(&[cx - rect.x, rect.x + rect.width - cx], rect.width);
+            let ry = radius[1].of(&[cy - rect.y, rect.y + rect.height - cy], rect.height);
             let dy = min_dy(cy);
             if ry <= 0.0 || dy >= ry {
                 return None;
@@ -6756,7 +6779,7 @@ fn shape_span(shape: &ShapeOutside, rect: Rect, y0: f64, y1: f64) -> Option<(f64
             let dx = rx * (1.0 - (dy / ry).powi(2)).max(0.0).sqrt();
             Some((cx - dx, cx + dx))
         }
-        ShapeOutside::Inset([t, r, b, l]) => {
+        BasicShape::Inset([t, r, b, l], _) => {
             let (top, bottom) = (
                 rect.y + t.of(rect.height),
                 rect.y + rect.height - b.of(rect.height),
@@ -6769,7 +6792,7 @@ fn shape_span(shape: &ShapeOutside, rect: Rect, y0: f64, y1: f64) -> Option<(f64
                 rect.x + rect.width - r.of(rect.width),
             ))
         }
-        ShapeOutside::Polygon(points) => {
+        BasicShape::Polygon(_, points) => {
             if points.len() < 3 {
                 return None;
             }

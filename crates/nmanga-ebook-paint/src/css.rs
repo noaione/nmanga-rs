@@ -12,21 +12,22 @@ use cssparser::{
     parse_important,
 };
 use vello_cpu::color::{AlphaColor, ColorSpaceTag, DynamicColor, HueDirection, Srgb, parse_color};
+use vello_cpu::kurbo::BezPath;
 
 use crate::boxes;
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BgBox, BgImage, BgSize, BlendMode, BorderStyle, BoxDecorationBreak, BoxSizing, Break,
-    Caps, CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis,
-    FilterOp, Float, FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient,
-    GradientKind, HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle,
-    ListPlace, ListStyle, Matrix, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
-    Quotes, RadialSize, Repeat, RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow,
-    Shape, ShapeOutside, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace, TextCombine,
-    TextDirection, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle,
-    Thickness, Toward, Transform, UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak, WritingMode, matrix, px,
+    Auto, BasicShape, BgBox, BgImage, BgSize, BlendMode, BorderStyle, BoxDecorationBreak,
+    BoxSizing, Break, Caps, CaptionSide, Case, Clear, ClipPath, Collapse, Color, ContainerType,
+    Counters, Display, Emphasis, FilterOp, Float, FontFeatures, FontKerning, FontStyle, FontUnit,
+    FontVariations, Gradient, GradientKind, HangingPunctuation, Hyphens, Layers, Length, LineBreak,
+    LineHeight, LineStyle, ListPlace, ListStyle, Matrix, ObjectFit, Overflow, OverflowWrap, Place,
+    Position, Property, Quotes, RadialSize, Radius, Repeat, RubyAlign, RubyMerge, RubyOverhang,
+    RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace,
+    TextCombine, TextDirection, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode,
+    TextWrapStyle, Thickness, Toward, Transform, UnicodeBidi, Unit, VerticalAlign, Visibility,
+    WhiteSpace, WordBreak, WritingMode, matrix, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -1267,6 +1268,11 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "font" => has(&["caption", "icon", "menu", "status-bar"]),
         "font-variant" | "font-variant-caps" => words.next().is_some(),
         "transform-origin" => words.count() == 3,
+        "clip-path" | "shape-outside" => {
+            let forms = ["path(", "shape(", "url("];
+            forms.iter().any(|one| lower.contains(one))
+                || has(&["margin-box", "border-box", "padding-box", "content-box"])
+        }
         "word-break" => has(&["auto-phrase"]),
         "list-style-type" | "list-style" => {
             // `list-style-type` accepts any quoted string marker.
@@ -1536,19 +1542,15 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
             ])
         }
         "border-radius" => {
-            let across = four(input, not_negative)?;
-            let down = match input.try_parse(|input| input.expect_delim('/')) {
-                Ok(()) => four(input, not_negative)?,
-                Err(_) => across,
-            };
+            let sizes = corners(input)?;
             let corners = [
                 Set::TopLeft as fn(_) -> _,
                 Set::TopRight,
                 Set::BottomRight,
                 Set::BottomLeft,
             ];
-            let all = corners.iter().zip(across.into_iter().zip(down));
-            Ok(all.map(|(set, (x, y))| one(set([x, y]))).collect())
+            let all = corners.iter().zip(sizes);
+            Ok(all.map(|(set, size)| one(set(size))).collect())
         }
         "background" => {
             let mut shade = None;
@@ -1935,7 +1937,12 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "text-fill-color" => Set::TextFillColor(Some(color(input)?)),
         "overflow" => Set::Overflow(word(input, Overflow::parse)?),
         "filter" => Set::Filter(filter_ops(input)?),
-        "clip-path" => Set::ClipPath(shape_outside(input)?),
+        "clip-path" => Set::ClipPath(clip_path(input)?),
+        "isolation" => Set::Isolation(word(input, |word| match word {
+            "auto" => Some(false),
+            "isolate" => Some(true),
+            _ => None,
+        })?),
         "mix-blend-mode" => Set::MixBlendMode(word(input, BlendMode::parse)?),
         "opacity" => {
             let value = match input.try_parse(|input| input.expect_percentage()) {
@@ -3433,75 +3440,159 @@ fn filter_ops(input: &mut Parser) -> Parsed<Rc<[FilterOp]>> {
     }
 }
 
-fn shape_outside(input: &mut Parser) -> Parsed<ShapeOutside> {
-    if input
-        .try_parse(|input| input.expect_ident_matching("none"))
-        .is_ok()
-    {
-        return Ok(ShapeOutside::None);
+/// How round the four corners of a box are, along both of its sides.
+fn corners(input: &mut Parser) -> Parsed<[[Length; 2]; 4]> {
+    let across = four(input, not_negative)?;
+    let down = match input.try_parse(|input| input.expect_delim('/')) {
+        Ok(()) => four(input, not_negative)?,
+        Err(_) => across,
+    };
+    Ok(std::array::from_fn(|at| [across[at], down[at]]))
+}
+
+fn middle(input: &mut Parser) -> Parsed<[Length; 2]> {
+    let at = input.try_parse(|input| input.expect_ident_matching("at"));
+    match at.is_ok() {
+        true => position(input),
+        false => Ok([part(0.5); 2]),
     }
-    let name = input.expect_function()?.to_ascii_lowercase();
-    let half = Length {
-        value: 0.5,
+}
+
+fn part(value: f64) -> Length {
+    Length {
+        value,
         unit: Unit::Percent,
+    }
+}
+
+/// Whether what is in a shape twice is outside of it.
+fn even_odd(input: &mut Parser) -> Parsed<bool> {
+    let rule = input.try_parse(|input| {
+        word(input, |word| match word {
+            "nonzero" => Some(false),
+            "evenodd" => Some(true),
+            _ => None,
+        })
+    });
+    if rule.is_ok() {
+        input.expect_comma()?;
+    }
+    Ok(rule.unwrap_or(false))
+}
+
+/// What is on the other side of a length.
+fn rest_of(lengths: &[Length]) -> Length {
+    let less = |&one: &Length| Calc::Times(-1.0, Box::new(Calc::of_length(one)));
+    let all = std::iter::once(Calc::Line(1.0, 0.0)).chain(lengths.iter().map(less));
+    Calc::Sum(all.collect()).length()
+}
+
+fn basic_shape(input: &mut Parser) -> Parsed<BasicShape> {
+    let name = input.expect_function()?.to_ascii_lowercase();
+    let to = |input: &mut Parser| {
+        let side = |word: &str| match word {
+            "closest-side" => Some(Radius::Near),
+            "farthest-side" => Some(Radius::Far),
+            _ => None,
+        };
+        match input.try_parse(|input| word(input, side)) {
+            Ok(found) => Ok(found),
+            Err(_) => not_negative(input).map(Radius::Length),
+        }
+    };
+    let round = |input: &mut Parser| {
+        let is_round = input.try_parse(|input| input.expect_ident_matching("round"));
+        match is_round.is_ok() {
+            true => corners(input),
+            false => Ok([[px(0.0); 2]; 4]),
+        }
     };
     input.parse_nested_block(|input| match name.as_str() {
-        "circle" => {
-            let radius = input.try_parse(not_negative).ok();
-            let center = if input
-                .try_parse(|input| input.expect_ident_matching("at"))
-                .is_ok()
-            {
-                position(input)?
-            } else {
-                [half; 2]
-            };
-            Ok(ShapeOutside::Circle { radius, center })
-        }
+        "circle" => Ok(BasicShape::Circle {
+            radius: input.try_parse(to).unwrap_or(Radius::Near),
+            center: middle(input)?,
+        }),
         "ellipse" => {
-            let rx = input.try_parse(not_negative).ok();
-            let ry = if rx.is_some() {
-                input.try_parse(not_negative).ok()
-            } else {
-                None
-            };
-            let center = if input
-                .try_parse(|input| input.expect_ident_matching("at"))
-                .is_ok()
-            {
-                position(input)?
-            } else {
-                [half; 2]
-            };
-            Ok(ShapeOutside::Ellipse { rx, ry, center })
+            let both = input.try_parse(|input| Ok::<_, ParseError<()>>([to(input)?, to(input)?]));
+            Ok(BasicShape::Ellipse {
+                radius: both.unwrap_or([Radius::Near; 2]),
+                center: middle(input)?,
+            })
         }
-        "inset" => {
-            let sides = four(input, not_negative)?;
-            if input
-                .try_parse(|input| input.expect_ident_matching("round"))
-                .is_ok()
-            {
-                let _ = four(input, not_negative)?;
-                if input.try_parse(|input| input.expect_delim('/')).is_ok() {
-                    let _ = four(input, not_negative)?;
-                }
+        "inset" => Ok(BasicShape::Inset(
+            four(input, length)?,
+            Box::new(round(input)?),
+        )),
+        // From the top left corner of the box.
+        "rect" => {
+            let mut sides = [part(0.0), part(1.0), part(1.0), part(0.0)];
+            for side in &mut sides {
+                *side = auto(input)?.unwrap_or(*side);
             }
-            Ok(ShapeOutside::Inset(sides))
+            let [top, right, bottom, left] = sides;
+            let sides = [top, rest_of(&[right]), rest_of(&[bottom]), left];
+            Ok(BasicShape::Inset(sides, Box::new(round(input)?)))
+        }
+        "xywh" => {
+            let (x, y) = (length(input)?, length(input)?);
+            let (width, height) = (not_negative(input)?, not_negative(input)?);
+            let sides = [y, rest_of(&[x, width]), rest_of(&[y, height]), x];
+            Ok(BasicShape::Inset(sides, Box::new(round(input)?)))
         }
         "polygon" => {
-            let _ = input.try_parse(|input| {
-                word(input, |w| matches!(w, "nonzero" | "evenodd").then_some(()))
-            });
-            let _ = input.try_parse(|input| input.expect_comma());
-            let points =
-                input.parse_comma_separated(|input| Ok([length(input)?, length(input)?]))?;
-            if points.is_empty() {
-                return Err(input.new_error_for_next_token());
-            }
-            Ok(ShapeOutside::Polygon(points))
+            let rule = even_odd(input)?;
+            let point = |input: &mut Parser| Ok([length(input)?, length(input)?]);
+            Ok(BasicShape::Polygon(
+                rule,
+                input.parse_comma_separated(point)?,
+            ))
+        }
+        "path" => {
+            let rule = even_odd(input)?;
+            let path = input.expect_string()?.clone();
+            let path = BezPath::from_svg(&path).ok();
+            let path = path.filter(BezPath::is_finite);
+            let path = path.ok_or_else(|| input.new_error_for_next_token())?;
+            Ok(BasicShape::Path(rule, path))
         }
         _ => Err(input.new_error_for_next_token()),
     })
+}
+
+fn shape_outside(input: &mut Parser) -> Parsed<BasicShape> {
+    if is_none(input) {
+        return Ok(BasicShape::None);
+    }
+    match basic_shape(input)? {
+        // Text only knows how to go around the others.
+        BasicShape::Path(..) => Err(input.new_error_for_next_token()),
+        shape => Ok(shape),
+    }
+}
+
+fn clip_path(input: &mut Parser) -> Parsed<Option<ClipPath>> {
+    if is_none(input) {
+        return Ok(None);
+    }
+    let area = |input: &mut Parser| {
+        word(input, |word| match word {
+            // Those for an SVG are one of the others for a box of a page.
+            "border-box" | "stroke-box" | "view-box" => Some(BgBox::Border),
+            "padding-box" => Some(BgBox::Padding),
+            "content-box" | "fill-box" => Some(BgBox::Content),
+            _ => None,
+        })
+    };
+    let first = input.try_parse(area).ok();
+    let shape = match (first, input.is_exhausted()) {
+        (Some(_), true) => BasicShape::None,
+        _ => basic_shape(input)?,
+    };
+    let area = first.or_else(|| input.try_parse(area).ok());
+    Ok(Some(ClipPath {
+        shape,
+        area: area.unwrap_or(BgBox::Border),
+    }))
 }
 
 fn autospace(input: &mut Parser) -> Parsed<TextAutospace> {
