@@ -546,8 +546,9 @@ Shell 147 (170 of the previous 229, plus 21 of 24 new RTL/bidi pages; up from 15
 #### fixed
 
 - **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` and added the missing test glyphs
-  (`六七八九十えしやつゃォオカケツヶ１ＡＢ`) to `crates/nmanga-ebook-paint/tests/square.py` / `square.ttf` so all 82
-  `nmanga-ebook-paint` tests use exact `square.ttf` metrics on `ubuntu-26.04` (needs push to verify on GitHub Actions).
+  (`六七八九十えしやつゃォオカケツヶ１ＡＢ`) to `crates/nmanga-ebook-paint/tests/square.py` / `square.ttf` (Linux and macOS
+  CI green on run `52865579743`); split out a 60 s `START_TIMEOUT` for Chromium cold launches in `epub/chromium.rs` so
+  parallel browser tests on loaded Windows CI runners do not hit the 20 s command timeout.
 - **Hangs and crashes:** `tab-in-code`, `tabs-past`, `tab-1000`, `nth-of`, `nesting-lists`, and `shadow-inset`
   (`vello_common` blur/pad clamp). `vertical-tall` and `vertical-wide` now refuse with an error instead of silently
   cutting text off.
