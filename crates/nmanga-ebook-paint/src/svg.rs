@@ -68,15 +68,16 @@ impl Svg {
         group(context, self.0.root(), place)
     }
 
-    /// Rasterizes this SVG into an unpremultiplied RGBA image.
+    /// Rasterizes this SVG into an unpremultiplied RGBA image, `scale` times as large as it is.
     pub fn to_image(
         &self,
         path: &str,
+        scale: (f64, f64),
         (width, height): (u32, u32),
     ) -> Result<codec::Image, PaintError> {
         let (w, h) = (width.max(1) as u16, height.max(1) as u16);
         let mut context = RenderContext::new(w, h);
-        self.draw(&mut context, Affine::IDENTITY)?;
+        self.draw(&mut context, Affine::scale_non_uniform(scale.0, scale.1))?;
         context.flush();
         let mut pixmap = Pixmap::new(w, h);
         context.render(&mut pixmap, &mut Resources::default());

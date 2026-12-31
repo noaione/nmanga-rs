@@ -22,6 +22,7 @@ use unicode_bidi::{BidiInfo, Level};
 use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
+use crate::paint::BgMap;
 use crate::style::{
     Auto, BasicShape, BgBox, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color,
     Display, Float, Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle,
@@ -518,7 +519,7 @@ pub struct Layout<'a> {
     pub images: Vec<(String, Image)>,
     /// Loaded background images keyed by `(base, link)`.
     /// Each background image by `(base, link)`, pointing into `images` plus ratio-only SVG flag.
-    pub bg_images: HashMap<(String, String), (usize, Option<f64>)>,
+    pub bg_images: BgMap,
     svgs: HashMap<String, Rc<Document>>,
     units: HashMap<usize, Rc<Units>>,
     stacks: HashMap<usize, Rc<Stack>>,
@@ -569,7 +570,7 @@ impl<'a> Layout<'a> {
                 .as_ref()
                 .map_or(WritingMode::Horizontal, |root| root.writing_mode),
             images: Vec::new(),
-            bg_images: HashMap::new(),
+            bg_images: BgMap::new(),
             svgs: HashMap::new(),
             units: HashMap::new(),
             stacks: HashMap::new(),
@@ -637,7 +638,14 @@ impl<'a> Layout<'a> {
                     needed.push((node, Rc::clone(base), Rc::clone(link)));
                 }
             }
-            if let Some(BgImage::Url { link, base }) = &style.list_style_image {
+            let others = [
+                style.list_style_image.as_ref(),
+                style.border_image.as_deref(),
+            ];
+            for image in others.into_iter().flatten() {
+                let BgImage::Url { link, base } = image else {
+                    continue;
+                };
                 needed.push((node, Rc::clone(base), Rc::clone(link)));
             }
         }
@@ -654,7 +662,9 @@ impl<'a> Layout<'a> {
             let source = self.image_from(node, from, &link)?;
             match source {
                 Source::Pixels(at) => {
-                    self.bg_images.insert(key, (at, None));
+                    let size = self.images[at].1.size();
+                    let size = (f64::from(size.0), f64::from(size.1));
+                    self.bg_images.insert(key, (at, size, None));
                 }
                 Source::Svg(found) => {
                     let (nw, nh, ratio) = svg::natural(&found);
@@ -664,16 +674,19 @@ impl<'a> Layout<'a> {
                         None
                     };
                     let (sw, sh) = svg::size_of(&found);
-                    let scale = (128.0 / sw.max(sh).max(1.0)).clamp(1.0, 4.0);
+                    // As sharp as a page of 300 DPI needs it, up to this size.
+                    let scale = (1024.0 / sw.max(sh).max(1.0)).clamp(1.0, 4.0);
                     let (w, h) = (
                         (sw * scale).round().clamp(1.0, 1024.0),
                         (sh * scale).round().clamp(1.0, 1024.0),
                     );
-                    let drawing = Svg::of_file(&found, &link, (w, h), self.svg_book(node))?;
-                    let image = drawing.to_image(&link, (w as u32, h as u32))?;
+                    // One without a `viewBox` does not get larger with its size.
+                    let drawing = Svg::of_file(&found, &link, (sw, sh), self.svg_book(node))?;
+                    let scale = (w / sw, h / sh);
+                    let image = drawing.to_image(&link, scale, (w as u32, h as u32))?;
                     let at = self.images.len();
                     self.images.push((link.to_string(), image));
-                    self.bg_images.insert(key, (at, ratio_only));
+                    self.bg_images.insert(key, (at, (sw, sh), ratio_only));
                 }
             }
         }
@@ -865,6 +878,10 @@ impl<'a> Layout<'a> {
             if self.is_float(child) {
                 line.push(child);
             } else if self.is_block(child) {
+                if style.is_mirrored() && !self.style(node).is_mirrored() && self.vertical {
+                    let what = "`vertical-lr` text in a block of `vertical-rl`";
+                    return Err(self.unsupported(child, what));
+                }
                 self.end_line(all, line, splits, line_splits);
                 all.push(Child::Block(child));
             } else if !style.is_out() && !self.is_atom(child) && self.has_block(child) {
@@ -872,6 +889,7 @@ impl<'a> Layout<'a> {
                 let plain = Style::default();
                 let looks = style.has_background()
                     || style.border() != [0.0; 4]
+                    || style.border_image.is_some()
                     || !matches!(
                         style.outline_style,
                         crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden
@@ -5997,7 +6015,11 @@ impl<'a> Layout<'a> {
             style.outline_style,
             crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden
         ) && style.outline_width.value > 0.0;
+        if style.border_image.is_some() && !(first && last) {
+            return Err(self.unsupported(node, "a `border-image` in more than one line"));
+        }
         if !style.has_background()
+            && style.border_image.is_none()
             && edges.border == [0.0; 4]
             && !has_outline
             && style.box_shadow.is_empty()

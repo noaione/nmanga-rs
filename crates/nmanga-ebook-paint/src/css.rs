@@ -21,13 +21,13 @@ use crate::style::{
     Auto, BasicShape, BgBox, BgImage, BgSize, BlendMode, BorderStyle, BoxDecorationBreak,
     BoxSizing, Break, Caps, CaptionSide, Case, Clear, ClipPath, Collapse, Color, ContainerType,
     Counters, Display, Emphasis, FilterOp, Float, FontFeatures, FontKerning, FontStyle, FontUnit,
-    FontVariations, Gradient, GradientKind, HangingPunctuation, Hyphens, Layers, Length, LineBreak,
-    LineHeight, LineStyle, ListPlace, ListStyle, Matrix, ObjectFit, Overflow, OverflowWrap, Place,
-    Position, Property, Quotes, RadialSize, Radius, Repeat, RubyAlign, RubyMerge, RubyOverhang,
-    RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace,
-    TextCombine, TextDirection, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode,
-    TextWrapStyle, Thickness, Toward, Transform, UnicodeBidi, Unit, VerticalAlign, Visibility,
-    WhiteSpace, WordBreak, WritingMode, matrix, px,
+    FontVariations, Gradient, GradientKind, HangingPunctuation, Hyphens, ImageSide, ImageSlice,
+    Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, Matrix, ObjectFit,
+    Overflow, OverflowWrap, Place, Position, Property, Quotes, RadialSize, Radius, Repeat,
+    RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow, Shape, SkipInk, TabSize,
+    TableLayout, TextAlign, TextAutospace, TextCombine, TextDirection, TextOrientation,
+    TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
+    UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, matrix, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -38,8 +38,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("animation-name", &["none"]),
     ("backdrop-filter", &["none"]),
     ("background-blend-mode", &["normal"]),
-    ("border-image", &["none"]),
-    ("border-image-source", &["none"]),
     ("clip", &["auto"]),
     ("column-count", &["auto", "1"]),
     ("column-width", &["auto"]),
@@ -67,7 +65,6 @@ const PREFIXED: &[&str] = &[
     "background-size",
     "border-bottom-left-radius",
     "border-bottom-right-radius",
-    "border-image",
     "border-radius",
     "border-top-left-radius",
     "border-top-right-radius",
@@ -1107,6 +1104,8 @@ impl<'i> DeclarationParser<'i> for Body<'_> {
         {
             // Its old names.
             Some("text-combine" | "text-combine-horizontal") => "text-combine-upright",
+            // It is not the same.
+            Some("border-image") => "-webkit-border-image",
             Some(plain) if PREFIXED.contains(&plain) => plain,
             // Of another browser.
             _ if name.starts_with('-') => {
@@ -1357,8 +1356,12 @@ fn longhands(name: &str) -> Vec<String> {
             sides("border", "-width"),
             sides("border", "-style"),
             sides("border", "-color"),
+            vec!["border-image-source".into()],
         ]
         .concat(),
+        "border-image" | "-webkit-border-image" => ["source", "slice", "width", "outset", "repeat"]
+            .map(|part| format!("border-image-{part}"))
+            .to_vec(),
         "border-top" | "border-right" | "border-bottom" | "border-left" => {
             let one = |part| format!("{name}-{part}");
             ["width", "style", "color"].map(one).to_vec()
@@ -1498,9 +1501,45 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 .into_iter()
                 .chain(border_styles([style.unwrap_or(BorderStyle::None); 4]))
                 .chain(border_colors([shade.unwrap_or(Color::Current); 4]))
+                .chain([Set::BorderImageSource(None)])
                 .map(one);
             // The names say which side it is.
             Ok(all.filter(|(name, _)| names.contains(name)).collect())
+        }
+        "border-image" | "-webkit-border-image" => {
+            let (mut source, mut sizes, mut repeat) = (None, None, None);
+            while !input.is_exhausted() {
+                if source.is_none()
+                    && let Ok(found) = input.try_parse(|input| none_or_image(input, base))
+                {
+                    source = Some(found);
+                } else if repeat.is_none()
+                    && let Ok(found) = input.try_parse(image_repeat)
+                {
+                    repeat = Some(found);
+                } else if sizes.is_none() {
+                    sizes = Some(image_sizes(input)?);
+                } else {
+                    return Err(input.new_error_for_next_token());
+                }
+            }
+            if source.is_none() && sizes.is_none() && repeat.is_none() {
+                return Err(input.new_error_for_next_token());
+            }
+            let (slice, width, outset) = sizes.unwrap_or_default();
+            // The middle is always there with the prefix.
+            let slice = ImageSlice {
+                fill: slice.fill || name != "border-image",
+                ..slice
+            };
+            let all = [
+                Set::BorderImageSource(source.flatten().map(Box::new)),
+                Set::BorderImageSlice(Some(Box::new(slice))),
+                Set::BorderImageWidth(width.map(Box::new)),
+                Set::BorderImageOutset(outset.map(Box::new)),
+                Set::BorderImageRepeat(repeat.unwrap_or([Repeat::Once; 2])),
+            ];
+            Ok(all.map(one).to_vec())
         }
         "outline" => {
             let (mut wide, mut style, mut shade, mut auto) = (None, None, None, false);
@@ -1914,6 +1953,11 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
                 Err(_) => layers(input, |input| bg_image(input, base))?,
             })
         }
+        "border-image-source" => Set::BorderImageSource(none_or_image(input, base)?.map(Box::new)),
+        "border-image-slice" => Set::BorderImageSlice(Some(Box::new(image_slice(input)?))),
+        "border-image-width" => Set::BorderImageWidth(Some(Box::new(four(input, image_width)?))),
+        "border-image-outset" => Set::BorderImageOutset(Some(Box::new(four(input, image_outset)?))),
+        "border-image-repeat" => Set::BorderImageRepeat(image_repeat(input)?),
         "background-size" => Set::BackgroundSize(layers(input, bg_size)?),
         "background-position" => Set::BackgroundPosition(layers(input, position)?),
         "background-repeat" => Set::BackgroundRepeat(layers(input, bg_repeat)?),
@@ -3693,6 +3737,78 @@ fn shadow(input: &mut Parser, allow_box: bool) -> Parsed<Shadow> {
         color: shade.unwrap_or(Color::Current),
         inset,
     })
+}
+
+fn none_or_image(input: &mut Parser, base: &str) -> Parsed<Option<BgImage>> {
+    match input.try_parse(|input| input.expect_ident_matching("none")) {
+        Ok(()) => Ok(None),
+        Err(_) => bg_image(input, base).map(Some),
+    }
+}
+
+fn image_repeat(input: &mut Parser) -> Parsed<[Repeat; 2]> {
+    let parse = |input: &mut Parser| {
+        word(input, |word| match word {
+            "stretch" => Some(Repeat::Once),
+            "no-repeat" => None,
+            _ => Repeat::parse(word),
+        })
+    };
+    let first = parse(input)?;
+    Ok([first, input.try_parse(parse).unwrap_or(first)])
+}
+
+fn image_slice(input: &mut Parser) -> Parsed<ImageSlice> {
+    let is_fill = |input: &mut Parser| {
+        let fill = input.try_parse(|input| input.expect_ident_matching("fill"));
+        fill.is_ok()
+    };
+    let before = is_fill(input);
+    let sides = four(input, |input| {
+        let number = input.try_parse(number);
+        let side = match number {
+            Ok(number) => px(number),
+            Err(_) => part(f64::from(input.expect_percentage()?)),
+        };
+        match side.value >= 0.0 {
+            true => Ok(side),
+            false => Err(input.new_error_for_next_token()),
+        }
+    })?;
+    let fill = before || is_fill(input);
+    Ok(ImageSlice { sides, fill })
+}
+
+fn image_outset(input: &mut Parser) -> Parsed<ImageSide> {
+    match input.try_parse(number) {
+        Ok(number) if number >= 0.0 => Ok(ImageSide::Times(number)),
+        Ok(_) => Err(input.new_error_for_next_token()),
+        Err(_) => not_negative(input).map(ImageSide::Length),
+    }
+}
+
+fn image_width(input: &mut Parser) -> Parsed<ImageSide> {
+    match input.try_parse(|input| input.expect_ident_matching("auto")) {
+        Ok(()) => Ok(ImageSide::Auto),
+        Err(_) => image_outset(input),
+    }
+}
+
+type ImageSizes = (ImageSlice, Option<[ImageSide; 4]>, Option<[ImageSide; 4]>);
+
+/// Where an image around a box is cut, then how wide it is, and how far it goes out of that.
+fn image_sizes(input: &mut Parser) -> Parsed<ImageSizes> {
+    let slice = image_slice(input)?;
+    let (mut width, mut outset) = (None, None);
+    if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+        width = input.try_parse(|input| four(input, image_width)).ok();
+        if input.try_parse(|input| input.expect_delim('/')).is_ok() {
+            outset = Some(four(input, image_outset)?);
+        } else if width.is_none() {
+            return Err(input.new_error_for_next_token());
+        }
+    }
+    Ok((slice, width, outset))
 }
 
 /// The image next to a part of a list. A gradient has no size there that all browsers agree on.

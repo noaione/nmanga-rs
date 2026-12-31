@@ -563,6 +563,7 @@ fn pad(style: &mut Style, room: [f64; 4], more: bool) {
     style.border_right_style = BorderStyle::None;
     style.border_bottom_style = BorderStyle::None;
     style.border_left_style = BorderStyle::None;
+    style.border_image = None;
     style.padding_top = px(has[0] + room[0]);
     style.padding_right = px(has[1] + room[1]);
     style.padding_bottom = px(has[2] + room[2]);

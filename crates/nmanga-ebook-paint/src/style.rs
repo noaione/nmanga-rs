@@ -1090,6 +1090,53 @@ words! {
     }
 }
 
+/// How wide a side of the image around a box is, or how far that goes out of the box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ImageSide {
+    /// As wide as its part of the image.
+    Auto,
+    /// This many times as wide as the border.
+    Times(f64),
+    Length(Length),
+}
+
+impl Compute for ImageSide {
+    fn compute(&mut self, units: &Units) {
+        if let Self::Length(length) = self {
+            length.compute(units);
+        }
+    }
+}
+
+/// Where the image around a box is cut, from each of its sides, and whether its middle is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImageSlice {
+    pub sides: [Length; 4],
+    pub fill: bool,
+}
+
+impl Compute for ImageSlice {}
+
+impl Default for ImageSlice {
+    fn default() -> Self {
+        let all = Length {
+            value: 1.0,
+            unit: Unit::Percent,
+        };
+        Self {
+            sides: [all; 4],
+            fill: false,
+        }
+    }
+}
+
+/// What few elements have is not in each [`Style`], as those are copied for boxes in boxes in boxes.
+impl<T: Compute> Compute for Box<T> {
+    fn compute(&mut self, units: &Units) {
+        (**self).compute(units);
+    }
+}
+
 /// What each image behind an element has.
 pub type Layers<T> = Rc<Vec<T>>;
 
@@ -1282,6 +1329,11 @@ properties! {
     "border-right-color" BorderRightColor border_right_color: Color = Color::Current, false;
     "border-bottom-color" BorderBottomColor border_bottom_color: Color = Color::Current, false;
     "border-left-color" BorderLeftColor border_left_color: Color = Color::Current, false;
+    "border-image-source" BorderImageSource border_image: Option<Box<BgImage>> = None, false;
+    "border-image-slice" BorderImageSlice border_image_slice: Option<Box<ImageSlice>> = None, false;
+    "border-image-width" BorderImageWidth border_image_width: Option<Box<[ImageSide; 4]>> = None, false;
+    "border-image-outset" BorderImageOutset border_image_outset: Option<Box<[ImageSide; 4]>> = None, false;
+    "border-image-repeat" BorderImageRepeat border_image_repeat: [Repeat; 2] = [Repeat::Once; 2], false;
     "border-top-left-radius" TopLeft top_left: [Length; 2] = [ZERO; 2], false;
     "border-top-right-radius" TopRight top_right: [Length; 2] = [ZERO; 2], false;
     "border-bottom-right-radius" BottomRight bottom_right: [Length; 2] = [ZERO; 2], false;

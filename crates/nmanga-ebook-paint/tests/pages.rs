@@ -377,11 +377,6 @@ fn a_page_says_what_it_cannot_draw() {
             "`box-reflect: below 2px`",
         ),
         (
-            "p { -webkit-border-image: url(a.png) 3 }",
-            "<p/>",
-            "`border-image: url(a.png) 3`",
-        ),
-        (
             "p { -webkit-mask-box-image: url(a.png) }",
             "<p/>",
             "`mask-box-image: url(a.png)`",
@@ -392,9 +387,14 @@ fn a_page_says_what_it_cannot_draw() {
             "`list-style-image: linear-gradient(red, blue)`",
         ),
         (
-            "p { border-image: url(a.png) 3 }",
-            "<p/>",
-            "`border-image: url(a.png) 3`",
+            "p { width: 9px } b { border-image: linear-gradient(red, blue) 1 }",
+            "<p><b>a a</b></p>",
+            "a `border-image` in more than one line in <b>",
+        ),
+        (
+            "html { writing-mode: vertical-rl } p { writing-mode: vertical-lr }",
+            "<p>x</p>",
+            "`vertical-lr` text in a block of `vertical-rl` in <p>",
         ),
         (
             "p { z-index: calc(1 + 2) }",
@@ -3956,4 +3956,103 @@ fn an_outline_can_look_carved() {
     let (above, below) = (color(&page, 30, 15), color(&page, 30, 45));
     assert!(above[0] < below[0], "{above:?} {below:?}");
     assert_eq!(color(&page, 30, 30), WHITE);
+}
+
+#[test]
+fn a_box_can_have_an_image_for_its_borders() {
+    // Red on the left half and blue on the right one, over 60x40 pixels.
+    let halves = "linear-gradient(90deg, red 50%, blue 50%)";
+    let css = |more: &str| {
+        format!(
+            "div {{ box-sizing: border-box; width: 60px; height: 40px; border: 10px solid lime; {more} }}"
+        )
+    };
+    let around = [
+        (2, 20, RED),
+        (25, 5, RED),
+        (35, 5, BLUE),
+        (55, 35, BLUE),
+        (30, 20, WHITE),
+    ];
+    check(
+        &css(&format!("border-image: {halves} 10")),
+        "<div/>",
+        &around,
+    );
+    // The middle is only there if it is asked for, or with the prefix.
+    let whole = [(2, 20, RED), (25, 20, RED), (35, 20, BLUE), (55, 35, BLUE)];
+    check(
+        &css(&format!("border-image: {halves} 10 fill")),
+        "<div/>",
+        &whole,
+    );
+    check(
+        &css(&format!("-webkit-border-image: {halves} 10")),
+        "<div/>",
+        &whole,
+    );
+    for (more, places) in [
+        // Half as wide, and 4 pixels out of the box.
+        (
+            "10 / 0.5",
+            vec![(2, 20, RED), (7, 20, WHITE), (57, 20, BLUE)],
+        ),
+        (
+            "10 / 4px / 4px",
+            vec![(61, 20, BLUE), (57, 20, WHITE), (30, 42, BLUE)],
+        ),
+        // Its left part again and again.
+        (
+            "0 50% 10 10 repeat",
+            vec![(25, 35, RED), (5, 5, WHITE), (55, 20, BLUE)],
+        ),
+        (
+            "10 / 0 10px",
+            vec![(5, 20, RED), (30, 2, WHITE), (55, 20, BLUE)],
+        ),
+    ] {
+        let css = css(&format!("border-image: {halves} {more}"));
+        check(&css, "<div/>", &places);
+    }
+    // It goes without a border that has a style, and is away with a new one.
+    let bare = format!("border: 0; border-image: {halves} 10 / 10px");
+    check(&css(&bare), "<div/>", &around);
+    let new = format!("border-image: {halves} 10; border: 10px solid lime");
+    check(&css(&new), "<div/>", &[(2, 20, GREEN), (55, 35, GREEN)]);
+    let none = "border-image: none 10 / 1 / 1 round";
+    check(&css(none), "<div/>", &[(2, 20, GREEN)]);
+    // The sides are those of the page, and not of the text.
+    let turned = format!(
+        "{} html {{ writing-mode: vertical-rl }}",
+        css(&format!("border-image: {halves} 10"))
+    );
+    check(
+        &turned,
+        "<div/>",
+        &[(42, 20, RED), (98, 20, BLUE), (65, 5, RED)],
+    );
+
+    // One that is on three pages has a part of it on each.
+    let body: String = (0..25).map(|at| format!("<p>w{at}</p>")).collect();
+    let shades = "linear-gradient(red 100px, lime 100px 200px, blue 200px)";
+    let css = format!(
+        "div {{ border: solid; border-width: 0 0 0 10px; border-image: {shades} 0 0 0 10 }}"
+    );
+    let pages = flow(&css, &format!("<div>{body}</div>")).unwrap();
+    let found = pages
+        .iter()
+        .map(|page| color(&page.image().unwrap(), 28, 30));
+    assert_eq!(found.collect::<Vec<_>>(), [RED, GREEN, BLUE]);
+}
+
+#[test]
+fn an_svg_behind_a_box_is_as_large_as_it_says() {
+    let svg = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E\
+         %3Crect width='20' height='20' fill='red'/%3E%3C/svg%3E\")";
+    let css = format!("div {{ width: 90px; height: 90px; background: {svg} no-repeat }}");
+    check(
+        &css,
+        "<div/>",
+        &[(1, 1, RED), (18, 18, RED), (21, 5, WHITE), (5, 21, WHITE)],
+    );
 }

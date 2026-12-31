@@ -22,8 +22,8 @@ use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContex
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
 use crate::style::{
     BasicShape, BgBox, BgImage, BgSize, BlendMode, BorderStyle, ClipPath, Color, FilterOp,
-    GradientKind, Length, LineStyle, ListStyle, Repeat, Style, Visibility, WritingMode, fitting,
-    px,
+    GradientKind, ImageSide, Length, LineStyle, ListStyle, Repeat, Style, Visibility, WritingMode,
+    fitting, px,
 };
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
@@ -51,10 +51,9 @@ struct Op<'a> {
     what: What<'a>,
 }
 
-/// Map from `(stylesheet_base, link)` to image index in `images`.
-/// Maps background/mask image keys `(base, link)` to their index in `images` and, for SVGs
-/// without explicit `width`/`height`, their intrinsic aspect ratio from `viewBox`.
-pub type BgMap = HashMap<(String, String), (usize, Option<f64>)>;
+/// Images of style sheets, by the one that names them and the link in it: the index in `images`, the size that
+/// it has in CSS pixels, and the aspect ratio of an SVG with no more than that.
+pub type BgMap = HashMap<(String, String), (usize, (f64, f64), Option<f64>)>;
 
 enum What<'a> {
     Fill(Area, [u8; 4]),
@@ -62,8 +61,8 @@ enum What<'a> {
     /// The colors in the box, inside of the shape. It can be there again and again along its sides, each as
     /// far from the one before, with an optional extra transform (for elliptical radial gradients).
     Tiles(BezPath, Area, [Option<f64>; 2], Gradient, Affine),
-    /// A raster image tiled inside of the shape.
-    BgPicture(BezPath, Area, [Option<f64>; 2], usize),
+    /// A raster image tiled inside of the shape, or only the part of it between these shares of its sides.
+    BgPicture(BezPath, Area, [Option<f64>; 2], usize, Option<Area>),
     /// A rounded box shadow (`blur` is the CSS blur radius, `inset` clips inside the box).
     BoxShadow {
         outer: Area,
@@ -124,7 +123,7 @@ pub fn words(page: &Fragment) -> Vec<Word> {
     text_order(page, &mut order);
     let mut all = Vec::new();
     let empty_bg = BgMap::new();
-    find_words(&ops(page, &[], &empty_bg), &order, &mut all);
+    find_words(&ops(page, &empty_bg), &order, &mut all);
     // What is drawn later is not always what is read later.
     all.sort_by_key(|(at, _)| *at);
     all.into_iter().map(|(_, word)| word).collect()
@@ -189,13 +188,7 @@ pub fn size(
     bg_images: &BgMap,
     scale: Scale,
 ) -> Result<(u32, u32), PaintError> {
-    Ok(plan(
-        &mut ops(page, images, bg_images),
-        area(whole(page)),
-        images,
-        scale,
-    )?
-    .size)
+    Ok(plan(&mut ops(page, bg_images), area(whole(page)), images, scale)?.size)
 }
 
 /// How many pixels a page gets.
@@ -290,7 +283,7 @@ pub fn draw(
     files: &Files,
     scale: Scale,
 ) -> Result<Drawn, PaintError> {
-    let mut ops = ops(page, images, bg_images);
+    let mut ops = ops(page, bg_images);
     let Plan { under, size, view } = plan(&mut ops, area(whole(page)), images, scale)?;
     let under = under.map(|image| images[image].1.clone());
     let over = if ops.is_empty() && under.is_some() {
@@ -374,7 +367,7 @@ fn sharpest(ops: &[Op], images: &[(String, Image)], most: &mut f64) {
 }
 
 /// All of a page from the back to the front.
-fn ops<'a>(page: &'a Fragment, images: &'a [(String, Image)], bg_images: &'a BgMap) -> Vec<Op<'a>> {
+fn ops<'a>(page: &'a Fragment, bg_images: &'a BgMap) -> Vec<Op<'a>> {
     let state = State {
         place: match page.style.is_vertical() {
             true => onto_page(whole(page), &page.style),
@@ -405,12 +398,12 @@ fn ops<'a>(page: &'a Fragment, images: &'a [(String, Image)], bg_images: &'a BgM
             .as_ref()
             .is_some_and(|slice| slice.above > 0.0);
         let is_there = |what: &What| match what {
-            What::Tiles(_, _, [_, down], ..) | What::BgPicture(_, _, [_, down], _) => {
+            What::Tiles(_, _, [_, down], ..) | What::BgPicture(_, _, [_, down], ..) => {
                 !goes_on || down.is_some()
             }
             _ => true,
         };
-        let there = tiles(&canvas.style, place, &shape, images, bg_images).filter(is_there);
+        let there = tiles(&canvas.style, place, &shape, bg_images).filter(is_there);
         all.extend(there.map(|what| Op {
             place: state.place,
             clips: Rc::clone(&state.clips),
@@ -419,7 +412,6 @@ fn ops<'a>(page: &'a Fragment, images: &'a [(String, Image)], bg_images: &'a BgM
     }
     let mut collect = Collect {
         canvas: canvas.map(std::ptr::from_ref),
-        images,
         bg_images,
     };
     collect.context(page, state, &mut all);
@@ -451,7 +443,6 @@ fn tiles<'a, 'b>(
     style: &'b Style,
     place: Area,
     shape: &'b BezPath,
-    all_images: &'b [(String, Image)],
     bg_images: &'b BgMap,
 ) -> impl Iterator<Item = What<'a>> + 'b {
     let images = style.background_image.iter().enumerate().rev();
@@ -467,9 +458,9 @@ fn tiles<'a, 'b>(
         let natural = match image {
             BgImage::Gradient(_) => None,
             BgImage::Url { link, base } => {
-                let &(idx, ratio_only) = bg_images.get(&(base.to_string(), link.to_string()))?;
-                let (w, h) = all_images.get(idx)?.1.size();
-                Some((idx, f64::from(w), f64::from(h), ratio_only))
+                let &(idx, (w, h), ratio_only) =
+                    bg_images.get(&(base.to_string(), link.to_string()))?;
+                Some((idx, w, h, ratio_only))
             }
         };
         let (width, height) = resolve_bg_size(
@@ -560,7 +551,13 @@ fn tiles<'a, 'b>(
             }
             BgImage::Url { .. } => {
                 let (idx, _, _, _) = natural?;
-                Some(What::BgPicture(shape.clone(), tile, [step_x, step_y], idx))
+                Some(What::BgPicture(
+                    shape.clone(),
+                    tile,
+                    [step_x, step_y],
+                    idx,
+                    None,
+                ))
             }
         }
     })
@@ -702,7 +699,6 @@ struct Positioned<'a> {
 struct Collect<'b> {
     /// The box whose background is already drawn.
     canvas: Option<*const Fragment>,
-    images: &'b [(String, Image)],
     bg_images: &'b BgMap,
 }
 
@@ -810,7 +806,6 @@ impl Collect<'_> {
                     false,
                     uncut,
                     &clipped,
-                    self.images,
                     self.bg_images,
                     out,
                 );
@@ -828,7 +823,6 @@ impl Collect<'_> {
             true,
             uncut,
             state,
-            self.images,
             self.bg_images,
             out,
         );
@@ -840,7 +834,9 @@ impl Collect<'_> {
             clips.push((state.place, Clip::Path(path, Fill::EvenOdd)));
             state.clips = Rc::new(clips);
         }
-        borders(&fragment.style, rect, border, &state, out);
+        if !border_image(&fragment.style, rect, uncut, &state, self.bg_images, out) {
+            borders(&fragment.style, rect, border, &state, out);
+        }
     }
 
     fn inside<'a>(
@@ -949,7 +945,6 @@ impl Collect<'_> {
                             true,
                             (whole, *border),
                             &state,
-                            self.images,
                             self.bg_images,
                             &mut group.front,
                         );
@@ -963,7 +958,6 @@ impl Collect<'_> {
                             *border,
                             true,
                             &state,
-                            self.images,
                             self.bg_images,
                             &mut group.front,
                         );
@@ -1172,7 +1166,6 @@ fn look<'a>(
     border: [f64; 4],
     fill: bool,
     state: &State,
-    images: &[(String, Image)],
     bg_images: &BgMap,
     out: &mut Vec<Op<'a>>,
 ) {
@@ -1184,11 +1177,13 @@ fn look<'a>(
         true,
         (area(rect), border),
         state,
-        images,
         bg_images,
         out,
     );
-    borders(style, rect, border, state, out);
+    let uncut = (area(rect), border);
+    if !border_image(style, rect, uncut, state, bg_images, out) {
+        borders(style, rect, border, state, out);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1199,14 +1194,16 @@ fn look_sliced<'a>(
     fill: bool,
     uncut: (Area, [f64; 4]),
     state: &State,
-    images: &[(String, Image)],
     bg_images: &BgMap,
     out: &mut Vec<Op<'a>>,
 ) {
     look_inner(
-        style, rect, border, fill, true, uncut, state, images, bg_images, out,
+        style, rect, border, fill, true, uncut, state, bg_images, out,
     );
-    borders(style, rect, border, state, out);
+    let uncut = (area(rect), border);
+    if !border_image(style, rect, uncut, state, bg_images, out) {
+        borders(style, rect, border, state, out);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1218,7 +1215,6 @@ fn look_inner<'a>(
     draw_chrome: bool,
     uncut: (Area, [f64; 4]),
     state: &State,
-    images: &[(String, Image)],
     bg_images: &BgMap,
     out: &mut Vec<Op<'a>>,
 ) {
@@ -1316,11 +1312,9 @@ fn look_inner<'a>(
             let mut phys_shape = shape.clone();
             phys_shape.apply_affine(inv);
             let place = state.place * own;
-            vbg_ops.extend(
-                tiles(style, phys_origin, &phys_shape, images, bg_images).map(|w| (place, w)),
-            );
+            vbg_ops.extend(tiles(style, phys_origin, &phys_shape, bg_images).map(|w| (place, w)));
         } else {
-            tiles(style, origin_area, &shape, images, bg_images).for_each(&mut add);
+            tiles(style, origin_area, &shape, bg_images).for_each(&mut add);
         }
     }
     drop(add);
@@ -1454,6 +1448,228 @@ fn look_inner<'a>(
             }
         };
         add(What::Shape(path, color));
+    }
+}
+
+/// The image that a box has in place of its borders. It is `false` if there is none.
+fn border_image<'a>(
+    style: &Style,
+    rect: Rect,
+    (whole, border): (Area, [f64; 4]),
+    state: &State,
+    bg_images: &BgMap,
+    out: &mut Vec<Op<'a>>,
+) -> bool {
+    let Some(source) = style.border_image.as_deref() else {
+        return false;
+    };
+    // A part of a box that is on more than one page has a part of the image, but that can go out of its sides.
+    let shown = area(rect);
+    let far = |is_cut: bool, edge: f64, outside: f64| if is_cut { edge } else { outside };
+    let shown = Area::new(
+        far(whole.x0 < shown.x0, shown.x0, -1e6),
+        far(whole.y0 < shown.y0, shown.y0, -1e6),
+        far(whole.x1 > shown.x1, shown.x1, 1e6),
+        far(whole.y1 > shown.y1, shown.y1, 1e6),
+    );
+    // The sides are those of the page, also in vertical text.
+    let [top, right, bottom, left] = border;
+    let (whole, shown, border, place) = match style.is_vertical() {
+        false => (whole, shown, border, state.place),
+        true => {
+            let own = off_page(rect, style);
+            let back = own.inverse();
+            let border = match style.goes_up() {
+                true => [right, bottom, left, top],
+                false => [left, top, right, bottom],
+            };
+            let turned = |area| back.transform_rect_bbox(area);
+            (turned(whole), turned(shown), border, state.place * own)
+        }
+    };
+    let side = |side: ImageSide, border: f64, natural: f64, whole: f64| match side {
+        ImageSide::Auto => natural,
+        ImageSide::Times(times) => times * border,
+        ImageSide::Length(length) => length.of(whole),
+    };
+    let outset = style.border_image_outset.as_deref();
+    let outset = outset.map_or([0.0; 4], |outset| {
+        std::array::from_fn(|at| side(outset[at], border[at], 0.0, 0.0))
+    });
+    let whole = Area::new(
+        whole.x0 - outset[3],
+        whole.y0 - outset[0],
+        whole.x1 + outset[1],
+        whole.y1 + outset[2],
+    );
+
+    let picture = match source {
+        BgImage::Gradient(_) => None,
+        BgImage::Url { link, base } => {
+            let Some(&found) = bg_images.get(&(base.to_string(), link.to_string())) else {
+                return false;
+            };
+            Some(found)
+        }
+    };
+    let (width, height) = resolve_bg_size(
+        BgSize::Auto,
+        whole,
+        picture.map(|(_, (width, height), ratio)| (width, height, ratio)),
+    );
+    if width <= 0.0 || height <= 0.0 {
+        return false;
+    }
+    let along = |at: usize| if at % 2 == 0 { height } else { width };
+    let cuts = style
+        .border_image_slice
+        .as_deref()
+        .copied()
+        .unwrap_or_default();
+    let sides = style.border_image_width.as_deref();
+    let sides = sides.copied().unwrap_or([ImageSide::Times(1.0); 4]);
+    let slice: [f64; 4] = std::array::from_fn(|at| {
+        let slice = cuts.sides[at].of(along(at));
+        slice.min(along(at))
+    });
+    let mut wide: [f64; 4] = std::array::from_fn(|at| {
+        let natural = if picture.is_some() {
+            slice[at]
+        } else {
+            border[at]
+        };
+        let whole = if at % 2 == 0 {
+            whole.height()
+        } else {
+            whole.width()
+        };
+        side(sides[at], border[at], natural, whole)
+    });
+    // All of them get smaller if two of them do not fit next to each other.
+    let fits = (whole.width() / (wide[1] + wide[3])).min(whole.height() / (wide[0] + wide[2]));
+    if fits < 1.0 {
+        wide = wide.map(|side| side * fits);
+    }
+
+    let from = (
+        [0.0, slice[3], width - slice[1], width],
+        [0.0, slice[0], height - slice[2], height],
+    );
+    let onto = (
+        [whole.x0, whole.x0 + wide[3], whole.x1 - wide[1], whole.x1],
+        [whole.y0, whole.y0 + wide[0], whole.y1 - wide[2], whole.y1],
+    );
+    // How much larger the sides are than in the image, which the middle also gets.
+    let times = |at: usize| (slice[at] > 0.0 && wide[at] > 0.0).then(|| wide[at] / slice[at]);
+    let middle = |one: usize, other: usize| times(one).or(times(other)).unwrap_or(1.0);
+    let (across, down) = (
+        [times(0), Some(middle(0, 2)), times(2)],
+        [times(3), Some(middle(3, 1)), times(1)],
+    );
+    for row in 0..3 {
+        for column in 0..3 {
+            if (row, column) == (1, 1) && !cuts.fill {
+                continue;
+            }
+            let part = |(x, y): ([f64; 4], [f64; 4])| {
+                Area::new(x[column], y[row], x[column + 1], y[row + 1])
+            };
+            let (from, onto) = (part(from), part(onto));
+            let is_there = |area: Area| area.x1 > area.x0 && area.y1 > area.y0;
+            if !is_there(from) || !is_there(onto) {
+                continue;
+            }
+            let [repeat_x, repeat_y] = style.border_image_repeat;
+            let x = spread(
+                repeat_x,
+                column == 1,
+                from.width(),
+                across[row],
+                onto.width(),
+            );
+            let y = spread(
+                repeat_y,
+                row == 1,
+                from.height(),
+                down[column],
+                onto.height(),
+            );
+            let (Some((x, side_x, step_x)), Some((y, side_y, step_y))) = (x, y) else {
+                continue;
+            };
+            // From the pixels of the image to where the first one is.
+            let (scale_x, scale_y) = (side_x / from.width(), side_y / from.height());
+            let own = Affine::translate((onto.x0 + x, onto.y0 + y))
+                * Affine::scale_non_uniform(scale_x, scale_y)
+                * Affine::translate((-from.x0, -from.y0));
+            let seen = onto.intersect(shown);
+            if !is_there(seen) {
+                continue;
+            }
+            let shape = own.inverse().transform_rect_bbox(seen).to_path(0.1);
+            let steps = [
+                step_x.map(|step| step / scale_x),
+                step_y.map(|step| step / scale_y),
+            ];
+            let what = match picture {
+                Some((at, ..)) => {
+                    let share = Area::new(
+                        from.x0 / width,
+                        from.y0 / height,
+                        from.x1 / width,
+                        from.y1 / height,
+                    );
+                    Some(What::BgPicture(shape, from, steps, at, Some(share)))
+                }
+                None => {
+                    let one = Style {
+                        background_image: Rc::new(vec![source.clone()]),
+                        color: style.color,
+                        ..Style::default()
+                    };
+                    let whole = Area::new(0.0, 0.0, width, height);
+                    let found = tiles(&one, whole, &shape, bg_images).next();
+                    found.map(|what| match what {
+                        What::Tiles(shape, _, _, gradient, by) => {
+                            What::Tiles(shape, from, steps, gradient, by)
+                        }
+                        other => other,
+                    })
+                }
+            };
+            out.extend(what.map(|what| Op {
+                place: place * own,
+                clips: Rc::clone(&state.clips),
+                what,
+            }));
+        }
+    }
+    true
+}
+
+/// Where the first of the same parts of a side starts, how long one is, and how far the next one is from that.
+/// `times` is how much larger one gets to be as wide as the side.
+fn spread(
+    repeat: Repeat,
+    is_middle: bool,
+    from: f64,
+    times: Option<f64>,
+    whole: f64,
+) -> Option<(f64, f64, Option<f64>)> {
+    let side = from * times.unwrap_or(1.0);
+    match repeat {
+        _ if !is_middle => Some((0.0, whole, None)),
+        Repeat::Once => Some((0.0, whole, None)),
+        Repeat::Again => Some(((whole - side) / 2.0, side, Some(side))),
+        Repeat::Round => {
+            let side = whole / (whole / side).round().max(1.0);
+            Some((0.0, side, Some(side)))
+        }
+        Repeat::Space => {
+            let count = (whole / side + 1e-6).floor();
+            let gap = (whole - side * count) / (count + 1.0);
+            (count > 0.0).then_some((gap, side, Some(side + gap)))
+        }
     }
 }
 
@@ -1835,17 +2051,15 @@ fn render_ops(
                 )?;
                 context.pop_clip();
             }
-            What::BgPicture(shape, tile, repeat, idx) => {
+            What::BgPicture(shape, tile, repeat, idx, part) => {
+                let image = &book.0[*idx].1;
+                let image = match part {
+                    Some(part) => &cut_out(image, *part)?,
+                    None => image,
+                };
                 context.push_clip_path(shape);
                 let inside = shape.bounding_box();
-                render_bg_picture(
-                    context,
-                    inside,
-                    *tile,
-                    *repeat,
-                    &book.0[*idx].1,
-                    view * op.place,
-                )?;
+                render_bg_picture(context, inside, *tile, *repeat, image, view * op.place)?;
                 context.pop_clip();
             }
             What::BoxShadow {
@@ -1985,6 +2199,19 @@ fn render_ops(
         }
     }
     Ok(())
+}
+
+/// The part of an image between these shares of its sides, with at least one pixel.
+fn cut_out(image: &Image, part: Area) -> Result<Image, PaintError> {
+    let side = |from: f64, to: f64, size: u32| {
+        let at = |share: f64| (share * f64::from(size)).round() as u32;
+        let from = at(from).min(size - 1);
+        (from, size - at(to).clamp(from + 1, size))
+    };
+    let (width, height) = image.size();
+    let (left, right) = side(part.x0, part.x1, width);
+    let (top, bottom) = side(part.y0, part.y1, height);
+    codec::chop(image, left, top, right, bottom).map_err(PaintError::Edit)
 }
 
 fn render_tiles(
