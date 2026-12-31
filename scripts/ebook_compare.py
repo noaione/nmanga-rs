@@ -303,6 +303,10 @@ def break_pages():
         "vertical": (f".v{{height:200px;{vertical}}}", text * 4 + f"<div class='v'>{japanese}</div>" + text * 3),
         "vertical-tall": (f".v{{height:900px;{vertical}}}", text * 2 + f"<div class='v'>{japanese * 3}</div>" + text),
         "vertical-wide": (f".v{{height:120px;{vertical}}}", text + f"<div class='v'>{japanese * 8}</div>" + text),
+        "vertical-clone": (
+            "html{writing-mode:vertical-rl} " + box + "box-decoration-break:clone}",
+            boxes,
+        ),
         "vertical-novel": (
             f"html{{{vertical}}} .x{{background:QQ no-repeat #eee;box-shadow:8px 0 red;border-radius:20px;margin:9px}}",
             f"<div class='x'>{f'<p>{japanese * 3}</p>' * 6}</div>",
