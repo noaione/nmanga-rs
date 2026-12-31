@@ -24,7 +24,9 @@ use tungstenite::client::client_with_config;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error, Message, WebSocket};
 
-/// How long the browser has to start, and to do one command.
+/// How long the browser has to start on a cold launch (Windows CI can be slow when tests run in parallel).
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the browser has to do one command.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The programs to look for on the `PATH`.
@@ -240,7 +242,7 @@ impl Browser {
             }
             let _ = sender.send(Err(last));
         });
-        let address = match address.recv_timeout(TIMEOUT) {
+        let address = match address.recv_timeout(START_TIMEOUT) {
             Ok(Ok(address)) => address,
             Ok(Err(last)) => return Err(format!("it stopped. {last}").trim_end().to_owned()),
             Err(_) => return Err("it takes too long to start".into()),
