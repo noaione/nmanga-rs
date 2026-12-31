@@ -2,6 +2,7 @@
 //!
 //! The program that the window is part of does them, as it already can for the command line.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -31,10 +32,14 @@ pub type Install = Box<dyn FnOnce(&CancelToken, &mut dyn FnMut(u64)) -> Result<(
 /// Looks for something new. This takes as long as the network does.
 pub type Look = fn() -> Result<Option<Offer>, String>;
 
+/// Downloads the PP-OCRv6 reader model to this file, telling how many bytes are there so far.
+pub type ReaderDownload = fn(&Path, &CancelToken, &mut dyn FnMut(u64)) -> Result<(), String>;
+
 /// What the program can download, which its features decide.
 #[derive(Clone, Copy, Default)]
 pub struct Host {
     pub update: Option<Look>,
+    pub reader: Option<ReaderDownload>,
 }
 
 #[derive(Default)]

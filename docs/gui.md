@@ -239,10 +239,11 @@ The numbers come from the file names, such as `001`, `p001` or `p001-002`. For o
 
 Changes are saved by themselves after a moment.
 
-"Text" chooses the PP-OCRv6 small ONNX reader model that "Read text" uses: choose the file, or
-drop it on the field. It is kept in `gui.json`, is loaded once when chosen and kept in memory for
-reading text, and is not downloaded; without it the button says what is missing, and a file that
-cannot be read says why.
+"Text" chooses the PP-OCRv6 small ONNX reader model that "Read text" uses: choose the file,
+drop it on the field, or press "Download model" to fetch the official file from Hugging Face (about
+21 MB) into the cache folder, checking its SHA-256. The chosen file is kept in `gui.json`, is loaded
+once when chosen and kept in memory for reading text; without it the button says what is missing,
+and a file that cannot be read says why. A download shows its progress and can be stopped.
 
 "Releases" is the [config file](configuration.md#defaults), which `nmanga config` changes too. A credit or an
 email that is empty is not saved. If the file cannot be read, "Start over with the defaults" replaces it, and
@@ -266,3 +267,5 @@ the size too. "Folders" shows where the config and the cache are.
   "Settings". Nothing is downloaded until you choose "Download and install". It does the same as
   [`nmanga update`](setup.md#updating), and "Restart nmanga" then opens the new one. Turn off "Look for updates
   when the window opens" to only look when you press the button.
+- **Reader model**: "Download model" in the Text section fetches the PP-OCRv6 small ONNX reader file
+  from Hugging Face into the cache folder, checks its SHA-256 and chooses it.

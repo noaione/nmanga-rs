@@ -4,6 +4,11 @@ use std::path::Path;
 
 use nmanga_ocr::{Detector, Reader};
 
+/// The size in bytes of the official PP-OCRv6 small reader model.
+pub const READER_MODEL_BYTES: u64 = 21_159_378;
+/// The file name that the downloaded reader model is saved as.
+pub const READER_MODEL_NAME: &str = "PP-OCRv6_small_rec.onnx";
+
 /// The built-in detector and the reader model that is loaded from the file in the settings.
 #[derive(Debug)]
 pub struct Ocr {

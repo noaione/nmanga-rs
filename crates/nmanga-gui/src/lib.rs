@@ -28,7 +28,8 @@ use eframe::egui::ViewportBuilder;
 use eframe::{Frame, NativeOptions, egui};
 
 use app::App;
-pub use fetch::{Host, Install, Look, Offer};
+pub use fetch::{Host, Install, Look, Offer, ReaderDownload};
+pub use ocr::{READER_MODEL_BYTES, READER_MODEL_NAME};
 use state::Keeper;
 
 impl eframe::App for App {

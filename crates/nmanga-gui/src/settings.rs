@@ -3,18 +3,22 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
 use std::time::Duration;
 
 use eframe::egui::{
-    Button, CentralPanel, ComboBox, Context, DragValue, Frame, Id, Margin, Response, RichText,
-    Role, ScrollArea, TextEdit, ThemePreference, Ui, WidgetInfo,
+    Button, CentralPanel, ComboBox, Context, DragValue, Frame, Id, Margin, ProgressBar, Response,
+    RichText, Role, ScrollArea, TextEdit, ThemePreference, Ui, WidgetInfo,
 };
+use nmanga_core::cancel::CancelToken;
 use nmanga_core::config::{self, Config, Defaults};
 use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 
 use crate::drops::dropped_on;
 use crate::fetch::{Fetch, Host};
-use crate::ocr::Ocr;
+use crate::ocr::{Ocr, READER_MODEL_BYTES, READER_MODEL_NAME};
 use crate::parts::{Level, field, file_name, name_field, named, say_in, show_folder, steady};
 use crate::state::{REST, SettingsState, Theme};
 use rfd::FileDialog;
@@ -25,6 +29,19 @@ const NAMES: f32 = 150.0;
 const FIELDS: f32 = 340.0;
 const ZOOMS: [f32; 7] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.5];
 const MISSING: &str = "needed";
+
+#[derive(Default)]
+enum ReaderDownload {
+    #[default]
+    Idle,
+    Running {
+        done: Arc<AtomicU64>,
+        cancel: CancelToken,
+        told: Receiver<Result<PathBuf, String>>,
+    },
+    Done(PathBuf),
+    Failed(String),
+}
 
 #[derive(Default)]
 pub struct SettingsView {
@@ -45,6 +62,9 @@ pub struct SettingsView {
     ocr: Option<Result<Arc<Ocr>, String>>,
     /// Which file `ocr` was loaded for.
     ocr_path: Option<PathBuf>,
+    /// Where the downloaded reader model is kept. `None` without a cache folder.
+    cache: Option<PathBuf>,
+    reader_download: ReaderDownload,
 }
 
 /// What the rest of the window has to do.
@@ -67,6 +87,7 @@ impl SettingsView {
             kept,
             host,
             path,
+            cache: config::local_folder(),
             ..Self::default()
         };
         view.sync_ocr();
@@ -97,6 +118,72 @@ impl SettingsView {
             .map(|path| Ocr::load(path).map(Arc::new));
     }
 
+    /// Starts downloading the reader model to the cache folder.
+    fn start_reader_download(&mut self, context: &Context) {
+        let Some(download) = self.host.reader else {
+            return;
+        };
+        let Some(folder) = self.cache.clone().map(|folder| folder.join("models")) else {
+            self.reader_download =
+                ReaderDownload::Failed("cannot find a cache folder for the model".to_owned());
+            return;
+        };
+        if let Err(error) = fs::create_dir_all(&folder) {
+            self.reader_download = ReaderDownload::Failed(format!(
+                "cannot make the folder {}: {error}",
+                folder.display()
+            ));
+            return;
+        }
+        let dest = folder.join(READER_MODEL_NAME);
+        let (sender, told) = channel();
+        let (done, cancel) = (Arc::new(AtomicU64::new(0)), CancelToken::default());
+        let (context, count, stop) = (context.clone(), done.clone(), cancel.clone());
+        thread::spawn(move || {
+            let mut progress = |now| count.store(now, Ordering::Relaxed);
+            let result = download(&dest, &stop, &mut progress).map(|()| dest);
+            let _ = sender.send(result);
+            context.request_repaint();
+        });
+        self.reader_download = ReaderDownload::Running { done, cancel, told };
+    }
+
+    /// Takes what the download thread has done since the last frame.
+    fn follow_reader_download(&mut self, context: &Context) {
+        let next = match &self.reader_download {
+            ReaderDownload::Running { told, cancel, .. } => match told.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    context.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+                Ok(result) => Some((result, cancel.is_cancelled())),
+                Err(TryRecvError::Disconnected) => Some((
+                    Err("the download stopped by itself".to_owned()),
+                    cancel.is_cancelled(),
+                )),
+            },
+            _ => None,
+        };
+        let Some((result, cancelled)) = next else {
+            return;
+        };
+        match result {
+            Ok(path) => {
+                self.kept.reader = Some(path.clone());
+                self.sync_ocr();
+                self.reader_download = ReaderDownload::Done(path);
+            }
+            Err(_) if cancelled => self.reader_download = ReaderDownload::Idle,
+            Err(error) => self.reader_download = ReaderDownload::Failed(error),
+        }
+    }
+
+    fn stop_reader_download(&self) {
+        if let ReaderDownload::Running { cancel, .. } = &self.reader_download {
+            cancel.cancel();
+        }
+    }
+
     /// When the tab is opened, as `nmanga config` may have changed the file.
     pub fn read(&mut self) {
         let config = self.path.as_deref().map_or_else(
@@ -112,6 +199,7 @@ impl SettingsView {
     /// Belongs into every frame, also while another tab is shown. Returns the defaults if they were saved.
     pub fn follow(&mut self, context: &Context) -> Option<Defaults> {
         self.sync_ocr();
+        self.follow_reader_download(context);
         self.kept.zoom = context.zoom_factor();
         self.update.update(context);
         if self.defaults == self.config.defaults {
@@ -175,16 +263,19 @@ impl SettingsView {
 
     pub fn is_installing(&self) -> bool {
         self.update.is_installing()
+            || matches!(self.reader_download, ReaderDownload::Running { .. })
     }
 
     /// Stops the download.
     pub fn stop(&self) {
         self.update.stop();
+        self.stop_reader_download();
     }
 
     /// `is_busy` is whether a restart would stop something.
     pub fn show(&mut self, ui: &mut Ui, is_busy: bool) -> Wish {
         self.sync_ocr();
+        self.follow_reader_download(ui.ctx());
         let mut wish = Wish::Nothing;
         let frame = Frame::new().fill(ui.visuals().panel_fill);
         CentralPanel::default()
@@ -306,6 +397,7 @@ impl SettingsView {
     }
 
     fn text(&mut self, ui: &mut Ui) {
+        let (mut start_download, mut stop_download) = (false, false);
         named(ui, NAMES, "Reader model", |ui| {
             let area = ui
                 .scope(|ui| {
@@ -328,6 +420,20 @@ impl SettingsView {
                                 self.kept.reader = None;
                                 self.sync_ocr();
                             }
+                            if self.host.reader.is_some()
+                                && !matches!(
+                                    self.reader_download,
+                                    ReaderDownload::Running { .. }
+                                )
+                                && ui
+                                    .button("Download model")
+                                    .on_hover_text(
+                                        "PP-OCRv6 small ONNX file from Hugging Face, about 21 MB",
+                                    )
+                                    .clicked()
+                            {
+                                start_download = true;
+                            }
                             let shown = self
                                 .kept
                                 .reader
@@ -335,10 +441,37 @@ impl SettingsView {
                                 .map_or_else(|| "Not chosen".to_owned(), file_name);
                             ui.label(RichText::new(shown).weak());
                         });
-                        ui.weak(
-                            "PP-OCRv6 small ONNX file, for reading text from the pages of a book. \
-                             Drop it here or choose it. It is not downloaded.",
-                        );
+                        let download = if self.host.reader.is_some() {
+                            " Drop it here, choose it, or download it."
+                        } else {
+                            " It is not downloaded in this build."
+                        };
+                        ui.weak(format!(
+                            "PP-OCRv6 small ONNX file, for reading text from the pages of a book.{download}"
+                        ));
+                        match &self.reader_download {
+                            ReaderDownload::Running { done, .. } => {
+                                let fraction = done.load(Ordering::Relaxed) as f32
+                                    / READER_MODEL_BYTES as f32;
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        ProgressBar::new(fraction)
+                                            .desired_width(240.0)
+                                            .show_percentage(),
+                                    );
+                                    if ui.button("Stop").clicked() {
+                                        stop_download = true;
+                                    }
+                                });
+                            }
+                            ReaderDownload::Done(path) => {
+                                ui.weak(format!("Downloaded to {}", path.display()));
+                            }
+                            ReaderDownload::Failed(error) => {
+                                say_in(ui, Level::Error, error);
+                            }
+                            ReaderDownload::Idle => {}
+                        }
                         if let Some(Err(error)) = &self.ocr {
                             say_in(
                                 ui,
@@ -360,6 +493,12 @@ impl SettingsView {
                 self.sync_ocr();
             }
         });
+        if start_download {
+            self.start_reader_download(ui.ctx());
+        }
+        if stop_download {
+            self.stop_reader_download();
+        }
     }
 
     fn downloads(&mut self, ui: &mut Ui, is_busy: bool) -> Wish {
@@ -455,9 +594,18 @@ mod tests {
     use crate::look;
 
     fn window(path: &Path, host: Host) -> Harness<'static, SettingsView> {
+        window_with_cache(path, host, None)
+    }
+
+    fn window_with_cache(
+        path: &Path,
+        host: Host,
+        cache: Option<PathBuf>,
+    ) -> Harness<'static, SettingsView> {
         let context = Context::default();
         let mut view =
             SettingsView::new(SettingsState::default(), host, Some(path.into()), &context);
+        view.cache = cache;
         view.read();
         let mut harness = Harness::builder()
             .with_size([1280.0, 860.0])
@@ -553,7 +701,10 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        let host = |look| Host { update: Some(look) };
+        let host = |look| Host {
+            update: Some(look),
+            ..Host::default()
+        };
         let path = dir.path().join("config.json");
         let mut harness = window(
             &path,
@@ -592,6 +743,32 @@ mod tests {
         harness.get_by_label("Look for updates").click();
         wait(&mut harness, "no network");
     }
+    #[test]
+    fn a_reader_model_can_be_downloaded() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("config.json");
+        let cache = dir.path().join("cache");
+        let host = Host {
+            reader: Some(|dest, _, progress| {
+                progress(READER_MODEL_BYTES);
+                fs::write(dest, b"not a model").map_err(|error| error.to_string())
+            }),
+            ..Host::default()
+        };
+        let mut harness = window_with_cache(&config, host, Some(cache.clone()));
+        harness.get_by_label("Download model").click();
+        let expected = cache.join("models").join(READER_MODEL_NAME);
+        let start = std::time::Instant::now();
+        while harness.state().state().reader.as_ref() != Some(&expected) {
+            assert!(start.elapsed().as_secs() < 20, "the model was not chosen");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        harness.run_steps(3);
+        assert_eq!(fs::read(&expected).unwrap(), b"not a model");
+        harness.get_by_label_contains("Cannot use the reader model");
+    }
+
     #[test]
     fn an_onnx_file_can_be_dropped_on_the_reader_field() {
         let dir = TempDir::new().unwrap();

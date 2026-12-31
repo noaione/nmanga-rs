@@ -42,8 +42,9 @@ struct Entry {
 
 - The detector is PP-OCRv6 tiny (1.8 MB, Apache-2.0). It is built into the program from
   `crates/nmanga-ocr/models/PP-OCRv6_tiny_det.onnx`.
-- The reader is PP-OCRv6 small (21 MB, Apache-2.0). It is a file of its own that the user points to, and
-  nmanga does not download it for now. Without it the button says what is missing.
+- The reader is PP-OCRv6 small (21 MB, Apache-2.0). It is a file of its own that the user can choose,
+  drop on Settings, or download there from Hugging Face with its SHA-256 checked. Without it the button
+  says what is missing.
 - Both run on the CPU with our own code and `rayon`, plus `matrixmultiply` (MIT/Apache-2.0) for the
   matrix products of the 1x1 convolutions and `MatMul`. Its unsafe SIMD kernels were vetted: it has
   no file or network code, and its only other dependency is the small `rawpointer` crate. Our own
@@ -285,4 +286,3 @@ built; see [optimized runtime](#optimized-runtime).
 - Two pages next to each other, comparing versions, levels or anything else that changes or checks an image
 - Finding the contents page without the user
 - Vertical text and Korean
-- Downloading the reader

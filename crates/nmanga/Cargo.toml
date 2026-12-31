@@ -12,7 +12,7 @@ description = "Tooling to help manage manga archival process and management tool
 
 [features]
 # `nmanga gui`, the window. `nmanga-gui` starts it without a terminal.
-gui = ["dep:nmanga-gui"]
+gui = ["dep:nmanga-gui", "dep:ureq"]
 # `nmanga pgrt`. Each GPU backend turns it on, and without one it can only read packages.
 pgrt = ["dep:nmanga-infer", "nmanga-gui?/pgrt", "nmanga-orchestra/pgrt"]
 cuda = ["pgrt", "nmanga-infer/cuda"]
@@ -43,6 +43,7 @@ nmanga-orchestra.workspace = true
 semver = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 ureq = { workspace = true, optional = true }

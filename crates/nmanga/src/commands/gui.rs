@@ -37,5 +37,14 @@ fn host() -> Host {
         update: Some(|| super::self_update::look().map_err(|error| format!("{error:#}"))),
         #[cfg(not(feature = "self-update"))]
         update: None,
+        reader: Some(reader_model),
     }
+}
+
+fn reader_model(
+    dest: &std::path::Path,
+    cancel: &nmanga_core::cancel::CancelToken,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    crate::download::reader_model(dest, cancel, progress).map_err(|error| format!("{error:#}"))
 }

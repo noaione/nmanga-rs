@@ -609,6 +609,7 @@ mod tests {
                     install: Box::new(|_, _| Ok(())),
                 }))
             }),
+            ..Host::default()
         };
         let mut app = None;
         let starts_again = Arc::new(AtomicBool::new(false));

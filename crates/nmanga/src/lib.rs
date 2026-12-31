@@ -13,7 +13,7 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 
 pub mod commands;
 pub mod console;
-#[cfg(feature = "self-update")]
+#[cfg(any(feature = "self-update", feature = "gui"))]
 mod download;
 pub mod help;
 pub mod jobs;

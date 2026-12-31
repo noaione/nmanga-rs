@@ -127,6 +127,8 @@ minisign-verify = "0.3.2"
 self-replace = "1.5.1"
 semver = "1.0.28"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
+# For checking the downloaded OCR reader model. MIT OR Apache-2.0
+sha2 = "0.11.3"
 
 ## Windows; only for `nmanga-gui`
 # MIT or Apache-2.0

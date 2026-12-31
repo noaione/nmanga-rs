@@ -21,9 +21,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - A chapter in the Book tab can have its own Volume, such as `2` or `2-3`, so the chapters of an
   omnibus can name their pages with the volume they come from. An omnibus volume is listed as
   "Volumes 1-2", and adding a volume named for a range does not overlap one that is there.
-- Settings has a Text section to choose or drop the PP-OCRv6 reader model file. It is not
-  downloaded, is loaded once when chosen, and is kept loaded for reading text until another is
-  chosen.
+- Settings has a Text section to choose or drop the PP-OCRv6 reader model file, or download the
+  official model from Hugging Face with its checksum checked. It is loaded once when chosen and
+  kept loaded for reading text until another is chosen.
 - The Book tab shows the pages of PDF and EPUB volumes, drawn into a temporary folder, so their
   pages can be viewed large and read for chapters like those of an image volume.
 
