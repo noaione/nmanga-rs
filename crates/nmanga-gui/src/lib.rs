@@ -9,6 +9,7 @@ mod fetch;
 mod files;
 mod history;
 mod look;
+mod ocr;
 mod pages;
 mod parts;
 mod plan;

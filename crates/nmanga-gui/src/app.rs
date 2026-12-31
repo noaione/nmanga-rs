@@ -94,7 +94,7 @@ impl App {
         app.show_tab(state.tab);
         app.workflow.restore_state(state.workflow);
         app.book.restore_state(state.book);
-        app.book.use_reader(app.settings.reader());
+        app.book.use_ocr(app.settings.ocr());
         app.split.restore_state(state.split, context);
         match source {
             Some(path) if is_json(&path) => app.open(path, context),
@@ -160,7 +160,7 @@ impl App {
         let context = ui.ctx().clone();
         self.split.update(&context);
         self.workflow.update(&context);
-        self.book.use_reader(self.settings.reader());
+        self.book.use_ocr(self.settings.ocr());
         self.book.update(&context);
         if let Some(defaults) = self.settings.follow(&context) {
             self.use_defaults(defaults);

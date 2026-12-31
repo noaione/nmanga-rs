@@ -21,7 +21,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - A chapter in the Book tab can have its own Volume, such as `2` or `2-3`, so the chapters of an
   omnibus can name their pages with the volume they come from. An omnibus volume is listed as
   "Volumes 1-2", and adding a volume named for a range does not overlap one that is there.
-- Settings has a Text section to choose the PP-OCRv6 reader model file. It is not downloaded.
+- Settings has a Text section to choose the PP-OCRv6 reader model file. It is not downloaded, is
+  loaded once when chosen, and is kept loaded for reading text until another is chosen.
 
 - `epub render` draws the pages without a browser, with all text, SVG and the fonts of the book, also if they
   are scrambled. It knows fixed pages, rolls and novels, with tables and text around images and large

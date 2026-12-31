@@ -1,6 +1,6 @@
 //! Reading the text lines of a large page, and the table of a contents page.
 
-use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
@@ -9,6 +9,7 @@ use nmanga_core::contents::{Entry, Line, Note, Parsed, parse};
 use serde_json::Value;
 
 use super::facts;
+use crate::ocr::Ocr;
 use crate::thumbnails::PageSource;
 
 /// The lines that were read from one page, in their full page pixels.
@@ -172,22 +173,20 @@ impl TextState {
         }
     }
 
+    /// Remembers why text cannot be read, without dropping what was read before.
+    pub fn fail(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
     /// Reads the lines of a page, or only those inside `region`, as fractions of its sides.
     pub fn read(
         &mut self,
         at: usize,
         source: PageSource,
-        reader: Option<PathBuf>,
+        ocr: Arc<Ocr>,
         region: Option<[f32; 4]>,
         context: &Context,
     ) {
-        let Some(reader_path) = reader else {
-            self.error = Some(
-                "Choose the PP-OCRv6 reader ONNX file in the Settings tab before reading text"
-                    .to_owned(),
-            );
-            return;
-        };
         self.error = None;
         self.page = None;
         self.table = None;
@@ -195,7 +194,7 @@ impl TextState {
         self.reading = Some((at, receiver));
         let context = context.clone();
         thread::spawn(move || {
-            let result = read_page(source, at, &reader_path, region);
+            let result = read_page(source, at, &ocr, region);
             let _ = sender.send(result);
             context.request_repaint();
         });
@@ -221,7 +220,7 @@ impl TextState {
 fn read_page(
     source: PageSource,
     at: usize,
-    reader_path: &Path,
+    ocr: &Ocr,
     region: Option<[f32; 4]>,
 ) -> Result<PageText, String> {
     let (pixels, (width, height)) = source.read(at)?;
@@ -230,8 +229,10 @@ fn read_page(
         width,
         height,
     };
-    let detector = nmanga_ocr::Detector::new().map_err(|error| error.to_string())?;
-    let boxes = detector.detect(&image).map_err(|error| error.to_string())?;
+    let boxes = ocr
+        .detector
+        .detect(&image)
+        .map_err(|error| error.to_string())?;
     let boxes: Vec<_> = match region {
         Some([left, top, right, bottom]) => boxes
             .into_iter()
@@ -244,8 +245,8 @@ fn read_page(
             .collect(),
         None => boxes,
     };
-    let reader = nmanga_ocr::Reader::open(reader_path).map_err(|error| error.to_string())?;
-    let lines = reader
+    let lines = ocr
+        .reader
         .read_many(&image, &boxes)
         .map_err(|error| error.to_string())?;
     Ok(PageText {

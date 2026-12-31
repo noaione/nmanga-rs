@@ -256,7 +256,8 @@ The Color pages part was removed from the Book tab, since the color model looks 
 2. Built: the ONNX parser and the detector, checked against `onnxruntime` outside of the repository.
 3. Built: the text reader, checked the same way and on the Easy Kana contents page.
 4. Built: the text on the page, the boxes, the contents table and the reader model setting. The
-   reader path lives in the window state (`gui.json`), not the shared config.
+   reader path lives in the window state (`gui.json`), not the shared config. The settings view loads
+   the model once when the path changes and shares it with the reading threads.
 
 The zoom and the keys are built in `PageGrid::large` and the Book tab, and the optimized runtime is
 built; see [optimized runtime](#optimized-runtime).

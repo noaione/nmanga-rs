@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -12,6 +13,7 @@ use nmanga_core::config::{self, Config, Defaults};
 use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 
 use crate::fetch::{Fetch, Host};
+use crate::ocr::Ocr;
 use crate::parts::{Level, field, file_name, name_field, named, say_in, show_folder, steady};
 use crate::state::{REST, SettingsState, Theme};
 use rfd::FileDialog;
@@ -38,6 +40,10 @@ pub struct SettingsView {
     error: Option<String>,
     host: Host,
     update: Fetch,
+    /// The model that was loaded for the chosen reader file.
+    ocr: Option<Result<Arc<Ocr>, String>>,
+    /// Which file `ocr` was loaded for.
+    ocr_path: Option<PathBuf>,
 }
 
 /// What the rest of the window has to do.
@@ -62,6 +68,7 @@ impl SettingsView {
             path,
             ..Self::default()
         };
+        view.sync_ocr();
         if let Some(look) = view.host.update.filter(|_| view.kept.looks_for_updates) {
             view.update.look(look, true, context);
         }
@@ -72,9 +79,21 @@ impl SettingsView {
         self.kept.clone()
     }
 
-    /// The reader model that was chosen, if any.
-    pub fn reader(&self) -> Option<PathBuf> {
-        self.kept.reader.clone()
+    /// The loaded OCR models for the chosen reader, or why they are not there.
+    pub fn ocr(&self) -> Option<Result<Arc<Ocr>, String>> {
+        self.ocr.clone()
+    }
+
+    /// Loads the reader once when the setting points to another file.
+    fn sync_ocr(&mut self) {
+        if self.ocr_path == self.kept.reader {
+            return;
+        }
+        self.ocr_path = self.kept.reader.clone();
+        self.ocr = self
+            .ocr_path
+            .as_deref()
+            .map(|path| Ocr::load(path).map(Arc::new));
     }
 
     /// When the tab is opened, as `nmanga config` may have changed the file.
@@ -91,6 +110,7 @@ impl SettingsView {
 
     /// Belongs into every frame, also while another tab is shown. Returns the defaults if they were saved.
     pub fn follow(&mut self, context: &Context) -> Option<Defaults> {
+        self.sync_ocr();
         self.kept.zoom = context.zoom_factor();
         self.update.update(context);
         if self.defaults == self.config.defaults {
@@ -163,6 +183,7 @@ impl SettingsView {
 
     /// `is_busy` is whether a restart would stop something.
     pub fn show(&mut self, ui: &mut Ui, is_busy: bool) -> Wish {
+        self.sync_ocr();
         let mut wish = Wish::Nothing;
         let frame = Frame::new().fill(ui.visuals().panel_fill);
         CentralPanel::default()
@@ -310,6 +331,13 @@ impl SettingsView {
                     "PP-OCRv6 small ONNX file, for reading text from the pages of a book. \
                      It is not downloaded.",
                 );
+                if let Some(Err(error)) = &self.ocr {
+                    say_in(
+                        ui,
+                        Level::Error,
+                        &format!("Cannot use the reader model: {error}"),
+                    );
+                }
             });
         });
     }

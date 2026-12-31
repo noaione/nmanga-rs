@@ -237,8 +237,9 @@ The numbers come from the file names, such as `001`, `p001` or `p001-002`. For o
 
 Changes are saved by themselves after a moment.
 
-"Text" chooses the PP-OCRv6 small ONNX reader model that "Read text" uses. It is kept in `gui.json`
-and is not downloaded; without it the button says what is missing.
+"Text" chooses the PP-OCRv6 small ONNX reader model that "Read text" uses. It is kept in `gui.json`,
+is loaded once when chosen and kept in memory for reading text, and is not downloaded; without it
+the button says what is missing, and a file that cannot be read says why.
 
 "Releases" is the [config file](configuration.md#defaults), which `nmanga config` changes too. A credit or an
 email that is empty is not saved. If the file cannot be read, "Start over with the defaults" replaces it, and

@@ -112,8 +112,8 @@ pub struct BookView {
     draft: Option<(Id, String)>,
     /// The name for the pages that are selected.
     name: String,
-    /// The PP-OCRv6 reader ONNX file to use for reading text.
-    reader: Option<PathBuf>,
+    /// The OCR models loaded for the reader chosen in Settings, or why they are not there.
+    ocr: Option<Result<std::sync::Arc<crate::ocr::Ocr>, String>>,
     /// The lines of the large page and the contents table.
     text: text::TextState,
     /// The field that was typed into last.
@@ -140,7 +140,7 @@ impl Default for BookView {
             checked: None,
             draft: None,
             name: String::new(),
-            reader: None,
+            ocr: None,
             text: text::TextState::default(),
             last_field: None,
             messages: Vec::new(),
@@ -359,11 +359,9 @@ impl BookView {
         (self.defaults, self.checked) = (defaults, None);
     }
 
-    /// Uses this reader model when text is read next.
-    pub fn use_reader(&mut self, reader: Option<PathBuf>) {
-        if self.reader != reader {
-            self.reader = reader;
-        }
+    /// Uses these OCR models, loaded for the reader chosen in Settings.
+    pub fn use_ocr(&mut self, ocr: Option<Result<std::sync::Arc<crate::ocr::Ocr>, String>>) {
+        self.ocr = ocr;
     }
 
     /// Puts text from a box into the field that was typed into last, cleaned up.
@@ -956,9 +954,10 @@ impl BookView {
                     "Read text"
                 }),
             );
-            let read = match &self.reader {
+            let read = match &self.ocr {
                 None => read.on_hover_text("Choose the PP-OCRv6 reader model in Settings first"),
-                Some(_) => read.on_hover_text("Find the text lines on the large page"),
+                Some(Err(_)) => read.on_hover_text("The reader model in Settings cannot be used"),
+                Some(Ok(_)) => read.on_hover_text("Find the text lines on the large page"),
             };
             if read.clicked() {
                 pending = Some(PageAction::Read);
@@ -998,12 +997,26 @@ impl BookView {
 
     /// Reads the lines of the large page, or only a part of it.
     fn begin_read(&mut self, at: usize, region: Option<[f32; 4]>, context: &Context) {
+        let ocr = match &self.ocr {
+            None => {
+                self.text.fail(
+                    "Choose the PP-OCRv6 reader ONNX file in the Settings tab before reading text"
+                        .to_owned(),
+                );
+                return;
+            }
+            Some(Err(error)) => {
+                self.text
+                    .fail(format!("Cannot use the reader model: {error}"));
+                return;
+            }
+            Some(Ok(ocr)) => ocr.clone(),
+        };
         let Some((_, Ok(loaded))) = &self.loaded else {
             return;
         };
         let source = loaded.thumbnails.page_source();
-        let reader = self.reader.clone();
-        self.text.read(at, source, reader, region, context);
+        self.text.read(at, source, ocr, region, context);
     }
 
     /// The C, O and S keys, which do what their buttons do for the selected pages.
