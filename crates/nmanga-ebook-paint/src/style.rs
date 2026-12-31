@@ -1783,13 +1783,21 @@ impl Style {
     }
 
     pub fn border_colors(&self) -> [[u8; 4]; 4] {
-        [
+        let colors = [
             self.border_top_color,
             self.border_right_color,
             self.border_bottom_color,
             self.border_left_color,
-        ]
-        .map(|color| self.rgba(color))
+        ];
+        let styles = self.border_styles();
+        std::array::from_fn(|side| match (colors[side], styles[side]) {
+            // As browsers, where these do not have the color of the text.
+            (
+                Color::Current,
+                BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge,
+            ) => [238, 238, 238, 255],
+            (color, _) => self.rgba(color),
+        })
     }
 
     pub fn rgba(&self, color: Color) -> [u8; 4] {
