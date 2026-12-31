@@ -19,6 +19,7 @@ FEATURES = "cuda,hip,metal,vulkan,gui,self-update"
 # Not from Cargo, see `scripts/build-dav1d.sh` and `crates/nmanga-gui/src/look.rs`.
 OTHERS = {
     "dav1d": ROOT / "licenses/dav1d.txt",
+    "the PP-OCRv6 models": ROOT / "licenses/PP-OCRv6.txt",
     "the font Inter": ROOT / "crates/nmanga-gui/fonts/OFL.txt",
 }
 # For crates without a text, in the order of preference.
