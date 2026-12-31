@@ -4043,6 +4043,14 @@ fn a_box_can_have_an_image_for_its_borders() {
         .iter()
         .map(|page| color(&page.image().unwrap(), 28, 30));
     assert_eq!(found.collect::<Vec<_>>(), [RED, GREEN, BLUE]);
+
+    // Its upper border is on the first page, and the lower one on the last.
+    let css = "div { border: 10px solid; border-image: linear-gradient(red, red) 1 }";
+    let pages = flow(css, &format!("<div>{body}</div>")).unwrap();
+    let upper = pages
+        .iter()
+        .map(|page| color(&page.image().unwrap(), 120, 28));
+    assert_eq!(upper.collect::<Vec<_>>(), [RED, WHITE, WHITE]);
 }
 
 #[test]
@@ -4055,4 +4063,82 @@ fn an_svg_behind_a_box_is_as_large_as_it_says() {
         "<div/>",
         &[(1, 1, RED), (18, 18, RED), (21, 5, WHITE), (5, 21, WHITE)],
     );
+}
+
+#[test]
+fn borders_on_each_page_have_room() {
+    let body: String = (0..25).map(|at| format!("<p>w{at}</p>")).collect();
+    let clone = "-webkit-box-decoration-break: clone; box-decoration-break: clone";
+    let all: Vec<String> = (0..25).map(|at| format!("w{at}")).collect();
+    // The text on each page, and where the first and the last word of it are in the 100 pixels of the page.
+    let look = |css: &str, body: &str| {
+        let pages = flow(css, body).unwrap();
+        assert_eq!(text(&pages).join(" "), all.join(" "), "{css}");
+        let place = |page: &Page| {
+            let (first, last) = (page.words.first().unwrap(), page.words.last().unwrap());
+            let place = |y: f64| (y - 25.0).round() as i64;
+            (
+                page.words.len(),
+                place(first.y),
+                place(last.y + last.height),
+            )
+        };
+        (pages.iter().map(place).collect::<Vec<_>>(), pages)
+    };
+    let one = format!("div {{ border: 10px solid red; padding: 5px 0; {clone} }}");
+    let (places, pages) = look(&one, &format!("<div>{body}</div>"));
+    assert_eq!(
+        places.iter().map(|one| one.0).collect::<Vec<_>>(),
+        [7, 7, 7, 4]
+    );
+    for (count, top, bottom) in &places {
+        assert!(
+            (13..=17).contains(top) && *bottom <= 87,
+            "{count} {top} {bottom}"
+        );
+    }
+    for page in &pages[..3] {
+        let image = page.image().unwrap();
+        // In the middle of the page: the border, the padding on both sides of the text, and nothing below.
+        for (y, expected) in [
+            (30, RED),
+            (37, WHITE),
+            (112, WHITE),
+            (118, RED),
+            (126, WHITE),
+        ] {
+            assert_eq!(color(&image, 120, y), expected, "{y}");
+        }
+    }
+    // One in another, with a box between them that is cut without borders.
+    let two = format!(
+        "{one} section {{ border: solid blue; border-width: 4px 0; {clone} }} main {{ border: solid lime; border-width: 3px 0 }}"
+    );
+    let (places, pages) = look(
+        &two,
+        &format!("<div><main><section>{body}</section></main></div>"),
+    );
+    assert!(
+        places.iter().all(|one| one.1 >= 17 && one.2 <= 83),
+        "{places:?}"
+    );
+    let middle = pages[1].image().unwrap();
+    assert_eq!(
+        [30, 37, 41].map(|y| color(&middle, 120, y)),
+        [RED, WHITE, BLUE]
+    );
+    // What comes after such a box does not get its borders.
+    let (before, after) = body.split_at(body.find("<p>w9").unwrap());
+    let (places, _) = look(&one, &format!("<div>{before}</div>{after}"));
+    assert_eq!(
+        places.iter().map(|one| one.0).collect::<Vec<_>>(),
+        [7, 7, 10, 1]
+    );
+
+    // Borders that are as high as a page are an error, and not a page without text.
+    let huge = format!("div {{ border: 46px solid red; {clone} }}");
+    assert!(matches!(
+        flow(&huge, &format!("<div>{body}</div>")),
+        Err(PaintError::Size(_))
+    ));
 }

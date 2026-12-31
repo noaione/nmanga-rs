@@ -34,6 +34,43 @@ struct Cut {
     end: f64,
     start: f64,
     how: How,
+    room: Room,
+}
+
+/// What the borders and paddings that a box has again on each page need, where one page ends and where the
+/// next one starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Room {
+    end: f64,
+    start: f64,
+}
+
+impl Room {
+    /// Of a box in one that is `around` wide.
+    fn of(style: &Style, around: f64) -> Self {
+        if style.box_decoration_break != BoxDecorationBreak::Clone {
+            return Self::default();
+        }
+        let (border, padding) = (style.border(), style.padding(around));
+        Self {
+            end: border[2] + padding[2],
+            start: border[0] + padding[0],
+        }
+    }
+
+    /// What is left for the boxes in one that takes this much.
+    fn without(self, own: Self) -> Self {
+        Self {
+            end: (self.end - own.end).max(0.0),
+            start: (self.start - own.start).max(0.0),
+        }
+    }
+}
+
+/// How wide the inside of a box is.
+fn inside(fragment: &Fragment, around: f64) -> f64 {
+    let (border, padding) = (fragment.style.border(), fragment.style.padding(around));
+    fragment.rect.width - border[1] - border[3] - padding[1] - padding[3]
 }
 
 /// A part of the column that is one page.
@@ -43,6 +80,8 @@ pub struct Part {
     pub to: f64,
     /// Where the next page starts. What is between the two still belongs to this one.
     next: f64,
+    /// What is above `from` and below `to` on the page.
+    room: Room,
 }
 
 #[derive(Default)]
@@ -62,6 +101,8 @@ struct Cuts {
     edge: Option<Break>,
     /// How many things there were before each box around that does not want to be cut.
     whole: Vec<usize>,
+    /// The same for each box around that has its borders on each page, with the room for them.
+    clones: Vec<(usize, Room)>,
     /// Where each float starts and ends. They are next to other things, so they are not in the order.
     floats: Vec<(f64, f64)>,
 }
@@ -76,8 +117,18 @@ impl Cuts {
     }
 
     /// Something from `top` to `bottom` that stays on one page.
-    fn place(&mut self, top: f64, bottom: f64, few: bool) {
+    fn place(&mut self, top: f64, bottom: f64, few: bool) -> Result<(), PaintError> {
         let start = self.opening.take().unwrap_or(top).min(top);
+        // Only those that have something on the page before are cut here.
+        let cut = self.clones.iter().filter(|one| self.count > one.0);
+        let room = cut.fold(Room::default(), |all, (_, one)| Room {
+            end: all.end + one.end,
+            start: all.start + one.start,
+        });
+        if room != Room::default() && room.start + bottom - top + room.end > self.height - 1.0 {
+            let what = "the borders on each page of `box-decoration-break` leave no room on a page";
+            return Err(PaintError::Size(what.into()));
+        }
         if let Some(end) = self.last {
             let inside = self.whole.first().is_some_and(|&count| self.count > count);
             let how = match self.edge {
@@ -89,17 +140,23 @@ impl Cuts {
             };
             let margin = if how == How::Forced { self.margin } else { 0.0 };
             let start = start - margin.max(0.0);
-            self.all.push(Cut { end, start, how });
+            self.all.push(Cut {
+                end,
+                start,
+                how,
+                room,
+            });
         }
         self.margin = 0.0;
         self.edge = None;
         self.count += 1;
         self.end = self.end.max(bottom);
         self.last = Some(self.last.map_or(bottom, |last| last.max(bottom)));
+        Ok(())
     }
 
-    /// Looks for all places in a box. `y` is where the one around it starts.
-    fn look(&mut self, fragment: &Fragment, y: f64) -> Result<(), PaintError> {
+    /// Looks for all places in a box. `y` is where the one around it starts, and `around` how wide that is.
+    fn look(&mut self, fragment: &Fragment, y: f64, around: f64) -> Result<(), PaintError> {
         let style = &fragment.style;
         if style.is_out() {
             return Ok(());
@@ -121,7 +178,7 @@ impl Cuts {
                 return Err(PaintError::Size(what.into()));
             }
             if fragment.rect.height > 0.0 {
-                self.place(top, bottom, false);
+                self.place(top, bottom, false)?;
             }
             self.edge(style.break_after);
             return Ok(());
@@ -132,10 +189,12 @@ impl Cuts {
         if is_whole {
             self.whole.push(self.count);
         }
+        self.clones.push((self.count, Room::of(style, around)));
+        let around = inside(fragment, around);
         let mut pieces = fragment.pieces.iter().peekable();
         while let Some(piece) = pieces.next() {
             match piece {
-                Piece::Block(child) => self.look(child, top)?,
+                Piece::Block(child) => self.look(child, top, around)?,
                 &Piece::Line(above, below, _) => {
                     let mut lines = vec![(above, below)];
                     while let Some(piece) = pieces.next_if(|one| !matches!(one, Piece::Block(_))) {
@@ -150,7 +209,7 @@ impl Cuts {
                         let few =
                             |lines: usize, least: i32| lines > 0 && (lines as i64) < least.into();
                         let few = few(at, style.orphans) || few(lines.len() - at, style.widows);
-                        self.place(top + above, top + below, at > 0 && few);
+                        self.place(top + above, top + below, at > 0 && few)?;
                     }
                 }
                 _ => {}
@@ -159,6 +218,7 @@ impl Cuts {
         if is_whole {
             self.whole.pop();
         }
+        self.clones.pop();
         if let Some(last) = &mut self.last
             && fragment.rect.height > 0.0
         {
@@ -188,7 +248,7 @@ pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
     };
     for piece in &page.pieces {
         if let Piece::Block(root) = piece {
-            cuts.look(root, 0.0)?;
+            cuts.look(root, 0.0, page.rect.width)?;
         }
     }
     for cut in &mut cuts.all {
@@ -201,7 +261,7 @@ pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
     // A float is only on the page where it starts.
     let is_cut = |&(top, bottom): &(f64, f64)| {
         let part = parts.iter().rfind(|part| part.from <= top + TINY);
-        bottom - part.map_or(0.0, |part| part.from) > height + TINY
+        part.is_some_and(|part| bottom - part.from + part.room.start > height + TINY)
     };
     match cuts.floats.iter().any(is_cut) {
         true => Err(PaintError::Size("a `float` does not fit on a page".into())),
@@ -213,10 +273,14 @@ fn split(cuts: &Cuts, height: f64) -> Vec<Part> {
     let end = cuts.end;
     let mut parts = Vec::new();
     let mut from = 0.0;
+    // What the cut before needs at the start of this page.
+    let mut above = 0.0;
     let mut rest = cuts.all.as_slice();
     loop {
-        let limit = from + height + TINY;
-        let fitting = rest.iter().take_while(|cut| cut.end <= limit).count();
+        let full = from + height - above;
+        let limit = full + TINY;
+        let fits = |cut: &&Cut| cut.end + cut.room.end <= limit;
+        let fitting = rest.iter().take_while(fits).count();
         let mut found = rest[..fitting]
             .iter()
             .position(|cut| cut.how == How::Forced);
@@ -226,22 +290,30 @@ fn split(cuts: &Cuts, height: f64) -> Vec<Part> {
                 .iter()
                 .rposition(|cut| Some(cut.how) == best && cut.start > from);
         }
-        let (to, next) = match found {
+        let (to, next, room) = match found {
             Some(at) => {
                 let cut = rest[at];
                 rest = &rest[at + 1..];
-                (cut.end, cut.start)
+                (cut.end, cut.start, cut.room)
             }
-            None if end <= limit => {
-                let (to, next) = (end.max(from + height), f64::INFINITY);
-                parts.push(Part { from, to, next });
-                return parts;
-            }
+            None if end <= limit => (end.max(full), f64::INFINITY, Room::default()),
             // A box that is higher than a page and has nothing in it.
-            None => (from + height, from + height),
+            None => (full, full, Room::default()),
         };
-        parts.push(Part { from, to, next });
-        from = next;
+        let own = Room {
+            end: room.end,
+            start: above,
+        };
+        parts.push(Part {
+            from,
+            to,
+            next,
+            room: own,
+        });
+        if next == f64::INFINITY {
+            return parts;
+        }
+        (from, above) = (next, room.start);
     }
 }
 
@@ -260,9 +332,9 @@ pub fn page(column: &Fragment, part: Part, view: (f64, f64), corner: (f64, f64))
             found.rect.x += corner.0;
             found.rect.y += corner.1;
             pieces.push(Piece::Block(found));
-        } else if let Some(mut found) = cut(root, 0.0, part) {
+        } else if let Some(mut found) = cut(root, 0.0, part, column.rect.width) {
             found.rect.x += corner.0;
-            found.rect.y += corner.1 - part.from;
+            found.rect.y += corner.1 - part.from + part.room.start;
             pieces.push(Piece::Block(found));
         }
     }
@@ -320,8 +392,8 @@ pub fn mirror(fragment: &mut Fragment) {
     fragment.style = Rc::new(fragment.style.mirrored());
 }
 
-/// The part of a box that is on a page.
-fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
+/// The part of a box that is on a page. The room of `part` is what this box and those in it have for borders.
+fn cut(fragment: &Fragment, y: f64, part: Part, around: f64) -> Option<Fragment> {
     let top = y + fragment.rect.y;
     let bottom = top + fragment.rect.height;
     let is_first = part.from <= 0.0;
@@ -332,8 +404,14 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
     }
 
     let (above, below) = (top < part.from - TINY, bottom > part.to + TINY);
-    let start = if above { part.from } else { top };
-    let end = if below { part.to } else { bottom };
+    let room = part.room;
+    let start = if above { part.from - room.start } else { top };
+    let end = if below { part.to + room.end } else { bottom };
+    let inner = Part {
+        room: room.without(Room::of(&fragment.style, around)),
+        ..part
+    };
+    let around = inside(fragment, around);
     let by = top - start;
     // How far a border between two rows that is at the end of a page goes past that.
     let reach = |at: f64| {
@@ -352,7 +430,7 @@ fn cut(fragment: &Fragment, y: f64, part: Part) -> Option<Fragment> {
         match piece {
             Piece::Block(child) => {
                 line = None;
-                if let Some(mut child) = cut(child, top, part) {
+                if let Some(mut child) = cut(child, top, inner, around) {
                     child.rect.y += by;
                     pieces.push(Piece::Block(child));
                 }
