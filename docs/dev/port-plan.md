@@ -34,7 +34,7 @@ These are what make a GUI possible later.
 - Long work takes an observer for progress and warnings. `ChapterSplitObserver` in the Python code is
   the model for this.
 - Long work also takes a `CancelToken`, and asks it between pages. It then returns early with an error,
-  and what it had not finished is removed when it is dropped, such as a temporary file or a browser.
+  and what it had not finished is removed when it is dropped, such as a temporary file.
 - Anything that asks the user, such as the `pause` action, goes through that observer.
 - Settings are passed in. Only the command line and the GUI read the config file.
 - Each library has its own `thiserror` error type.
@@ -179,7 +179,7 @@ Left to do:
 ### 5. ebooks
 
 `epub extract`, `merge-images` and `diff`, then `pdf expand` and `pdf wide`. `epub render`
-goes last, as an optional feature. All of it is done.
+goes last. All of it is done.
 
 ### 6. orchestra
 
@@ -263,23 +263,10 @@ fonts.
 
 ### `epub render`
 
-An optional feature that uses a Chromium browser the user already has. `epub/chromium.rs` finds the browser, starts it and talks to it over one blocking
-connection:
+`nmanga-ebook-paint` draws the pages, see [epub-plan.md](epub-plan.md). Until 0.3.0 a Chromium browser did, which
+the user had or nmanga downloaded.
 
-- `chromey_cdp` and `chromey_types` (MIT or Apache-2.0) are the types of the DevTools protocol.
-- `tungstenite` is the WebSocket. `chromey` itself needs tokio.
-- `headless_chrome` was used before. It always builds `ureq`, even with `offline`, and waits up to
-  100 ms for each message.
-
-A book is not trusted. The browser asks for every file at an address that does not exist, and nmanga
-answers from the folder of the book or refuses.
-
-A book of 21 pages with text took 5.5 s instead of 23 s with `headless_chrome`, in a debug build, and
-gave the same files. The Chromium of Playwright, both kinds of it, and Vivaldi were tried.
-
-If there is none, `commands/browser.rs` asks and downloads Chrome Headless Shell with `ureq`. Google
-gives no checksum that is signed, so it relies on HTTPS. It never looks for a newer one, which is fine as
-the pages run no scripts and cannot reach the network.
+A book is not trusted. Its scripts do not run, and a page only gets files from the folder of the book.
 
 ### updates
 

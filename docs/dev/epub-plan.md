@@ -1,17 +1,17 @@
 # epub plan
 
 For 0.3.0: `epub render` draws the pages itself, in a new crate `nmanga-ebook-paint`, and no longer needs a browser.
-[Steps](#steps) 1, 2 and 3 are done. The target is [EPUB 3.4](#the-target).
+All four [steps](#steps) are done. The target is [EPUB 3.4](#the-target).
 
 ## why
 
-- A browser has to be found or downloaded, which is about 100 MB. It has its own crashes, and is different on each
+- A browser had to be found or downloaded, which is about 100 MB. It had its own crashes, and was different on each
   computer.
-- It only draws what is on top of the largest image of a page. A page without an image becomes white, so a novel
-  has no text at all.
+- It only drew what is on top of the largest image of a page. A page without an image became white, so a novel
+  had no text at all.
 - Most of what drawing needs is in the build already, for PDF files and the window.
 
-## what is thrown away
+## what was thrown away
 
 There is no way back to the browser. What the crate cannot draw, it says.
 
@@ -19,8 +19,7 @@ There is no way back to the browser. What the crate cannot draw, it says.
 - `chromey_cdp`, `chromey_types`, `tungstenite`, `base64` and the feature `epub-render`. All builds can draw then.
 - The browser in the settings of the window, in `setup.md`, and in the workflows for the CI and releases.
 
-This is the last step, once the [tests of the W3C](#the-tests-of-the-w3c) for all steps before it pass. Until then
-the browser stays, as there has to be something to compare with.
+To still compare with one, `scripts/ebook_compare.py` [starts Chrome by itself](#comparing-with-chrome).
 
 ## what books need
 
@@ -151,7 +150,7 @@ The other pages of the book are still drawn, and the command ends with an error,
 
 Done, apart from what is told below. All 211 pages of the book from Kobo are drawn, and 12182 of
 its 12183 words that could be compared are less than a pixel from where Chromium 159 has them.
-`epub render` uses it unless a browser is asked for. With what came later, it draws 79 of the 87 books of the W3C that
+With what came later, it draws 79 of the 87 books of the W3C that
 show something.
 
 Lines are as high as `hhea` in the font says, also if the font asks for the values in `OS/2`. Chromium does that on
@@ -324,7 +323,9 @@ Not supported:
 
 ### 4. without the browser
 
-Remove [all of it](#what-is-thrown-away), and update the guides and `CHANGELOG.md`.
+[All of it](#what-was-thrown-away) is gone, and workflows draw with our own way too.
+
+This is what both needed before that.
 
 Both on an M-series Mac on 2026-12-31, with Chrome Headless Shell 159. The time is the middle one of three runs, and the
 memory is that of all processes added up:
@@ -502,8 +503,8 @@ Japanese novel 65, with furigana and the frame around its title.
 
 - Small pages in the crate, each for one thing, with a font that has a free licence. Books stay in
   `sandbox`, which is not in git.
-- For each one, the place of every word as the browser has it, saved as numbers. That is done once, while the
-  browser is still there, so tests never need it.
+- For each one, the place of every word as the browser has it, saved as numbers. That is done once, so tests
+  never need a browser.
 - Pixels are not compared with the browser. The sides of letters are never the same. A changed picture of our own is
   shown instead, to look at.
 - Broken input: documents that are cut off, circles of links, fonts and images that are damaged, and huge sizes. None
@@ -527,7 +528,7 @@ uv run scripts/ebook_compare.py books old-draw sandbox/our-epub/*.epub --every 3
 of the 48,000 CSS pixels are clearly not the same, and `words` how many words are more than 0.6 pixels off. Then look
 at `pages/side-00.png` and the ones after it, as numbers do not say who is right.
 
-- It takes the Chrome Headless Shell that nmanga has downloaded, or the one in `--chrome`. For one of your own, take
+- It needs the path of a Chrome Headless Shell in `--chrome`, or takes the one that nmanga downloaded before 0.3.0. Take
   `chrome-headless-shell` from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/).
 - A new page is a new line in the JSON file: a name, its CSS and what is in `<body>`. `QQ` is a picture with four
   colors, `TT` a small tile and `SV` an SVG. One thing for each page is best, as one that is refused hides the rest.
@@ -560,7 +561,7 @@ cp target/release/examples/draw old-draw
 It lists how many pages look different and how many words moved. Pages that differ stay in `books/<number>-old` and
 `-new`. `--every 3` takes each third document, and needs a minute for the 26 books.
 
-For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [above](#the-tests-of-the-w3c).
+For the tests of the W3C, run `epub render` on each folder, as [above](#the-tests-of-the-w3c).
 
 ### what it found
 

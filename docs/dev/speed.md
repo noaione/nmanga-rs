@@ -28,7 +28,7 @@ archives and the optimized files are different, as they use other levels.
 | preview of the next page of it | 3.8 s | 0.3 s |
 | a workflow with `rescale` and `autolevel`, 8 pages | 0.66 s, 1.5 GB | 0.46 s, 1.2 GB |
 | a workflow that only copies 168 pages | 0.06 to 0.26 s | 0.05 s |
-| `epub render`, 211 pages | 50.4 s | 14.7 s |
+| `epub render`, 211 pages, with a browser | 50.4 s | 14.7 s |
 | `epub diff`, 168 images that changed | 6.8 to 7.7 s, 138 MB | 1.8 s, 431 MB |
 | `jpegify -r` from a CB7 with LZMA2 | 4.8 s, 490 MB | 2.0 s, 297 MB |
 | `jpegify -r` from a solid CB7 | 5.6 s, 525 MB | 5.5 s, 332 MB |
@@ -38,8 +38,8 @@ archives and the optimized files are different, as they use other levels.
 - `optimize` opened each file twice, once for its size in pixels. That was only 10 ms for 168 files.
 - The similarity check made a gray page RGB and scored three channels that are the same. `lukisan` scores one now.
   The scores differ by 0.02 at most.
-- The browser of `epub render` was not only waiting for us. The page gets its files while a command waits for an
-  answer, so each sleep of 10 ms held them up. Now it is 1 ms.
+- The browser that `epub render` had until 0.3.0 was not only waiting for us. The page got its files while a command
+  waited for an answer, so each sleep of 10 ms held them up.
 - Making a gray page smaller in `gambaran` freed two buffers too late. That is 200 MB for 48 pages of a PDF.
 
 ## what is left
