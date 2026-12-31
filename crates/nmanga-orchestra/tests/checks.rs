@@ -291,7 +291,7 @@ fn nodes_and_parameters() {
         (
             "load_epub",
             json!({"path": "a.epub", "mode": "render", "default_w": 5}),
-            &["needs `default_w` and `default_h`"],
+            &["`default_w` and `default_h` have to be given together"],
         ),
     ] {
         let mistakes = mistakes_of(json!({"load": {"type": kind, "params": params}}));

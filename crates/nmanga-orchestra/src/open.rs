@@ -142,11 +142,16 @@ pub(crate) fn open_epub(
                     None
                 })
             };
+            // A chapter of a novel gives all of its pages at once.
+            let mut passed = 0;
             let found = render(&book, &pages, _render, cancel, find, |done, total| {
-                if done == 1 {
+                if passed == 0 {
                     observer.pages_due(at, total);
                 }
-                observer.page_passed(at, 0);
+                for _ in passed..done {
+                    observer.page_passed(at, 0);
+                }
+                passed = done;
             });
             if let Some(text) = problem {
                 cancel.check()?;
@@ -162,6 +167,14 @@ pub(crate) fn open_epub(
                     .map(|(page, reason)| format!("{page}: {reason}"))
                     .collect();
                 return Err(incomplete(&failed));
+            }
+            if let Some((width, height)) = found.guessed {
+                observer.note(
+                    node,
+                    &format!(
+                        "the book does not say how large its pages are, so those with text are {width}x{height}"
+                    ),
+                );
             }
             if !found.blank.is_empty() {
                 observer.warning(&format!(

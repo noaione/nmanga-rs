@@ -138,7 +138,7 @@ const fn flag(name: &'static str, on: bool, help: &'static str) -> Param {
 
 const MOST: i64 = u32::MAX as i64;
 const SIZE: ParamKind = ParamKind::Int(1, MOST);
-/// What a browser can draw, as `MAX_SIDE` of `epub render`.
+/// As `MAX_SIDE` of `epub render`.
 const SIDE: ParamKind = ParamKind::Int(1, 16384);
 const PERCENT: ParamKind = ParamKind::Float(0.0, 100.0);
 
@@ -258,19 +258,19 @@ pub const NODES: &[NodeType] = &[
                 "mode",
                 ParamKind::Choice(&["extract", "render"]),
                 DefaultValue::Word("extract"),
-                "`extract` takes the images as they are. `render` draws pages with text on them in a browser, and the parameters below are only for it",
+                "`extract` takes the images as they are. `render` also draws pages with text, and the parameters below are only for it",
             ),
             param(
                 "default_w",
                 SIDE,
                 DefaultValue::Unset,
-                "The width of a page that does not give one, and of a blank one. `render` needs it",
+                "The width of a page that does not give one, instead of that of most pages with only an image, or 1200. It needs `default_h`",
             ),
             param(
                 "default_h",
                 SIDE,
                 DefaultValue::Unset,
-                "The height of such a page. `render` needs it",
+                "The height of such a page, or 1800. It needs `default_w`",
             ),
             param(
                 "upper_limit",
@@ -299,7 +299,7 @@ pub const NODES: &[NodeType] = &[
             flag(
                 "no_autolevel",
                 false,
-                "Leave the text as the browser draws it",
+                "Leave text at the dark gray that black ink has on paper",
             ),
         ],
     },
@@ -1497,11 +1497,12 @@ fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
         }
         return Ok(LoadEpub { path, render: None });
     }
-    let (Some(width), Some(height)) = (args.int("default_w"), args.int("default_h")) else {
+    let (width, height) = (args.int("default_w"), args.int("default_h"));
+    if width.is_some() != height.is_some() {
         return Err(vec![
-            "`mode` `render` needs `default_w` and `default_h`".into(),
+            "`default_w` and `default_h` have to be given together".into(),
         ]);
-    };
+    }
     let peaks = PeakOptions {
         upper_limit: args.int("upper_limit").unwrap_or_default(),
         peak_percentage: args.float("peak_min_pct"),
@@ -1512,8 +1513,8 @@ fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
     Ok(LoadEpub {
         path,
         render: Some(RenderOptions {
-            engine: Engine::default(),
-            default_size: Some((width, height)),
+            engine: Engine::Nmanga,
+            default_size: width.zip(height),
             dpi: None,
             scale: 1.0,
             margin: RenderOptions::MARGIN,

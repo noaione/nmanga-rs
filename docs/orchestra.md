@@ -195,16 +195,14 @@ nmanga orchestra run pdf.json --set pdf=./v01.pdf --set color_model=./x.mclrpack
   and keep all of their shades, as `optimize` and `posterize` do that. Without another node that writes
   them, the files are large.
 - `load_epub` has two modes. `extract`, the default, takes the images as `epub extract` does. `render`
-  draws the pages as `epub render --engine browser` does, and needs the size for those that do not give
-  one. The other options of it are only for that mode.
+  draws the pages as [`epub render`](setup.md#rendering-epub-pages) does, also those of a novel. The other
+  options of it are only for that mode.
 
 ```text
 "load": { "type": "load_epub", "params": { "path": "$epub" } }
-"load": { "type": "load_epub", "params": { "path": "$epub", "mode": "render", "default_w": 1440, "default_h": 2048 } }
+"load": { "type": "load_epub", "params": { "path": "$epub", "mode": "render" } }
 ```
 
-- `render` needs a build with `epub-render` and [a browser](setup.md#rendering-epub-pages). It takes the
-  EPUB file, which does not have to be unpacked.
 - A page that cannot be read or drawn stops the run. Pages of an EPUB with text and no image are left out
   by `extract`, with a warning.
 
@@ -541,14 +539,14 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 | `load_pdf` | `no_overprint` | `true` or `false` | `false` | Let spot inks hide what is below them |
 | `load_pdf` | `no_copy` | `true` or `false` | `false` | Draw a page that is only one JPEG too |
 | `load_epub` | `path` | a file | the `folder` of the volume | The EPUB to read |
-| `load_epub` | `mode` | one of `extract`, `render` | `extract` | `extract` takes the images as they are. `render` draws pages with text on them in a browser, and the parameters below are only for it |
-| `load_epub` | `default_w` | a whole number from 1 to 16384 |  | The width of a page that does not give one, and of a blank one. `render` needs it |
-| `load_epub` | `default_h` | a whole number from 1 to 16384 |  | The height of such a page. `render` needs it |
+| `load_epub` | `mode` | one of `extract`, `render` | `extract` | `extract` takes the images as they are. `render` also draws pages with text, and the parameters below are only for it |
+| `load_epub` | `default_w` | a whole number from 1 to 16384 |  | The width of a page that does not give one, instead of that of most pages with only an image, or 1200. It needs `default_h` |
+| `load_epub` | `default_h` | a whole number from 1 to 16384 |  | The height of such a page, or 1800. It needs `default_w` |
 | `load_epub` | `upper_limit` | a whole number from 1 to 255 | `60` | The darkest black of the text that is leveled |
 | `load_epub` | `peak_min_pct` | a number from 0 to 100 | `0.25` | The percentage of the pixels that a peak needs to be preferred over the others |
 | `load_epub` | `peak_prominence_pct` | a number from 0 to 100 |  | The percentage of the pixels by which such a peak has to stand out from nearby shades |
 | `load_epub` | `peak_offset` | a whole number from -100 to 100 | `0` | Added to the black that was found |
-| `load_epub` | `no_autolevel` | `true` or `false` | `false` | Leave the text as the browser draws it |
+| `load_epub` | `no_autolevel` | `true` or `false` | `false` | Leave text at the dark gray that black ink has on paper |
 | `save_folder` | `path` | a folder | required | The folder to save into |
 | `save_archive` | `path` | a folder | required | The folder to save the archive into |
 | `save_archive` | `format` | one of `cbz`, `cb7`, `epub` | `cbz` | The kind of archive |

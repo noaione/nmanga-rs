@@ -802,6 +802,64 @@ fn a_preview_keeps_a_pdf_open() {
     assert_eq!(look(1, json!({"reverse": true})), (1, 30));
 }
 
+/// The pages of a chapter come all at once, and each has to be counted.
+#[cfg(feature = "epub-render")]
+#[test]
+fn a_novel_is_drawn_without_a_size() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Count([AtomicUsize; 2]);
+    impl nmanga_orchestra::Observer for Count {
+        fn pages_due(&self, step: usize, pages: usize) {
+            if step == 0 {
+                self.0[0].fetch_add(pages, Ordering::Relaxed);
+            }
+        }
+        fn page_passed(&self, step: usize, _: usize) {
+            if step == 0 {
+                self.0[1].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let home = TempDir::new().unwrap();
+    let font = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nmanga-gui/fonts/Inter.ttf");
+    let style =
+        "<style>@font-face { font-family: A; src: url(a.ttf) } p { font-family: A }</style>";
+    let words = "<p>Some words of a novel that are long enough for a few lines.</p>".repeat(60);
+    common::epub_file(
+        &home.path().join("in.epub"),
+        &[
+            ("META-INF/container.xml", common::CONTAINER.into()),
+            (
+                "OEBPS/content.opf",
+                common::package(&["a.xhtml"], &[], "now"),
+            ),
+            ("OEBPS/a.xhtml", common::xhtml(&format!("{style}{words}"))),
+            ("OEBPS/a.ttf", fs::read(font).unwrap()),
+        ],
+    );
+    let nodes = json!({
+        "load": {"type": "load_epub", "params": {"path": "in.epub", "mode": "render"}},
+        "save": {"type": "save_folder", "from": "load", "params": {"path": "out"}},
+    });
+    let file = home.path().join("flow.json");
+    fs::write(&file, json!({"version": 1, "nodes": nodes}).to_string()).unwrap();
+    let workflow = load(&file, &[], home.path(), &Setup::default()).unwrap();
+    let options = Options {
+        threads: 2,
+        force: false,
+        cache_dir: None,
+        cancel: CancelToken::default(),
+    };
+    let count = Count::default();
+    nmanga_orchestra::run(&workflow, &options, &count).unwrap();
+    let pages = names(&home.path().join("out")).len();
+    assert!(pages > 1);
+    assert_eq!(count.0.map(AtomicUsize::into_inner), [pages; 2]);
+}
+
 #[test]
 fn a_pdf_and_an_epub_are_what_their_commands_give() {
     let home = TempDir::new().unwrap();
