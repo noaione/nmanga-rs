@@ -213,6 +213,8 @@ impl Model {
             *output = resolve(output, &rename);
         }
         fuse_gelu(&mut nodes, &self.initializers);
+        fuse_linear_softmax(&mut nodes, &self.initializers);
+        fuse_conv_bias(&mut nodes, &self.initializers);
         self.nodes = nodes;
     }
 
@@ -312,7 +314,26 @@ impl Model {
             }
         }
         for (at, node) in self.nodes.iter().enumerate() {
-            let outputs = {
+            let in_place = node.outputs.len() == 1
+                && node.inputs.len() == 1
+                && !node.inputs[0].is_empty()
+                && node.inputs[0] != node.outputs[0]
+                && last_use.get(node.inputs[0].as_str()) == Some(&at)
+                && !self.outputs.iter().any(|output| output == &node.inputs[0])
+                && matches!(
+                    node.op.as_str(),
+                    "Relu" | "Sigmoid" | "Erf" | "Sqrt" | "HardSigmoid" | "Softmax"
+                )
+                && values
+                    .get(node.inputs[0].as_str())
+                    .is_some_and(|value| matches!(value, Value::Float(_)));
+            let outputs = if in_place {
+                let mut value = values
+                    .remove(node.inputs[0].as_str())
+                    .expect("checked that the input is a value");
+                apply_in_place(node, &mut value)?;
+                vec![value]
+            } else {
                 let inputs: Vec<Option<&Value>> = node
                     .inputs
                     .iter()
@@ -423,6 +444,121 @@ fn fuse_gelu(nodes: &mut Vec<Node>, initializers: &HashMap<String, Value>) {
                     at += 5;
                     continue;
                 }
+            }
+        }
+        fused.push(nodes[at].clone());
+        at += 1;
+    }
+    *nodes = fused;
+}
+
+/// Turns the last Linear (MatMul), bias Add and Softmax into one pass, so that the very wide class
+/// rows are never copied between three nodes.
+fn fuse_linear_softmax(nodes: &mut Vec<Node>, initializers: &HashMap<String, Value>) {
+    let mut fused = Vec::with_capacity(nodes.len());
+    let mut at = 0;
+    while at < nodes.len() {
+        if at + 2 < nodes.len()
+            && nodes[at].op == "MatMul"
+            && nodes[at + 1].op == "Add"
+            && nodes[at + 2].op == "Softmax"
+        {
+            let matmul = &nodes[at];
+            let add = &nodes[at + 1];
+            let softmax = &nodes[at + 2];
+            let classes = match initializers.get(&matmul.inputs[1]) {
+                Some(Value::Float(tensor)) if tensor.shape.len() == 2 => tensor.shape[1],
+                _ => 0,
+            };
+            if classes == 0
+                || matmul.inputs.len() != 2
+                || matmul.outputs.len() != 1
+                || add.inputs.len() != 2
+                || add.outputs.len() != 1
+                || softmax.inputs.len() != 1
+                || softmax.outputs.len() != 1
+                || add.inputs[0] != matmul.outputs[0]
+                || softmax.inputs[0] != add.outputs[0]
+            {
+                fused.push(nodes[at].clone());
+                at += 1;
+                continue;
+            }
+            let bias = add.inputs[1].clone();
+            let is_bias = matches!(initializers.get(&bias), Some(Value::Float(tensor)) if tensor.data.len() == classes);
+            let axis_ok = match softmax.attrs.get("axis") {
+                None => true,
+                Some(Attribute::Int(axis)) => *axis == -1 || *axis == 2,
+                _ => false,
+            };
+            if is_bias && axis_ok {
+                fused.push(Node {
+                    name: format!("{}.softmax", softmax.name),
+                    op: "LinearSoftmax".to_owned(),
+                    inputs: vec![matmul.inputs[0].clone(), matmul.inputs[1].clone(), bias],
+                    outputs: softmax.outputs.clone(),
+                    attrs: HashMap::new(),
+                });
+                at += 3;
+                continue;
+            }
+        }
+        fused.push(nodes[at].clone());
+        at += 1;
+    }
+    *nodes = fused;
+}
+
+/// Puts a bias that follows a convolution into its own bias input, so that the output is not
+/// written and read once more.
+fn fuse_conv_bias(nodes: &mut Vec<Node>, initializers: &HashMap<String, Value>) {
+    let channels = |node: &Node| -> Option<usize> {
+        let Some(Value::Float(weight)) = initializers.get(&node.inputs[1]) else {
+            return None;
+        };
+        match node.op.as_str() {
+            "Conv" if node.inputs.len() == 2 => weight.shape.first().copied(),
+            "ConvTranspose" if node.inputs.len() == 2 => {
+                let group = match node.attrs.get("group") {
+                    None => 1,
+                    Some(Attribute::Int(group)) if *group > 0 => *group as usize,
+                    _ => return None,
+                };
+                weight.shape.get(1).map(|out| out * group)
+            }
+            _ => None,
+        }
+    };
+    let mut fused = Vec::with_capacity(nodes.len());
+    let mut at = 0;
+    while at < nodes.len() {
+        if at + 1 < nodes.len()
+            && matches!(nodes[at].op.as_str(), "Conv" | "ConvTranspose")
+            && nodes[at + 1].op == "Add"
+            && nodes[at].outputs.len() == 1
+            && nodes[at + 1].inputs.len() == 2
+            && nodes[at + 1].outputs.len() == 1
+            && let Some(expected) = channels(&nodes[at])
+        {
+            let conv = &nodes[at];
+            let add = &nodes[at + 1];
+            let bias = if add.inputs[0] == conv.outputs[0] {
+                Some(add.inputs[1].clone())
+            } else if add.inputs[1] == conv.outputs[0] {
+                Some(add.inputs[0].clone())
+            } else {
+                None
+            };
+            if let Some(bias) = bias
+                && let Some(Value::Float(tensor)) = initializers.get(&bias)
+                && tensor.data.len() == expected
+            {
+                let mut out = conv.clone();
+                out.inputs.push(bias);
+                out.outputs = add.outputs.clone();
+                fused.push(out);
+                at += 2;
+                continue;
             }
         }
         fused.push(nodes[at].clone());
@@ -948,6 +1084,93 @@ fn optional_input<'a>(inputs: &'a [Option<&'a Value>], at: usize) -> Option<&'a 
     inputs.get(at).copied().flatten()
 }
 
+fn apply_in_place(node: &Node, value: &mut Value) -> Result<(), OnnxError> {
+    let Value::Float(tensor) = value else {
+        return Err(node_error(
+            node,
+            "an in-place operator needs a float tensor",
+        ));
+    };
+    match node.op.as_str() {
+        "Relu" => {
+            for entry in &mut tensor.data {
+                *entry = entry.max(0.0);
+            }
+        }
+        "Sigmoid" => {
+            for entry in &mut tensor.data {
+                let x = *entry;
+                *entry = if x >= 0.0 {
+                    1.0 / (1.0 + fast_exp_neg(-x))
+                } else {
+                    let e = fast_exp_neg(x);
+                    e / (1.0 + e)
+                };
+            }
+        }
+        "Erf" => {
+            for entry in &mut tensor.data {
+                *entry = erf_f32(*entry);
+            }
+        }
+        "Sqrt" => {
+            for entry in &mut tensor.data {
+                *entry = entry.sqrt();
+            }
+        }
+        "HardSigmoid" => {
+            let alpha = attr_float(node, "alpha", 0.2)?;
+            let beta = attr_float(node, "beta", 0.5)?;
+            for entry in &mut tensor.data {
+                *entry = (alpha * *entry + beta).clamp(0.0, 1.0);
+            }
+        }
+        "Softmax" => {
+            let shape = tensor.shape.clone();
+            if shape.is_empty() {
+                return Ok(());
+            }
+            let axis = attr_int(node, "axis", -1)?;
+            let axis = if axis < 0 {
+                shape.len() as i64 + axis
+            } else {
+                axis
+            };
+            let axis = usize::try_from(axis)
+                .ok()
+                .filter(|&axis| axis < shape.len())
+                .ok_or_else(|| node_error(node, "the softmax axis is out of range"))?;
+            let axis_size = shape[axis];
+            let inner: usize = shape[axis + 1..].iter().product();
+            if inner == 1 {
+                tensor.data.par_chunks_mut(axis_size).for_each(softmax_row);
+            } else {
+                let outer: usize = shape[..axis].iter().product();
+                for o in 0..outer {
+                    let base = o * axis_size * inner;
+                    for offset in 0..inner {
+                        let mut max = f32::NEG_INFINITY;
+                        for a in 0..axis_size {
+                            max = max.max(tensor.data[base + a * inner + offset]);
+                        }
+                        let mut sum = 0.0;
+                        for a in 0..axis_size {
+                            let value = fast_exp_neg(tensor.data[base + a * inner + offset] - max);
+                            tensor.data[base + a * inner + offset] = value;
+                            sum += value;
+                        }
+                        for a in 0..axis_size {
+                            tensor.data[base + a * inner + offset] /= sum;
+                        }
+                    }
+                }
+            }
+        }
+        _ => return Err(node_error(node, "this operator cannot work in place")),
+    }
+    Ok(())
+}
+
 fn eval(node: &Node, inputs: &[Option<&Value>]) -> Result<Vec<Value>, OnnxError> {
     let value = match node.op.as_str() {
         "Add" => {
@@ -1052,6 +1275,48 @@ fn eval(node: &Node, inputs: &[Option<&Value>]) -> Result<Vec<Value>, OnnxError>
         }
         "Identity" => require_input(node, inputs, 0)?.clone(),
         "Softmax" => softmax(node, inputs)?,
+        "LinearSoftmax" => {
+            let a = float_of(node, require_input(node, inputs, 0)?)?;
+            let weight = float_of(node, require_input(node, inputs, 1)?)?;
+            let bias = float_of(node, require_input(node, inputs, 2)?)?;
+            if a.shape.len() < 2 || weight.shape.len() != 2 {
+                return Err(node_error(
+                    node,
+                    "LinearSoftmax needs a matrix and a weight matrix",
+                ));
+            }
+            let k = *a.shape.last().unwrap_or(&1);
+            let classes = weight.shape[1];
+            if weight.shape[0] != k || bias.data.len() != classes {
+                return Err(node_error(node, "LinearSoftmax dimensions do not match"));
+            }
+            let rows = a.data.len() / k;
+            let mut data = vec![0f32; rows * classes];
+            gemm_columns_into(rows, k, classes, &a.data, &weight.data, &mut data);
+            let bias = &bias.data;
+            data.par_chunks_mut(classes).for_each(|row| {
+                let mut max = f32::NEG_INFINITY;
+                for (value, &offset) in row.iter_mut().zip(bias) {
+                    *value += offset;
+                    max = max.max(*value);
+                }
+                let mut sum = 0.0;
+                for value in row.iter_mut() {
+                    *value = fast_exp_neg(*value - max);
+                    sum += *value;
+                }
+                if sum != 0.0 {
+                    for value in row.iter_mut() {
+                        *value /= sum;
+                    }
+                }
+            });
+            let mut shape = a.shape.clone();
+            if let Some(last) = shape.last_mut() {
+                *last = classes;
+            }
+            Value::Float(FloatTensor { shape, data })
+        }
         "Concat" => concat(node, inputs)?,
         "Transpose" => transpose(node, inputs)?,
         "Reshape" => reshape(node, inputs)?,
@@ -2027,7 +2292,7 @@ fn im2col_row(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn im2col(
+fn im2col_into(
     input: &[f32],
     channels: usize,
     height: usize,
@@ -2043,10 +2308,11 @@ fn im2col(
     pad_top: usize,
     pad_left: usize,
     parallel: bool,
-) -> Vec<f32> {
+    col: &mut [f32],
+) {
     let n = out_h * out_w;
     let k = channels * kernel_h * kernel_w;
-    let mut col = vec![0f32; k * n];
+    col[..k * n].fill(0.0);
     let fill = |(at, row): (usize, &mut [f32])| {
         im2col_row(
             input, height, width, out_h, out_w, kernel_h, kernel_w, stride_h, stride_w, dilation_h,
@@ -2054,11 +2320,10 @@ fn im2col(
         );
     };
     if parallel && k * n >= 65_536 {
-        col.par_chunks_mut(n).enumerate().for_each(fill);
+        col[..k * n].par_chunks_mut(n).enumerate().for_each(fill);
     } else {
-        col.chunks_mut(n).enumerate().for_each(fill);
+        col[..k * n].chunks_mut(n).enumerate().for_each(fill);
     }
-    col
 }
 
 fn conv(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
@@ -2224,39 +2489,63 @@ fn conv(node: &Node, inputs: &[Option<&Value>]) -> Result<Value, OnnxError> {
                 }
             }
         };
-        let one_batch = |n_batch: usize, out: &mut [f32], parallel: bool| {
-            let input_start = n_batch * *channels * *height * *width;
-            let input_plane = &input.data[input_start..input_start + *channels * *height * *width];
-            let col = im2col(
-                input_plane,
-                *channels,
-                *height,
-                *width,
-                out_h,
-                out_w,
-                *k_height,
-                *k_width,
-                stride_h,
-                stride_w,
-                dilation_h,
-                dilation_w,
-                pad_top,
-                pad_left,
-                parallel,
-            );
-            if parallel {
-                gemm_columns_into(*out_channels, k, n, &weight.data, &col, out);
-            } else {
-                gemm_into(*out_channels, k, n, &weight.data, &col, out);
-            }
-            add_bias(out);
-        };
-        if *batch > 1 {
+        if k * n * *batch <= 2_000_000 {
             data.par_chunks_mut(*out_channels * n)
                 .enumerate()
-                .for_each(|(n_batch, out)| one_batch(n_batch, out, false));
+                .for_each(|(n_batch, out)| {
+                    let input_start = n_batch * *channels * *height * *width;
+                    let input_plane =
+                        &input.data[input_start..input_start + *channels * *height * *width];
+                    let mut col = vec![0f32; k * n];
+                    im2col_into(
+                        input_plane,
+                        *channels,
+                        *height,
+                        *width,
+                        out_h,
+                        out_w,
+                        *k_height,
+                        *k_width,
+                        stride_h,
+                        stride_w,
+                        dilation_h,
+                        dilation_w,
+                        pad_top,
+                        pad_left,
+                        false,
+                        &mut col,
+                    );
+                    gemm_into(*out_channels, k, n, &weight.data, &col, out);
+                    add_bias(out);
+                });
         } else {
-            one_batch(0, &mut data, true);
+            let mut col = vec![0f32; k * n];
+            for n_batch in 0..*batch {
+                let input_start = n_batch * *channels * *height * *width;
+                let input_plane =
+                    &input.data[input_start..input_start + *channels * *height * *width];
+                im2col_into(
+                    input_plane,
+                    *channels,
+                    *height,
+                    *width,
+                    out_h,
+                    out_w,
+                    *k_height,
+                    *k_width,
+                    stride_h,
+                    stride_w,
+                    dilation_h,
+                    dilation_w,
+                    pad_top,
+                    pad_left,
+                    true,
+                    &mut col,
+                );
+                let out = &mut data[n_batch * *out_channels * n..(n_batch + 1) * *out_channels * n];
+                gemm_columns_into(*out_channels, k, n, &weight.data, &col, out);
+                add_bias(out);
+            }
         }
         return Ok(Value::Float(FloatTensor {
             shape: vec![*batch, *out_channels, out_h, out_w],
@@ -3150,5 +3439,141 @@ mod tests {
         assert!((erf_f32(-0.5) + 0.520_499_9).abs() < 1e-5);
         assert!((fast_exp_neg(-1.0) - 0.367_879_4).abs() < 1e-5);
         assert!((fast_exp_neg(-10.0) - 4.539_993e-5).abs() < 1e-8);
+    }
+    #[test]
+    fn a_linear_softmax_is_fused_and_right() {
+        let initializers = HashMap::from([
+            (
+                "w".to_owned(),
+                Value::Float(FloatTensor {
+                    shape: vec![2, 3],
+                    data: vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                }),
+            ),
+            (
+                "b".to_owned(),
+                Value::Float(FloatTensor {
+                    shape: vec![3],
+                    data: vec![0.1, 0.2, 0.3],
+                }),
+            ),
+        ]);
+        let node = |op: &str, name: &str, inputs: &[&str], outputs: &[&str]| Node {
+            name: name.to_owned(),
+            op: op.to_owned(),
+            inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+            outputs: outputs.iter().map(|s| (*s).to_owned()).collect(),
+            attrs: HashMap::new(),
+        };
+        let mut nodes = vec![
+            node("MatMul", "mm", &["x", "w"], &["m"]),
+            node("Add", "bias", &["m", "b"], &["a"]),
+            Node {
+                attrs: HashMap::from([("axis".to_owned(), Attribute::Int(2))]),
+                ..node("Softmax", "soft", &["a"], &["y"])
+            },
+        ];
+        fuse_linear_softmax(&mut nodes, &initializers);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].op, "LinearSoftmax");
+        let x = Value::Float(FloatTensor {
+            shape: vec![1, 2, 2],
+            data: vec![1.0, 0.0, 0.0, 1.0],
+        });
+        let w = initializers["w"].clone();
+        let b = initializers["b"].clone();
+        let out = eval(&nodes[0], &[Some(&x), Some(&w), Some(&b)])
+            .unwrap()
+            .remove(0);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        assert_eq!(out.shape, [1, 2, 3]);
+        for (at, row) in out.data.chunks(3).enumerate() {
+            assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            let highest = row
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(at, _)| at);
+            assert_eq!(highest, Some(at));
+        }
+    }
+
+    #[test]
+    fn a_bias_after_a_convolution_is_fused_into_it() {
+        let initializers = HashMap::from([
+            (
+                "w".to_owned(),
+                Value::Float(FloatTensor {
+                    shape: vec![2, 1, 1, 1],
+                    data: vec![2.0, 3.0],
+                }),
+            ),
+            (
+                "b".to_owned(),
+                Value::Float(FloatTensor {
+                    shape: vec![1, 2, 1, 1],
+                    data: vec![10.0, 20.0],
+                }),
+            ),
+        ]);
+        let node = |op: &str, name: &str, inputs: &[&str], outputs: &[&str]| Node {
+            name: name.to_owned(),
+            op: op.to_owned(),
+            inputs: inputs.iter().map(|s| (*s).to_owned()).collect(),
+            outputs: outputs.iter().map(|s| (*s).to_owned()).collect(),
+            attrs: HashMap::new(),
+        };
+        let mut nodes = vec![
+            node("Conv", "conv", &["x", "w"], &["c"]),
+            node("Add", "bias", &["c", "b"], &["y"]),
+        ];
+        fuse_conv_bias(&mut nodes, &initializers);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].op, "Conv");
+        assert_eq!(nodes[0].inputs, ["x", "w", "b"]);
+        assert_eq!(nodes[0].outputs, ["y"]);
+        let x = Value::Float(FloatTensor {
+            shape: vec![1, 1, 2, 2],
+            data: vec![1.0, 2.0, 3.0, 4.0],
+        });
+        let w = initializers["w"].clone();
+        let b = initializers["b"].clone();
+        let out = eval(&nodes[0], &[Some(&x), Some(&w), Some(&b)])
+            .unwrap()
+            .remove(0);
+        let Value::Float(out) = out else {
+            panic!("not a float tensor")
+        };
+        assert_eq!(out.shape, [1, 2, 2, 2]);
+        assert_eq!(out.data, [12.0, 14.0, 16.0, 18.0, 23.0, 26.0, 29.0, 32.0]);
+    }
+
+    #[test]
+    fn unary_operators_can_work_in_place() {
+        let node = |op: &str| Node {
+            name: op.to_owned(),
+            op: op.to_owned(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            attrs: HashMap::new(),
+        };
+        let mut value = Value::Float(FloatTensor {
+            shape: vec![3],
+            data: vec![-1.0, 0.0, 2.0],
+        });
+        apply_in_place(&node("Relu"), &mut value).unwrap();
+        let Value::Float(tensor) = &value else {
+            panic!("not a float tensor")
+        };
+        assert_eq!(tensor.data, [0.0, 0.0, 2.0]);
+        apply_in_place(&node("Sigmoid"), &mut value).unwrap();
+        let Value::Float(tensor) = &value else {
+            panic!("not a float tensor")
+        };
+        assert!((tensor.data[0] - 0.5).abs() < 1e-5);
+        assert!((tensor.data[1] - 0.5).abs() < 1e-5);
+        assert!((tensor.data[2] - (1.0 / (1.0 + (-2.0f32).exp()))).abs() < 1e-5);
     }
 }

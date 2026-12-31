@@ -15,7 +15,7 @@ const HEIGHT: usize = 48;
 /// The widest line that the reader is given.
 const WIDEST: usize = 3200;
 /// How many lines are read in one run of the model.
-const MAX_BATCH: usize = 8;
+const MAX_BATCH: usize = 4;
 
 /// The reader model that the user points to.
 #[derive(Debug)]
