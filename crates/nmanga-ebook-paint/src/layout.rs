@@ -16,6 +16,7 @@ use icu_properties::props::{GeneralCategory, VerticalOrientation};
 use icu_segmenter::LineSegmenter;
 use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
 use nmanga_image::codec::{self, Image};
+use unicode_bidi::{BidiInfo, Level};
 
 use crate::css::FontFace;
 use crate::doc::{Document, Kind};
@@ -25,8 +26,8 @@ use crate::style::{
     Hyphens, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
     OverflowWrap, Position, RubyAlign, RubyOverhang, RubyPosition, Say, ShapeOutside, SkipInk,
     Style, Styles, TabSize, TextAlign, TextAutospace, TextCombine, TextOrientation,
-    TextSpacingTrim, TextWrapMode, TextWrapStyle, Unit as LengthUnit, VerticalAlign, WhiteSpace,
-    WordBreak, WritingMode, px,
+    TextSpacingTrim, TextWrapMode, TextWrapStyle, UnicodeBidi, Unit as LengthUnit, VerticalAlign,
+    WhiteSpace, WordBreak, WritingMode, px,
 };
 use crate::svg::{self, Svg};
 use crate::{Files, PaintError, open};
@@ -321,8 +322,12 @@ struct Units {
     all: Vec<Unit>,
     /// Whether the text lets a line end before each of them.
     breaks: Vec<bool>,
+    /// Resolved UAX #9 bidi embedding level for each unit (empty when all-LTR).
+    levels: Vec<u8>,
     /// Split inline ancestors wrapping this line run.
     splits: Vec<Split>,
+    /// Whether the paragraph's base direction is right-to-left.
+    para_rtl: bool,
 }
 
 /// A piece of a line, before it has a place.
@@ -393,6 +398,8 @@ struct Letters {
     cut: f64,
     /// The empty part that a bracket has at its end, which is cut off if a line has no room for it.
     spare: f64,
+    /// Resolved UAX #9 bidi embedding level (even = LTR, odd = RTL).
+    bidi_level: u8,
 }
 
 impl Letters {
@@ -930,7 +937,7 @@ impl<'a> Layout<'a> {
             }
         };
         if style.display == Display::ListItem {
-            self.mark(node, floats, &edges, &mut content)?;
+            self.mark(node, floats, &edges, inside, &mut content)?;
         }
         if self.name(node) == "summary"
             && let Some(parent) = self.document.nodes[node].parent
@@ -1020,6 +1027,7 @@ impl<'a> Layout<'a> {
         node: usize,
         floats: usize,
         edges: &Edges,
+        inside: f64,
         content: &mut Content,
     ) -> Result<(), PaintError> {
         let marker_node = self.document.nodes[node]
@@ -1068,10 +1076,13 @@ impl<'a> Layout<'a> {
         }
         let baseline = line.y;
         // It stays next to its line if that is next to a float, but not to one in here.
+        let rtl = self.style(node).is_rtl();
         let from = self.flow.0 + edges.left();
         let top = self.flow.1 + baseline - above;
         let own = self.floats.split_off(floats);
-        let left = self.beside(top, above + below, from, f64::MAX).0 - self.flow.0;
+        let room = self.beside(top, above + below, from, inside);
+        let left = room.0 - self.flow.0;
+        let right = room.0 + room.1 - self.flow.0;
         self.floats.extend(own);
         if content.empty {
             content.empty = false;
@@ -1087,7 +1098,7 @@ impl<'a> Layout<'a> {
                 Source::Pixels(image) => {
                     let (w, h) = self.size(image);
                     let rect = Rect {
-                        x: left - w - 8.0,
+                        x: if rtl { right + 8.0 } else { left - w - 8.0 },
                         y: baseline - h,
                         width: w,
                         height: h,
@@ -1106,7 +1117,7 @@ impl<'a> Layout<'a> {
                     let (w, h) = ((sw * scale).max(1.0), (sh * scale).max(1.0));
                     let drawing = Svg::of_file(&found, &link, (w, h), self.svg_book(node))?;
                     let rect = Rect {
-                        x: left - w - 8.0,
+                        x: if rtl { right + 8.0 } else { left - w - 8.0 },
                         y: baseline - h,
                         width: w,
                         height: h,
@@ -1129,7 +1140,11 @@ impl<'a> Layout<'a> {
             let part = (ascent * 2.0 / 3.0).floor();
             let side = ((part + 1.0) / 2.0).floor();
             let rect = Rect {
-                x: left - part - 8.0,
+                x: if rtl {
+                    right + 8.0 + (part - side)
+                } else {
+                    left - part - 8.0
+                },
                 y: baseline - metrics.ascent + (3.0 * (ascent - part) / 2.0).floor(),
                 width: side,
                 height: side,
@@ -1139,15 +1154,33 @@ impl<'a> Layout<'a> {
         }
         let owner = marker_node.unwrap_or(node);
         let label = custom_text.unwrap_or_else(|| self.number(node, kind));
-        let units = self.shaped(vec![Unit::Text(owner, label)])?;
-        let letters = units.iter().filter_map(|unit| match unit {
-            Unit::Letters(letters) => Some(letters),
-            _ => None,
-        });
+        let raw_units = vec![Unit::Text(owner, label)];
+        let (_, marker_bidi) = self.compute_bidi(owner, &raw_units);
+        let (units, _) = self.shaped(raw_units, marker_bidi)?;
+        let order: Vec<usize> = if rtl {
+            let level_objs: Vec<Level> = units
+                .iter()
+                .map(|u| match u {
+                    Unit::Letters(l) => Level::new(l.bidi_level).unwrap_or(Level::rtl()),
+                    _ => Level::rtl(),
+                })
+                .collect();
+            BidiInfo::reorder_visual(&level_objs)
+        } else {
+            (0..units.len()).collect()
+        };
+        let ordered: Vec<&Letters> = order
+            .into_iter()
+            .filter_map(|i| match &units[i] {
+                Unit::Letters(letters) => Some(letters),
+                _ => None,
+            })
+            .collect();
         // It is at the start, so that it is on the page of the first line.
         let mut marker = Vec::new();
-        let mut x = left - letters.clone().map(|one| one.width).sum::<f64>();
-        for one in letters {
+        let total_w = ordered.iter().map(|one| one.width).sum::<f64>();
+        let mut x = if rtl { right } else { left - total_w };
+        for one in ordered {
             self.write(owner, one, &style, (x, baseline), &mut marker)?;
             x += one.width;
         }
@@ -2342,12 +2375,15 @@ impl<'a> Layout<'a> {
         for split in splits.iter().rev().filter(|s| s.end.is_none()) {
             units.push(Unit::Close(split.node));
         }
-        let mut units = self.shaped(units)?;
+        let (para_rtl, unit_bidi) = self.compute_bidi(container, &units);
+        let (mut units, levels) = self.shaped(units, unit_bidi)?;
         self.make_room(&mut units);
         let units = Rc::new(Units {
             breaks: self.breaks(&units),
+            levels,
             all: units,
             splits: splits.to_vec(),
+            para_rtl,
         });
         if splits.is_empty() && self.fl_overrides.is_none() {
             self.units.insert(first, Rc::clone(&units));
@@ -2474,7 +2510,9 @@ impl<'a> Layout<'a> {
                 self.take_apart(container, inner, &mut text, &mut true)?;
             }
             let mut letters = Vec::new();
-            for unit in self.shaped(text)? {
+            let (_, ruby_bidi) = self.compute_bidi(child, &text);
+            let (shaped_text, _) = self.shaped(text, ruby_bidi)?;
+            for unit in shaped_text {
                 match unit {
                     Unit::Letters(one) => letters.push(one),
                     Unit::Open(_) | Unit::Close(_) | Unit::Break(_) => {}
@@ -2640,43 +2678,209 @@ impl<'a> Layout<'a> {
         Ok(())
     }
 
+    /// Runs UAX #9 bidi resolution over a paragraph's logical units.
+    /// Returns `(para_rtl, per_unit_levels)` where `per_unit_levels` is empty for pure LTR.
+    fn compute_bidi(&self, container: usize, units: &[Unit]) -> (bool, Vec<Vec<u8>>) {
+        let style = self.style(container);
+        let is_plaintext = style.unicode_bidi == UnicodeBidi::Plaintext;
+        let container_rtl = style.is_rtl();
+        let has_bidi_ctrl = units.iter().any(
+            |u| matches!(u, Unit::Open(n) if self.style(*n).unicode_bidi != UnicodeBidi::Normal),
+        );
+        let has_rtl_char = units.iter().any(|u| match u {
+            Unit::Text(_, s) => s.chars().any(is_maybe_rtl),
+            _ => false,
+        });
+        if !container_rtl && !is_plaintext && !has_bidi_ctrl && !has_rtl_char {
+            return (false, Vec::new());
+        }
+
+        let mut text = String::new();
+        let mut ranges: Vec<Option<(usize, usize)>> = Vec::with_capacity(units.len());
+        let mut open_stack: Vec<(&'static str, &'static str)> = Vec::new();
+        let mut close_map: HashMap<usize, (&'static str, &'static str)> = HashMap::new();
+        for unit in units {
+            match unit {
+                Unit::Open(node) => {
+                    let s = self.style(*node);
+                    let pair = match (s.unicode_bidi, s.is_rtl()) {
+                        (UnicodeBidi::Normal, _) => None,
+                        (UnicodeBidi::Embed, false) => Some(("\u{202A}", "\u{202C}")),
+                        (UnicodeBidi::Embed, true) => Some(("\u{202B}", "\u{202C}")),
+                        (UnicodeBidi::BidiOverride, false) => Some(("\u{202D}", "\u{202C}")),
+                        (UnicodeBidi::BidiOverride, true) => Some(("\u{202E}", "\u{202C}")),
+                        (UnicodeBidi::Isolate, false) => Some(("\u{2066}", "\u{2069}")),
+                        (UnicodeBidi::Isolate, true) => Some(("\u{2067}", "\u{2069}")),
+                        (UnicodeBidi::Plaintext, _) => Some(("\u{2068}", "\u{2069}")),
+                        (UnicodeBidi::IsolateOverride, false) => {
+                            Some(("\u{2066}\u{202D}", "\u{202C}\u{2069}"))
+                        }
+                        (UnicodeBidi::IsolateOverride, true) => {
+                            Some(("\u{2067}\u{202E}", "\u{202C}\u{2069}"))
+                        }
+                    };
+                    let start = text.len();
+                    if let Some(pair) = pair {
+                        text.push_str(pair.0);
+                        open_stack.push(pair);
+                        close_map.insert(*node, pair);
+                    }
+                    ranges.push(Some((start, text.len())));
+                }
+                Unit::Close(node) => {
+                    let start = text.len();
+                    if let Some(pair) = close_map.remove(node) {
+                        text.push_str(pair.1);
+                        if let Some(pos) = open_stack.iter().rposition(|p| *p == pair) {
+                            open_stack.remove(pos);
+                        }
+                    }
+                    ranges.push(Some((start, text.len())));
+                }
+                Unit::Text(_, s) => {
+                    let start = text.len();
+                    text.push_str(s);
+                    ranges.push(Some((start, text.len())));
+                }
+                Unit::Atom(_) | Unit::Picture(_) => {
+                    let start = text.len();
+                    text.push('\u{FFFC}');
+                    ranges.push(Some((start, text.len())));
+                }
+                Unit::Break(_) => {
+                    let start = text.len();
+                    if is_plaintext {
+                        text.push('\n');
+                    } else {
+                        for &(_, close) in open_stack.iter().rev() {
+                            text.push_str(close);
+                        }
+                        text.push('\n');
+                        for &(open, _) in &open_stack {
+                            text.push_str(open);
+                        }
+                    }
+                    ranges.push(Some((start, start + 1)));
+                }
+                _ => ranges.push(None),
+            }
+        }
+        let default_level = if is_plaintext {
+            None
+        } else if container_rtl {
+            Some(Level::rtl())
+        } else {
+            Some(Level::ltr())
+        };
+        let bidi = BidiInfo::new(&text, default_level);
+        let para_rtl = bidi
+            .paragraphs
+            .first()
+            .map_or(container_rtl, |p| p.level.is_rtl());
+        if !para_rtl && !bidi.has_rtl() {
+            return (false, Vec::new());
+        }
+        let base_num = if para_rtl { 1u8 } else { 0u8 };
+        let mut out = Vec::with_capacity(units.len());
+        for (unit, range) in units.iter().zip(ranges) {
+            match (unit, range) {
+                (Unit::Text(_, s), Some((start, end))) => {
+                    let slice = bidi.levels.get(start..end).unwrap_or(&[]);
+                    let mut lv = Vec::with_capacity(s.len());
+                    for i in 0..s.len() {
+                        lv.push(slice.get(i).map_or(base_num, |l| l.number()));
+                    }
+                    out.push(lv);
+                }
+                (_, Some((start, _))) => {
+                    let l = bidi.levels.get(start).map_or(base_num, |l| l.number());
+                    out.push(vec![l]);
+                }
+                _ => out.push(vec![base_num]),
+            }
+        }
+        (para_rtl, out)
+    }
+
     /// Finds the glyphs for all texts. Those that look the same are one text also if an element starts or
     /// ends between them, as letters move closer together there too.
-    fn shaped(&mut self, units: Vec<Unit>) -> Result<Vec<Unit>, PaintError> {
+    fn shaped(
+        &mut self,
+        units: Vec<Unit>,
+        bidi: Vec<Vec<u8>>,
+    ) -> Result<(Vec<Unit>, Vec<u8>), PaintError> {
+        let has_bidi = !bidi.is_empty();
         let mut out = Vec::with_capacity(units.len());
-        let mut units = units.into_iter().peekable();
-        while let Some(unit) = units.next() {
+        let mut out_levels = if has_bidi {
+            Vec::with_capacity(units.len())
+        } else {
+            Vec::new()
+        };
+        let mut iter = units
+            .into_iter()
+            .enumerate()
+            .map(|(i, u)| (u, bidi.get(i).cloned().unwrap_or_default()))
+            .peekable();
+        while let Some((unit, mut levels)) = iter.next() {
             let Unit::Text(first, mut text) = unit else {
                 out.push(unit);
+                if has_bidi {
+                    out_levels.push(levels.first().copied().unwrap_or(0));
+                }
                 continue;
             };
             // Where each element with a text starts in it, and what else is between them.
             let mut nodes = vec![(0, first)];
-            let mut edges = Vec::new();
-            while let Some(next) = units.next_if(|next| match next {
+            let mut edges: Vec<(usize, Unit, u8)> = Vec::new();
+            while let Some((next, next_lv)) = iter.next_if(|(next, _)| match next {
                 Unit::Text(node, _) => self.looks_same(first, *node),
-                Unit::Open(node) => self.side(*node, 0.0, true) == 0.0,
-                Unit::Close(node) => self.side(*node, 0.0, false) == 0.0,
+                Unit::Open(node) => {
+                    self.side(*node, 0.0, true) == 0.0
+                        && self.style(*node).unicode_bidi == UnicodeBidi::Normal
+                }
+                Unit::Close(node) => {
+                    self.side(*node, 0.0, false) == 0.0
+                        && self.style(*node).unicode_bidi == UnicodeBidi::Normal
+                }
                 _ => false,
             }) {
                 match next {
                     Unit::Text(node, more) => {
                         nodes.push((text.len(), node));
                         text.push_str(&more);
+                        if has_bidi {
+                            levels.extend_from_slice(&next_lv);
+                        }
                     }
-                    edge => edges.push((text.len(), edge)),
+                    edge => edges.push((text.len(), edge, next_lv.first().copied().unwrap_or(0))),
                 }
             }
             let mut edges = edges.into_iter().peekable();
-            for (at, letters) in self.shape(&text, &nodes)? {
-                while let Some((_, edge)) = edges.next_if(|&(place, _)| place <= at) {
+            let lv_slice = if has_bidi {
+                Some(levels.as_slice())
+            } else {
+                None
+            };
+            for (at, letters) in self.shape(&text, &nodes, lv_slice)? {
+                while let Some((_, edge, elv)) = edges.next_if(|&(place, ..)| place <= at) {
                     out.push(edge);
+                    if has_bidi {
+                        out_levels.push(elv);
+                    }
+                }
+                if has_bidi {
+                    out_levels.push(letters.bidi_level);
                 }
                 out.push(Unit::Letters(letters));
             }
-            out.extend(edges.map(|(_, edge)| edge));
+            for (_, edge, elv) in edges {
+                out.push(edge);
+                if has_bidi {
+                    out_levels.push(elv);
+                }
+            }
         }
-        Ok(out)
+        Ok((out, out_levels))
     }
 
     fn looks_same(&self, one: usize, other: usize) -> bool {
@@ -2710,6 +2914,7 @@ impl<'a> Layout<'a> {
         &mut self,
         text: &str,
         nodes: &[(usize, usize)],
+        levels: Option<&[u8]>,
     ) -> Result<Vec<(usize, Letters)>, PaintError> {
         let combine = match nodes {
             // One with this is always alone, see `looks_same`.
@@ -2717,7 +2922,7 @@ impl<'a> Layout<'a> {
             _ => TextCombine::None,
         };
         let (TextCombine::Digits(most), Some(&(_, node))) = (combine, nodes.first()) else {
-            return self.shape_all(text, nodes);
+            return self.shape_all(text, nodes, levels);
         };
         let mut out = Vec::new();
         let is_digit = |byte: &u8| byte.is_ascii_digit();
@@ -2729,7 +2934,8 @@ impl<'a> Layout<'a> {
             {
                 out.push((at, self.combined(node, part)?));
             } else {
-                let all = self.shape_all(part, &[(0, node)])?;
+                let sub = levels.and_then(|lv| lv.get(at..at + part.len()));
+                let all = self.shape_all(part, &[(0, node)], sub)?;
                 out.extend(all.into_iter().map(|(place, one)| (at + place, one)));
             }
             at += part.len();
@@ -2741,6 +2947,7 @@ impl<'a> Layout<'a> {
         &mut self,
         text: &str,
         nodes: &[(usize, usize)],
+        levels: Option<&[u8]>,
     ) -> Result<Vec<(usize, Letters)>, PaintError> {
         let node_at = |at: usize| {
             let before = nodes.iter().rev().find(|(start, _)| *start <= at);
@@ -2758,9 +2965,9 @@ impl<'a> Layout<'a> {
                 false => Ok(vec![(0, self.combined(node, text)?)]),
             };
         }
-        // Where another font starts, whether its letters are upright in vertical text, and whether they
-        // are made into small capitals.
-        let mut runs: Vec<(usize, Arc<Face>, bool, bool)> = Vec::new();
+        // Where another font starts, whether its letters are upright in vertical text, whether they
+        // are made into small capitals, and the bidi embedding level.
+        let mut runs: Vec<(usize, Arc<Face>, bool, bool, u8)> = Vec::new();
         for (at, letter) in text.char_indices() {
             let last = runs.last().map(|(_, face, ..)| face);
             let face = match last {
@@ -2786,7 +2993,7 @@ impl<'a> Layout<'a> {
                 }
             };
             let is_upright = match runs.last() {
-                Some(&(.., last, _)) if joins(letter) => last,
+                Some(&(.., last, _, _)) if joins(letter) => last,
                 _ => self.stands() && is_upright(letter, style.text_orientation),
             };
             let eff_caps = match style.caps {
@@ -2802,7 +3009,7 @@ impl<'a> Layout<'a> {
             };
             let is_made = match (eff_caps, runs.last()) {
                 (Caps::Normal, _) => false,
-                (_, Some(&(.., last))) if joins(letter) => last,
+                (_, Some(&(.., last, _))) if joins(letter) => last,
                 (Caps::Small | Caps::Petite, _) if !letter.is_lowercase() => false,
                 (caps @ (Caps::Small | Caps::Petite), _) => !face.has_small(letter, caps)?,
                 // Without them in the font, this is for digits and all others too.
@@ -2811,17 +3018,23 @@ impl<'a> Layout<'a> {
                 }
                 (Caps::Unicase | Caps::Titling, _) => false,
             };
-            let is_same = |(_, last, way, made): &(usize, Arc<Face>, bool, bool)| {
-                Arc::ptr_eq(last, &face) && (*way, *made) == (is_upright, is_made)
+            let level = match runs.last() {
+                Some(&(.., last_lv)) if joins(letter) => last_lv,
+                _ => levels.and_then(|lv| lv.get(at).copied()).unwrap_or(0),
+            };
+            let is_same = |(_, last, way, made, lv): &(usize, Arc<Face>, bool, bool, u8)| {
+                Arc::ptr_eq(last, &face) && (*way, *made, *lv) == (is_upright, is_made, level)
             };
             if !runs.last().is_some_and(is_same) {
-                runs.push((at, face, is_upright, is_made));
+                runs.push((at, face, is_upright, is_made, level));
             }
         }
 
         let spacing = style.letter_spacing.value;
         let extra = style.font_features();
-        for (number, (start, face, is_upright, is_made)) in runs.iter().enumerate() {
+        for (number, (start, face, is_upright, is_made, level)) in runs.iter().enumerate() {
+            let level = *level;
+            let is_rtl = level % 2 == 1;
             let face = face.with_variations(style.font_stretch, &style.font_variation_settings);
             let end = runs
                 .get(number + 1)
@@ -2835,17 +3048,24 @@ impl<'a> Layout<'a> {
             } else {
                 base_size
             };
-            let mut glyphs = match (is_upright, is_made) {
-                (false, true) => face.shape_with(
+            let mut glyphs = match (is_upright, is_made, is_rtl) {
+                (false, true, false) => face.shape_with(
                     &run.to_uppercase(),
                     size,
                     spacing == 0.0,
                     Caps::Normal,
                     &extra,
                 )?,
-                (true, true) => face.shape_down_with(&run.to_uppercase(), size, &extra)?,
-                (true, false) => face.shape_down_with(run, size, &extra)?,
-                (false, false) => {
+                (false, true, true) => face.shape_rtl_with(
+                    &run.to_uppercase(),
+                    size,
+                    spacing == 0.0,
+                    Caps::Normal,
+                    &extra,
+                )?,
+                (true, true, _) => face.shape_down_with(&run.to_uppercase(), size, &extra)?,
+                (true, false, _) => face.shape_down_with(run, size, &extra)?,
+                (false, false, rtl) => {
                     let eff_caps = match style.caps {
                         Caps::Petite if !face.has_small('x', Caps::Petite)? => Caps::Small,
                         Caps::AllPetite
@@ -2856,7 +3076,11 @@ impl<'a> Layout<'a> {
                         }
                         other => other,
                     };
-                    face.shape_with(run, size, spacing == 0.0, eff_caps, &extra)?
+                    if rtl {
+                        face.shape_rtl_with(run, size, spacing == 0.0, eff_caps, &extra)?
+                    } else {
+                        face.shape_with(run, size, spacing == 0.0, eff_caps, &extra)?
+                    }
                 }
             };
             if *is_made {
@@ -2870,6 +3094,13 @@ impl<'a> Layout<'a> {
                     one.at = places.get(one.at).copied().unwrap_or(run.len());
                 }
             }
+            // Precompute sorted unique cluster start offsets so RTL clusters (which HarfRust
+            // emits in visual left-to-right order with decreasing byte indices) slice accurately.
+            let mut cluster_starts: Vec<usize> = glyphs.iter().map(|g| g.at).collect();
+            if is_rtl {
+                cluster_starts.sort_unstable();
+                cluster_starts.dedup();
+            }
             let own = face.metrics(style.em());
             // Letters on their side are in the middle of the line too.
             let down = match self.stands() {
@@ -2880,6 +3111,7 @@ impl<'a> Layout<'a> {
                 true => (glyph.id, start - glyph.y, -glyph.x),
                 false => (glyph.id, start + glyph.x, down - glyph.y),
             };
+            let mut run_out = Vec::with_capacity(glyphs.len());
             let mut glyphs = glyphs.iter().peekable();
             while let Some(first) = glyphs.next() {
                 let mut width = first.advance;
@@ -2888,7 +3120,14 @@ impl<'a> Layout<'a> {
                     placed.push(place(more, width));
                     width += more.advance;
                 }
-                let end = glyphs.peek().map_or(run.len(), |next| next.at);
+                let end = if is_rtl {
+                    match cluster_starts.binary_search(&first.at) {
+                        Ok(idx) => cluster_starts.get(idx + 1).copied().unwrap_or(run.len()),
+                        Err(idx) => cluster_starts.get(idx).copied().unwrap_or(run.len()),
+                    }
+                } else {
+                    glyphs.peek().map_or(run.len(), |next| next.at)
+                };
                 let letters = run.get(first.at..end).unwrap_or_default();
                 if placed.iter().any(|&(glyph, ..)| face.is_drawing(glyph)) {
                     let node = node_at(*start + first.at);
@@ -2945,9 +3184,16 @@ impl<'a> Layout<'a> {
                     combined: false,
                     cut: 0.0,
                     spare: 0.0,
+                    bidi_level: level,
                 };
-                out.push((*start + first.at, one));
+                run_out.push((*start + first.at, one));
             }
+            if is_rtl {
+                // Restore logical order so line breaking works on logical text; `row()` reorders
+                // odd-level runs back to visual order via UAX #9 Rule L2.
+                run_out.sort_by_key(|(at, _)| *at);
+            }
+            out.extend(run_out);
         }
         self.trim(&mut out, style.em(), node);
         Ok(out)
@@ -3091,6 +3337,7 @@ impl<'a> Layout<'a> {
             combined: true,
             cut: 0.0,
             spare: 0.0,
+            bidi_level: 0,
         })
     }
 
@@ -3295,27 +3542,29 @@ impl<'a> Layout<'a> {
         let style = self.style(container);
         let wide = |unit: &Unit| match unit {
             Unit::Open(node) => {
-                let show = self.style(*node).box_decoration_break == BoxDecorationBreak::Clone
+                let s = self.style(*node);
+                let show = s.box_decoration_break == BoxDecorationBreak::Clone
                     || units
                         .splits
                         .iter()
                         .find(|s| s.node == *node)
                         .is_none_or(|s| s.first);
                 if show {
-                    self.side(*node, width, true)
+                    self.side(*node, width, !s.is_rtl())
                 } else {
                     0.0
                 }
             }
             Unit::Close(node) => {
-                let show = self.style(*node).box_decoration_break == BoxDecorationBreak::Clone
+                let s = self.style(*node);
+                let show = s.box_decoration_break == BoxDecorationBreak::Clone
                     || units
                         .splits
                         .iter()
                         .find(|s| s.node == *node)
                         .is_none_or(|s| s.last);
                 if show {
-                    self.side(*node, width, false)
+                    self.side(*node, width, s.is_rtl())
                 } else {
                     0.0
                 }
@@ -3549,6 +3798,7 @@ impl<'a> Layout<'a> {
                     container,
                     units: &units.all[..end],
                     sizes: &sizes[..end],
+                    levels: units.levels.get(..end).unwrap_or(&[]),
                     splits: &units.splits,
                     width,
                     room: if has_floats || !self.floats.is_empty() {
@@ -3557,6 +3807,7 @@ impl<'a> Layout<'a> {
                         width
                     },
                     indent,
+                    para_rtl: units.para_rtl,
                     last: forced || end == units.all.len(),
                     place: (room.0 - self.flow.0, place.1 + y),
                     before,
@@ -3705,6 +3956,7 @@ impl<'a> Layout<'a> {
                     container,
                     units: &fl_units.all[..fl_end],
                     sizes: &fl_sizes[..fl_end],
+                    levels: fl_units.levels.get(..fl_end).unwrap_or(&[]),
                     splits: &fl_units.splits,
                     width,
                     room: if has_floats || !self.floats.is_empty() {
@@ -3713,6 +3965,7 @@ impl<'a> Layout<'a> {
                         width
                     },
                     indent,
+                    para_rtl: fl_units.para_rtl,
                     last: forced || fl_end == fl_units.all.len(),
                     place: (room.0 - self.flow.0, place.1 + y),
                     before,
@@ -3848,6 +4101,7 @@ impl<'a> Layout<'a> {
                 container,
                 units: &units.all[start..end],
                 sizes: &sizes[start..end],
+                levels: units.levels.get(start..end).unwrap_or(&[]),
                 splits: &units.splits,
                 width,
                 room: if has_floats || !self.floats.is_empty() {
@@ -3856,6 +4110,7 @@ impl<'a> Layout<'a> {
                     width
                 },
                 indent,
+                para_rtl: units.para_rtl,
                 last: forced || end == units.all.len(),
                 place: (room.0 - self.flow.0, place.1 + y),
                 before: match out.first {
@@ -4114,19 +4369,51 @@ impl<'a> Layout<'a> {
             (_, align) => align,
         };
         let mut gap = 0.0;
-        let mut x = row.indent
-            + match align {
-                TextAlign::Start | TextAlign::Left => 0.0,
-                TextAlign::Center => (rest / 2.0).max(0.0),
-                TextAlign::Right | TextAlign::End => rest.max(0.0),
-                TextAlign::Justify => {
-                    if !gaps.is_empty() && rest > 0.0 {
-                        gap = rest / gaps.len() as f64;
-                    }
-                    0.0
+        let mut x = match align {
+            TextAlign::Start => {
+                if row.para_rtl {
+                    rest.max(0.0)
+                } else {
+                    row.indent
                 }
-            };
+            }
+            TextAlign::End => {
+                if row.para_rtl {
+                    0.0
+                } else {
+                    row.indent + rest.max(0.0)
+                }
+            }
+            TextAlign::Left => {
+                if row.para_rtl {
+                    0.0
+                } else {
+                    row.indent
+                }
+            }
+            TextAlign::Right => {
+                if row.para_rtl {
+                    rest.max(0.0)
+                } else {
+                    row.indent + rest.max(0.0)
+                }
+            }
+            TextAlign::Center => {
+                if row.para_rtl {
+                    (rest / 2.0).max(0.0)
+                } else {
+                    row.indent + (rest / 2.0).max(0.0)
+                }
+            }
+            TextAlign::Justify => {
+                if !gaps.is_empty() && rest > 0.0 {
+                    gap = rest / gaps.len() as f64;
+                }
+                if row.para_rtl { 0.0 } else { row.indent }
+            }
+        };
 
+        let line_start_x = x;
         // A line with nothing in it has no height, but what is free still gets its place from it.
         let has_edges = row
             .units
@@ -4374,9 +4661,444 @@ impl<'a> Layout<'a> {
         // Cache merged `::first-line` styles per node so `write()` keeps consecutive letters
         // in the same `Piece::Text` run (`Rc::ptr_eq`).
         let mut fl_cache: HashMap<usize, Rc<Style>> = HashMap::new();
+        let has_bidi = row.para_rtl || row.levels.iter().any(|&l| l > 0);
+        if has_bidi {
+            let mut cur_open = open.clone();
+            let mut items: Vec<(usize, usize, u8, Vec<usize>)> = Vec::new();
+            let mut free_nodes: Vec<(usize, Vec<usize>)> = Vec::new();
+            let mut first_seen: HashSet<usize> = HashSet::new();
+            let mut closed_on_line: HashSet<usize> = HashSet::new();
+            let mut at = 0;
+            while at < row.units.len() {
+                match &row.units[at] {
+                    Unit::Open(node) => {
+                        first_seen.insert(*node);
+                        cur_open.push(*node);
+                        at += 1;
+                    }
+                    Unit::Close(node) => {
+                        closed_on_line.insert(*node);
+                        cur_open.pop();
+                        at += 1;
+                    }
+                    Unit::Noted(_) => {
+                        let start_at = at;
+                        let mut end_at = at + 1;
+                        while end_at < row.units.len() {
+                            if matches!(row.units[end_at], Unit::Note(_)) {
+                                end_at += 1;
+                                break;
+                            }
+                            end_at += 1;
+                        }
+                        let lv = row.levels.get(start_at).copied().unwrap_or(0);
+                        items.push((start_at, end_at, lv, cur_open.clone()));
+                        at = end_at;
+                    }
+                    Unit::Free(node) => {
+                        free_nodes.push((*node, cur_open.clone()));
+                        at += 1;
+                    }
+                    Unit::Letters(letters) => {
+                        let hidden_hyphen =
+                            letters.hyphen.is_some() && !(hyphen.is_some() && last == Some(at));
+                        if is_there(at) && !hidden_hyphen {
+                            let lv = row.levels.get(at).copied().unwrap_or(letters.bidi_level);
+                            items.push((at, at + 1, lv, cur_open.clone()));
+                        }
+                        at += 1;
+                    }
+                    Unit::Atom(_) | Unit::Picture(_) => {
+                        let lv = row.levels.get(at).copied().unwrap_or(0);
+                        items.push((at, at + 1, lv, cur_open.clone()));
+                        at += 1;
+                    }
+                    _ => at += 1,
+                }
+            }
+            // UAX #9 Rule L1: reset trailing whitespace levels on the line to paragraph base level.
+            let base_lv = if row.para_rtl { 1u8 } else { 0u8 };
+            for item in items.iter_mut().rev() {
+                let is_ws = item.1 == item.0 + 1
+                    && matches!(&row.units[item.0], Unit::Letters(l) if l.text.chars().all(char::is_whitespace));
+                if is_ws {
+                    item.2 = base_lv;
+                } else {
+                    break;
+                }
+            }
+            let level_objs: Vec<Level> = items
+                .iter()
+                .map(|(_, _, lv, _)| Level::new(*lv).unwrap_or(Level::ltr()))
+                .collect();
+            let visual_order = BidiInfo::reorder_visual(&level_objs);
+
+            // Track each inline node's visual ranges on this line: (node, x0, x1, open_snapshot, left_edge, right_edge)
+            let mut active_spans: HashMap<usize, (f64, Vec<usize>, bool)> = HashMap::new();
+            let mut finished_spans: Vec<(usize, f64, f64, Vec<usize>, bool, bool)> = Vec::new();
+            let mut node_order: Vec<usize> = Vec::new();
+            let mut node_first_x: HashMap<usize, usize> = HashMap::new();
+            let mut node_last_x: HashMap<usize, usize> = HashMap::new();
+            for (vis_pos, &log_idx) in visual_order.iter().enumerate() {
+                for &n in &items[log_idx].3 {
+                    node_first_x.entry(n).or_insert(vis_pos);
+                    node_last_x.insert(n, vis_pos);
+                    if !node_order.contains(&n) {
+                        node_order.push(n);
+                    }
+                }
+            }
+            let has_left_edge = |n: usize| -> bool {
+                let s = style_of(n);
+                let clone = s.box_decoration_break == BoxDecorationBreak::Clone;
+                let split = row.splits.iter().find(|s| s.node == n);
+                if s.is_rtl() {
+                    clone || (closed_on_line.contains(&n) && split.is_none_or(|s| s.last))
+                } else {
+                    clone || (first_seen.contains(&n) && split.is_none_or(|s| s.first))
+                }
+            };
+            let has_right_edge = |n: usize| -> bool {
+                let s = style_of(n);
+                let clone = s.box_decoration_break == BoxDecorationBreak::Clone;
+                let split = row.splits.iter().find(|s| s.node == n);
+                if s.is_rtl() {
+                    clone || (first_seen.contains(&n) && split.is_none_or(|s| s.first))
+                } else {
+                    clone || (closed_on_line.contains(&n) && split.is_none_or(|s| s.last))
+                }
+            };
+            let mut line_x = x;
+            for (vis_pos, &log_idx) in visual_order.iter().enumerate() {
+                let (start_at, end_at, _, ref stack) = items[log_idx];
+                // Close any active inline spans not present in this visual item.
+                let to_close: Vec<usize> = active_spans
+                    .keys()
+                    .copied()
+                    .filter(|n| !stack.contains(n))
+                    .collect();
+                for n in to_close {
+                    if let Some((sx, s_stack, s_left)) = active_spans.remove(&n) {
+                        let clone = self.style(n).box_decoration_break == BoxDecorationBreak::Clone;
+                        let s_right = clone
+                            || (has_right_edge(n)
+                                && node_last_x.get(&n) == Some(&vis_pos.saturating_sub(1)));
+                        if s_right {
+                            line_x += self.side(n, row.width, false);
+                        }
+                        finished_spans.push((n, sx, line_x, s_stack, s_left, s_right));
+                    }
+                }
+                // Open any inline spans newly entering at this visual item.
+                for (depth, &n) in stack.iter().enumerate() {
+                    active_spans.entry(n).or_insert_with(|| {
+                        let clone = self.style(n).box_decoration_break == BoxDecorationBreak::Clone;
+                        let s_left =
+                            clone || (has_left_edge(n) && node_first_x.get(&n) == Some(&vis_pos));
+                        let margin_l = self.style(n).margin_left.map_or(0.0, |m| m.of(row.width));
+                        let span_start = line_x + if s_left { margin_l } else { 0.0 };
+                        if s_left {
+                            line_x += self.side(n, row.width, true);
+                        }
+                        (span_start, stack[..depth].to_vec(), s_left)
+                    });
+                }
+                // Check if this item is a ruby sequence or a single unit.
+                if matches!(row.units[start_at], Unit::Noted(_)) {
+                    let noted_x = line_x;
+                    let mut inner_wider = 0.0;
+                    for u_at in start_at..end_at {
+                        match &row.units[u_at] {
+                            Unit::Noted(_) => {
+                                line_x += row.sizes[u_at];
+                            }
+                            Unit::Note(note) => {
+                                let note_style = self.style(note.node);
+                                let (dx, dy) = rel_shift(stack);
+                                if note_style.ruby_position == RubyPosition::InterCharacter {
+                                    let nx = row.place.0 + line_x - inner_wider + dx;
+                                    let note_em = note_style.em();
+                                    let chars: Vec<(Arc<Face>, usize, char)> = note
+                                        .letters
+                                        .iter()
+                                        .flat_map(|one| {
+                                            one.text.chars().map(move |ch| {
+                                                (Arc::clone(&one.face), one.node, ch)
+                                            })
+                                        })
+                                        .collect();
+                                    let total_h = chars.len().max(1) as f64 * note_em;
+                                    let mut ny = baseline - total_h / 2.0 + note_em * 0.8 + dy;
+                                    for (face, cnode, ch) in chars {
+                                        let one_style = self.style(cnode);
+                                        let s = ch.to_string();
+                                        let glyph = face.shape(&s, note_em, false)?;
+                                        let gw: f64 = glyph.iter().map(|g| g.advance).sum();
+                                        let stacked = Letters {
+                                            node: cnode,
+                                            size: note_em,
+                                            face,
+                                            glyphs: glyph
+                                                .into_iter()
+                                                .map(|g| (g.id, g.x, -g.y))
+                                                .collect(),
+                                            width: gw,
+                                            text: s,
+                                            space: false,
+                                            hangs: false,
+                                            hyphen: None,
+                                            tab_stop: None,
+                                            stand: Stand::Along,
+                                            combined: false,
+                                            cut: 0.0,
+                                            spare: 0.0,
+                                            bidi_level: 0,
+                                        };
+                                        self.write(
+                                            row.container,
+                                            &stacked,
+                                            &one_style,
+                                            (nx, ny),
+                                            &mut front,
+                                        )?;
+                                        ny += note_em;
+                                    }
+                                } else {
+                                    let far = self.note(row.container, note, &row.units[..u_at])?;
+                                    let place =
+                                        (row.place.0 + noted_x + dx, baseline + far.baseline + dy);
+                                    self.annotate(
+                                        row.container,
+                                        note,
+                                        place,
+                                        line_x - inner_wider - noted_x,
+                                        &mut front,
+                                    )?;
+                                }
+                                line_x += row.sizes[u_at];
+                            }
+                            Unit::Letters(letters) if is_there(u_at) => {
+                                let (height, _) = self.heights(row.container, letters.node)?;
+                                let vshift = inline_shift(letters.node);
+                                let (dx, dy) = rel_shift(stack);
+                                let place = (
+                                    row.place.0 + line_x + dx,
+                                    baseline - height.shift - vshift + dy,
+                                );
+                                let lstyle = self.style(letters.node);
+                                self.write(row.container, letters, &lstyle, place, &mut front)?;
+                                self.emphasize(row.container, letters, place, &mut front)?;
+                                inner_wider = if gaps.contains(&u_at) { gap } else { 0.0 };
+                                line_x += letters.width + inner_wider;
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                match &row.units[start_at] {
+                    Unit::Letters(letters) => {
+                        if let Some(stop) = letters.tab_stop {
+                            let rel = line_x - row.indent;
+                            let step = if stop > 0.0 {
+                                let next = ((rel + 0.5) / stop).floor() * stop + stop;
+                                next - rel
+                            } else {
+                                0.0
+                            };
+                            if let Some(Piece::Text(text)) = front.last_mut() {
+                                text.words.push(Word {
+                                    text: String::new(),
+                                    x: row.place.0 + line_x,
+                                    width: step,
+                                });
+                                text.width = row.place.0 + line_x + step - text.x;
+                            }
+                            line_x += step;
+                            continue;
+                        }
+                        let (height, _) = self.heights(row.container, letters.node)?;
+                        let vshift = inline_shift(letters.node);
+                        if first == Some(start_at) {
+                            line_x += letters.cut;
+                        }
+                        let (dx, dy) = rel_shift(stack);
+                        let place = (
+                            row.place.0 + line_x + dx,
+                            baseline - height.shift - vshift + dy,
+                        );
+                        let lstyle = if out.first.is_none()
+                            && self.fl_overrides.is_none()
+                            && let Some(fl) = self.book.first_lines.get(&row.container)
+                        {
+                            let base = self.style(row.container);
+                            Rc::clone(fl_cache.entry(letters.node).or_insert_with(|| {
+                                Rc::new(crate::style::merge_first_line(
+                                    &self.style(letters.node),
+                                    fl,
+                                    &base,
+                                ))
+                            }))
+                        } else {
+                            self.style(letters.node)
+                        };
+                        if let Some(sticky) = sticky_node(stack) {
+                            let mut own = Vec::new();
+                            self.write(row.container, letters, &lstyle, place, &mut own)?;
+                            self.emphasize(row.container, letters, place, &mut own)?;
+                            sticky_runs.push((
+                                sticky,
+                                row.place.0 + line_x + dx,
+                                letters.width,
+                                own,
+                            ));
+                        } else {
+                            self.write(row.container, letters, &lstyle, place, &mut front)?;
+                            self.emphasize(row.container, letters, place, &mut front)?;
+                        }
+                        let w = if gaps.contains(&start_at) { gap } else { 0.0 };
+                        line_x += letters.width + w;
+                    }
+                    Unit::Picture(pic) => {
+                        let (dx, dy) = rel_shift(stack);
+                        let rect = Rect {
+                            x: row.place.0 + line_x + dx,
+                            y: baseline - pic.height + dy,
+                            width: pic.width,
+                            height: pic.height,
+                        };
+                        match &pic.content {
+                            InlinePicKind::Pixels(image) => front.push(Piece::Picture(Picture {
+                                image: *image,
+                                rect,
+                                clip: None,
+                            })),
+                            InlinePicKind::Svg(drawing) => {
+                                front.push(Piece::Svg(Rc::clone(drawing), rect, rect))
+                            }
+                        }
+                        line_x += row.sizes[start_at];
+                        if gaps.contains(&start_at) {
+                            line_x += gap;
+                        }
+                    }
+                    Unit::Atom(node) => {
+                        let Some(atom) = atoms.remove(node) else {
+                            continue;
+                        };
+                        let whole = atom.bottom.sum();
+                        let above = match self.style(*node).vertical_align {
+                            VerticalAlign::Top => top,
+                            VerticalAlign::Bottom => whole - bottom,
+                            _ => {
+                                let shift = edge.get(node).copied().unwrap_or(0.0);
+                                shift + atom.baseline.map_or(whole, |line| line.y)
+                            }
+                        };
+                        let mut fragment = atom.fragment;
+                        if self.opacity(row.container, *node) < 1.0 {
+                            return Err(self.unsupported(*node, "`opacity` of a line around"));
+                        }
+                        let (dx, dy) = rel_shift(stack);
+                        fragment.rect.x += row.place.0 + line_x + dx;
+                        fragment.rect.y += baseline - above + dy;
+                        out.free.extend(atom.free.into_iter().map(|free| Free {
+                            x: free.x + fragment.rect.x,
+                            y: free.y + fragment.rect.y,
+                            ..free
+                        }));
+                        front.push(Piece::Atom(fragment));
+                        line_x += row.sizes[start_at];
+                        if gaps.contains(&start_at) {
+                            line_x += gap;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (n, (sx, s_stack, s_left)) in active_spans {
+                let clone = self.style(n).box_decoration_break == BoxDecorationBreak::Clone;
+                let s_right = clone || has_right_edge(n);
+                if s_right {
+                    line_x += self.side(n, row.width, false);
+                }
+                finished_spans.push((n, sx, line_x, s_stack, s_left, s_right));
+            }
+            // Emit outer inline backgrounds before inner ones.
+            finished_spans.sort_by_key(|(_, _, _, s_stack, _, _)| std::cmp::Reverse(s_stack.len()));
+            for (node, sx, ex, s_stack, s_left, s_right) in finished_spans {
+                let margin_r = self
+                    .style(node)
+                    .margin_right
+                    .map_or(0.0, |m| m.of(row.width));
+                let span_end = ex - if s_right { margin_r } else { 0.0 };
+                let span = (sx, span_end);
+                let clone = self.style(node).box_decoration_break == BoxDecorationBreak::Clone;
+                let slice_off = if clone {
+                    0.0
+                } else {
+                    let off = row_state.inline_slice.entry(node).or_insert(0.0);
+                    let prev = *off;
+                    *off += (span.1 - span.0).max(0.0);
+                    prev
+                };
+                let mut piece =
+                    self.behind(row, node, span, baseline, (s_left, s_right), slice_off)?;
+                let (dx, dy) = rel_shift(&s_stack);
+                if let Some(piece) = &mut piece
+                    && (dx, dy) != (0.0, 0.0)
+                {
+                    *piece = shift_piece(piece.clone(), dx, dy);
+                }
+                if let Some(piece) = &mut piece {
+                    let by = inline_shift(node);
+                    if by != 0.0 {
+                        *piece = shift_piece(piece.clone(), 0.0, -by);
+                    }
+                }
+                if self.style(node).position == Position::Relative {
+                    let (height, metrics) = self.heights(row.container, node)?;
+                    let edges = Edges::of(&self.style(node), row.width);
+                    let rect = Rect {
+                        x: row.place.0 + span.0 + dx,
+                        y: baseline - height.shift - metrics.ascent - edges.top() + dy,
+                        width: (span.1 - span.0).max(0.0),
+                        height: metrics.ascent + metrics.descent + edges.high(),
+                    };
+                    row_state.rel_boxes.entry(node).or_insert(rect);
+                }
+                back.push(piece);
+            }
+            for (free_node, f_stack) in free_nodes {
+                let free = Free {
+                    node: free_node,
+                    share: (0.0, 0.0),
+                    x: row.place.0 + line_x,
+                    y: row.place.1,
+                };
+                if let Some(rel_node) = f_stack
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&n| self.style(n).position == Position::Relative)
+                {
+                    row_state.rel_free.push((rel_node, free));
+                } else {
+                    out.free.push(free);
+                }
+            }
+            // Update `open` stack to reflect the end of this logical line.
+            *open = cur_open;
+            x = line_x;
+            // Clear `started` so the LTR closing loop below is skipped.
+            started.clear();
+        }
         // Where a text with a note started, and how much wider the last letter got.
         let (mut noted, mut wider) = (x, 0.0);
         for (at, unit) in row.units.iter().enumerate() {
+            if has_bidi {
+                break;
+            }
             match unit {
                 Unit::Noted(_) => {
                     x += row.sizes[at];
@@ -4419,6 +5141,7 @@ impl<'a> Layout<'a> {
                                 combined: false,
                                 cut: 0.0,
                                 spare: 0.0,
+                                bidi_level: 0,
                             };
                             self.write(row.container, &stacked, &one_style, (nx, ny), &mut front)?;
                             ny += note_em;
@@ -4696,9 +5419,9 @@ impl<'a> Layout<'a> {
             && fl.has_background()
         {
             let rect = Rect {
-                x: row.place.0 + row.indent,
+                x: row.place.0 + line_start_x,
                 y: start,
-                width: (x - row.indent).max(0.0),
+                width: (x - line_start_x).max(0.0),
                 height: top + bottom,
             };
             out.pieces
@@ -4947,6 +5670,7 @@ impl<'a> Layout<'a> {
                 combined: false,
                 cut: 0.0,
                 spare: 0.0,
+                bidi_level: 0,
             });
         }
         Ok(out)
@@ -5184,7 +5908,11 @@ impl<'a> Layout<'a> {
                 // A space can be wider than its letter in a justified line.
                 word.x = x;
             }
-            word.text.push_str(&letters.text);
+            if letters.bidi_level % 2 == 1 {
+                word.text.insert_str(0, &letters.text);
+            } else {
+                word.text.push_str(&letters.text);
+            }
             word.width = end - word.x;
         } else {
             text.words.push(Word {
@@ -5713,11 +6441,14 @@ struct Row<'a> {
     container: usize,
     units: &'a [Unit],
     sizes: &'a [f64],
+    levels: &'a [u8],
     splits: &'a [Split],
     /// Of the box, and what floats leave of that.
     width: f64,
     room: f64,
     indent: f64,
+    /// Whether the paragraph's base direction is right-to-left.
+    para_rtl: bool,
     /// Whether it is the end of a paragraph, which is not justified.
     last: bool,
     place: (f64, f64),
@@ -6143,7 +6874,37 @@ fn is_gap(text: &str) -> bool {
 fn joins(letter: char) -> bool {
     matches!(
         u32::from(letter),
-        0x300..=0x36F | 0x200C | 0x200D | 0x20D0..=0x20FF | 0x3099 | 0x309A | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
+        0x300..=0x36F
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06ED
+            | 0x200C
+            | 0x200D
+            | 0x20D0..=0x20FF
+            | 0x3099
+            | 0x309A
+            | 0xFE00..=0xFE0F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+/// Fast pre-check for characters that may trigger UAX #9 right-to-left bidi levels.
+fn is_maybe_rtl(letter: char) -> bool {
+    matches!(
+        u32::from(letter),
+        0x0590..=0x08FF
+            | 0x200F
+            | 0x202A..=0x202E
+            | 0x2066..=0x2069
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFF
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EEFF
     )
 }
 

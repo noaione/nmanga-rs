@@ -359,6 +359,14 @@ impl Table {
         if style.table_layout == TableLayout::Fixed && style.width.is_some() {
             table.columns = table.columns.max(table.said.len());
         }
+        if style.is_rtl() && table.columns > 1 {
+            let cols = table.columns;
+            for cell in &mut table.cells {
+                cell.column = cols.saturating_sub(cell.column + cell.columns);
+            }
+            table.said.resize(cols, Said::default());
+            table.said.reverse();
+        }
         // One that is a block has a box around it that they can be in.
         let is_lone = style.display == Display::InlineTable || style.is_out();
         if let Some(&caption) = table.captions.first().filter(|_| is_lone) {

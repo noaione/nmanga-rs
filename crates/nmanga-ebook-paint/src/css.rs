@@ -23,9 +23,9 @@ use crate::style::{
     Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace, ListStyle, ObjectFit,
     Overflow, OverflowWrap, Place, Position, Property, Quotes, Repeat, RubyAlign, RubyMerge,
     RubyOverhang, RubyPosition, Say, Set, Shadow, Shape, ShapeOutside, SkipInk, TabSize,
-    TableLayout, TextAlign, TextAutospace, TextCombine, TextOrientation, TextSpacingTrim,
-    TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform, Unit, VerticalAlign,
-    Visibility, WhiteSpace, WordBreak, WritingMode, px,
+    TableLayout, TextAlign, TextAutospace, TextCombine, TextDirection, TextOrientation,
+    TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle, Thickness, Toward, Transform,
+    UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace, WordBreak, WritingMode, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -43,7 +43,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("column-count", &["auto", "1"]),
     ("column-width", &["auto"]),
     ("columns", &["auto"]),
-    ("direction", &["ltr"]),
     ("empty-cells", &["show"]),
     ("filter", &["none"]),
     ("mask", &["none"]),
@@ -54,7 +53,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("rotate", &["none"]),
     ("scale", &["none"]),
     ("text-wrap", &["wrap", "auto"]),
-    ("unicode-bidi", &["normal"]),
     ("zoom", &["1", "normal", "100%"]),
 ];
 
@@ -2033,6 +2031,8 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
             "tb-lr" => Some(WritingMode::VerticalLeft),
             _ => WritingMode::parse(word),
         })?),
+        "direction" => Set::TextDirection(word(input, TextDirection::parse)?),
+        "unicode-bidi" => Set::UnicodeBidi(word(input, UnicodeBidi::parse)?),
         "text-orientation" => Set::TextOrientation(word(input, |word| match word {
             "sideways-right" => Some(TextOrientation::Sideways),
             _ => TextOrientation::parse(word),

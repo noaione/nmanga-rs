@@ -24,6 +24,7 @@ nmanga-image.workspace = true
 quick-xml.workspace = true
 taffy.workspace = true
 thiserror.workspace = true
+unicode-bidi.workspace = true
 usvg.workspace = true
 vello_cpu.workspace = true
 wuff.workspace = true

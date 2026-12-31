@@ -316,7 +316,7 @@ impl Face {
 
     /// The glyphs for `text` from left to right. Without `ligatures`, each letter has its own.
     pub fn shape(&self, text: &str, size: f64, ligatures: bool) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, ligatures, false, Caps::Normal, &[])
+        self.place(text, size, ligatures, false, false, Caps::Normal, &[])
     }
 
     /// The same with the small capitals and OpenType feature overrides of the style.
@@ -328,14 +328,26 @@ impl Face {
         caps: Caps,
         extra: &[([u8; 4], u32)],
     ) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, ligatures, false, caps, extra)
+        self.place(text, size, ligatures, false, false, caps, extra)
+    }
+
+    /// Shapes `text` from right to left (visual glyph order, logical byte clusters).
+    pub fn shape_rtl_with(
+        &self,
+        text: &str,
+        size: f64,
+        ligatures: bool,
+        caps: Caps,
+        extra: &[([u8; 4], u32)],
+    ) -> Result<Vec<Glyph>, PaintError> {
+        self.place(text, size, ligatures, false, true, caps, extra)
     }
 
     /// Whether the font has its own small capital for a letter.
     pub fn has_small(&self, letter: char, caps: Caps) -> Result<bool, PaintError> {
         let text = letter.to_string();
         let ids = |caps| {
-            let all = self.place(&text, 1.0, true, false, caps, &[]);
+            let all = self.place(&text, 1.0, true, false, false, caps, &[]);
             all.map(|all| all.iter().map(|one| one.id).collect::<Vec<_>>())
         };
         Ok(ids(caps)? != ids(Caps::Normal)?)
@@ -343,7 +355,7 @@ impl Face {
 
     /// The glyphs for `text` from top to bottom, from the middle of the line. Each advance goes down.
     pub fn shape_down(&self, text: &str, size: f64) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, true, true, Caps::Normal, &[])
+        self.place(text, size, true, true, false, Caps::Normal, &[])
     }
 
     /// The same with OpenType feature overrides.
@@ -353,29 +365,29 @@ impl Face {
         size: f64,
         extra: &[([u8; 4], u32)],
     ) -> Result<Vec<Glyph>, PaintError> {
-        self.place(text, size, true, true, Caps::Normal, extra)
+        self.place(text, size, true, true, false, Caps::Normal, extra)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place(
         &self,
         text: &str,
         size: f64,
         ligatures: bool,
         down: bool,
+        rtl: bool,
         caps: Caps,
         extra: &[([u8; 4], u32)],
     ) -> Result<Vec<Glyph>, PaintError> {
         let mut buffer = Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        if buffer.direction() != Direction::LeftToRight {
-            return Err(PaintError::Text(format!(
-                "`{}` is not written from left to right",
-                text.trim()
-            )));
-        }
         if down {
             buffer.set_direction(Direction::TopToBottom);
+        } else if rtl {
+            buffer.set_direction(Direction::RightToLeft);
+        } else {
+            buffer.set_direction(Direction::LeftToRight);
         }
         let off = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 0, ..);
         let on = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 1, ..);

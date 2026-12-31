@@ -154,6 +154,10 @@ fn container(calcs: &mut Vec<Length>, style: &Style, edges: &Edges) -> taffy::St
         justify_content: style.justify_content,
         align_items: style.align_items,
         justify_items: style.justify_items,
+        direction: match style.is_rtl() {
+            true => taffy::Direction::Rtl,
+            false => taffy::Direction::Ltr,
+        },
         flex_direction: style.flex_direction,
         flex_wrap: style.flex_wrap,
         grid_template_rows: tracks(calcs, &style.grid_rows),
@@ -874,7 +878,7 @@ impl<'a> Layout<'a> {
         if display == Display::ListItem {
             let floats = std::mem::take(&mut self.floats);
             let flow = std::mem::take(&mut self.flow);
-            let marked = self.mark(node, 0, edges, &mut content);
+            let marked = self.mark(node, 0, edges, width, &mut content);
             (self.floats, self.flow) = (floats, flow);
             marked?;
         }

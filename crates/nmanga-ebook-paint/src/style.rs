@@ -264,6 +264,18 @@ words! {
         "sideways-rl" Sideways,
         "sideways-lr" SidewaysLeft,
     }
+    TextDirection {
+        "ltr" Ltr,
+        "rtl" Rtl,
+    }
+    UnicodeBidi {
+        "normal" Normal,
+        "embed" Embed,
+        "isolate" Isolate,
+        "bidi-override" BidiOverride,
+        "isolate-override" IsolateOverride,
+        "plaintext" Plaintext,
+    }
     TextOrientation { "mixed" Mixed, "upright" Upright, "sideways" Sideways }
     /// `alternate` only does something for a second one.
     RubyPosition {
@@ -1125,6 +1137,8 @@ properties! {
     "orphans" Orphans orphans: i32 = 2, true;
     "widows" Widows widows: i32 = 2, true;
     "writing-mode" WritingMode writing_mode: WritingMode = WritingMode::Horizontal, true;
+    "direction" TextDirection direction: TextDirection = TextDirection::Ltr, true;
+    "unicode-bidi" UnicodeBidi unicode_bidi: UnicodeBidi = UnicodeBidi::Normal, false;
     "text-orientation" TextOrientation text_orientation: TextOrientation = TextOrientation::Mixed, true;
     "text-combine-upright" TextCombine text_combine: TextCombine = TextCombine::None, true;
     "text-emphasis-style" EmphasisStyle emphasis: Option<Emphasis> = None, true;
@@ -1182,19 +1196,38 @@ impl Style {
         self.writing_mode == WritingMode::VerticalLeft
     }
 
+    /// Whether the inline direction is right-to-left.
+    pub fn is_rtl(&self) -> bool {
+        self.direction == TextDirection::Rtl
+    }
+
     /// Does what a rule says, unless it is not supported.
     /// Applies one that can be for the side that a line starts on, and not for the left one.
     fn with(mut self, action: &Action, flows: bool, around: &Self, first: &Self) -> Self {
-        if !flows || !self.is_vertical() {
+        if !flows || (!self.is_vertical() && !self.is_rtl()) {
             self.apply(action, around, first);
             return self;
         }
         let around = Self {
             writing_mode: self.writing_mode,
+            direction: self.direction,
             ..around.clone()
         };
+        if !self.is_vertical() {
+            let mut style = self.flipped_x();
+            style.apply(action, &around.flipped_x(), first);
+            return style.flipped_x();
+        }
         let mut style = self.flowing();
-        style.apply(action, &around.flowing(), first);
+        let mut around_f = around.flowing();
+        if self.is_rtl() {
+            style = style.flipped_x();
+            around_f = around_f.flipped_x();
+        }
+        style.apply(action, &around_f, first);
+        if self.is_rtl() {
+            style = style.flipped_x();
+        }
         style.seen()
     }
 
@@ -1279,6 +1312,30 @@ impl Style {
             top_right: one.bottom_right,
             bottom_right: one.top_right,
             bottom_left: one.top_left,
+            ..one
+        }
+    }
+
+    /// Swaps left and right sides for horizontal RTL logical property mapping. Twice is a no-op.
+    pub fn flipped_x(&self) -> Self {
+        let one = self.clone();
+        Self {
+            left: one.right,
+            right: one.left,
+            margin_left: one.margin_right,
+            margin_right: one.margin_left,
+            padding_left: one.padding_right,
+            padding_right: one.padding_left,
+            border_left_width: one.border_right_width,
+            border_right_width: one.border_left_width,
+            border_left_style: one.border_right_style,
+            border_right_style: one.border_left_style,
+            border_left_color: one.border_right_color,
+            border_right_color: one.border_left_color,
+            top_left: one.top_right,
+            top_right: one.top_left,
+            bottom_left: one.bottom_right,
+            bottom_right: one.bottom_left,
             ..one
         }
     }
@@ -1657,13 +1714,19 @@ pub fn styles(
         }
         // What goes with the direction of the text needs to know that first.
         let mode = |one: &&&Declaration| match &one.action {
-            Action::Set(set) => set.property() == Property::WritingMode,
-            Action::Wide(property, _) => *property == Property::WritingMode,
+            Action::Set(set) => {
+                matches!(
+                    set.property(),
+                    Property::WritingMode | Property::TextDirection
+                )
+            }
+            Action::Wide(property, _) => {
+                matches!(*property, Property::WritingMode | Property::TextDirection)
+            }
             _ => false,
         };
-        let mut modes = found.iter().map(|(_, one)| one);
-        if let Some(mode) = modes.rfind(mode) {
-            style.apply(&mode.action, &around, &first);
+        for (_, decl) in found.iter().filter(|(_, one)| mode(&one)) {
+            style.apply(&decl.action, &around, &first);
         }
         let is_back = |one: &Declaration| matches!(one.action, Action::Wide(_, Wide::Revert));
         // What it is with only our own rules.
@@ -2594,16 +2657,46 @@ fn sizes(document: &Document, at: usize, element: &Element) -> Vec<Declaration> 
     let is_row = matches!(name, "tr" | "thead" | "tbody" | "tfoot");
     let is_table = name == "table";
     let is_column = matches!(name, "col" | "colgroup");
+    let mut css = String::new();
+    if let Some(dir) = element.get("dir") {
+        match dir.trim().to_ascii_lowercase().as_str() {
+            "ltr" => {
+                css.push_str("direction:ltr;");
+                css.push_str(if name == "bdo" {
+                    "unicode-bidi:isolate-override;"
+                } else {
+                    "unicode-bidi:isolate;"
+                });
+            }
+            "rtl" => {
+                css.push_str("direction:rtl;");
+                css.push_str(if name == "bdo" {
+                    "unicode-bidi:isolate-override;"
+                } else {
+                    "unicode-bidi:isolate;"
+                });
+            }
+            "auto" => {
+                css.push_str("unicode-bidi:plaintext;");
+            }
+            _ => {}
+        }
+    }
     if name == "br" {
         let sides = element.get("clear").map(str::to_ascii_lowercase);
         let sides = sides.map(|sides| if sides == "all" { "both".into() } else { sides });
-        let css = sides.map_or(String::new(), |sides| format!("clear:{sides}"));
+        if let Some(sides) = sides {
+            css.push_str(&format!("clear:{sides};"));
+        }
         return crate::css::declarations(&css);
     }
     if !(is_image || is_cell || is_row || is_table || is_column) {
-        return Vec::new();
+        return if css.is_empty() {
+            Vec::new()
+        } else {
+            crate::css::declarations(&css)
+        };
     }
-    let mut css = String::new();
     // A number is one of pixels.
     let size = |text: &str| {
         let text = text.trim();

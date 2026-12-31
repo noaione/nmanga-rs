@@ -484,7 +484,6 @@ fn a_font_that_does_not_fit_is_an_error() {
     // Bold and slanted letters are made from the normal ones.
     assert_eq!(message("p { font-weight: bold }", "<p>a <i>b</i></p>"), "");
     assert!(message("", "<p>\u{E123}</p>").contains("U+E123"));
-    assert!(message("", "<p>\u{5E9}\u{5DC}</p>").contains("not written from left to right"));
 }
 
 #[test]
@@ -3278,5 +3277,139 @@ fn box_shadow_text_shadow_and_text_stroke_draw() {
     assert!(
         has_red && has_blue,
         "stroke/fill missing: red={has_red} blue={has_blue}"
+    );
+}
+
+#[test]
+fn rtl_and_bidi_layout_works() {
+    let face = "@font-face { font-family: A; src: url(font.ttf) } body { margin: 0; font-family: A; font-size: 10px }";
+    fn find<'a>(page: &'a Page, text: &str) -> &'a nmanga_ebook_paint::Word {
+        page.words
+            .iter()
+            .find(|w| w.text == text)
+            .unwrap_or_else(|| panic!("missing word `{text}` in {:?}", page.words))
+    }
+
+    // 1. RTL paragraph right-aligns content while keeping strong-LTR Latin words in LTR order.
+    let p = draw(
+        &format!("{face} p {{ margin: 0; width: 100px }}"),
+        "<p dir='rtl'>abc def</p>",
+    )
+    .unwrap();
+    let abc = find(&p, "abc");
+    let def = find(&p, "def");
+    assert!(abc.x < def.x, "strong LTR stays LTR: {abc:?} {def:?}");
+    assert!(
+        (def.x + def.width - 100.0).abs() < 0.5,
+        "expected right-aligned: {def:?}"
+    );
+
+    // 2. `<bdo dir="rtl">` reverses characters visually while keeping logical word text.
+    let p = draw(face, "<p><bdo dir='rtl'>abc def</bdo></p>").unwrap();
+    assert!(
+        find(&p, "def").x < find(&p, "abc").x,
+        "expected bidi-override to place def left of abc: {:?}",
+        p.words
+    );
+
+    // 3. `<br/>` preserves `<bdo>` override across lines.
+    let p = draw(
+        &format!("{face} p {{ margin: 0 }}"),
+        "<p><bdo dir='rtl'>abc<br/>def</bdo></p>",
+    )
+    .unwrap();
+    assert!(find(&p, "def").y > find(&p, "abc").y);
+
+    // 4. Logical `margin-inline-start` and `padding-inline-start` flip to the right in RTL.
+    let p = draw(
+        &format!("{face} div {{ direction: rtl; width: 100px; padding-inline-start: 20px; box-sizing: border-box }}"),
+        "<div>abc</div>",
+    )
+    .unwrap();
+    let abc = find(&p, "abc");
+    assert!(
+        (abc.x + abc.width - 80.0).abs() < 0.5,
+        "expected padding-inline-start on right: {abc:?}"
+    );
+
+    // 5. `text-indent` indents from the right edge in RTL.
+    let p = draw(
+        &format!("{face} p {{ margin: 0; width: 100px; direction: rtl; text-indent: 20px }}"),
+        "<p>abc</p>",
+    )
+    .unwrap();
+    let abc = find(&p, "abc");
+    assert!(
+        (abc.x + abc.width - 80.0).abs() < 0.5,
+        "expected right indent: {abc:?}"
+    );
+
+    // 6. RTL table reverses column order.
+    let p = draw(
+        &format!("{face} table {{ direction: rtl; width: 100px }}"),
+        "<table><tr><td>1</td><td>2</td></tr></table>",
+    )
+    .unwrap();
+    assert!(find(&p, "1").x > find(&p, "2").x);
+
+    // 7. RTL flex and grid reverse item order.
+    let p = draw(
+        &format!(
+            "{face} section {{ display: flex; direction: rtl; width: 100px }} div {{ width: 20px }}"
+        ),
+        "<section><div>1</div><div>2</div></section>",
+    )
+    .unwrap();
+    assert!(find(&p, "1").x > find(&p, "2").x);
+    let p = draw(
+        &format!("{face} section {{ display: grid; grid-template-columns: 1fr 1fr; direction: rtl; width: 100px }}"),
+        "<section><div>1</div><div>2</div></section>",
+    )
+    .unwrap();
+    assert!(find(&p, "1").x > find(&p, "2").x);
+
+    // 8. `::first-line` background aligns with RTL text on the right.
+    let img = draw(
+        &format!("{face} p {{ margin: 0; width: 100px }} p::first-line {{ background: #ff0 }}"),
+        "<p dir='rtl'>abc</p>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (width, height)) = codec::rgb8(&img).unwrap();
+    let yellow = |x: usize, y: usize| {
+        let at = (y * width as usize + x) * 3;
+        pixels[at] > 200 && pixels[at + 1] > 200 && pixels[at + 2] < 50
+    };
+    assert!(
+        !(0..height as usize).any(|y| yellow(2, y)),
+        "RTL ::first-line background leaked to left edge"
+    );
+    assert!(
+        (0..height as usize).any(|y| yellow(width as usize - 10, y)),
+        "RTL ::first-line background missing on right"
+    );
+
+    // 9. Wrapped inline `border-inline-start` stays on the right edge of line 1 in RTL.
+    let img = draw(
+        &format!("{face} p {{ margin: 0; width: 50px; line-height: 20px }} span {{ border-inline-start: 4px solid red }}"),
+        "<p dir='rtl'><span>aaaa bbbb cccc</span></p>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (width, height)) = codec::rgb8(&img).unwrap();
+    let red = |x: usize, y: usize| {
+        let at = (y * width as usize + x) * 3;
+        pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50
+    };
+    let line1_mid = (height as usize).min(20);
+    assert!(
+        (0..line1_mid).any(|y| (44..52).any(|x| red(x, y))),
+        "expected red border-inline-start on right of line 1 (x=44..52)"
+    );
+    assert!(
+        !(0..line1_mid).any(|y| (0..6).any(|x| red(x, y))),
+        "unexpected red border on left of line 1"
     );
 }

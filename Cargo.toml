@@ -142,6 +142,8 @@ taffy = { version = "0.17.0", default-features = false, features = ["std", "calc
 vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
 # MIT. Unpacks WOFF and WOFF2
 wuff = "0.2.10"
+# MIT or Apache-2.0. Unicode Bidirectional Algorithm (already in lockfile via `usvg`).
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 
 ## EPUB rendering; only in builds with the `epub-render` feature
 # MIT or Apache-2.0. Fonts in an EPUB are scrambled with it. `tungstenite` has it too
