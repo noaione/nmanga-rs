@@ -1,0 +1,243 @@
+# contents page plan
+
+Fill in the chapters of a book from its contents page: the number, the title and the first page of each.
+The parser and the OCR crate are built. The window part is still to do.
+
+## how it fits together
+
+```text
+page image -> detector -> tilted boxes -> reader -> lines -> parser -> entries -> the user checks -> book
+```
+
+| piece | where | what it does |
+| --- | --- | --- |
+| detector and reader | `nmanga-ocr`, a new crate | an image in, lines of text out |
+| parser | `nmanga-core::contents` | lines in, entries out, without a model |
+| text on the large page | Book tab of `nmanga-gui` | writes `chapters` of the volume |
+
+The detector and reader are in `crates/nmanga-ocr`. The parser and its text cleaning are in
+`crates/nmanga-core/src/contents.rs`. The window part is not built yet.
+
+Only two types go between them:
+
+```rust
+struct Line {
+    text: String,
+    confidence: f32,
+    center: [f32; 2],
+    size: [f32; 2],
+    angle: f32,
+}
+
+struct Entry {
+    number: Option<Number>,
+    title: Option<String>,
+    printed: Option<u32>,
+    notes: Vec<Note>,
+}
+```
+
+## models
+
+- The detector is PP-OCRv6 tiny (1.8 MB, Apache-2.0). It is built into the program from
+  `crates/nmanga-ocr/models/PP-OCRv6_tiny_det.onnx`.
+- The reader is PP-OCRv6 small (21 MB, Apache-2.0). It is a file of its own that the user points to, and
+  nmanga does not download it for now. Without it the button says what is missing.
+- Both run on the CPU with our own code and `rayon`. There is no new dependency. `pemulih-gambar-rt` is not
+  used, as it needs a GPU.
+- The official ONNX files are used as they are. Our own ONNX parser takes them, without a new
+  dependency. See [reading ONNX](#reading-onnx). It is in `crates/nmanga-ocr/src/onnx.rs` and
+  evaluates the 28 kinds of node that the two models use on the CPU with `rayon`.
+- The medium models are slower and were no better on 24 pages. The small detector is close to the tiny one
+  and has the same structure, so it can replace it by its weights alone.
+
+Settings that worked in the tests:
+
+- The longest side of the page is 1280, and both sides are a multiple of 32. The channels are BGR.
+- A pixel is text from 0.2, a box counts from 0.45, and boxes grow by 1.4.
+- The reader takes lines that are 48 pixels high.
+- A box follows the angle of its line. A short one takes the usual angle of the page. With upright boxes,
+  tilted pages cannot be read.
+
+## reading ONNX
+
+An ONNX file is protobuf, and both models use little of it: a list of nodes with their attributes, and tensors
+stored as raw little-endian bytes. A test parser of about 60 lines found the same tensors as the `onnx` library
+in both files.
+
+- The nodes run in the order of the file, each as one function. The detector has 14 kinds of them, the reader
+  25, and both together 28.
+- Because the network comes from the file, a larger PP-OCRv6 model needs no new code for its shape, only for a
+  kind of node that is not there yet.
+- A kind of node, attribute or tensor type that is not known is an error with its name, before anything runs.
+  The parser checks tensor lengths and shapes, refuses external data, and reads the last output
+  dimension when the model writes it down.
+- The file of the reader comes from the user, so every length, offset and shape is checked against
+  its size.
+- The characters of the reader are in a file next to the model. They are 73 KB and are built into the
+  program as `crates/nmanga-ocr/models/ppocrv6_keys.txt`, so that the user only needs the ONNX file.
+  There are 18,708 characters, and the 18,710 outputs of the model are checked against them: blank,
+  the characters, then space.
+
+A format of our own would need a script, and a place to download the converted reader from.
+
+For development both are in `sandbox/ocr-models`, which git ignores:
+
+| file | from | SHA-256 starts with |
+| --- | --- | --- |
+| `PP-OCRv6_tiny_det.onnx` | `PaddlePaddle/PP-OCRv6_tiny_det_onnx` on Hugging Face | `193bab7a04fc` |
+| `PP-OCRv6_small_rec.onnx` | `PaddlePaddle/PP-OCRv6_small_rec_onnx` on Hugging Face | `5435fd747c9e` |
+
+## parser
+
+Built in `nmanga-core::contents` (`parse`, `clean_text`, `clean_title`), with tests made of lines
+without images. It uses the usual angle of the lines as the tilt of the page, joins rows into
+entries, pairs page columns, and tries a layout with loose rows below, above, nearest or not attached
+to a label. The layout with the most labelled entries with a page number, the numbers going up and
+the fewest lines left over is kept.
+
+1. Turn all lines back by the tilt of the page.
+2. Find the entries. The label is a word that repeats with different numbers, such as Chapter, Day, Shift,
+   Verse, Lesson or episode. Bonus, Prologue and `第58話` are known. A line with only a page number can be an
+   entry too. Other known labels are Act, Part, Stage, Case, File, Arc, Route, Round, Mission, Quest,
+   Level, Rank, Phase, Movement, Track, Issue, Section, Trial, Task, Episode, Ch, Chap and Incident.
+   Interlude, Epilogue, Epilog, Extra, Omake, Special, Gaiden and Intermission are extras like Bonus;
+   Side Story, Extra Story and Bonus/Extra/Special Chapter are known as two-word labels. Any other word
+   that repeats with different numbers becomes a label too.
+3. Try a few layouts, with the title and the page number beside, below or above the label. Keep the one where
+   most entries have one page number, the numbers go up, and few lines are left over.
+4. Sort by the page number, which also handles columns that are read from right to left.
+
+## what goes into the book
+
+### number
+
+- A printed number stays as it is, also `61.5`.
+- An extra takes the next free `.5`, `.6` after the chapter before it. "Bonus 1" after 46 is `46.5`, which
+  names show as `046x1`. Interlude, Epilogue and the other extra words do the same; a label with no other
+  text uses its word, such as `Bonus` or `Interlude`, as the title.
+- A Prologue or Prelude is `0`. If there is a chapter 0 already, or the volume starts with a later chapter, it
+  is an extra.
+- `O` and `l` are read as digits, but only inside of numbers.
+- A missing number is filled in if the ones around it leave one choice, and is marked.
+
+### title
+
+- The lines of a long title are joined, and the text is [cleaned up](#cleaning-up-text).
+- Without a title it stays empty. "Bonus" is the title if nothing else is printed.
+
+### first page
+
+- The first entry always starts on page 0, so that the cover and the pages after it belong to it.
+- The others start on their printed page plus a shift, which is 0 at first. Changing one start can move those
+  after it.
+- Without a printed page it stays empty, and "Start on the selected page" fills it.
+- A page number that does not go up is marked and never changed silently.
+
+### what is skipped
+
+An afterword, author's or translation notes, credits, a copyright page and the like are no chapters. They get no
+row, and their pages stay with the chapter before them. A line below the table names what was skipped.
+The parser knows afterword, author's notes, translation notes, translator's notes, credits, copyright,
+acknowledgements and about the author/creator, and leaves those rows out.
+
+### what is not built yet
+
+The first entry starting on page 0, the shift when a start changes and filling a missing first page
+from the selected page belong to the window and book file, which are still to do.
+
+## cleaning up text
+
+This is for text that was read from a page, also when it goes into a field by a click. What the user types or has
+in a book is never changed.
+
+| what | becomes | example |
+| --- | --- | --- |
+| curly quotes, primes and backticks | straight quotes | `Don’t` is `Don't` |
+| the hyphens and minus of Unicode | `-` | |
+| `…`, and two or more dots | `...` | `Senpai…?` is `Senpai...?` |
+| dots that lead to the page number | nothing | `Easy Kana · · ·` is `Easy Kana` |
+| one full stop at the end | nothing | |
+| wide letters and digits | normal ones | `第５８話` is `第58話` |
+| wide punctuation in a title without Japanese or Chinese | normal ones | `Ｗｈａｔ？` is `What?` |
+| the kanji `一` right after katakana | `ー` | `モ一ド` is `モード` |
+| more than one space, or one before `!?,;:` | one, or none | |
+| a title in capitals | title case | `PRELUDE TO WAR` is `Prelude to War` |
+| a title where each word has a capital | small words without one | `Went To Find` is `Went to Find` |
+
+- Kept as they are: accents, `「」`, long dashes, and circled digits in a title. In a chapter number, `②` is 2.
+- Leading dots often touch the last word. If other rows of the page have such dots, all dots at the end go.
+- Small words are a, an, the, and, but, or, nor, for, of, to, in, on, at, by and as. They keep their capital at
+  the start, at the end, and after `:`, `.`, `!` or `?`. A title that has some in lower case already is left alone.
+- Title case loses names in capitals, such as NASA, so a title that was in capitals is marked.
+- Characters that a file system refuses are not touched here. `secure_filename` does that when files are named.
+
+The first titles of 12 test pages came out as the maintainer named them.
+
+## in the window
+
+The window part is not built yet.
+
+The large page of the Book tab becomes the place to tag and to read text. There is no separate reader. It
+already has the buttons above it, the chapters next to it, and the arrow keys. Three things are added.
+
+### zoom
+
+- `Z` or a button changes between the whole page and its real size. Scrolling or dragging moves a zoomed page.
+- Manual split has the same view, so it gets this too.
+
+### keys for the tags
+
+They do what the buttons do, for the pages that are selected, and only while no field is typed into.
+
+| key | does |
+| --- | --- |
+| `C` | starts a chapter |
+| `O` | color, or not any more |
+| `S` | spread, or not any more |
+
+### text
+
+1. "Read text" finds the lines on the page and draws their boxes over it.
+2. A click on a box puts its text into the field that was typed into last, such as the title of a chapter. This
+   works on any page, also on the title page of a chapter.
+3. If the lines look like a contents page, "Fill in chapters" shows a table in place of the chapters, with a
+   tick, the number, the title and the first page of each entry. What is unsure is marked, and a click on a box
+   corrects it in the same way.
+4. A drag over the page reads only the lines inside, for pages with other text.
+5. "Use these" replaces the chapters of the volume, and names the page `ToC` if it has no name yet. "Undo" takes
+   both back.
+
+### in the code
+
+- `PageGrid::large` in `pages.rs` gets the zoom, and says where the page is on the screen, so that the Book tab
+  can draw boxes over it.
+- `book/text.rs` is new. It has the lines of the page, the thread that reads them, and the table.
+- The text is read from the page in its full size, not from the image on the screen.
+- A click on a box takes the focus from the field, so the field has to be remembered before that.
+
+## order of work
+
+1. Built: the parser, with tests of lines without images and the first titles of the 12 test pages.
+2. Built: the ONNX parser and the detector, checked against `onnxruntime` outside of the repository.
+3. Built: the text reader, checked the same way and on the Easy Kana contents page.
+4. Still to do: the text on the page and the table.
+
+The zoom and the keys need none of this, so they can come at any time. They are not built yet.
+The second job after the detection is an optimized runtime.
+
+## known weak spots
+
+- Page numbers are read worst. Single digits and old-style numerals get lost or cut. On the Easy Kana
+  page, page 107 was read as 10 and was marked as not going up.
+- Numbers in colored circles can be missed.
+- The detector finds connected text regions and fits a turned box with the principal axis. A short box
+  follows the angle of the page.
+
+## not for now
+
+- Two pages next to each other, comparing versions, levels or anything else that changes or checks an image
+- Finding the contents page without the user
+- Vertical text and Korean
+- PDF and EPUB volumes, as the Book tab does not show their pages
+- Downloading the reader
