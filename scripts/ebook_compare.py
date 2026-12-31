@@ -269,6 +269,7 @@ def break_pages():
     box = ".x{border:4px solid #333;border-radius:30px;background:#cde;padding:16px;margin:14px;"
     boxes = f"<p>start</p><div class='x'>{text * 9}</div>"
     lines = "The international communication of extraordinary circumstances. " * 5
+    rule = ".x{columns:2;column-rule:2px solid red} "
     return {
         "background": (box + "background:QQ 0 0/90px} .x p{background:#fff}", boxes),
         "border-image": (".x{border:12px solid;border-image:TT 4 round;padding:9px;margin:14px}", boxes),
@@ -307,6 +308,18 @@ def break_pages():
             "html{writing-mode:vertical-rl} " + box + "box-decoration-break:clone}",
             boxes,
         ),
+        "columns": (rule, text * 3 + f"<div class='x'>{text * 14}</div>" + text * 3),
+        "columns-box": (
+            rule + ".x{border:6px solid blue;padding:9px;background:#eee;margin:9px} h3{column-span:all;background:#dde}",
+            f"{text}<div class='x'>{text * 5}<h3>Title</h3>{text * 7}</div>{text}",
+        ),
+        "columns-fill": (rule + ".x{column-fill:auto}", f"{text}<div class='x'>{text * 9}</div>{text}"),
+        "columns-many": (rule, f"<h3>Title</h3><div class='x'>{text * 3}</div>" * 5),
+        "columns-image": (
+            rule + "img{width:100%;height:150px;display:block}",
+            f"{text * 3}<div class='x'>{(text + '<img src="QQ" alt=""/>') * 6}</div>",
+        ),
+        "columns-vertical": (f"html{{{vertical}}}" + rule, f"<div class='x'>{f'<p>{japanese * 3}</p>' * 6}</div>"),
         "vertical-novel": (
             f"html{{{vertical}}} .x{{background:QQ no-repeat #eee;box-shadow:8px 0 red;border-radius:20px;margin:9px}}",
             f"<div class='x'>{f'<p>{japanese * 3}</p>' * 6}</div>",
@@ -361,6 +374,16 @@ def extreme_pages():
             "div{overflow:hidden;border-radius:1e9px;height:9px}",
             many(60, "<div>", "") + "x" + many(60, "</div>", ""),
         ),
+        "columns-many": ("div{columns:1000000000;column-gap:0}", f"<div>{text}</div>"),
+        "columns-low": ("div{columns:9;height:.001px}", f"<div>{text * 9}</div>"),
+        "columns-narrow": ("div{columns:.001px;column-gap:1e9px}", f"<div>{text * 9}</div>"),
+        "columns-empty": ("div{columns:2} i{display:block;height:1e9px;background:red}", "<div><i></i></div>"),
+        "columns-low-empty": (
+            "div{columns:2;height:1px} i{display:block;height:1e9px;background:red}",
+            "<div><i></i></div>",
+        ),
+        "columns-long": ("div{columns:3} p{break-inside:avoid}", f"<div>{f'<p>{text}</p>' * 1500}</div>"),
+        "columns-in-columns": ("div{columns:2}", f"<div>{text}<div>{text}</div></div>"),
         "tab-in-code": ("", "<pre>fn main() {\n\tlet a = 1;\t\t\t// a comment at the end that is long\n}</pre>"),
         "tab-1000": ("pre{tab-size:1000}", "<pre>a\tb</pre>"),
         "tab-huge": ("pre{tab-size:1e9}", "<pre>a\tb</pre>"),
