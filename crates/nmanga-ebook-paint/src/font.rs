@@ -54,6 +54,8 @@ pub struct Face {
     name: String,
     /// What the font does not have itself, and is made from its normal letters.
     pub fake: Fake,
+    /// The variation settings that `font` has, so that another setting keeps the others.
+    variations: Vec<Variation>,
     /// How far lines are apart, as parts of the size of the text: above and below the baseline, and
     /// what is between them.
     line: [f64; 3],
@@ -174,6 +176,7 @@ impl Face {
                 .map(|cap| of(cap.to_f64()))
                 .filter(|&cap| cap > 0.0),
             fake: Fake::default(),
+            variations: Vec::new(),
             name: String::new(),
             index: 0,
             font,
@@ -204,13 +207,20 @@ impl Face {
         let all: Vec<Variation> = size.into_iter().chain(weight).collect();
         let found = match all.is_empty() {
             true => None,
-            false => Self::new(self.font.instance_builder().variations(all).build()),
+            false => Self::new(self.font.instance_builder().variations(all.clone()).build()),
         };
-        Self {
-            fake,
-            name: self.name.clone(),
-            index: self.index,
-            ..found.unwrap_or_else(|| self.clone())
+        match found {
+            Some(found) => Self {
+                fake,
+                variations: all,
+                name: self.name.clone(),
+                index: self.index,
+                ..found
+            },
+            None => Self {
+                fake,
+                ..self.clone()
+            },
         }
     }
 
@@ -292,21 +302,38 @@ impl Face {
             return Arc::clone(self);
         }
         let axes = self.font.axes();
-        let mut all = Vec::new();
-        if (stretch - 100.0).abs() >= f64::EPSILON && axes.get_by_tag(Tag::new(b"wdth")).is_some() {
-            all.push(Variation::new(Tag::new(b"wdth"), stretch as f32));
+        let mut all = self.variations.clone();
+        let mut changed = false;
+        let mut set = |tag: &[u8; 4], value: f32| {
+            let tag = Tag::new(tag);
+            if axes.get_by_tag(tag).is_none() {
+                return;
+            }
+            match all.iter_mut().find(|one| one.tag == tag) {
+                Some(one) if one.value == value => {}
+                Some(one) => {
+                    one.value = value;
+                    changed = true;
+                }
+                None => {
+                    all.push(Variation::new(tag, value));
+                    changed = true;
+                }
+            }
+        };
+        if (stretch - 100.0).abs() >= f64::EPSILON {
+            set(b"wdth", stretch as f32);
         }
         for &(tag, value) in custom {
-            if axes.get_by_tag(Tag::new(&tag)).is_some() {
-                all.push(Variation::new(Tag::new(&tag), value as f32));
-            }
+            set(&tag, value as f32);
         }
-        if all.is_empty() {
+        if !changed {
             return Arc::clone(self);
         }
-        match Self::new(self.font.instance_builder().variations(all).build()) {
+        match Self::new(self.font.instance_builder().variations(all.clone()).build()) {
             Some(found) => Arc::new(Self {
                 fake: self.fake,
+                variations: all,
                 name: self.name.clone(),
                 index: self.index,
                 ..found
