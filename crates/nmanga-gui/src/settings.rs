@@ -12,6 +12,7 @@ use eframe::egui::{
 use nmanga_core::config::{self, Config, Defaults};
 use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 
+use crate::drops::dropped_on;
 use crate::fetch::{Fetch, Host};
 use crate::ocr::Ocr;
 use crate::parts::{Level, field, file_name, name_field, named, say_in, show_folder, steady};
@@ -306,39 +307,58 @@ impl SettingsView {
 
     fn text(&mut self, ui: &mut Ui) {
         named(ui, NAMES, "Reader model", |ui| {
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Choose…").clicked() {
-                        let mut dialog = FileDialog::new().add_filter("ONNX model", &["onnx"]);
-                        if let Some(folder) = self.kept.reader.as_deref().and_then(Path::parent) {
-                            dialog = dialog.set_directory(folder);
+            let area = ui
+                .scope(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Choose…").clicked() {
+                                let mut dialog =
+                                    FileDialog::new().add_filter("ONNX model", &["onnx"]);
+                                if let Some(folder) =
+                                    self.kept.reader.as_deref().and_then(Path::parent)
+                                {
+                                    dialog = dialog.set_directory(folder);
+                                }
+                                if let Some(path) = dialog.pick_file() {
+                                    self.kept.reader = Some(path);
+                                    self.sync_ocr();
+                                }
+                            }
+                            if self.kept.reader.is_some() && ui.button("Clear").clicked() {
+                                self.kept.reader = None;
+                                self.sync_ocr();
+                            }
+                            let shown = self
+                                .kept
+                                .reader
+                                .as_deref()
+                                .map_or_else(|| "Not chosen".to_owned(), file_name);
+                            ui.label(RichText::new(shown).weak());
+                        });
+                        ui.weak(
+                            "PP-OCRv6 small ONNX file, for reading text from the pages of a book. \
+                             Drop it here or choose it. It is not downloaded.",
+                        );
+                        if let Some(Err(error)) = &self.ocr {
+                            say_in(
+                                ui,
+                                Level::Error,
+                                &format!("Cannot use the reader model: {error}"),
+                            );
                         }
-                        if let Some(path) = dialog.pick_file() {
-                            self.kept.reader = Some(path);
-                        }
-                    }
-                    if self.kept.reader.is_some() && ui.button("Clear").clicked() {
-                        self.kept.reader = None;
-                    }
-                    let shown = self
-                        .kept
-                        .reader
-                        .as_deref()
-                        .map_or_else(|| "Not chosen".to_owned(), file_name);
-                    ui.label(RichText::new(shown).weak());
-                });
-                ui.weak(
-                    "PP-OCRv6 small ONNX file, for reading text from the pages of a book. \
-                     It is not downloaded.",
-                );
-                if let Some(Err(error)) = &self.ocr {
-                    say_in(
-                        ui,
-                        Level::Error,
-                        &format!("Cannot use the reader model: {error}"),
-                    );
-                }
-            });
+                    });
+                })
+                .response
+                .rect
+                .expand(4.0);
+            let is_model = |path: &Path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("onnx"))
+            };
+            if let Some(path) = dropped_on(ui, area, is_model) {
+                self.kept.reader = Some(path);
+                self.sync_ocr();
+            }
         });
     }
 
@@ -571,5 +591,20 @@ mod tests {
         assert!(harness.query_by_label("no network").is_none());
         harness.get_by_label("Look for updates").click();
         wait(&mut harness, "no network");
+    }
+    #[test]
+    fn an_onnx_file_can_be_dropped_on_the_reader_field() {
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("config.json");
+        let model = dir.path().join("reader.ONNX");
+        fs::write(&model, b"not a model").unwrap();
+        let mut harness = window(&config, Host::default());
+        let at = harness.get_by_label("Choose…").rect().center();
+        harness.hover_at(at);
+        harness.step();
+        crate::drops::offer(&harness.ctx, vec![model.clone()]);
+        harness.run_steps(3);
+        assert_eq!(harness.state().state().reader.as_ref(), Some(&model));
+        harness.get_by_label_contains("Cannot use the reader model");
     }
 }

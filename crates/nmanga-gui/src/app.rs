@@ -224,9 +224,11 @@ impl App {
             context.send_viewport_cmd(ViewportCommand::Close);
         }
         if let Some(files) = drops::left(&context) {
-            match files.iter().find(|path| is_json(path)) {
-                Some(path) => self.open(path.clone(), &context),
-                None => self.workflow.fill_input(&files),
+            if self.tab != Tab::Settings {
+                match files.iter().find(|path| is_json(path)) {
+                    Some(path) => self.open(path.clone(), &context),
+                    None => self.workflow.fill_input(&files),
+                }
             }
             context.request_repaint();
         }
@@ -243,7 +245,7 @@ impl App {
             self.dropped = None;
             return;
         }
-        if matches!(self.tab, Tab::Queue | Tab::Settings) {
+        if self.tab == Tab::Queue {
             if let Some(path) = files.first().cloned() {
                 self.open(path, context);
             }
