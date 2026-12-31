@@ -379,9 +379,9 @@ what is still wrong with it:
 | 2 | font features | done | `font-feature-settings`, `font-kerning`, `font-variant-ligatures`, `font-variant-numeric`, `font-variant-east-asian`, `font-variant-position`, `font-variation-settings`, `font-stretch`, `font-size-adjust`, and `petite-caps`, `all-petite-caps`, `unicase`, and `titling-caps` via `harfrust`. |
 | 3 | `initial-letter` and ruby properties | done | `initial-letter` floats and scales `::first-letter` (with raised cap offset when sink is smaller than size). `ruby-align`, `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are supported. |
 | 4 | columns | refused | `column-count`, `column-width` and `columns`. |
-| 5 | `scale`, `rotate` and `translate` properties | refused | The same in `transform` works. |
-| 6 | other gradients, vertical gradients, and `border-image` | refused | Gradients other than `linear-gradient`, gradients behind vertical text, and `border-image`. |
-| 7 | `clip-path`, `mask`, `filter` and blend modes | refused | Includes `mix-blend-mode` and `background-blend-mode`. |
+| 5 | `scale`, `rotate` and `translate` properties | done | Applied before `transform` in CSS Transforms 2 order (`translate`, `rotate`, `scale`, `transform`), respecting `transform-origin`. Fixes the silent drop of `translate`. |
+| 6 | other gradients, vertical gradients, and `border-image` | partial | `radial-gradient`, `conic-gradient`, `repeating-*` gradients, and gradients behind vertical text are done. `border-image` is still refused. |
+| 7 | `clip-path`, `mask`, `filter` and blend modes | partial | `clip-path` (`circle`, `ellipse`, `inset`, `polygon`), all 16 `mix-blend-mode` values, and `filter` (`blur`, `drop-shadow`, `opacity`) are done. `mask`, `background-blend-mode`, and color-matrix `filter` functions remain refused. |
 | 8 | SVG gaps | partial | Filters, HTML (`<foreignObject>`) and small capitals in an SVG are refused. Its text is drawn by `usvg` with our choice of fonts; if a text has letters of two scripts, all of them take the font of the second one if that has them all, where a browser uses two fonts. |
 | 9 | unusual table captions | refused | A caption of a table that is in a line, in `flex` or `grid`, or has `position: absolute`. |
 
@@ -389,8 +389,7 @@ what is still wrong with it:
 
 1. Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
 2. `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
-3. Texts as markers of lists, numbers of languages other than English, Greek and Japanese, and `reversed()` for a
-   counter.
+3. String markers (`list-style-type: "<string>"`) and `arabic-indic`, `persian`, `hebrew`, `armenian`, `georgian`, `cjk-ideographic`, and `disclosure-*` counters are done; `reversed()` remains refused.
 4. `word-break: auto-phrase`, and the fonts of the system by name, such as `font: caption`.
 5. `-webkit-box`, the older `flex`.
 6. `subgrid`, `masonry` and `last baseline`.
@@ -538,10 +537,10 @@ backgrounds, mixed `content` images, full `::first-line` shaping/heights/variabl
 raise/sink/indent, `drop-fl` color override, sliced inline backgrounds, inline `position: relative` containing blocks
 for `absolute` children, `bi2` split-inline relative offsets, static `font-stretch` matching, `pwid` spacing trim,
 `outline: auto` focus ring, `<details><summary>` disclosure triangle, `petite-caps` fallback to `smcp`, `::marker`
-height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 261 pages, **196** match Chrome Headless
-Shell 147 (170 of the previous 229, plus 26 of 32 RTL/bidi pages; up from 150 of 229 and 97 of 217 originally),
-**0** hang, **0** crash, and **1** is refused (`wm-table`). All 29 `extreme` pages pass without hanging or crashing
-(28 drawn, `tile-tiny` cleanly refused).
+height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 269 pages, **203** match Chrome Headless
+Shell 147 (170 of the original 229, 26 of 32 RTL/bidi, plus 7 of 8 new transform/gradient/list/effect pages; up from
+150 of 229 and 97 of 217 originally), **0** hang, **0** crash, and **1** is refused (`wm-table`). All 29 `extreme`
+pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly refused).
 
 #### fixed
 
@@ -575,6 +574,13 @@ Shell 147 (170 of the previous 229, plus 26 of 32 RTL/bidi pages; up from 150 of
   `margin-top`, clears inherited `text-indent` on `::first-letter`, and consumes `text-indent` once it moves an
   `initial-letter` float (`drop-ind` 0 px; Chrome 147 double-indents `il-ind` by `2em`); static `font-stretch` families
   (`ff-stretch` 0 px).
+- **Individual transforms, gradients, list styles, and effects:** `translate`, `rotate`, and `scale` (fixing the silent
+  drop of `translate`; `tr-indiv` 0/0); `radial-gradient`, `conic-gradient` (rotated via `paint_transform` to avoid
+  `vello_cpu`'s 0/2π seam clamp), `repeating-linear-gradient`, `repeating-radial-gradient`, `repeating-conic-gradient`,
+  and gradients behind vertical text (`grad-radial` 0/0, `grad-conic` 0/0, `grad-vert` 0/0); `list-style-type: "<string>"`
+  and `arabic-indic`, `persian`, `hebrew`, `armenian`, `georgian`, `cjk-ideographic`, `disclosure-*` counters
+  (`list-extra` 0 px); `clip-path` (`circle`, `ellipse`, `inset`, `polygon`), all 16 `mix-blend-mode` values, and
+  `filter` (`blur`, `drop-shadow`, `opacity`) (`fx-clip` 0/0, `fx-blend` 0/0, `fx-filter` 7 px).
 - **RTL and bidi:** `direction` / `unicode-bidi` CSS properties, HTML `dir="ltr"|"rtl"|"auto"`, `<bdi>` (`isolate`),
   `<bdo>` (`bidi-override` / `isolate-override`), `harfrust` RTL shaping with Arabic joining/harakat, Hebrew niqqud,
   bracket mirroring, `<br>` preserving open overrides, UAX #9 Rule L1/L2 visual line reordering, logical properties
