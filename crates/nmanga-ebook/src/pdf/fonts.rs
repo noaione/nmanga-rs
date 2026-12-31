@@ -9,10 +9,10 @@ use std::fs;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use cetak_buku::families::{Families, JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL};
 use flpdf::{ObjectHandle, ObjectRef};
 use fontdb::{Database, FaceInfo, ID, Source, Stretch, Style, Weight};
 use hayro::hayro_interpret::font::{FontData, FontQuery};
-use nmanga_fonts::{Families, JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL};
 
 use super::{PdfError, PdfFile, number};
 

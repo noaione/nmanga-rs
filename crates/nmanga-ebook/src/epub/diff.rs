@@ -6,12 +6,17 @@ use std::panic::resume_unwind;
 use std::path::Path;
 use std::thread::{self, ScopedJoinHandle};
 
+use cetak_buku_epub::Book;
+use cetak_buku_epub::page::{Shown, read_page};
+use cetak_buku_epub::path::resolve;
+use cetak_buku_epub::text::decode;
+use cetak_buku_epub::xml::{Node, get, scan};
 use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec;
 use nmanga_image::threads::{limit, share_of};
 use similar::TextDiff;
 
-use super::{Book, EpubError, Node, Shown, decode, get, read_page, resolve, scan};
+use super::EpubError;
 
 /// Files that are compared as text, and ones that never are. Others are text if they read as it.
 const TEXT: [&str; 11] = [

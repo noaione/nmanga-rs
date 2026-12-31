@@ -778,6 +778,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "cetak-buku"
+version = "0.1.0"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=7491c73#7491c736517a28c23c0f21840eccc9ee4d3daf63"
+dependencies = [
+ "cssparser",
+ "data-url",
+ "fontdb",
+ "harfrust 0.16.2",
+ "hypher",
+ "icu_locale_core",
+ "icu_properties",
+ "icu_segmenter",
+ "quick-xml 0.43.0",
+ "taffy",
+ "thiserror 2.0.28",
+ "unicode-bidi",
+ "usvg",
+ "vello_cpu 0.5.0",
+ "wuff",
+]
+
+[[package]]
+name = "cetak-buku-epub"
+version = "0.1.0"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=7491c73#7491c736517a28c23c0f21840eccc9ee4d3daf63"
+dependencies = [
+ "encoding_rs",
+ "quick-xml 0.43.0",
+ "sha1",
+ "thiserror 2.0.28",
+ "zip",
+]
+
+[[package]]
 name = "cfg-expr"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3433,48 +3467,20 @@ dependencies = [
 name = "nmanga-ebook"
 version = "0.2.0"
 dependencies = [
+ "cetak-buku",
+ "cetak-buku-epub",
  "encoding_rs",
  "flpdf",
  "fontdb",
  "hayro",
  "nmanga-core",
- "nmanga-ebook-paint",
- "nmanga-fonts",
  "nmanga-image",
  "quick-xml 0.43.0",
- "sha1",
  "similar",
  "tempfile",
  "thiserror 2.0.28",
  "zip",
 ]
-
-[[package]]
-name = "nmanga-ebook-paint"
-version = "0.2.0"
-dependencies = [
- "cssparser",
- "data-url",
- "fontdb",
- "harfrust 0.16.2",
- "hypher",
- "icu_locale_core",
- "icu_properties",
- "icu_segmenter",
- "nmanga-fonts",
- "nmanga-image",
- "quick-xml 0.43.0",
- "taffy",
- "thiserror 2.0.28",
- "unicode-bidi",
- "usvg",
- "vello_cpu 0.5.0",
- "wuff",
-]
-
-[[package]]
-name = "nmanga-fonts"
-version = "0.2.0"
 
 [[package]]
 name = "nmanga-gui"

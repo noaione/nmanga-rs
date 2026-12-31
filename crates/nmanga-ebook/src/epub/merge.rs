@@ -6,14 +6,16 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use cetak_buku_epub::EpubError as BookError;
+use cetak_buku_epub::package::{CONTAINER, Package, read_package, rootfile};
+use cetak_buku_epub::path::resolve;
+use cetak_buku_epub::text::{Text, decode};
+use cetak_buku_epub::xml::{Attribute, Node, get, scan, unescape};
 use nmanga_core::archive::natural_cmp;
 use nmanga_core::export::write_bytes;
 use nmanga_core::rename::fold;
 
-use super::{
-    Attribute, CONTAINER, EpubError, Node, Package, decode, get, read_package, resolve, rootfile,
-    scan, unescape,
-};
+use super::EpubError;
 
 /// The files that may hold a link to an image, besides the package document.
 const DOCUMENTS: [&str; 10] = [
@@ -551,21 +553,20 @@ fn canonical(path: &Path) -> Result<PathBuf, EpubError> {
 }
 
 fn unreadable(path: &Path, error: io::Error) -> EpubError {
-    EpubError::Open {
-        path: path.to_path_buf(),
-        error,
-    }
+    let path = path.to_path_buf();
+    BookError::Open { path, error }.into()
 }
 
 fn broken(folder: &Path, name: &str, reason: String) -> EpubError {
-    EpubError::Document {
+    let error = BookError::Document {
         path: folder.to_path_buf(),
         name: name.to_owned(),
         reason,
-    }
+    };
+    error.into()
 }
 
-fn read_text(folder: &Path, name: &str) -> Result<super::Text, EpubError> {
+fn read_text(folder: &Path, name: &str) -> Result<Text, EpubError> {
     let path = folder.join(name);
     let data = fs::read(&path).map_err(|error| unreadable(&path, error))?;
     decode(&data).ok_or_else(|| broken(folder, name, "it is not UTF-8 or UTF-16".into()))

@@ -1,4 +1,4 @@
-//! The pages of an unpacked EPUB as images, drawn by `nmanga-ebook-paint`.
+//! The pages of an unpacked EPUB as images, drawn by `cetak-buku`.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -10,18 +10,22 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-use nmanga_core::cancel::CancelToken;
-use nmanga_ebook_paint::{
+use cetak_buku::{
     File, Images, Options, Page, Painter, Paper, Picture, Pixels, Scale, Under, size_of,
 };
+use cetak_buku_epub::fonts::{self, ENCRYPTION, Scramble, unscramble};
+use cetak_buku_epub::page::only_image;
+use cetak_buku_epub::path::resolve;
+use cetak_buku_epub::text::decode;
+use cetak_buku_epub::{Package, PageLayout};
+use nmanga_core::cancel::CancelToken;
 use nmanga_image::codec::{self, Image};
 use nmanga_image::png::PngWriter;
 use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_image::threads::{limit, share_of};
-use sha1::{Digest, Sha1};
 
-use super::render::{Made, inside, is_picked, only_image, page_size, read, save, say};
-use super::{EpubError, Node, Package, PageLayout, RenderOptions, decode, get, resolve, scan};
+use super::render::{Made, inside, is_picked, page_size, read, save, say};
+use super::{EpubError, RenderOptions};
 
 /// How many pages are drawn at once. Each has all of its pixels in memory.
 const WORKERS: usize = 4;
@@ -33,14 +37,12 @@ const HEIGHT: f64 = 6.0;
 /// The size of the pages of a book in which nothing says one, as most novels in English have it.
 const SIZE: (u32, u32) = (1200, 1800);
 
-pub(super) const ENCRYPTION: &str = "META-INF/encryption.xml";
-
 thread_local! {
     /// Each thread that draws keeps its own from page to page.
     static WRITER: RefCell<PngWriter> = RefCell::default();
 }
 
-/// Reads and resizes the images of a book for `nmanga-ebook-paint`.
+/// Reads and resizes the images of a book for `cetak-buku`.
 struct Library;
 
 /// An image of the book. It is only decoded while it is drawn, as a chapter can have many of them.
@@ -100,17 +102,6 @@ fn pixels_of(image: Image) -> Result<Pixels, String> {
     Ok(Pixels { data, size })
 }
 
-/// How the start of a font is scrambled, so that nobody can copy it out of the book as it is.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Scramble {
-    /// The one of the specification.
-    Idpf,
-    /// The older one of Adobe.
-    Adobe,
-    /// Not a font that is scrambled, but something that is encrypted.
-    Unknown,
-}
-
 /// The files of a book, for the pages that link to them.
 struct Files<'a> {
     root: &'a Path,
@@ -120,34 +111,10 @@ struct Files<'a> {
 
 /// The files of the book in `root` that are not as they should be, by their paths.
 pub(super) fn scrambled(root: &Path) -> HashMap<String, Scramble> {
-    let mut all = HashMap::new();
-    let text = read(root, ENCRYPTION).and_then(|data| decode(&data));
-    let Some(found) = text else {
-        return all;
-    };
-    let mut kind = Scramble::Unknown;
-    // What was found before a mistake still counts.
-    let _ = scan(&found.text, |_, node| {
-        let Node::Element {
-            name, attributes, ..
-        } = node
-        else {
-            return;
-        };
-        if name == "EncryptionMethod" {
-            kind = match get(attributes, "Algorithm").as_deref() {
-                Some("http://www.idpf.org/2008/embedding") => Scramble::Idpf,
-                Some("http://ns.adobe.com/pdf/enc#RC") => Scramble::Adobe,
-                _ => Scramble::Unknown,
-            };
-        } else if name == "CipherReference"
-            && let Some(link) = get(attributes, "URI")
-            && let Some(path) = resolve("", &link, |_| true)
-        {
-            all.insert(path, kind);
-        }
-    });
-    all
+    read(root, ENCRYPTION)
+        .and_then(|data| decode(&data))
+        .map(|found| fonts::scrambled(&found.text))
+        .unwrap_or_default()
 }
 
 impl<'a> Files<'a> {
@@ -167,37 +134,6 @@ impl<'a> Files<'a> {
         }
         Some(File { path, data })
     }
-}
-
-/// Undoes what [`Scramble`] says. Doing it twice would scramble it again.
-fn unscramble(data: &mut [u8], scramble: Scramble, identifier: &str) -> Option<()> {
-    let (key, length) = match scramble {
-        Scramble::Idpf => {
-            let plain: String = identifier
-                .chars()
-                .filter(|letter| !matches!(letter, ' ' | '\t' | '\r' | '\n'))
-                .collect();
-            (Sha1::digest(plain.as_bytes()).to_vec(), 1040)
-        }
-        Scramble::Adobe => {
-            let digits: Vec<u8> = identifier
-                .trim_start_matches("urn:uuid:")
-                .chars()
-                .filter_map(|digit| Some(digit.to_digit(16)? as u8))
-                .collect();
-            let (pairs, _) = digits.as_chunks::<2>();
-            let key: Vec<u8> = pairs.iter().map(|[high, low]| high << 4 | low).collect();
-            if key.len() != 16 {
-                return None;
-            }
-            (key, 1024)
-        }
-        Scramble::Unknown => return None,
-    };
-    for (byte, key) in data.iter_mut().take(length).zip(key.iter().cycle()) {
-        *byte ^= key;
-    }
-    Some(())
 }
 
 /// What a page of the spine is.
@@ -707,9 +643,9 @@ mod tests {
     use std::fmt::Write;
     use std::fs;
 
-    use super::super::CONTAINER;
     use super::super::render::{Rendered, render};
     use super::*;
+    use cetak_buku_epub::package::CONTAINER;
 
     /// Makes a book of these files, in the order of `spine`, and draws it.
     fn draw(folder: &Path, layout: &str, files: &[(&str, Vec<u8>)], spine: &[&str]) -> Rendered {
@@ -1011,31 +947,5 @@ mod tests {
         assert_eq!((done.rendered, done.failed.len()), (3, 0), "{done:?}");
         let sizes = ["i_0000.png", "i_0001.png", "i_0002.png"].map(|at| size(folder.path(), at));
         assert_eq!(sizes, [(125, 100), (125, 37), (125, 188)]);
-    }
-
-    #[test]
-    fn a_font_is_scrambled_twice_to_get_it_back() {
-        let plain: Vec<u8> = (0..2000).map(|at| (at % 251) as u8).collect();
-        for (kind, identifier, length) in [
-            (Scramble::Idpf, "urn:uuid:12345678 \n-1234", 1040),
-            (
-                Scramble::Adobe,
-                "urn:uuid:12345678-1234-1234-1234-123456789ABC",
-                1024,
-            ),
-        ] {
-            let mut data = plain.clone();
-            unscramble(&mut data, kind, identifier).unwrap();
-            assert_ne!(data[..20], plain[..20]);
-            assert_eq!(data[length..], plain[length..]);
-            unscramble(&mut data, kind, identifier).unwrap();
-            assert_eq!(data, plain);
-        }
-        // The first byte is XORed with that of the SHA-1 of `abc`.
-        let mut data = [0; 2];
-        unscramble(&mut data, Scramble::Idpf, " a\tbc").unwrap();
-        assert_eq!(data, [0xA9, 0x99]);
-        assert!(unscramble(&mut data, Scramble::Adobe, "abc").is_none());
-        assert!(unscramble(&mut data, Scramble::Unknown, "abc").is_none());
     }
 }

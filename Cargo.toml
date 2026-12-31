@@ -4,8 +4,6 @@ members = [
     "crates/nmanga",
     "crates/nmanga-core",
     "crates/nmanga-ebook",
-    "crates/nmanga-ebook-paint",
-    "crates/nmanga-fonts",
     "crates/nmanga-gui",
     "crates/nmanga-image",
     "crates/nmanga-infer",
@@ -27,8 +25,6 @@ publish = false
 ## This workspace
 nmanga-core = { path = "crates/nmanga-core" }
 nmanga-ebook = { path = "crates/nmanga-ebook" }
-nmanga-ebook-paint = { path = "crates/nmanga-ebook-paint" }
-nmanga-fonts = { path = "crates/nmanga-fonts" }
 nmanga-gui = { path = "crates/nmanga-gui" }
 nmanga-image = { path = "crates/nmanga-image" }
 nmanga-infer = { path = "crates/nmanga-infer" }
@@ -116,46 +112,9 @@ quick-xml = { version = "0.43.0", features = ["escape-html"] }
 similar = "3.3.0"
 
 ## Drawing the documents of an EPUB
-# MPL-2.0. Splits CSS into tokens and rules, and knows the names of colors
-cssparser = "0.38.0"
-# MIT or Apache-2.0. Reads `data:` links, and `usvg` has it too
-data-url = "0.3.2"
-# MIT. Places the glyphs of a text, and has their outlines. The version that `usvg` has
-harfrust = "0.16.2"
-# MIT or Apache-2.0. Hyphenation patterns for `hyphens: auto`. CJK (`ja`, `zh`, `ko`) is not in
-# `hypher` because it breaks per character via `icu_segmenter`.
-hypher = { version = "0.1.8", default-features = false, features = [
-    "alloc",
-    "dutch",
-    "english",
-    "french",
-    "german",
-    "italian",
-    "polish",
-    "portuguese",
-    "russian",
-    "spanish",
-    "swedish",
-    "ukrainian",
-] }
-# Unicode-3.0. Where a line of text can end, with the rules of CSS. `url` has the rest of ICU4X too
-icu_locale_core = { version = "2.4.0", default-features = false }
-icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-# MIT or Apache-2.0. Makes an SVG simple enough to paint. Not with its fonts, as those of a page are used
-usvg = { version = "0.51.0", default-features = false, features = ["text"] }
-# MIT. Only the layout of `flex` and `grid`, for one box at a time
-taffy = { version = "0.17.0", default-features = false, features = ["std", "calc", "flexbox", "grid"] }
-# MIT or Apache-2.0. The version and features that `hayro` has
-vello_cpu = { version = "0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
-# MIT. Unpacks WOFF and WOFF2
-wuff = "0.2.10"
-# MIT or Apache-2.0. Unicode Bidirectional Algorithm (already in lockfile via `usvg`).
-unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
-
-## EPUB rendering
-# MIT or Apache-2.0. Fonts in an EPUB are scrambled with it
-sha1 = "0.11.0"
+# MPL-2.0. `cetak-buku` has no image library, so it gets `nmanga-image`. The other one reads the package
+cetak-buku = { git = "https://github.com/noaione/cetak-buku.git", rev = "7491c73" }
+cetak-buku-epub = { git = "https://github.com/noaione/cetak-buku.git", rev = "7491c73" }
 
 # Only for macOS, whose own one keeps much of the memory that is free again. Drawing a book took twice as much.
 mimalloc = "3.7.3"

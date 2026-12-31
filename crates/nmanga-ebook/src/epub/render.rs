@@ -5,30 +5,33 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cetak_buku_epub::fonts::{ENCRYPTION, Scramble};
+use cetak_buku_epub::package::{CONTAINER, read_package, rootfile};
+use cetak_buku_epub::page::only_image;
+use cetak_buku_epub::path::resolve;
+use cetak_buku_epub::text::decode;
+use cetak_buku_epub::{EpubError as BookError, Package};
 use nmanga_core::cancel::CancelToken;
 use nmanga_core::export::write_bytes;
 use nmanga_image::codec;
 
+use super::EpubError;
 pub use super::RenderOptions;
-use super::paint::{Book, ENCRYPTION, Scramble, scrambled};
-use super::{
-    CONTAINER, EpubError, Node, Package, decode, get, read_package, resolve, rootfile, scan,
-    unescape,
-};
+use super::paint::{Book, scrambled};
 
 /// The widest and tallest that a page can be.
 pub const MAX_SIDE: u32 = 16384;
 
 /// Unpacks `epub` into `folder` for [`render`], which is made.
 pub fn unpack(epub: &Path, folder: &Path) -> Result<(), EpubError> {
-    let cannot = |error| EpubError::Open {
+    let cannot = |error| BookError::Open {
         path: epub.to_path_buf(),
         error,
     };
     let file = std::fs::File::open(epub).map_err(cannot)?;
     zip::ZipArchive::new(file)
         .and_then(|mut book| book.extract(folder))
-        .map_err(|error| cannot(error.into()))
+        .map_err(|error| cannot(error.into()).into())
 }
 
 /// What [`render`] did.
@@ -61,11 +64,11 @@ pub fn render(
     cancel: &CancelToken,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Rendered, EpubError> {
-    let root = book.canonicalize().map_err(|error| EpubError::Open {
+    let root = book.canonicalize().map_err(|error| BookError::Open {
         path: book.to_path_buf(),
         error,
     })?;
-    let broken = |name: &str, reason| EpubError::Document {
+    let broken = |name: &str, reason| BookError::Document {
         path: book.to_path_buf(),
         name: name.to_owned(),
         reason,
@@ -180,58 +183,21 @@ pub(super) fn read(root: &Path, path: &str) -> Option<Vec<u8>> {
 }
 
 /// A file that has to be there and be text.
-fn text(root: &Path, name: &str) -> Result<String, EpubError> {
+fn text(root: &Path, name: &str) -> Result<String, BookError> {
     let (path, name) = (root.to_path_buf(), name.to_owned());
     let Some(file) = inside(root, &name) else {
-        return Err(EpubError::NotThere { path, name });
+        return Err(BookError::NotThere { path, name });
     };
     match fs::read(file) {
         Ok(data) => match decode(&data) {
             Some(found) => Ok(found.text),
-            None => Err(EpubError::Document {
+            None => Err(BookError::Document {
                 path,
                 name,
                 reason: "it is not UTF-8 or UTF-16".into(),
             }),
         },
-        Err(error) => Err(EpubError::Read { path, name, error }),
-    }
-}
-
-/// The link of the image of a page that shows nothing else.
-pub(super) fn only_image(text: &str) -> Option<String> {
-    let mut links = Vec::new();
-    let mut other = false;
-    scan(text, |around, node| {
-        let hidden = |name: &str| matches!(name, "head" | "script" | "style" | "title");
-        if around.iter().any(|&name| hidden(name)) {
-            return;
-        }
-        match node {
-            Node::Element {
-                name, attributes, ..
-            } => match name {
-                "img" => links.push(get(attributes, "src")),
-                "image" => {
-                    links.push(get(attributes, "href").or_else(|| get(attributes, "xlink:href")))
-                }
-                // Only an `svg` with an image in it gets past the check for one link.
-                "a" | "base" | "body" | "br" | "div" | "figure" | "head" | "html" | "link"
-                | "main" | "meta" | "p" | "picture" | "script" | "section" | "source" | "span"
-                | "style" | "svg" | "title" => {}
-                _ => other = true,
-            },
-            Node::Text(found) => other |= !found.trim().is_empty(),
-            Node::Reference(entity) => {
-                other |= !unescape(&format!("&{entity};")).trim().is_empty();
-            }
-            Node::End { .. } => {}
-        }
-    })
-    .ok()?;
-    match <[_; 1]>::try_from(links) {
-        Ok([link]) if !other => link.filter(|link| !link.trim().is_empty()),
-        _ => None,
+        Err(error) => Err(BookError::Read { path, name, error }),
     }
 }
 
@@ -242,36 +208,6 @@ pub(super) fn say(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn page(head: &str, body: &str) -> String {
-        format!(
-            "<?xml version=\"1.0\"?><!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\">\
-             <head><title>t</title>{head}</head>\n<body>{body}</body></html>"
-        )
-    }
-
-    #[test]
-    fn only_a_page_with_nothing_but_one_image_is_copied() {
-        let found = |body| only_image(&page("<style>p {}</style>", body));
-        for body in [
-            r#"<div><a href="x"><img src="a.jpg" alt="words"/></a></div>"#,
-            r#"<p>&#160; </p><!-- no --><script>words</script><img src="a.jpg"/>"#,
-            r#"<svg viewBox="0 0 1 1"><title>words</title><image xlink:href="a.jpg"/></svg>"#,
-        ] {
-            assert_eq!(found(body).as_deref(), Some("a.jpg"), "{body}");
-        }
-        for body in [
-            r#"<img src="a.jpg"/><p>overlay text</p>"#,
-            r#"<img src="a.jpg"/>&amp;"#,
-            r#"<img src="a.jpg"/><img src="b.jpg"/>"#,
-            r#"<svg><image href="a.jpg"/><text/></svg>"#,
-            r#"<div style="background-image: url(a.jpg)"></div>"#,
-            r#"<img src=""/>"#,
-            "<img/>",
-        ] {
-            assert_eq!(found(body), None, "{body}");
-        }
-    }
 
     #[test]
     fn most_images_give_the_size_of_a_page() {
