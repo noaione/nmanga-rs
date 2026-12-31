@@ -625,22 +625,41 @@ impl Compute for TabSize {
     }
 }
 
-/// Whether a page ends at the edge of a box.
+/// Whether a page or a column ends at the edge of a box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Break {
     Auto,
+    /// Of what the box is in: columns, or else pages.
     Always,
+    Page,
+    Column,
     Avoid,
+    AvoidPage,
+    AvoidColumn,
 }
 
 impl Break {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
-            "auto" | "column" | "region" | "avoid-column" | "avoid-region" => Some(Self::Auto),
+            "auto" | "region" | "avoid-region" => Some(Self::Auto),
+            "always" => Some(Self::Always),
             // Which side of a spread it would be on is for books on paper.
-            "always" | "all" | "page" | "left" | "right" | "recto" | "verso" => Some(Self::Always),
-            "avoid" | "avoid-page" => Some(Self::Avoid),
+            "all" | "page" | "left" | "right" | "recto" | "verso" => Some(Self::Page),
+            "column" => Some(Self::Column),
+            "avoid" => Some(Self::Avoid),
+            "avoid-page" => Some(Self::AvoidPage),
+            "avoid-column" => Some(Self::AvoidColumn),
             _ => None,
+        }
+    }
+
+    /// What it is for a page, or for a column: only `Auto`, `Always`, or `Avoid`.
+    pub fn of(self, is_column: bool) -> Self {
+        match (self, is_column) {
+            (Self::Page, false) | (Self::Column, true) => Self::Always,
+            (Self::AvoidPage, false) | (Self::AvoidColumn, true) => Self::Avoid,
+            (Self::Always | Self::Avoid, _) => self,
+            _ => Self::Auto,
         }
     }
 }
@@ -1437,7 +1456,14 @@ properties! {
     "align-self" AlignSelf align_self: Option<AlignItems> = None, false;
     "justify-self" JustifySelf justify_self: Option<AlignItems> = None, false;
     "row-gap" RowGap row_gap: Length = ZERO, false;
-    "column-gap" ColumnGap column_gap: Length = ZERO, false;
+    "column-gap" ColumnGap column_gap: Auto = None, false;
+    "column-count" ColumnCount column_count: Option<i32> = None, false;
+    "column-width" ColumnWidth column_width: Auto = None, false;
+    "column-fill" ColumnFill column_fills: bool = false, false;
+    "column-span" ColumnSpan column_span: bool = false, false;
+    "column-rule-width" ColumnRuleWidth column_rule_width: Length = px(3.0), false;
+    "column-rule-style" ColumnRuleStyle column_rule_style: BorderStyle = BorderStyle::None, false;
+    "column-rule-color" ColumnRuleColor column_rule_color: Color = Color::Current, false;
     "grid-template-rows" GridRows grid_rows: Rc<Tracks> = Rc::default(), false;
     "grid-template-columns" GridColumns grid_columns: Rc<Tracks> = Rc::default(), false;
     "grid-template-areas" GridAreas grid_areas: Option<Rc<Areas>> = None, false;
@@ -1488,6 +1514,11 @@ impl Style {
     }
 
     /// The size of the text in pixels.
+    /// Whether what is in the box goes into columns, if it is not a table, `flex` or `grid`.
+    pub fn has_columns(&self) -> bool {
+        self.column_count.is_some() || self.column_width.is_some()
+    }
+
     pub fn em(&self) -> f64 {
         self.font_size.value
     }

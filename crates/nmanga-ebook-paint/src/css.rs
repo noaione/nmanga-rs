@@ -39,10 +39,7 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("backdrop-filter", &["none"]),
     ("background-blend-mode", &["normal"]),
     ("clip", &["auto"]),
-    ("column-count", &["auto", "1"]),
-    ("column-width", &["auto"]),
     ("box-reflect", &["none"]),
-    ("columns", &["auto"]),
     ("empty-cells", &["show"]),
     ("mask", &["none"]),
     ("mask-box-image", &["none"]),
@@ -72,7 +69,17 @@ const PREFIXED: &[&str] = &[
     "box-reflect",
     "box-shadow",
     "box-sizing",
+    "column-break-after",
+    "column-break-before",
+    "column-break-inside",
     "column-count",
+    "column-fill",
+    "column-gap",
+    "column-rule",
+    "column-rule-color",
+    "column-rule-style",
+    "column-rule-width",
+    "column-span",
     "column-width",
     "columns",
     "filter",
@@ -1116,9 +1123,6 @@ impl<'i> DeclarationParser<'i> for Body<'_> {
             _ if name == "grid-gap" => "gap",
             _ if name == "grid-row-gap" => "row-gap",
             _ if name == "grid-column-gap" => "column-gap",
-            _ if name == "page-break-before" => "break-before",
-            _ if name == "page-break-after" => "break-after",
-            _ if name == "page-break-inside" => "break-inside",
             _ => name.as_str(),
         };
         let flowing = flowing(name);
@@ -1219,6 +1223,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
     let is_number = matches!(
         name,
         "font-weight"
+            | "column-count"
             | "order"
             | "orphans"
             | "rotate"
@@ -1396,6 +1401,11 @@ fn longhands(name: &str) -> Vec<String> {
         ]
         .map(str::to_owned)
         .to_vec(),
+        "columns" => vec!["column-width".into(), "column-count".into()],
+        "column-rule" => ["width", "style", "color"]
+            .map(|part| format!("column-rule-{part}"))
+            .to_vec(),
+        _ if let Some((_, of)) = old_break(name) => vec![of.to_owned()],
         _ => boxes::longhands(name)
             .iter()
             .map(|&one| one.to_owned())
@@ -1404,6 +1414,16 @@ fn longhands(name: &str) -> Vec<String> {
 }
 
 /// The properties that a declaration sets, by the names of the longer ones.
+/// An old property that only is about pages or columns, and the one that is for both.
+fn old_break(name: &str) -> Option<(bool, &str)> {
+    let (is_column, name) = match name.strip_prefix("page-") {
+        Some(name) => (false, name),
+        None => (true, name.strip_prefix("column-")?),
+    };
+    let is_break = ["break-before", "break-after", "break-inside"].contains(&name);
+    is_break.then_some((is_column, name))
+}
+
 fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Action)>> {
     let all = longhands(name);
     let names = if all.is_empty() {
@@ -1540,6 +1560,66 @@ fn value(name: &str, input: &mut Parser, base: &str) -> Parsed<Vec<(String, Acti
                 Set::BorderImageRepeat(repeat.unwrap_or([Repeat::Once; 2])),
             ];
             Ok(all.map(one).to_vec())
+        }
+        "columns" => {
+            let (mut width, mut count) = (None, None);
+            while !input.is_exhausted() {
+                // `auto` is for the one that is not there.
+                if input
+                    .try_parse(|input| input.expect_ident_matching("auto"))
+                    .is_ok()
+                {
+                    continue;
+                } else if count.is_none()
+                    && let Ok(found) = input.try_parse(column_count)
+                {
+                    count = Some(found);
+                } else if width.is_none() {
+                    width = Some(not_negative(input)?);
+                } else {
+                    return Err(input.new_error_for_next_token());
+                }
+            }
+            Ok(vec![
+                one(Set::ColumnWidth(width)),
+                one(Set::ColumnCount(count)),
+            ])
+        }
+        "column-rule" => {
+            let (mut wide, mut style, mut shade) = (None, None, None);
+            while !input.is_exhausted() {
+                if wide.is_none()
+                    && let Ok(found) = input.try_parse(border_width)
+                {
+                    wide = Some(found);
+                } else if style.is_none()
+                    && let Ok(found) = input.try_parse(|input| word(input, BorderStyle::parse))
+                {
+                    style = Some(found);
+                } else if shade.is_none() {
+                    shade = Some(color(input)?);
+                } else {
+                    return Err(input.new_error_for_next_token());
+                }
+            }
+            Ok(vec![
+                one(Set::ColumnRuleWidth(wide.unwrap_or(px(3.0)))),
+                one(Set::ColumnRuleStyle(style.unwrap_or(BorderStyle::None))),
+                one(Set::ColumnRuleColor(shade.unwrap_or(Color::Current))),
+            ])
+        }
+        _ if let Some((is_column, of)) = old_break(name) => {
+            let found = word(input, |word| match (word, is_column) {
+                ("always", true) => Some(Break::Column),
+                ("always", false) => Some(Break::Page),
+                ("avoid", true) => Some(Break::AvoidColumn),
+                _ => Break::parse(word),
+            })?;
+            Ok(vec![one(match of {
+                "break-before" => Set::BreakBefore(found),
+                "break-after" => Set::BreakAfter(found),
+                _ => Set::BreakInside(found),
+            })])
         }
         "outline" => {
             let (mut wide, mut style, mut shade, mut auto) = (None, None, None, false);
@@ -2013,6 +2093,21 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "rotate" => Set::Rotate(individual_rotate(input)?),
         "scale" => Set::Scale(individual_scale(input)?),
         "transform-origin" => Set::TransformOrigin(origin(input)?),
+        "column-count" => Set::ColumnCount(auto_or(input, column_count)?),
+        "column-width" => Set::ColumnWidth(auto_or(input, not_negative)?),
+        "column-fill" => Set::ColumnFill(word(input, |word| match word {
+            "auto" => Some(true),
+            "balance" | "balance-all" => Some(false),
+            _ => None,
+        })?),
+        "column-span" => Set::ColumnSpan(word(input, |word| match word {
+            "all" => Some(true),
+            "none" => Some(false),
+            _ => None,
+        })?),
+        "column-rule-width" => Set::ColumnRuleWidth(border_width(input)?),
+        "column-rule-style" => Set::ColumnRuleStyle(word(input, BorderStyle::parse)?),
+        "column-rule-color" => Set::ColumnRuleColor(color(input)?),
         "outline-width" => Set::OutlineWidth(border_width(input)?),
         "outline-style" => Set::OutlineStyle(word(input, |w| match w {
             "auto" => Some(BorderStyle::Solid),
@@ -2623,6 +2718,21 @@ fn spacing(input: &mut Parser) -> Parsed<Length> {
 fn radius(input: &mut Parser) -> Parsed<[Length; 2]> {
     let across = not_negative(input)?;
     Ok([across, input.try_parse(not_negative).unwrap_or(across)])
+}
+
+fn auto_or<T>(input: &mut Parser, read: impl Fn(&mut Parser) -> Parsed<T>) -> Parsed<Option<T>> {
+    let is_auto = input.try_parse(|input| input.expect_ident_matching("auto"));
+    match is_auto {
+        Ok(()) => Ok(None),
+        Err(_) => read(input).map(Some),
+    }
+}
+
+fn column_count(input: &mut Parser) -> Parsed<i32> {
+    match input.expect_integer()? {
+        count if count > 0 => Ok(count),
+        _ => Err(input.new_error_for_next_token()),
+    }
 }
 
 fn border_width(input: &mut Parser) -> Parsed<Length> {

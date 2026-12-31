@@ -395,7 +395,10 @@ impl Painter {
                 (width, height)
             };
             let mut layout = Layout::new(document, &styles, &tables, book, view);
-            let mut page = layout.page()?;
+            let mut page = match inside {
+                Some(_) => layout.column()?,
+                None => layout.page()?,
+            };
             if has_containers && pass < 4 {
                 let mut next = HashMap::new();
                 container_sizes(&page, &mut next);

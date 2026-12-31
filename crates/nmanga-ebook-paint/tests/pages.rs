@@ -397,6 +397,16 @@ fn a_page_says_what_it_cannot_draw() {
             "`vertical-lr` text in a block of `vertical-rl` in <p>",
         ),
         (
+            "div { columns: 2 }",
+            "<div><div>x</div></div>",
+            "columns in columns in <div>",
+        ),
+        (
+            "section { columns: 2 } h1 { column-span: all }",
+            "<section><div><h1>x</h1></div></section>",
+            "`column-span` deeper in columns in <h1>",
+        ),
+        (
             "p { z-index: calc(1 + 2) }",
             "<p/>",
             "`z-index: calc(1 + 2)`",
@@ -4141,4 +4151,183 @@ fn borders_on_each_page_have_room() {
         flow(&huge, &format!("<div>{body}</div>")),
         Err(PaintError::Size(_))
     ));
+}
+
+#[test]
+fn text_goes_into_columns() {
+    // Each `p` is a bar that is 10 pixels high, and the box is 100 wide.
+    let css = |more: &str| {
+        format!(
+            "div {{ column-gap: 20px; {more} }} p {{ margin: 0; height: 10px; background: red; break-inside: avoid }} \
+             .b {{ background: blue }} hr {{ margin: 0; border: 0; height: 10px; background: lime; column-span: all }} \
+             section {{ height: 5px; background: lime }}"
+        )
+    };
+    let bars = |count: usize| "<p/>".repeat(count - 1) + "<p class='b'/>";
+    let after = "<section/>";
+    // The second one gets less if the number is odd, and what is below starts after the higher one.
+    let places = [
+        (5, 25, RED),
+        (45, 5, WHITE),
+        (65, 5, RED),
+        (65, 15, BLUE),
+        (65, 25, WHITE),
+        (5, 32, GREEN),
+    ];
+    for more in [
+        "columns: 2",
+        "column-count: 2",
+        "-webkit-columns: 2",
+        "columns: 40px",
+        "columns: 30px 2",
+    ] {
+        check(
+            &css(more),
+            &format!("<div>{}</div>{after}", bars(5)),
+            &places,
+        );
+    }
+    // A third one does not fit, and with more than there is room for they are narrower.
+    check(
+        &css("columns: 5px 3"),
+        &format!("<div>{}</div>", bars(3)),
+        &[(5, 5, RED), (45, 5, RED), (85, 5, BLUE), (45, 12, WHITE)],
+    );
+    // Without `balance`, the first one is full before the next one starts, and more are on the side.
+    let full = "columns: 60px 2; column-gap: 0; width: 60px; height: 20px; column-fill: auto";
+    check(
+        &css(full),
+        &format!("<div>{}</div>{after}", bars(3)),
+        &[
+            (25, 5, RED),
+            (25, 15, RED),
+            (65, 5, BLUE),
+            (65, 12, WHITE),
+            (25, 22, GREEN),
+        ],
+    );
+    // Something over all of them, and a line between them.
+    let body = format!("<div>{}<hr/>{}</div>{after}", bars(2), bars(4));
+    let places = [
+        (5, 5, RED),
+        (65, 5, BLUE),
+        (50, 5, BLUE),
+        (45, 5, WHITE),
+        (50, 15, GREEN),
+        (5, 35, RED),
+        (65, 35, BLUE),
+        (50, 35, BLUE),
+        (5, 42, GREEN),
+    ];
+    check(
+        &css("columns: 2; column-rule: 4px solid blue"),
+        &body,
+        &places,
+    );
+    // What a book says about where they end.
+    let body = "<div><p/><p style='break-before: column'/><p/><p class='b'/></div>";
+    check(
+        &css("columns: 2"),
+        body,
+        &[(5, 5, RED), (5, 15, WHITE), (65, 15, RED), (65, 25, BLUE)],
+    );
+    let body = "<div><p/><p style='break-after: avoid'/><p/><p class='b'/></div>";
+    check(
+        &css("columns: 2"),
+        body,
+        &[(5, 5, RED), (5, 25, RED), (65, 5, BLUE), (65, 15, WHITE)],
+    );
+    // A box without text is cut anywhere.
+    let body = "<div><p style='height: 60px; break-inside: auto'/></div>";
+    check(
+        &css("columns: 2"),
+        body,
+        &[(5, 28, RED), (65, 28, RED), (5, 32, WHITE), (65, 32, WHITE)],
+    );
+    // From the right to the left, and from the top to the bottom.
+    check(
+        &css("columns: 2; direction: rtl"),
+        &format!("<div>{}</div>", bars(3)),
+        &[(65, 15, RED), (5, 5, BLUE), (5, 15, WHITE)],
+    );
+    let turned = "html { writing-mode: vertical-rl } div { columns: 2; column-gap: 20px; height: 100px } \
+                  p { margin: 0; width: 10px; background: red; break-inside: avoid } .b { background: blue }";
+    check(
+        turned,
+        &format!("<div>{}</div>", bars(3)),
+        &[
+            (95, 5, RED),
+            (85, 5, RED),
+            (95, 65, BLUE),
+            (85, 65, WHITE),
+            (95, 50, WHITE),
+        ],
+    );
+    // An absolute position without a place is where the text is.
+    let body = "<div><p/><p/><b style='position: absolute; width: 5px; height: 5px; background: blue'/><p/></div>";
+    check(
+        &css("columns: 2"),
+        body,
+        &[(5, 15, RED), (62, 2, BLUE), (67, 2, RED)],
+    );
+}
+
+#[test]
+fn columns_go_on_over_pages() {
+    let words = |from: usize, to: usize| {
+        (from..to)
+            .map(|at| format!("<p>w{at}</p>"))
+            .collect::<String>()
+    };
+    let all: Vec<String> = (0..60).map(|at| format!("w{at}")).collect();
+    let look = |css: &str, body: &str| {
+        let pages = flow(css, body).unwrap();
+        // The words are in their order, and each of them is there once.
+        assert_eq!(text(&pages).join(" "), all.join(" "), "{css}");
+        pages
+            .iter()
+            .map(|page| page.words.len())
+            .collect::<Vec<_>>()
+    };
+    let css = "div { columns: 2 }";
+    // 10 lines fit on a page. The last page has as much in one column as in the other.
+    assert_eq!(
+        look(css, &format!("<div>{}</div>", words(0, 60))),
+        [20, 20, 20]
+    );
+    let body = format!(
+        "{}<div>{}</div>{}",
+        words(0, 5),
+        words(5, 50),
+        words(50, 60)
+    );
+    // 5 lines and two columns of 5, then two of 10, then 15 words in 8 lines and 2 below them.
+    assert_eq!(look(css, &body), [15, 20, 17, 8]);
+    // They fill the room that is left also if they would fit on a page of their own.
+    let body = format!(
+        "{}<div>{}</div>{}",
+        words(0, 8),
+        words(8, 24),
+        words(24, 60)
+    );
+    assert_eq!(look(css, &body)[0], 12);
+    // Unless the book wants them to be on one.
+    let whole = "div { columns: 2; break-inside: avoid }";
+    assert_eq!(look(whole, &body)[0], 8);
+    // More than one box with them, where each one starts after the one before.
+    let body: String = (0..6)
+        .map(|at| format!("<div>{}</div>", words(at * 10, at * 10 + 10)))
+        .collect();
+    assert_eq!(look(css, &body), [20, 20, 20]);
+    let body: String = (0..4)
+        .map(|at| format!("<div>{}</div>", words(at * 15, at * 15 + 15)))
+        .collect();
+    assert_eq!(look(css, &body).iter().sum::<usize>(), 60);
+
+    let paged = "div { columns: 2 } p { page-break-before: always }";
+    let error = flow(paged, "<div><p>a</p></div>")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("a new page in columns"), "{error}");
 }

@@ -2,6 +2,7 @@
 //!
 //! All sizes are in CSS pixels, and each place is from the corner of the box around it.
 
+mod columns;
 mod flex;
 mod sticky;
 pub mod table;
@@ -22,6 +23,7 @@ use unicode_bidi::{BidiInfo, Level};
 use crate::css::FontFace;
 use crate::doc::{Document, Kind};
 use crate::font::{Face, Fonts, Glyph, Line, Metrics, Stack, Stand, TextKind};
+use crate::pages::Rooms;
 use crate::paint::BgMap;
 use crate::style::{
     Auto, BasicShape, BgBox, BgImage, BoxDecorationBreak, BoxSizing, Caps, Case, Clear, Color,
@@ -536,6 +538,11 @@ pub struct Layout<'a> {
     flow: (f64, f64),
     /// How many boxes around are laid out again as they are not where they were expected.
     again: usize,
+    /// How much room columns have on their page, which is only known when all is laid out.
+    pub rooms: Rooms,
+    in_columns: bool,
+    /// What [`Self::content`] is for, if not for all children.
+    part: Option<Vec<Child>>,
     /// Temporary style and font-stack overrides active while laying out line 1 of a `::first-line`.
     fl_overrides: Option<FlOverrides>,
 }
@@ -581,8 +588,27 @@ impl<'a> Layout<'a> {
             floats: Vec::new(),
             flow: (0.0, 0.0),
             again: 0,
+            rooms: Rooms::new(),
+            in_columns: false,
+            part: None,
             fl_overrides: None,
         }
+    }
+
+    /// The whole of a document that flows, with columns that fit on its pages.
+    pub fn column(&mut self) -> Result<Fragment, PaintError> {
+        let mut page = self.page()?;
+        // Each time it is right for one more box with columns that is on more than one page.
+        // shortcut: after so many of them, columns can be on the next page that would fit on this one.
+        for _ in 0..50 {
+            let rooms = crate::pages::rooms(&page, page.rect.height, &self.rooms)?;
+            if rooms == self.rooms {
+                break;
+            }
+            self.rooms = rooms;
+            page = self.page()?;
+        }
+        Ok(page)
     }
 
     /// The whole page.
@@ -977,6 +1003,9 @@ impl<'a> Layout<'a> {
     ) -> Result<Placed, PaintError> {
         if self.style(node).is_vertical() != self.vertical {
             return self.turned_block(node, width, height);
+        }
+        if self.in_columns {
+            self.check_in_columns(node)?;
         }
         let (below, margin) = std::mem::take(&mut self.near);
         let style = self.sized(node, (width, height), (0.0, 0.0))?;
@@ -1960,6 +1989,8 @@ impl<'a> Layout<'a> {
         style.clips()
             || node == 0
             || self.name(node) == "fieldset"
+            || style.has_columns()
+            || self.spans(node)
             || self.is_replaced(node)
             || is_table(style.display)
             || style.display.has_boxes()
@@ -2118,6 +2149,14 @@ impl<'a> Layout<'a> {
         if style.display.has_boxes() {
             return self.boxes(node, width, height, edges);
         }
+        let part = self.part.take();
+        if part.is_none() && style.has_columns() {
+            return self.columns(node, width, height, edges);
+        }
+        let children = match part {
+            Some(part) => part,
+            None => self.children(node)?,
+        };
         let (left, top) = (edges.left(), edges.top());
         let mut out = Content {
             empty: true,
@@ -2128,7 +2167,7 @@ impl<'a> Layout<'a> {
             is_lines: true,
             ..Flow::default()
         };
-        for child in self.children(node)? {
+        for child in children {
             match child {
                 Child::Block(child) => {
                     let before = match (out.empty, collapse.0) {
@@ -6363,6 +6402,9 @@ impl<'a> Layout<'a> {
             let (least, most) = self.outside_widths(legend)?;
             widths = (widths.0.max(least), widths.1.max(most));
         }
+        if self.has_columns(node) {
+            widths = self.column_widths(node, widths);
+        }
         self.widths.insert(node, widths);
         Ok(widths)
     }
@@ -6862,6 +6904,7 @@ struct Row<'a> {
 }
 
 /// The space between the outside of a box and what is in it.
+#[derive(Default)]
 struct Edges {
     border: [f64; 4],
     padding: [f64; 4],

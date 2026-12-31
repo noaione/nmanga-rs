@@ -113,7 +113,7 @@ pub fn longhand(name: &str, input: &mut Parser) -> Option<Parsed<Set>> {
         "align-self" => own(input, false).map(Set::AlignSelf),
         "justify-self" => own(input, true).map(Set::JustifySelf),
         "row-gap" => gap(input).map(Set::RowGap),
-        "column-gap" => gap(input).map(Set::ColumnGap),
+        "column-gap" => column_gap(input).map(Set::ColumnGap),
         "grid-template-rows" => tracks(input).map(Set::GridRows),
         "grid-template-columns" => tracks(input).map(Set::GridColumns),
         "grid-template-areas" => areas(input).map(Set::GridAreas),
@@ -167,10 +167,16 @@ pub fn shorthand(name: &str, input: &mut Parser) -> Option<Parsed<Vec<Set>>> {
     Some(match name {
         "flex" => flex(input),
         "flex-flow" => flex_flow(input),
-        "gap" => gap(input).map(|row| {
-            let column = input.try_parse(gap).unwrap_or(row);
-            vec![Set::RowGap(row), Set::ColumnGap(column)]
-        }),
+        "gap" => {
+            let start = input.state();
+            gap(input).and_then(|row| {
+                // One value is for both.
+                if input.is_exhausted() {
+                    input.reset(&start);
+                }
+                Ok(vec![Set::RowGap(row), Set::ColumnGap(column_gap(input)?)])
+            })
+        }
         "place-content" => both(input, content)
             .map(|(align, justify)| vec![Set::AlignContent(align), Set::JustifyContent(justify)]),
         "place-items" => both(input, items)
@@ -290,6 +296,15 @@ fn flex_flow(input: &mut Parser) -> Parsed<Vec<Set>> {
             Set::FlexDirection(way.unwrap_or_default()),
             Set::FlexWrap(wraps.unwrap_or_default()),
         ]),
+    }
+}
+
+/// None is `normal`, which is only something between columns of text.
+fn column_gap(input: &mut Parser) -> Parsed<Auto> {
+    let is_normal = input.try_parse(|input| input.expect_ident_matching("normal"));
+    match is_normal {
+        Ok(()) => Ok(None),
+        Err(_) => not_negative(input).map(Some),
     }
 }
 

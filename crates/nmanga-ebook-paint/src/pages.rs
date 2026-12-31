@@ -1,8 +1,9 @@
-//! Cuts a document that is laid out as one long column into pages.
+//! Cuts a document that is laid out as one long column into pages, and the text of a box into its columns.
 //!
 //! A page ends between two lines or boxes and never in one, so a page is only a part of the column and
 //! nothing has to be laid out again.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::PaintError;
@@ -35,6 +36,8 @@ struct Cut {
     start: f64,
     how: How,
     room: Room,
+    /// Whether the page can also end anywhere between the two, as there is nothing in a box there.
+    open: bool,
 }
 
 /// What the borders and paddings that a box has again on each page need, where one page ends and where the
@@ -82,10 +85,45 @@ pub struct Part {
     next: f64,
     /// What is above `from` and below `to` on the page.
     room: Room,
+    how: How,
+    is_column: bool,
+}
+
+impl Part {
+    /// How far down something of the whole column is on the page.
+    pub fn down(&self, y: f64) -> f64 {
+        y - self.from + self.room.start
+    }
+
+    pub fn has(&self, y: f64) -> bool {
+        y < self.next - TINY
+    }
+}
+
+/// How high the first row of columns can be where a box starts, and those on the pages after that. The key
+/// is the box and how many other parts of it with columns are before that.
+pub type Rooms = HashMap<(usize, usize), (f64, f64)>;
+
+/// The rows of columns in a box, up to something in it that is as wide as all of them.
+struct Rows {
+    key: (usize, usize),
+    top: f64,
+    /// Of the first one.
+    height: f64,
+    count: usize,
+    /// Whether they are as high as they can be, and not as low.
+    fills: bool,
+    /// Whether the book wants all of it on one page.
+    is_whole: bool,
+    room: Room,
 }
 
 #[derive(Default)]
 struct Cuts {
+    is_column: bool,
+    /// The places of what cannot be cut, for columns.
+    things: Vec<(f64, f64)>,
+    rows: Vec<Rows>,
     height: f64,
     all: Vec<Cut>,
     /// Where the last thing ends that cannot be cut, and how many there were.
@@ -109,6 +147,7 @@ struct Cuts {
 
 impl Cuts {
     fn edge(&mut self, found: Break) {
+        let found = found.of(self.is_column);
         self.edge = match (self.edge, found) {
             (Some(Break::Always), _) | (_, Break::Always) => Some(Break::Always),
             (Some(Break::Avoid), _) | (_, Break::Avoid) => Some(Break::Avoid),
@@ -116,25 +155,53 @@ impl Cuts {
         };
     }
 
+    /// What the boxes around need where the page ends now.
+    fn room(&self) -> Room {
+        // Only those that have something on the page before are cut here.
+        let cut = self.clones.iter().filter(|one| self.count > one.0);
+        cut.fold(Room::default(), |all, (_, one)| Room {
+            end: all.end + one.end,
+            start: all.start + one.start,
+        })
+    }
+
+    fn is_whole(&self) -> bool {
+        self.whole.first().is_some_and(|&count| self.count > count)
+    }
+
+    /// The inside of a box from `top` to `bottom` without anything there.
+    fn open(&mut self, top: f64, bottom: f64) {
+        self.all.push(Cut {
+            end: top,
+            start: bottom,
+            how: if self.is_whole() {
+                How::Avoid
+            } else {
+                How::Free
+            },
+            room: self.room(),
+            open: true,
+        });
+        self.end = self.end.max(bottom);
+        self.last = Some(bottom);
+    }
+
     /// Something from `top` to `bottom` that stays on one page.
     fn place(&mut self, top: f64, bottom: f64, few: bool) -> Result<(), PaintError> {
         let start = self.opening.take().unwrap_or(top).min(top);
-        // Only those that have something on the page before are cut here.
-        let cut = self.clones.iter().filter(|one| self.count > one.0);
-        let room = cut.fold(Room::default(), |all, (_, one)| Room {
-            end: all.end + one.end,
-            start: all.start + one.start,
-        });
+        let room = self.room();
+        if self.is_column {
+            self.things.push((top, bottom));
+        }
         if room != Room::default() && room.start + bottom - top + room.end > self.height - 1.0 {
             let what = "the borders on each page of `box-decoration-break` leave no room on a page";
             return Err(PaintError::Size(what.into()));
         }
         if let Some(end) = self.last {
-            let inside = self.whole.first().is_some_and(|&count| self.count > count);
             let how = match self.edge {
                 Some(Break::Always) => How::Forced,
                 Some(Break::Avoid) => How::Avoid,
-                _ if inside => How::Avoid,
+                _ if self.is_whole() => How::Avoid,
                 _ if few => How::Few,
                 _ => How::Free,
             };
@@ -145,6 +212,7 @@ impl Cuts {
                 start,
                 how,
                 room,
+                open: false,
             });
         }
         self.margin = 0.0;
@@ -165,6 +233,9 @@ impl Cuts {
         let bottom = top + fragment.rect.height;
         if fragment.is_float() {
             self.floats.push((top, bottom));
+            if self.is_column {
+                self.things.push((top, bottom));
+            }
             self.end = self.end.max(bottom);
             return Ok(());
         }
@@ -177,20 +248,30 @@ impl Cuts {
                 let what = "a row of a table, `flex` or `grid` is higher than a page";
                 return Err(PaintError::Size(what.into()));
             }
-            if fragment.rect.height > 0.0 {
-                self.place(top, bottom, false)?;
+            match empty(fragment, around).filter(|_| self.is_column) {
+                Some((from, to)) if style.break_inside.of(true) != Break::Avoid => {
+                    self.place(top, top + from, false)?;
+                    self.open(top + from, top + to);
+                    self.last = Some(bottom);
+                    self.end = self.end.max(bottom);
+                }
+                _ if fragment.rect.height > 0.0 => self.place(top, bottom, false)?,
+                _ => {}
             }
             self.edge(style.break_after);
             return Ok(());
         }
 
         // What is turned only looks right as one, so it is only cut if it is higher than a page.
-        let is_whole = style.break_inside == Break::Avoid || style.has_transform();
+        let is_whole =
+            style.break_inside.of(self.is_column) == Break::Avoid || style.has_transform();
         if is_whole {
             self.whole.push(self.count);
         }
         self.clones.push((self.count, Room::of(style, around)));
+        let below = style.border()[2] + style.padding(around)[2];
         let around = inside(fragment, around);
+        self.rows(fragment, top);
         let mut pieces = fragment.pieces.iter().peekable();
         while let Some(piece) = pieces.next() {
             match piece {
@@ -208,12 +289,23 @@ impl Cuts {
                         }
                         let few =
                             |lines: usize, least: i32| lines > 0 && (lines as i64) < least.into();
-                        let few = few(at, style.orphans) || few(lines.len() - at, style.widows);
+                        // Chromium cuts a text that is too short for both of these in columns.
+                        let is_short = self.is_column && at as i64 == i64::from(style.orphans);
+                        let few = few(at, style.orphans)
+                            || few(lines.len() - at, style.widows) && !is_short;
                         self.place(top + above, top + below, at > 0 && few)?;
                     }
                 }
                 _ => {}
             }
+        }
+        // It can say that it is higher than what is in it.
+        let is_high = style.height.is_some() || style.min_height.is_some();
+        if self.is_column
+            && is_high
+            && let Some(last) = self.last.filter(|last| bottom - below > last + TINY)
+        {
+            self.open(last.max(top), bottom - below);
         }
         if is_whole {
             self.whole.pop();
@@ -232,6 +324,63 @@ impl Cuts {
     }
 }
 
+/// The rows of columns in a box, from its first one.
+impl Cuts {
+    fn rows(&mut self, fragment: &Fragment, top: f64) {
+        let Some(node) = fragment.node.filter(|_| fragment.style.has_columns()) else {
+            return;
+        };
+        let mut is_new = true;
+        let from = self.rows.len();
+        for piece in &fragment.pieces {
+            let row = match piece {
+                Piece::Block(child) if is_row(child) => child,
+                Piece::Block(child) if !child.style.is_out() => {
+                    is_new = true;
+                    continue;
+                }
+                _ => continue,
+            };
+            if !std::mem::take(&mut is_new)
+                && let Some(rows) = self.rows.last_mut()
+            {
+                rows.count += 1;
+                continue;
+            }
+            let room = self
+                .clones
+                .iter()
+                .fold(Room::default(), |all, (_, one)| Room {
+                    end: all.end + one.end,
+                    start: all.start + one.start,
+                });
+            self.rows.push(Rows {
+                key: (node, self.rows.len() - from),
+                top: top + row.rect.y,
+                height: row.rect.height,
+                count: 1,
+                fills: fragment.style.column_fills,
+                is_whole: !self.whole.is_empty(),
+                room,
+            });
+        }
+    }
+}
+
+/// Whether this is a row of columns, which is not from the document.
+fn is_row(fragment: &Fragment) -> bool {
+    fragment.node.is_none() && fragment.style.display == Display::Row
+}
+
+/// Where the inside of a box starts and ends that has nothing in it but a height.
+fn empty(fragment: &Fragment, around: f64) -> Option<(f64, f64)> {
+    let (border, padding) = (fragment.style.border(), fragment.style.padding(around));
+    let (top, bottom) = (border[0] + padding[0], border[2] + padding[2]);
+    let end = fragment.rect.height - bottom;
+    let is_empty = fragment.pieces.is_empty() && !fragment.style.has_transform();
+    (is_empty && end > top + TINY).then_some((top, end))
+}
+
 /// Whether a box is not an image, a drawing or something else that only makes sense as one.
 fn can_be_cut(fragment: &Fragment) -> bool {
     let is_part = |piece: &Piece| matches!(piece, Piece::Block(_) | Piece::Line(..));
@@ -240,10 +389,11 @@ fn can_be_cut(fragment: &Fragment) -> bool {
     !is_row && fragment.pieces.iter().any(is_part)
 }
 
-/// The pages of the column in `page`, which has pages of this height.
-pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
+/// Where the column in `page` can be cut for pages of this height, or for columns.
+fn cuts(page: &Fragment, height: f64, is_column: bool) -> Result<Cuts, PaintError> {
     let mut cuts = Cuts {
         height,
+        is_column,
         ..Cuts::default()
     };
     for piece in &page.pieces {
@@ -257,63 +407,253 @@ pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
             cut.how = cut.how.max(How::Through);
         }
     }
+    Ok(cuts)
+}
+
+/// The pages of the column in `page`, which has pages of this height.
+pub fn parts(page: &Fragment, height: f64) -> Result<Vec<Part>, PaintError> {
+    let cuts = cuts(page, height, false)?;
     let parts = split(&cuts, height);
-    // A float is only on the page where it starts.
-    let is_cut = |&(top, bottom): &(f64, f64)| {
-        let part = parts.iter().rfind(|part| part.from <= top + TINY);
-        part.is_some_and(|part| bottom - part.from + part.room.start > height + TINY)
-    };
-    match cuts.floats.iter().any(is_cut) {
+    match cuts.cuts_float(&parts, |_| height) {
         true => Err(PaintError::Size("a `float` does not fit on a page".into())),
         false => Ok(parts),
     }
 }
 
 fn split(cuts: &Cuts, height: f64) -> Vec<Part> {
-    let end = cuts.end;
     let mut parts = Vec::new();
-    let mut from = 0.0;
-    // What the cut before needs at the start of this page.
-    let mut above = 0.0;
-    let mut rest = cuts.all.as_slice();
-    loop {
-        let full = from + height - above;
+    let mut walk = Walk::default();
+    while !walk.is_done {
+        parts.push(cuts.step(&mut walk, height).0);
+    }
+    parts
+}
+
+/// How much room the columns in boxes have on the pages where they start, by where they are now. It is the
+/// same as `old` for those that are fine.
+pub fn rooms(page: &Fragment, height: f64, old: &Rooms) -> Result<Rooms, PaintError> {
+    let cuts = cuts(page, height, false)?;
+    if cuts.rows.is_empty() {
+        return Ok(old.clone());
+    }
+    let parts = split(&cuts, height);
+    let mut rooms = Rooms::new();
+    for rows in &cuts.rows {
+        let rest = height - rows.room.start - rows.room.end;
+        let room = |part: &Part| height - part.down(rows.top) - rows.room.end;
+        let at = parts.iter().rposition(|part| part.from <= rows.top + TINY);
+        let mut at = at.unwrap_or(0);
+        let mut first = room(&parts[at]);
+        // They are on the next page if they did not fit as they were, but maybe some of them do.
+        while !rows.is_whole
+            && at > 0
+            && parts[at - 1].how != How::Forced
+            && room(&parts[at - 1]) > TINY
+        {
+            at -= 1;
+            first = room(&parts[at]);
+        }
+        let fits = rows.count == 1 && rows.height <= first + TINY && !rows.fills;
+        match old.get(&rows.key) {
+            Some(&old) if fits => rooms.insert(rows.key, old),
+            None if fits => None,
+            _ => rooms.insert(rows.key, (first, rest)),
+        };
+    }
+    Ok(rooms)
+}
+
+/// How far a column is cut.
+#[derive(Debug, Clone, Default)]
+pub struct Walk {
+    at: usize,
+    from: f64,
+    /// What the cut before needs at the start of this page.
+    above: f64,
+    pub is_done: bool,
+}
+
+impl Cuts {
+    /// The next page, and how much higher it would have to be for more to be on it.
+    fn step(&self, walk: &mut Walk, height: f64) -> (Part, f64) {
+        let from = walk.from;
+        let full = from + height - walk.above;
         let limit = full + TINY;
+        let rest = &self.all[walk.at..];
         let fits = |cut: &&Cut| cut.end + cut.room.end <= limit;
         let fitting = rest.iter().take_while(fits).count();
         let mut found = rest[..fitting]
             .iter()
             .position(|cut| cut.how == How::Forced);
-        if found.is_none() && end > limit {
+        if found.is_none() && self.end > limit {
             let best = rest[..fitting].iter().map(|cut| cut.how).min();
             found = rest[..fitting]
                 .iter()
                 .rposition(|cut| Some(cut.how) == best && cut.start > from);
+            if found.is_none() && self.is_column {
+                // What does not fit goes out of its column at the bottom.
+                found = rest.iter().position(|cut| cut.start > from);
+            }
         }
-        let (to, next, room) = match found {
+        let is_forced = found.is_some_and(|at| rest[at].how == How::Forced);
+        let mut lack = match rest.get(fitting) {
+            _ if is_forced => f64::INFINITY,
+            Some(cut) => cut.end + cut.room.end - full,
+            None if self.end > limit => self.end - full,
+            None => f64::INFINITY,
+        };
+        let (to, next, room, how) = match found {
             Some(at) => {
                 let cut = rest[at];
-                rest = &rest[at + 1..];
-                (cut.end, cut.start, cut.room)
+                let is_open = cut.open && cut.start + cut.room.end > limit;
+                walk.at += at + usize::from(!is_open);
+                if is_open {
+                    lack = lack.min(1.0);
+                    let to = (full - cut.room.end).max(cut.end).max(from);
+                    (to, to, cut.room, cut.how)
+                } else if cut.open {
+                    (cut.start, cut.start, cut.room, cut.how)
+                } else {
+                    (cut.end, cut.start, cut.room, cut.how)
+                }
             }
-            None if end <= limit => (end.max(full), f64::INFINITY, Room::default()),
+            None if self.end <= limit || self.is_column => {
+                let to = self.end.max(full);
+                (to, f64::INFINITY, Room::default(), How::Free)
+            }
             // A box that is higher than a page and has nothing in it.
-            None => (full, full, Room::default()),
+            None => (full, full, Room::default(), How::Free),
         };
-        let own = Room {
-            end: room.end,
-            start: above,
-        };
-        parts.push(Part {
+        let part = Part {
             from,
             to,
             next,
-            room: own,
-        });
-        if next == f64::INFINITY {
-            return parts;
+            room: Room {
+                end: room.end,
+                start: walk.above,
+            },
+            how,
+            is_column: self.is_column,
+        };
+        walk.is_done = next == f64::INFINITY;
+        (walk.from, walk.above) = (next, room.start);
+        (part, lack)
+    }
+
+    /// Whether a float does not fit in the part where it starts, as it is only there.
+    fn cuts_float(&self, parts: &[Part], height: impl Fn(usize) -> f64) -> bool {
+        self.floats.iter().any(|&(top, bottom)| {
+            let at = parts.iter().rposition(|part| part.from <= top + TINY);
+            at.is_some_and(|at| parts[at].down(bottom) > height(at) + TINY)
+        })
+    }
+}
+
+/// How often the height of columns is changed to find the best one.
+const TRIES: usize = 1000;
+
+/// The text of a box, before it goes into columns.
+pub struct Strip {
+    column: Fragment,
+    cuts: Cuts,
+}
+
+impl Strip {
+    pub fn new(column: Fragment) -> Result<Self, PaintError> {
+        let cuts = cuts(&column, f64::INFINITY, true)?;
+        Ok(Self { column, cuts })
+    }
+
+    /// The next column, if it has this height.
+    pub fn step(&self, walk: &mut Walk, height: f64) -> Part {
+        self.cuts.step(walk, height).0
+    }
+
+    /// How high a column has to be for what is in it.
+    pub fn height(&self, part: &Part) -> f64 {
+        let end = if part.next == f64::INFINITY {
+            self.cuts.end
+        } else {
+            part.to
+        };
+        part.down(end) + part.room.end
+    }
+
+    pub fn cuts_float(&self, parts: &[Part], height: impl Fn(usize) -> f64) -> bool {
+        self.cuts.cuts_float(parts, height)
+    }
+
+    /// What is in a column.
+    pub fn pieces(&self, part: Part) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for piece in &self.column.pieces {
+            if let Piece::Block(root) = piece
+                && let Some(mut found) = cut(root, 0.0, part, self.column.rect.width)
+            {
+                found.rect.y = part.down(found.rect.y);
+                pieces.push(Piece::Block(found));
+            }
         }
-        (from, above) = (next, room.start);
+        pieces
+    }
+
+    /// The lowest height with which what is left fits in this many columns, but not more than `most`.
+    pub fn balanced(&self, walk: &Walk, count: usize, most: f64) -> f64 {
+        let things = self.cuts.things.iter();
+        let things = things.filter(|one| one.0 >= walk.from - TINY);
+        let highest = things.map(|one| one.1 - one.0).fold(0.0, f64::max);
+        let mut height = self.share(walk, count).max(highest).min(most);
+        // The first one that fits, but only as something is cut that should not be.
+        let mut worse = None;
+        // shortcut: this is not the lowest height any more after so many tries. Start closer to it if a book
+        // needs more of them.
+        for _ in 0..TRIES {
+            let mut walk = walk.clone();
+            let (mut least, mut is_bad) = (f64::INFINITY, false);
+            for _ in 0..count {
+                let (part, lack) = self.cuts.step(&mut walk, height);
+                least = least.min(lack);
+                is_bad |= matches!(part.how, How::Avoid | How::Through);
+                if walk.is_done {
+                    break;
+                }
+            }
+            if walk.is_done && !is_bad {
+                return height;
+            }
+            if walk.is_done {
+                worse.get_or_insert(height);
+            }
+            if height >= most || least == f64::INFINITY {
+                break;
+            }
+            height = (height + least).min(most);
+        }
+        worse.unwrap_or(height)
+    }
+
+    /// How high each column would be if a text could be cut anywhere.
+    fn share(&self, walk: &Walk, count: usize) -> f64 {
+        let mut runs = Vec::new();
+        let mut from = walk.from - walk.above;
+        for cut in &self.cuts.all[walk.at..] {
+            if cut.how == How::Forced {
+                runs.push((cut.end + cut.room.end - from, 1.0));
+                from = cut.start - cut.room.start;
+            }
+        }
+        // The margin of the last box is a part of it, but does not have to fit.
+        let end = self.cuts.end.max(self.column.rect.height);
+        runs.push((end - from, 1.0));
+        let share = |run: &(f64, f64)| run.0 / run.1;
+        let highest = |one: &usize, other: &usize, runs: &[(f64, f64)]| {
+            share(&runs[*one]).total_cmp(&share(&runs[*other]))
+        };
+        for _ in runs.len()..count.min(TRIES) {
+            let at = (0..runs.len()).max_by(|one, other| highest(one, other, &runs));
+            runs[at.unwrap_or(0)].1 += 1.0;
+        }
+        runs.iter().map(share).fold(0.0, f64::max)
     }
 }
 
@@ -399,7 +739,8 @@ fn cut(fragment: &Fragment, y: f64, part: Part, around: f64) -> Option<Fragment>
     let is_first = part.from <= 0.0;
     let starts = |top: f64| (is_first || top >= part.from - TINY) && top < part.next - TINY;
     let is_apart = fragment.style.is_out() || fragment.is_float();
-    if is_apart || !can_be_cut(fragment) {
+    let is_open = part.is_column && empty(fragment, around).is_some();
+    if is_apart || !can_be_cut(fragment) && !is_open {
         return starts(top).then(|| fragment.clone());
     }
 

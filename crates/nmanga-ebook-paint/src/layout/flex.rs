@@ -18,7 +18,7 @@ use super::{
 use crate::PaintError;
 use crate::boxes::{Breadth, Part, Track, Tracks};
 use crate::doc::Kind;
-use crate::style::{Auto, BoxSizing, Display, Length, Position, Style, Unit};
+use crate::style::{Auto, BoxSizing, Display, Length, Position, Style, Unit, px};
 
 /// How many of these can be in each other, as each one takes a lot of the stack.
 const MAX_DEEP: usize = 40;
@@ -147,7 +147,7 @@ fn container(calcs: &mut Vec<Length>, style: &Style, edges: &Edges) -> taffy::St
         min_size: sides(limit(style.min_height)),
         max_size: sides(limit(style.max_height)),
         gap: Size {
-            width: length(calcs, style.column_gap),
+            width: length(calcs, style.column_gap.unwrap_or(px(0.0))),
             height: length(calcs, style.row_gap),
         },
         align_content: style.align_content,
