@@ -30,6 +30,7 @@ nmanga-gui = { path = "crates/nmanga-gui" }
 nmanga-image = { path = "crates/nmanga-image" }
 nmanga-infer = { path = "crates/nmanga-infer" }
 nmanga-orchestra = { path = "crates/nmanga-orchestra" }
+nmanga-ocr = { path = "crates/nmanga-ocr" }
 
 ## Command line
 # Arguments

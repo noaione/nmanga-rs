@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use eframe::egui::containers::scroll_area::{DragScroll, ScrollSource};
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
     Align2, Button, Color32, Context, CornerRadius, FontId, Image, Key, Label, Modifiers, Popup,
@@ -56,6 +57,16 @@ pub struct Facts<'a> {
     pub tags: Vec<String>,
 }
 
+/// Where the large page is on the screen, for boxes drawn over it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LargePlace {
+    /// The page itself, in screen points.
+    pub page: Rect,
+    /// What of it is visible.
+    pub viewport: Rect,
+    pub zoomed: bool,
+}
+
 #[derive(Default)]
 pub struct PageGrid {
     pub selection: Selection,
@@ -65,6 +76,10 @@ pub struct PageGrid {
     reveal: Option<usize>,
     /// The pointer is held down since it was on a page.
     is_picking: bool,
+    /// The large page is at its own size instead of fitting.
+    zoomed: bool,
+    place: Option<LargePlace>,
+    page_response: Option<Response>,
 }
 
 impl PageGrid {
@@ -76,10 +91,26 @@ impl PageGrid {
         facts: &dyn Fn(usize) -> Facts<'a>,
         is_blocked: bool,
     ) {
+        self.place = None;
+        self.page_response = None;
         match self.large {
             Some(at) => self.large(ui, at, loaded, facts(at), is_blocked),
             None => self.all(ui, loaded, facts),
         }
+    }
+
+    /// Where the large page was drawn, if one was.
+    pub fn large_place(&self) -> Option<LargePlace> {
+        self.place
+    }
+
+    pub fn large_response(&self) -> Option<&Response> {
+        self.page_response.as_ref()
+    }
+
+    /// The place of the large page that is shown, if one is.
+    pub fn large_page(&self) -> Option<usize> {
+        self.large
     }
 
     fn all<'a>(&mut self, ui: &mut Ui, loaded: &Loaded, facts: &dyn Fn(usize) -> Facts<'a>) {
@@ -164,7 +195,7 @@ impl PageGrid {
             });
     }
 
-    /// One page as large as it fits, with the keys to go on.
+    /// One page as large as it fits, or at its real size, with the keys to go on.
     fn large(
         &mut self,
         ui: &mut Ui,
@@ -184,6 +215,14 @@ impl PageGrid {
             }
             if ui.add_enabled(at < last, Button::new("Next")).clicked() {
                 to = at + 1;
+            }
+            let zoom = if self.zoomed {
+                "Fit page"
+            } else {
+                "Actual size"
+            };
+            if ui.button(zoom).on_hover_text("Z").clicked() {
+                self.zoomed = !self.zoomed;
             }
             ui.add_space(6.0);
             ui.label(look::bold(format!("Page {}", page_label(page))));
@@ -206,33 +245,89 @@ impl PageGrid {
         });
 
         let pixels = ui.pixels_per_point();
-        let room = ui.available_size() - vec2(0.0, 12.0);
-        let (rect, response) = ui.allocate_exact_size(room.max(Vec2::ZERO), Sense::click());
-        response.widget_info(|| {
-            let text = format!("large page {}", page_label(page));
-            WidgetInfo::labeled(Role::Image, ui.is_enabled(), text)
-        });
-        let room = (rect.size() * pixels).floor().max(Vec2::splat(1.0));
+        let room = (ui.available_size() - vec2(0.0, 12.0)).max(Vec2::ZERO);
         loaded.thumbnails.show_first(at..last.min(at + 8) + 1);
         let context = ui.ctx().clone();
-        let picture = [room.x as u32, room.y as u32];
-        match loaded.thumbnails.large(at, picture, &context) {
-            Thumbnail::Ready(texture) => {
-                let size = texture.resolution_vec2();
-                let size = size * (room / size).min_elem() / pixels;
-                // On whole pixels, as it is blurred between them.
-                let from = (rect.center() - size / 2.0).round_to_pixels(pixels);
-                Image::new(texture).paint_at(ui, Rect::from_min_size(from, size));
+        let (page_rect, viewport, response, waiting) = if self.zoomed {
+            let scroll = ScrollArea::both()
+                .id_salt(("large page scroll", at))
+                .auto_shrink(false)
+                .scroll_source(ScrollSource {
+                    scroll_bar: true,
+                    drag: DragScroll::Always,
+                    mouse_wheel: true,
+                });
+            let output = scroll.show(ui, |ui| {
+                let picture = [0u32, 0u32];
+                loaded.thumbnails.large(at, picture, true, &context);
+                let ready = loaded.thumbnails.large_ready(at, true);
+                let thumbnail = loaded.thumbnails.large(at, picture, true, &context);
+                match thumbnail {
+                    Thumbnail::Ready(texture) if ready => {
+                        let size = texture.resolution_vec2();
+                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                        response.widget_info(|| {
+                            let text = format!("large page {}", page_label(page));
+                            WidgetInfo::labeled(Role::Image, ui.is_enabled(), text)
+                        });
+                        Image::new(texture).paint_at(ui, rect);
+                        (rect, response, false)
+                    }
+                    _ => {
+                        let (rect, response) =
+                            ui.allocate_exact_size(room.max(vec2(160.0, 240.0)), Sense::click());
+                        (rect, response, true)
+                    }
+                }
+            });
+            (
+                output.inner.0,
+                output.inner_rect,
+                output.inner.1,
+                output.inner.2,
+            )
+        } else {
+            let (rect, response) = ui.allocate_exact_size(room, Sense::click_and_drag());
+            response.widget_info(|| {
+                let text = format!("large page {}", page_label(page));
+                WidgetInfo::labeled(Role::Image, ui.is_enabled(), text)
+            });
+            let picture = (rect.size() * pixels).floor().max(Vec2::splat(1.0));
+            let picture = [picture.x as u32, picture.y as u32];
+            match loaded.thumbnails.large(at, picture, false, &context) {
+                Thumbnail::Ready(texture) => {
+                    let size = texture.resolution_vec2();
+                    let picture = Vec2::new(picture[0] as f32, picture[1] as f32);
+                    let size = size * (picture / size).min_elem() / pixels;
+                    // On whole pixels, as it is blurred between them.
+                    let from = (rect.center() - size / 2.0).round_to_pixels(pixels);
+                    let page_rect = Rect::from_min_size(from, size);
+                    Image::new(texture).paint_at(ui, page_rect);
+                    (page_rect, rect, response, false)
+                }
+                Thumbnail::Waiting => {
+                    let place = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+                    ui.put(place, Spinner::new().size(28.0));
+                    (rect, rect, response, true)
+                }
+                Thumbnail::Failed => {
+                    let place = Rect::from_center_size(rect.center(), vec2(rect.width(), 28.0));
+                    ui.put(place, Label::new("This page cannot be shown"));
+                    (rect, rect, response, true)
+                }
             }
-            Thumbnail::Waiting => {
-                let place = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
-                ui.put(place, Spinner::new().size(28.0));
-            }
-            Thumbnail::Failed => {
-                let place = Rect::from_center_size(rect.center(), vec2(rect.width(), 28.0));
-                ui.put(place, Label::new("This page cannot be shown"));
-            }
+        };
+        if waiting && self.zoomed {
+            ui.put(
+                Rect::from_center_size(viewport.center(), Vec2::splat(28.0)),
+                Spinner::new().size(28.0),
+            );
         }
+        self.place = Some(LargePlace {
+            page: page_rect,
+            viewport,
+            zoomed: self.zoomed,
+        });
 
         // A field, a menu or a question takes the same keys.
         let is_taken = typed_into(ui).is_some() || Popup::is_any_open(&context) || is_blocked;
@@ -246,10 +341,15 @@ impl PageGrid {
             if pressed(Key::ArrowLeft) || pressed(Key::ArrowUp) {
                 to = at.saturating_sub(1);
             }
+            if pressed(Key::Z) {
+                self.zoomed = !self.zoomed;
+            }
             close |= pressed(Key::Escape) || response.double_clicked();
         }
+        self.page_response = Some(response);
         if to != at {
             self.large = Some(to);
+            self.zoomed = false;
             match extend {
                 true => self.selection.extend_to(to),
                 false => self.selection.only(to),
@@ -257,6 +357,7 @@ impl PageGrid {
         }
         if close {
             (self.large, self.reveal) = (None, Some(to));
+            self.zoomed = false;
         }
     }
 }

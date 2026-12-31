@@ -1,6 +1,7 @@
 //! The view that edits the book file of a release, with the pages of its volumes.
 
 mod facts;
+mod text;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,11 +9,13 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
 use eframe::egui::{
-    Align, Button, CentralPanel, CollapsingHeader, ComboBox, Context, Frame, Id, Label, Layout,
-    Margin, Panel, RichText, ScrollArea, Sense, Spinner, TextEdit, Ui, vec2,
+    Align, Button, CentralPanel, Checkbox, CollapsingHeader, ComboBox, Context, Frame, Id, Key,
+    Label, Layout, Margin, Modifiers, Panel, Popup, Rect, Response, RichText, ScrollArea, Sense,
+    Shape, Spinner, Stroke, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use nmanga_core::chapters::PageRules;
 use nmanga_core::config::{self, Config, Defaults};
+use nmanga_core::contents::{clean_text, clean_title};
 use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 use nmanga_orchestra::check_book;
 use rfd::FileDialog;
@@ -26,7 +29,7 @@ use crate::drops::outline_drop;
 use crate::files::{Next, Now, OpenFile, SAVE, Step};
 use crate::history::{History, Version, typed_into};
 use crate::look::{chapter_color, palette};
-use crate::pages::{Loaded, MARK, PageGrid};
+use crate::pages::{LargePlace, Loaded, MARK, PageGrid};
 use crate::parts::{Level, field, file_name, name_field, named, say_in, steady};
 use crate::state::BookState;
 
@@ -38,6 +41,46 @@ const NAME: f32 = 74.0;
 
 const QUALITIES: [&str; 3] = ["auto", "LQ", "HQ"];
 const BRACKETS: [&str; 3] = ["round", "square", "curly"];
+
+/// The field that was typed into last, so that a click on a box can put text into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    Book(String),
+    Volume {
+        at: usize,
+        key: String,
+    },
+    Chapter {
+        at: usize,
+        row: usize,
+        key: &'static str,
+    },
+    PageName,
+    Table {
+        row: usize,
+        column: TableColumn,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageAction {
+    Read,
+    Fill,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableColumn {
+    Number,
+    Title,
+    Start,
+}
+
+/// Remembers the target only while this field has the focus or was just changed.
+fn remember(last: &mut Option<Target>, response: &eframe::egui::Response, target: Option<Target>) {
+    if response.has_focus() || response.changed() {
+        *last = target;
+    }
+}
 
 /// A book as the file has it.
 #[derive(Clone, Default)]
@@ -69,6 +112,12 @@ pub struct BookView {
     draft: Option<(Id, String)>,
     /// The name for the pages that are selected.
     name: String,
+    /// The PP-OCRv6 reader ONNX file to use for reading text.
+    reader: Option<PathBuf>,
+    /// The lines of the large page and the contents table.
+    text: text::TextState,
+    /// The field that was typed into last.
+    last_field: Option<Target>,
     messages: Vec<(Level, String)>,
 }
 
@@ -91,6 +140,9 @@ impl Default for BookView {
             checked: None,
             draft: None,
             name: String::new(),
+            reader: None,
+            text: text::TextState::default(),
+            last_field: None,
             messages: Vec::new(),
         }
     }
@@ -141,6 +193,8 @@ impl BookView {
         (self.at, self.draft) = (0, None);
         // Another book can have the same folder, but not the same selection.
         self.grid = PageGrid::default();
+        self.text = text::TextState::default();
+        self.last_field = None;
         self.messages.clear();
     }
 
@@ -283,6 +337,8 @@ impl BookView {
         if self.loaded.as_ref().map(|(path, _)| path) != folder.as_ref() {
             self.loaded = None;
             self.grid = PageGrid::default();
+            self.text = text::TextState::default();
+            self.last_field = None;
         }
         if let (Some(folder), None, None) = (folder, &self.loaded, &self.reading) {
             let (sender, told) = channel();
@@ -303,9 +359,101 @@ impl BookView {
         (self.defaults, self.checked) = (defaults, None);
     }
 
+    /// Uses this reader model when text is read next.
+    pub fn use_reader(&mut self, reader: Option<PathBuf>) {
+        if self.reader != reader {
+            self.reader = reader;
+        }
+    }
+
+    /// Puts text from a box into the field that was typed into last, cleaned up.
+    fn paste_text(&mut self, raw: &str) {
+        let Some(target) = self.last_field.clone() else {
+            return;
+        };
+        let title = match &target {
+            Target::Chapter { key, .. } => *key == "title",
+            Target::Volume { key, .. } => key == "title",
+            Target::Book(key) => key == "title",
+            Target::Table { column, .. } => *column == TableColumn::Title,
+            Target::PageName => false,
+        };
+        let cleaned = if title {
+            clean_title(raw)
+        } else {
+            clean_text(raw)
+        };
+        let cleaned = cleaned.trim();
+        if cleaned.is_empty() {
+            return;
+        }
+        match target {
+            Target::Book(key) => facts::set(&mut self.book.0, &key, cleaned, facts::text),
+            Target::Volume { at, key } => {
+                let Some(volume) = facts::volume_mut(&mut self.book.0, at) else {
+                    return;
+                };
+                let read = match key.as_str() {
+                    "number" => facts::volume_number,
+                    "year" | "revision" => facts::number,
+                    _ => facts::text,
+                };
+                facts::set(volume, &key, cleaned, read);
+            }
+            Target::Chapter { at, row, key } => {
+                if at != self.at {
+                    return;
+                }
+                let Some(volume) = facts::volume_mut(&mut self.book.0, at) else {
+                    return;
+                };
+                let Some(chapter) = facts::list_mut(volume, "chapters")
+                    .get_mut(row)
+                    .and_then(Value::as_object_mut)
+                else {
+                    return;
+                };
+                let read = if key == "title" {
+                    facts::text
+                } else {
+                    facts::number
+                };
+                facts::set(chapter, key, cleaned, read);
+            }
+            Target::PageName => self.name = cleaned.to_owned(),
+            Target::Table { row, column } => {
+                let Some(table) = self.text.table.as_mut() else {
+                    return;
+                };
+                let Some(entry) = table.rows.get_mut(row) else {
+                    return;
+                };
+                match column {
+                    TableColumn::Number => {
+                        entry.number = cleaned.to_owned();
+                        entry.notes.clear();
+                    }
+                    TableColumn::Title => {
+                        entry.title = cleaned.to_owned();
+                        entry.notes.clear();
+                    }
+                    TableColumn::Start => {
+                        if let Ok(page) = cleaned.parse::<u32>() {
+                            table.set_start(row, Some(page));
+                            if let Some(entry) = table.rows.get_mut(row) {
+                                entry.notes.clear();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Belongs into every frame, also while another view is shown.
     pub fn update(&mut self, context: &Context) {
         self.follow_pages(context);
+        self.text.update();
         if self.checked.as_ref() != Some(&self.history.key) {
             self.mistakes = match self.book.0.is_empty() {
                 true => Vec::new(),
@@ -421,6 +569,9 @@ impl BookView {
                 for mistake in &self.mistakes {
                     say_in(ui, Level::Error, mistake);
                 }
+                if let Some(error) = &self.text.error {
+                    say_in(ui, Level::Error, error);
+                }
             });
     }
 
@@ -428,8 +579,31 @@ impl BookView {
     fn volumes(&mut self, ui: &mut Ui) {
         ui.heading("Book");
         let book = &mut self.book.0;
-        entry(ui, book, "title", "Title", "needed", facts::text);
-        entry(ui, book, "publisher", "Publisher", "needed", facts::text);
+        let last = &mut self.last_field;
+        entry(
+            ui,
+            book,
+            Entry {
+                key: "title",
+                name: "Title",
+                hint: "needed",
+                value: facts::text,
+                target: Target::Book("title".to_owned()),
+            },
+            last,
+        );
+        entry(
+            ui,
+            book,
+            Entry {
+                key: "publisher",
+                name: "Publisher",
+                hint: "needed",
+                value: facts::text,
+                target: Target::Book("publisher".to_owned()),
+            },
+            last,
+        );
         CollapsingHeader::new("More").show_unindented(ui, |ui| {
             let Defaults {
                 ripper_credit,
@@ -437,8 +611,30 @@ impl BookView {
                 bracket_type,
                 ..
             } = &self.defaults;
-            entry(ui, book, "credit", "Credit", ripper_credit, facts::text);
-            entry(ui, book, "email", "Email", ripper_email, facts::text);
+            entry(
+                ui,
+                book,
+                Entry {
+                    key: "credit",
+                    name: "Credit",
+                    hint: ripper_credit,
+                    value: facts::text,
+                    target: Target::Book("credit".to_owned()),
+                },
+                last,
+            );
+            entry(
+                ui,
+                book,
+                Entry {
+                    key: "email",
+                    name: "Email",
+                    hint: ripper_email,
+                    value: facts::text,
+                    target: Target::Book("email".to_owned()),
+                },
+                last,
+            );
             choice(ui, book, "bracket", "Bracket", &BRACKETS, bracket_type);
         });
         ui.add_space(10.0);
@@ -486,6 +682,8 @@ impl BookView {
             }
             if to != self.at {
                 (self.at, self.draft) = (to, None);
+                self.text = text::TextState::default();
+                self.last_field = None;
             }
         });
     }
@@ -520,21 +718,6 @@ impl BookView {
             .map(|mistake| mistake.map(str::to_owned))
             .collect();
         let series = text_of(self.book.0.get("title"));
-        let Some(volume) = facts::volume_mut(&mut self.book.0, self.at) else {
-            return;
-        };
-        entry(
-            ui,
-            volume,
-            "number",
-            "Number",
-            "such as 1, or 1-2",
-            facts::volume_number,
-        );
-        entry(ui, volume, "folder", "Folder", "needed", facts::text);
-
-        ui.add_space(10.0);
-        ui.heading("Chapters");
         let selected = match &self.loaded {
             Some((_, Ok(loaded))) => {
                 let first = self.grid.selection.picked.first();
@@ -542,7 +725,58 @@ impl BookView {
             }
             _ => None,
         };
-        chapters(ui, volume, &mistakes, selected);
+        let contents_page = self.grid.large_page().and_then(|at| match &self.loaded {
+            Some((_, Ok(loaded))) => loaded.pages.get(at).map(|page| page.page.first),
+            _ => None,
+        });
+        let at = self.at;
+        let last = &mut self.last_field;
+        let table = &mut self.text.table;
+        let Some(volume) = facts::volume_mut(&mut self.book.0, at) else {
+            return;
+        };
+        entry(
+            ui,
+            volume,
+            Entry {
+                key: "number",
+                name: "Number",
+                hint: "such as 1, or 1-2",
+                value: facts::volume_number,
+                target: Target::Volume {
+                    at,
+                    key: "number".to_owned(),
+                },
+            },
+            last,
+        );
+        entry(
+            ui,
+            volume,
+            Entry {
+                key: "folder",
+                name: "Folder",
+                hint: "needed",
+                value: facts::text,
+                target: Target::Volume {
+                    at,
+                    key: "folder".to_owned(),
+                },
+            },
+            last,
+        );
+
+        ui.add_space(10.0);
+        ui.heading("Chapters");
+        let mut used_table = false;
+        if let Some(table) = table.as_mut() {
+            used_table = table_ui(ui, volume, table, last, selected, contents_page);
+        } else {
+            chapters(ui, volume, &mistakes, selected, at, last);
+        }
+        if used_table {
+            *table = None;
+        }
 
         let marks = Marks::new(volume);
         let draft = &mut self.draft;
@@ -551,6 +785,7 @@ impl BookView {
             ui,
             volume,
             draft,
+            last,
             &PageList {
                 key: "spreads",
                 name: "Spreads",
@@ -565,6 +800,7 @@ impl BookView {
             ui,
             volume,
             draft,
+            last,
             &PageList {
                 key: "color_pages",
                 name: "Color pages",
@@ -598,10 +834,29 @@ impl BookView {
 
         ui.add_space(10.0);
         ui.heading("Release");
-        entry(ui, volume, "title", "Title", &series, facts::text);
-        entry(ui, volume, "year", "Year", "this year", facts::number);
-        entry(ui, volume, "revision", "Revision", "1", facts::number);
-        entry(ui, volume, "extra", "Extra", "none", facts::text);
+        let release_fields: [(&str, &str, &str, Read); 4] = [
+            ("title", "Title", series.as_str(), facts::text),
+            ("year", "Year", "this year", facts::number),
+            ("revision", "Revision", "1", facts::number),
+            ("extra", "Extra", "none", facts::text),
+        ];
+        for (key, name, hint, value) in release_fields {
+            entry(
+                ui,
+                volume,
+                Entry {
+                    key,
+                    name,
+                    hint,
+                    value,
+                    target: Target::Volume {
+                        at,
+                        key: key.to_owned(),
+                    },
+                },
+                last,
+            );
+        }
         let publications = MANGA_PUBLICATION_TYPES.map(|kind| kind.name);
         let usual = &self.defaults.release_publication_type;
         choice(
@@ -634,7 +889,11 @@ impl BookView {
 
     /// The pages of the volume, and what can be said of those that are selected.
     fn pages(&mut self, ui: &mut Ui) {
+        self.tag_keys(ui);
         let is_asking = self.file.is_asking();
+        let large_at = self.grid.large_page();
+        let has_lines = large_at.is_some_and(|at| self.text.of_page(at).is_some());
+        let is_reading = self.text.is_reading();
         let Some((_, Ok(loaded))) = &mut self.loaded else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.42);
@@ -665,6 +924,7 @@ impl BookView {
             return;
         }
         ui.add_space(12.0);
+        let mut pending = None;
         ui.horizontal_wrapped(|ui| {
             let has_some = !picked.is_empty();
             let first = picked.first().copied().unwrap_or_default();
@@ -699,10 +959,34 @@ impl BookView {
             let edit = TextEdit::singleline(&mut self.name).desired_width(110.0);
             let response = ui.add(edit.hint_text("Cover"));
             name_field(ui, &response, "page name", &self.name);
+            remember(&mut self.last_field, &response, Some(Target::PageName));
             let name = self.name.trim();
             let can_name = has_some && !name.is_empty();
             if ui.add_enabled(can_name, Button::new("Name")).clicked() {
                 facts::set_name(volume, &picked, name);
+            }
+
+            ui.add_space(6.0);
+            let read = ui.add_enabled(
+                large_at.is_some() && !is_asking && !is_reading,
+                Button::new(if is_reading {
+                    "Reading…"
+                } else {
+                    "Read text"
+                }),
+            );
+            let read = match &self.reader {
+                None => read.on_hover_text("Choose the PP-OCRv6 reader model in Settings first"),
+                Some(_) => read.on_hover_text("Find the text lines on the large page"),
+            };
+            if read.clicked() {
+                pending = Some(PageAction::Read);
+            }
+            let fill = ui
+                .add_enabled(has_lines, Button::new("Fill in chapters"))
+                .on_hover_text("Turn the lines of this page into a table of chapters");
+            if fill.clicked() {
+                pending = Some(PageAction::Fill);
             }
         });
         let marks = Marks::new(volume);
@@ -710,16 +994,404 @@ impl BookView {
         let known: Vec<_> = pages.iter().map(|page| marks.facts(page)).collect();
         let facts = |at: usize| known[at].clone();
         self.grid.show(ui, loaded, &facts, is_asking);
+        let large_at = self.grid.large_page();
+        self.text.leave_page(large_at);
+        let place = self.grid.large_place();
+        let response = self.grid.large_response().cloned();
+        if let (Some(place), Some(response), Some(at)) = (place, response, large_at) {
+            self.overlay(ui, place, &response, at);
+        }
+        match pending {
+            Some(PageAction::Read) => {
+                if let Some(at) = large_at {
+                    let context = ui.ctx().clone();
+                    self.begin_read(at, None, &context);
+                }
+            }
+            Some(PageAction::Fill) => {
+                self.text.fill();
+            }
+            None => {}
+        }
+    }
+
+    /// Reads the lines of the large page, or only a part of it.
+    fn begin_read(&mut self, at: usize, region: Option<[f32; 4]>, context: &Context) {
+        let Some((_, Ok(loaded))) = &self.loaded else {
+            return;
+        };
+        let source = loaded.thumbnails.page_source();
+        let reader = self.reader.clone();
+        self.text.read(at, source, reader, region, context);
+    }
+
+    /// The C, O and S keys, which do what their buttons do for the selected pages.
+    fn tag_keys(&mut self, ui: &Ui) {
+        if self.file.is_asking()
+            || ui.ctx().text_edit_focused()
+            || typed_into(ui).is_some()
+            || Popup::is_any_open(ui.ctx())
+        {
+            return;
+        }
+        let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+        let (chapter, color, spread) = (pressed(Key::C), pressed(Key::O), pressed(Key::S));
+        if !(chapter || color || spread) {
+            return;
+        }
+        let Some((_, Ok(loaded))) = &self.loaded else {
+            return;
+        };
+        let picked: Vec<u32> = self
+            .grid
+            .selection
+            .picked
+            .iter()
+            .filter_map(|&at| loaded.pages.get(at))
+            .flat_map(facts::numbers)
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        let Some(volume) = facts::volume_mut(&mut self.book.0, self.at) else {
+            return;
+        };
+        let marks = Marks::new(volume);
+        let first = picked[0];
+        if chapter && !marks.starts_chapter(first) {
+            facts::start_chapter(volume, first);
+        }
+        if color {
+            let is_color = picked.iter().all(|page| marks.colors.contains(page));
+            facts::set_color(volume, &picked, !is_color);
+        }
+        if spread {
+            let is_spread = marks.has_spread(&picked);
+            if is_spread || (picked.len() > 1 && facts::follow_each_other(&picked)) {
+                facts::set_spread(volume, &picked, !is_spread);
+            }
+        }
+    }
+
+    /// Draws the boxes of the lines over the large page, takes the clicks, and reads a drag.
+    #[cfg(test)]
+    fn set_lines(&mut self, at: usize, size: [u32; 2], lines: Vec<nmanga_core::contents::Line>) {
+        self.text.page = Some(text::PageText { at, size, lines });
+        self.text.table = None;
+        self.text.error = None;
+    }
+
+    fn overlay(&mut self, ui: &mut Ui, place: LargePlace, response: &Response, at: usize) {
+        let Some(page) = self.text.of_page(at).cloned() else {
+            return;
+        };
+        let context = ui.ctx().clone();
+        let painter = ui
+            .painter()
+            .with_clip_rect(place.viewport.intersect(ui.clip_rect()));
+        let hover = response.hover_pos().filter(|pos| place.page.contains(*pos));
+        let mut hovered = None;
+        for (index, line) in page.lines.iter().enumerate() {
+            let points = box_points(line, place.page, page.size);
+            let inside = hover.is_some_and(|pos| point_in_box(pos, line, place.page, page.size));
+            if inside {
+                hovered = Some(index);
+            }
+            let color = match inside {
+                true => palette(ui).accent,
+                false => palette(ui).warning,
+            };
+            painter.add(Shape::closed_line(points.to_vec(), Stroke::new(2.0, color)));
+            if inside {
+                painter.text(
+                    points[0] + vec2(3.0, -16.0),
+                    eframe::egui::Align2::LEFT_BOTTOM,
+                    &line.text,
+                    eframe::egui::FontId::proportional(12.0),
+                    color,
+                );
+            }
+        }
+
+        if response.clicked()
+            && let Some(index) = hovered
+            && let Some(line) = page.lines.get(index)
+        {
+            self.paste_text(&line.text.clone());
+        }
+
+        if !place.zoomed {
+            let pointer = response
+                .interact_pointer_pos()
+                .or_else(|| ui.ctx().pointer_latest_pos());
+            if response.drag_started()
+                && let Some(pos) = pointer
+            {
+                self.text.drag_start = Some([pos.x, pos.y]);
+            }
+            if response.dragged()
+                && let (Some(start), Some(end)) = (self.text.drag_start, pointer)
+            {
+                let rect = Rect::from_two_pos(pos2(start[0], start[1]), end);
+                painter.rect_stroke(
+                    rect.intersect(place.page),
+                    0.0,
+                    Stroke::new(2.0, palette(ui).accent),
+                    eframe::egui::StrokeKind::Inside,
+                );
+            }
+            if response.drag_stopped()
+                && let Some(start) = self.text.drag_start.take()
+                && let Some(end) = pointer
+            {
+                let rect = Rect::from_two_pos(pos2(start[0], start[1]), end).intersect(place.page);
+                if rect.width() > 4.0
+                    && rect.height() > 4.0
+                    && place.page.width() > 0.0
+                    && place.page.height() > 0.0
+                {
+                    let region = [
+                        (rect.min.x - place.page.min.x) / place.page.width(),
+                        (rect.min.y - place.page.min.y) / place.page.height(),
+                        (rect.max.x - place.page.min.x) / place.page.width(),
+                        (rect.max.y - place.page.min.y) / place.page.height(),
+                    ];
+                    self.begin_read(at, Some(region), &context);
+                }
+            }
+        }
     }
 }
 
+fn box_points(
+    line: &nmanga_core::contents::Line,
+    page: Rect,
+    size: [u32; 2],
+) -> [eframe::egui::Pos2; 4] {
+    let center = pos2(
+        page.min.x + line.center[0] * page.width() / size[0] as f32,
+        page.min.y + line.center[1] * page.height() / size[1] as f32,
+    );
+    let half_w = line.size[0] * page.width() / size[0] as f32 / 2.0;
+    let half_h = line.size[1] * page.height() / size[1] as f32 / 2.0;
+    let (sin, cos) = line.angle.sin_cos();
+    let along = Vec2::new(cos, sin);
+    let across = Vec2::new(-sin, cos);
+    [
+        center - along * half_w - across * half_h,
+        center + along * half_w - across * half_h,
+        center + along * half_w + across * half_h,
+        center - along * half_w + across * half_h,
+    ]
+}
+
+fn point_in_box(
+    point: eframe::egui::Pos2,
+    line: &nmanga_core::contents::Line,
+    page: Rect,
+    size: [u32; 2],
+) -> bool {
+    let center = pos2(
+        page.min.x + line.center[0] * page.width() / size[0] as f32,
+        page.min.y + line.center[1] * page.height() / size[1] as f32,
+    );
+    let half_w = line.size[0] * page.width() / size[0] as f32 / 2.0;
+    let half_h = line.size[1] * page.height() / size[1] as f32 / 2.0;
+    let (sin, cos) = line.angle.sin_cos();
+    let delta = point - center;
+    let u = delta.x * cos + delta.y * sin;
+    let v = -delta.x * sin + delta.y * cos;
+    u.abs() <= half_w && v.abs() <= half_h
+}
+
+/// The contents table in place of the chapters. Returns whether it was used in the book.
+fn table_ui(
+    ui: &mut Ui,
+    volume: &mut Object,
+    table: &mut text::Table,
+    last: &mut Option<Target>,
+    selected: Option<u32>,
+    contents_page: Option<u32>,
+) -> bool {
+    let mut pending = Vec::new();
+    let mut used = false;
+    let height = ui.spacing().interact_size.y;
+    let gaps = ui.spacing().item_spacing.x * 4.0;
+    let others = MARK.x + 2.0 * SHORT + MENU + gaps + 28.0;
+    let title = (ui.available_width() - others).max(SHORT);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+        ui.horizontal(|ui| {
+            ui.allocate_exact_size(vec2(28.0, MARK.y), Sense::hover());
+            ui.allocate_exact_size(MARK, Sense::hover());
+            for (heading, width) in [("Chapter", SHORT), ("Title", title), ("First page", SHORT)] {
+                let left = Layout::left_to_right(Align::Center);
+                ui.allocate_ui_with_layout(vec2(width, 16.0), left, |ui| {
+                    ui.set_min_width(width);
+                    ui.label(RichText::new(heading).small().weak());
+                });
+            }
+        });
+        for row_at in 0..table.rows.len() {
+            let row = &mut table.rows[row_at];
+            let notes = row.notes.clone();
+            ui.horizontal(|ui| {
+                ui.allocate_ui(vec2(28.0, height), |ui| {
+                    let checked = row.ticked;
+                    let response = ui.add(Checkbox::without_text(&mut row.ticked));
+                    response.widget_info(|| {
+                        eframe::egui::WidgetInfo::selected(
+                            eframe::egui::Role::CheckBox,
+                            ui.is_enabled(),
+                            checked,
+                            format!("use row {}", row_at + 1),
+                        )
+                    });
+                });
+                let (rect, _) = ui.allocate_exact_size(MARK, Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, chapter_color(row_at));
+
+                let mut number = row.number.clone();
+                let response = ui
+                    .allocate_ui(vec2(SHORT, height), |ui| {
+                        let edit = TextEdit::singleline(&mut number).desired_width(SHORT);
+                        ui.add(edit)
+                    })
+                    .inner;
+                name_field(
+                    ui,
+                    &response,
+                    &format!("chapter of row {}", row_at + 1),
+                    &number,
+                );
+                remember(
+                    last,
+                    &response,
+                    Some(Target::Table {
+                        row: row_at,
+                        column: TableColumn::Number,
+                    }),
+                );
+                if response.changed() {
+                    row.number = number;
+                    row.notes.clear();
+                }
+
+                let mut text_title = row.title.clone();
+                let response = ui
+                    .allocate_ui(vec2(title, height), |ui| {
+                        let edit = TextEdit::singleline(&mut text_title).desired_width(title);
+                        ui.add(edit)
+                    })
+                    .inner;
+                name_field(
+                    ui,
+                    &response,
+                    &format!("title of row {}", row_at + 1),
+                    &text_title,
+                );
+                remember(
+                    last,
+                    &response,
+                    Some(Target::Table {
+                        row: row_at,
+                        column: TableColumn::Title,
+                    }),
+                );
+                if response.changed() {
+                    row.title = text_title;
+                    row.notes.clear();
+                }
+
+                let mut start = row.start.map(|page| page.to_string()).unwrap_or_default();
+                let response = ui
+                    .allocate_ui(vec2(SHORT, height), |ui| {
+                        let edit = TextEdit::singleline(&mut start).desired_width(SHORT);
+                        ui.add(edit)
+                    })
+                    .inner;
+                name_field(
+                    ui,
+                    &response,
+                    &format!("first page of row {}", row_at + 1),
+                    &start,
+                );
+                remember(
+                    last,
+                    &response,
+                    Some(Target::Table {
+                        row: row_at,
+                        column: TableColumn::Start,
+                    }),
+                );
+                if response.changed() {
+                    let page = start.trim().parse::<u32>().ok();
+                    pending.push((row_at, page));
+                    row.notes.clear();
+                }
+
+                ui.menu_button("…", |ui| {
+                    let start = Button::new("Start on the selected page");
+                    if ui.add_enabled(selected.is_some(), start).clicked()
+                        && let Some(page) = selected
+                    {
+                        pending.push((row_at, Some(page)));
+                    }
+                });
+            });
+            for note in &notes {
+                say_in(ui, Level::Warning, note.message());
+            }
+        }
+    });
+    for (row, page) in pending {
+        table.set_start(row, page);
+    }
+    if !table.skipped.is_empty() {
+        ui.weak(format!("Skipped: {}", table.skipped.join(", ")));
+    }
+    if ui.button("Use these").clicked() {
+        let chapters = table.chapters();
+        if chapters.is_empty() {
+            volume.shift_remove("chapters");
+        } else {
+            volume.insert("chapters".to_owned(), chapters.into());
+        }
+        if let Some(page) = contents_page {
+            let marks = Marks::new(volume);
+            let has_name = marks.names.iter().any(|(_, pages)| pages.contains(&page));
+            if !has_name {
+                facts::set_name(volume, &[page], "ToC");
+            }
+        }
+        used = true;
+    }
+    used
+}
+
 /// A line with a name and a field, for the value at `key`.
-fn entry(ui: &mut Ui, object: &mut Object, key: &str, name: &str, hint: &str, value: Read) {
+struct Entry<'a> {
+    key: &'a str,
+    name: &'a str,
+    hint: &'a str,
+    value: Read,
+    target: Target,
+}
+
+fn entry(ui: &mut Ui, object: &mut Object, entry: Entry<'_>, last: &mut Option<Target>) {
+    let Entry {
+        key,
+        name,
+        hint,
+        value,
+        target,
+    } = entry;
     named(ui, NAME, name, |ui| {
         let mut text = text_of(object.get(key));
         let edit = TextEdit::singleline(&mut text).desired_width(f32::INFINITY);
         let response = ui.add(edit.hint_text(hint));
         name_field(ui, &response, name, &text);
+        remember(last, &response, Some(target));
         if response.changed() {
             set(object, key, &text, value);
         }
@@ -768,16 +1440,23 @@ struct PageList {
     read: fn(&str) -> Result<Value, String>,
 }
 
-fn page_list(ui: &mut Ui, volume: &mut Object, draft: &mut Option<(Id, String)>, list: &PageList) {
+fn page_list(
+    ui: &mut Ui,
+    volume: &mut Object,
+    draft: &mut Option<(Id, String)>,
+    last: &mut Option<Target>,
+    list: &PageList,
+) {
     // Its mistake is above other fields.
     let id = ui.scope_id().with(list.key);
-    steady(ui, id, |ui| page_list_fields(ui, volume, draft, list));
+    steady(ui, id, |ui| page_list_fields(ui, volume, draft, last, list));
 }
 
 fn page_list_fields(
     ui: &mut Ui,
     volume: &mut Object,
     draft: &mut Option<(Id, String)>,
+    last: &mut Option<Target>,
     list: &PageList,
 ) {
     let is_set = volume.contains_key(list.key);
@@ -814,6 +1493,7 @@ fn page_list_fields(
     let hint = if is_set { "none" } else { list.hint };
     let response = field(ui, edit.id(id).hint_text(hint), mistake.as_deref());
     name_field(ui, &response, list.name, &text);
+    remember(last, &response, None);
     if response.changed() {
         match text.trim() {
             "" => drop(volume.shift_remove(list.key)),
@@ -835,7 +1515,14 @@ fn page_list_fields(
 }
 
 /// The chapters, with what is wrong with each. `selected` is the first page that is.
-fn chapters(ui: &mut Ui, volume: &mut Object, mistakes: &[Option<String>], selected: Option<u32>) {
+fn chapters(
+    ui: &mut Ui,
+    volume: &mut Object,
+    mistakes: &[Option<String>],
+    selected: Option<u32>,
+    volume_at: usize,
+    last: &mut Option<Target>,
+) {
     if mistakes.is_empty() {
         ui.weak("None yet");
         return;
@@ -877,6 +1564,15 @@ fn chapters(ui: &mut Ui, volume: &mut Object, mistakes: &[Option<String>], selec
                             .allocate_ui(vec2(width, height), |ui| field(ui, edit, mistake))
                             .inner;
                         name_field(ui, &response, &format!("{name} of row {}", at + 1), &text);
+                        remember(
+                            last,
+                            &response,
+                            Some(Target::Chapter {
+                                at: volume_at,
+                                row: at,
+                                key,
+                            }),
+                        );
                         if response.changed() {
                             set(chapter, key, &text, value);
                         }
@@ -1154,5 +1850,149 @@ mod tests {
             assert_eq!(json(&harness), changed);
         }
         assert_eq!(harness.state().messages.len(), 3);
+    }
+    /// Opens the large view of a page by clicking it twice.
+    fn open_large(harness: &mut Window, label: &str) {
+        let place = harness.get_by_label(label).rect().center();
+        for _ in 0..2 {
+            harness.drag_at(place);
+            harness.drop_at(place);
+        }
+        harness.run_steps(5);
+    }
+
+    #[test]
+    fn the_keys_tag_pages_and_z_zooms_the_large_page() {
+        let dir = TempDir::new().unwrap();
+        let folder = volume(
+            &dir,
+            "v01",
+            &["p000.png", "p001.png", "p002.png", "p003.png"],
+        );
+        let mut harness = window();
+        harness
+            .state_mut()
+            .drop_files(std::slice::from_ref(&folder));
+        wait(&mut harness);
+
+        click(&mut harness, "page 000, no chapter");
+        harness.key_press(Key::C);
+        harness.run_steps(3);
+        assert_eq!(json(&harness)["volumes"][0]["chapters"][0]["number"], 1);
+        harness.key_press(Key::O);
+        harness.run_steps(3);
+        assert_eq!(json(&harness)["volumes"][0]["color_pages"], json!([0]));
+        click(&mut harness, "page 001, chapter 1");
+        click_with(&mut harness, "page 002, chapter 1", Modifiers::SHIFT);
+        harness.key_press(Key::S);
+        harness.run_steps(3);
+        assert_eq!(json(&harness)["volumes"][0]["spreads"], json!([[1, 2]]));
+
+        open_large(&mut harness, "page 000, chapter 1, color");
+        harness.get_by_label("large page 000");
+        harness.key_press(Key::Z);
+        harness.run_steps(3);
+        assert!(
+            harness
+                .state()
+                .grid
+                .large_place()
+                .is_some_and(|place| place.zoomed)
+        );
+        click(&mut harness, "Fit page");
+        assert!(
+            !harness
+                .state()
+                .grid
+                .large_place()
+                .is_some_and(|place| place.zoomed)
+        );
+        harness.get_by_label("Actual size");
+    }
+
+    #[test]
+    fn reading_without_a_reader_says_what_is_missing() {
+        let dir = TempDir::new().unwrap();
+        let folder = volume(&dir, "v01", &["p000.png"]);
+        let mut harness = window();
+        harness
+            .state_mut()
+            .drop_files(std::slice::from_ref(&folder));
+        wait(&mut harness);
+        open_large(&mut harness, "page 000, no chapter");
+        click(&mut harness, "Read text");
+        harness.run_steps(3);
+        harness.get_by_label_contains("Choose the PP-OCRv6 reader ONNX file");
+    }
+
+    #[test]
+    fn the_contents_table_corrects_fields_is_used_and_is_taken_back() {
+        let dir = TempDir::new().unwrap();
+        let folder = volume(&dir, "v01", &["p000.png", "p001.png"]);
+        let mut harness = window();
+        harness
+            .state_mut()
+            .drop_files(std::slice::from_ref(&folder));
+        wait(&mut harness);
+        open_large(&mut harness, "page 000, no chapter");
+        let line = |text: &str, x: f32, y: f32, w: f32| nmanga_core::contents::Line {
+            text: text.to_owned(),
+            confidence: 0.99,
+            center: [x, y],
+            size: [w, 4.0],
+            angle: 0.0,
+        };
+        harness.state_mut().set_lines(
+            0,
+            [20, 30],
+            vec![
+                line("Chapter 1", 4.0, 5.0, 8.0),
+                line("First", 10.0, 5.0, 4.0),
+                line("5", 17.0, 5.0, 2.0),
+                line("Chapter 2", 4.0, 15.0, 8.0),
+                line("Title Box", 10.0, 15.0, 6.0),
+                line("12", 17.0, 15.0, 2.0),
+            ],
+        );
+        harness.run_steps(2);
+        click(&mut harness, "Fill in chapters");
+        harness.run_steps(3);
+        let field = harness.get_by_role_and_label(Role::TextInput, "title of row 1");
+        field.focus();
+        harness.run_steps(2);
+        assert_eq!(
+            harness
+                .get_by_role_and_label(Role::TextInput, "title of row 1")
+                .value()
+                .as_deref(),
+            Some("First")
+        );
+        harness.get_by_label("large page 000").click();
+        harness.run_steps(3);
+        assert_eq!(
+            harness
+                .get_by_role_and_label(Role::TextInput, "title of row 1")
+                .value()
+                .as_deref(),
+            Some("Title Box")
+        );
+
+        click(&mut harness, "Use these");
+        harness.run_steps(3);
+        assert_eq!(
+            json(&harness)["volumes"][0]["chapters"],
+            json!([
+                {"number": 1, "title": "Title Box", "start": 0},
+                {"number": 2, "title": "Title Box", "start": 12},
+            ])
+        );
+        assert_eq!(
+            json(&harness)["volumes"][0]["page_names"],
+            json!({"ToC": [0]})
+        );
+        click(&mut harness, "Undo");
+        harness.run_steps(3);
+        assert!(json(&harness)["volumes"][0].get("chapters").is_none());
+        assert!(json(&harness)["volumes"][0].get("page_names").is_none());
     }
 }

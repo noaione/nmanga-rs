@@ -47,6 +47,8 @@ pub struct SettingsState {
     /// Also changed by Ctrl and +.
     pub zoom: f32,
     pub looks_for_updates: bool,
+    /// The PP-OCRv6 reader ONNX file, if the user chose one.
+    pub reader: Option<PathBuf>,
 }
 
 impl Default for SettingsState {
@@ -55,6 +57,7 @@ impl Default for SettingsState {
             theme: Theme::System,
             zoom: 1.0,
             looks_for_updates: true,
+            reader: None,
         }
     }
 }

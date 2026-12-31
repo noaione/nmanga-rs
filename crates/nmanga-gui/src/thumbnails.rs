@@ -59,6 +59,21 @@ struct Shared {
 
 type Made = (usize, Option<ColorImage>);
 
+/// Reads a page in full size, in the background of what shows it.
+#[derive(Clone)]
+pub struct PageSource(Arc<Shared>);
+
+impl PageSource {
+    /// The RGB bytes of the page, and its size.
+    pub fn read(&self, at: usize) -> Result<(Vec<u8>, (u32, u32)), String> {
+        let data = lock(&self.0.source)
+            .read(&self.0.images[at])
+            .map_err(|error| error.to_string())?;
+        let image = codec::open_bytes(data).map_err(|error| error.to_string())?;
+        codec::rgb8(&image).map_err(|error| error.to_string())
+    }
+}
+
 pub enum Thumbnail {
     Waiting,
     Failed,
@@ -69,10 +84,10 @@ pub struct Thumbnails {
     shared: Arc<Shared>,
     made: Receiver<Made>,
     thumbnails: Vec<Thumbnail>,
-    /// The page and the size in pixels of the last large one that was asked for.
-    asked: Option<(usize, [u32; 2])>,
+    /// The page, size and whether it is at real size of the last large one that was asked for.
+    asked: Option<(usize, [u32; 2], bool)>,
     making: Option<Receiver<Option<ColorImage>>>,
-    large: Option<(usize, Thumbnail)>,
+    large: Option<(usize, bool, Thumbnail)>,
 }
 
 fn load(name: String, image: Option<ColorImage>, context: &Context) -> Thumbnail {
@@ -126,40 +141,61 @@ impl Thumbnails {
         self.thumbnails.get(image).unwrap_or(&Thumbnail::Failed)
     }
 
-    /// A page that fills this many pixels. Its thumbnail stands in until that is made.
+    pub fn page_source(&self) -> PageSource {
+        PageSource(self.shared.clone())
+    }
+
+    /// A page that fills this many pixels, or at its real size. Its thumbnail stands in until that
+    /// is made.
     ///
     /// Only one is made at a time, so that going through the pages quickly skips some.
-    pub fn large(&mut self, at: usize, room: [u32; 2], context: &Context) -> &Thumbnail {
-        if let (Some(making), Some((page, _))) = (&self.making, self.asked) {
+    pub fn large(
+        &mut self,
+        at: usize,
+        room: [u32; 2],
+        real: bool,
+        context: &Context,
+    ) -> &Thumbnail {
+        if let (Some(making), Some((page, _, is_real))) = (&self.making, self.asked) {
             match making.try_recv() {
                 Err(TryRecvError::Empty) => {}
                 made => {
                     let image = made.ok().flatten();
-                    self.large = Some((page, load("large page".to_owned(), image, context)));
+                    self.large =
+                        Some((page, is_real, load("large page".to_owned(), image, context)));
                     self.making = None;
                 }
             }
         }
-        if self.making.is_none() && self.asked != Some((at, room)) {
+        if self.making.is_none() && self.asked != Some((at, room, real)) {
             let (sender, receiver) = channel();
             let (shared, context) = (self.shared.clone(), context.clone());
             thread::spawn(move || {
                 let [width, height] = room;
+                let target = match real {
+                    true => ResizeTarget::Multiply(1.0),
+                    false => ResizeTarget::Fit { width, height },
+                };
                 // The window may be gone by now.
-                let _ = sender.send(shared.make(at, ResizeTarget::Fit { width, height }));
+                let _ = sender.send(shared.make(at, target));
                 context.request_repaint();
             });
-            (self.asked, self.making) = (Some((at, room)), Some(receiver));
+            (self.asked, self.making) = (Some((at, room, real)), Some(receiver));
         }
         match &self.large {
-            Some((page, large)) if *page == at => large,
+            Some((page, is_real, large)) if *page == at && *is_real == real => large,
             _ => self.get(at),
         }
     }
 
+    /// Whether the texture of the large page is ready for this mode.
+    pub fn large_ready(&self, at: usize, real: bool) -> bool {
+        matches!(&self.large, Some((page, is_real, Thumbnail::Ready(_))) if *page == at && *is_real == real)
+    }
+
     #[cfg(test)]
     pub fn has_large(&self, at: usize) -> bool {
-        matches!(self.large, Some((page, Thumbnail::Ready(_))) if page == at)
+        matches!(self.large, Some((page, _, Thumbnail::Ready(_))) if page == at)
     }
 
     /// Makes those that are on the screen before the others.

@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use eframe::egui::{
-    Button, CentralPanel, ComboBox, Context, DragValue, Frame, Id, Margin, Response, Role,
-    ScrollArea, TextEdit, ThemePreference, Ui, WidgetInfo,
+    Button, CentralPanel, ComboBox, Context, DragValue, Frame, Id, Margin, Response, RichText,
+    Role, ScrollArea, TextEdit, ThemePreference, Ui, WidgetInfo,
 };
 use nmanga_core::config::{self, Config, Defaults};
 use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 
 use crate::fetch::{Fetch, Host};
-use crate::parts::{Level, field, name_field, named, say_in, show_folder, steady};
+use crate::parts::{Level, field, file_name, name_field, named, say_in, show_folder, steady};
 use crate::state::{REST, SettingsState, Theme};
+use rfd::FileDialog;
 
 /// How wide the names on the left are.
 const NAMES: f32 = 150.0;
@@ -69,6 +70,11 @@ impl SettingsView {
 
     pub fn state(&self) -> SettingsState {
         self.kept.clone()
+    }
+
+    /// The reader model that was chosen, if any.
+    pub fn reader(&self) -> Option<PathBuf> {
+        self.kept.reader.clone()
     }
 
     /// When the tab is opened, as `nmanga config` may have changed the file.
@@ -168,6 +174,9 @@ impl SettingsView {
                     ui.add_space(18.0);
                     ui.heading("Window");
                     self.window(ui);
+                    ui.add_space(18.0);
+                    ui.heading("Text");
+                    self.text(ui);
                     ui.add_space(18.0);
                     ui.heading("Downloads");
                     wish = self.downloads(ui, is_busy);
@@ -271,6 +280,37 @@ impl SettingsView {
                     self.error = Some(format!("cannot open {}: {error}", folder.display()));
                 }
             }
+        });
+    }
+
+    fn text(&mut self, ui: &mut Ui) {
+        named(ui, NAMES, "Reader model", |ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Choose…").clicked() {
+                        let mut dialog = FileDialog::new().add_filter("ONNX model", &["onnx"]);
+                        if let Some(folder) = self.kept.reader.as_deref().and_then(Path::parent) {
+                            dialog = dialog.set_directory(folder);
+                        }
+                        if let Some(path) = dialog.pick_file() {
+                            self.kept.reader = Some(path);
+                        }
+                    }
+                    if self.kept.reader.is_some() && ui.button("Clear").clicked() {
+                        self.kept.reader = None;
+                    }
+                    let shown = self
+                        .kept
+                        .reader
+                        .as_deref()
+                        .map_or_else(|| "Not chosen".to_owned(), file_name);
+                    ui.label(RichText::new(shown).weak());
+                });
+                ui.weak(
+                    "PP-OCRv6 small ONNX file, for reading text from the pages of a book. \
+                     It is not downloaded.",
+                );
+            });
         });
     }
 
