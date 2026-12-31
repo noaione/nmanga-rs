@@ -398,7 +398,7 @@ what is still wrong with it:
 
 #### 5. large, for other kinds of books
 
-1. Text from right to left, such as Arabic and Hebrew. It is refused.
+1. Text from right to left, such as Arabic and Hebrew. **Done** (`unicode-bidi` already in `Cargo.lock` + `harfrust` RTL shaping; supports `direction`, `unicode-bidi`, `dir` attribute, `<bdi>`, `<bdo>`, logical properties, `text-align`/`text-indent`, wrapped inline start/end borders, `::first-line` backgrounds, outside/inside list markers, RTL `table` columns, and RTL `flex`/`grid` via `taffy`).
 2. `<iframe>`, `<object>`, `<embed>` and forms.
 
 #### 6. never
@@ -532,14 +532,16 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 
 ### what it found
 
-Updated on 2026-12-31 after fixing Ubuntu CI (`fonts-noto-cjk` + missing CJK glyphs in `square.ttf`), `viewBox`-only
-SVG backgrounds, mixed `content` images, full `::first-line` shaping/heights/variables/nesting, `initial-letter`
+Updated on 2026-12-31 after adding RTL and bidi layout (reusing `unicode-bidi` already in `Cargo.lock` with `harfrust`
+RTL shaping), on top of the Ubuntu CI fix (`fonts-noto-cjk` + missing CJK glyphs in `square.ttf`), `viewBox`-only SVG
+backgrounds, mixed `content` images, full `::first-line` shaping/heights/variables/nesting, `initial-letter`
 raise/sink/indent, `drop-fl` color override, sliced inline backgrounds, inline `position: relative` containing blocks
 for `absolute` children, `bi2` split-inline relative offsets, static `font-stretch` matching, `pwid` spacing trim,
 `outline: auto` focus ring, `<details><summary>` disclosure triangle, `petite-caps` fallback to `smcp`, `::marker`
-height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 229 pages, **170** match Chrome Headless
-Shell 147 (up from 150 of 229, and 97 of 217 originally), **0** hang, **0** crash, and **1** is refused (`wm-table`).
-All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly refused).
+height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 253 pages, **191** match Chrome Headless
+Shell 147 (170 of the previous 229, plus 21 of 24 new RTL/bidi pages; up from 150 of 229 and 97 of 217 originally),
+**0** hang, **0** crash, and **1** is refused (`wm-table`). All 29 `extreme` pages pass without hanging or crashing
+(28 drawn, `tile-tiny` cleanly refused).
 
 #### fixed
 
@@ -572,6 +574,15 @@ All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` c
   `margin-top`, clears inherited `text-indent` on `::first-letter`, and consumes `text-indent` once it moves an
   `initial-letter` float (`drop-ind` 0 px; Chrome 147 double-indents `il-ind` by `2em`); static `font-stretch` families
   (`ff-stretch` 0 px).
+- **RTL and bidi:** `direction` / `unicode-bidi` CSS properties, HTML `dir="ltr"|"rtl"|"auto"`, `<bdi>` (`isolate`),
+  `<bdo>` (`bidi-override` / `isolate-override`), `harfrust` RTL shaping with Arabic joining/harakat, Hebrew niqqud,
+  bracket mirroring, `<br>` preserving open overrides, UAX #9 Rule L1/L2 visual line reordering, logical properties
+  flipped in RTL, `text-align` / `text-indent` / `::first-line` backgrounds anchored on the right, wrapped inline
+  start/end edges flipped per element direction, logical word text order in `Piece::Text::words`, outside/inside list
+  markers, RTL `table` column reversal, and RTL `flex`/`grid` via `taffy`. Of 24 RTL/bidi pages, **21** match Chrome
+  147 at `0 px / 0 words` (`rtl-ar`, `rtl-he`, `rtl-mixed`, `ltr-mixed`, `rtl-parens`, `rtl-bdo`, `rtl-bdi`,
+  `rtl-auto`, `rtl-wrap`, `rtl-align`, `rtl-logical`, `rtl-inline`, `rtl-wrap-span`, `rtl-flex`, `rtl-br`,
+  `rtl-float`, `rtl-nest`, `rtl-justify`, `rtl-table`, plus `rtl-ol-out` and `rtl-harakat` at `0 px`).
 - **Text, inlines, and chrome:** `box-decoration-break: clone` reserves leading/trailing edges and wrap width (`clone`,
   `vclone`); `position: relative` and `vertical-align` shift open multi-line inline backgrounds (`breaks/relative`);
   wrapped inline backgrounds slice horizontally across lines (`bg-inline` 17 px / 0 words); `position: relative` inline
@@ -596,6 +607,7 @@ All 29 `extreme` pages pass without hanging or crashing (28 drawn, `tile-tiny` c
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
 | `rel-inline` is off by +8.9 px (Chrome 147 anchors `right: 0` to `b`'s unshifted line-1 end instead of its `left: 10px`-shifted padding box), `sh-inline` has a 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
 | `box-shadow` clipping across cut edges on page breaks (`shadow`, `vertical-novel`). | `shadow`, `vertical-novel` |
+| `rtl-first-line` background height differs by 1–2 device px (< 0.7 CSS px) on Geeza Pro (`x` bounds match identically), `rtl-list` outside bullet is ~0.96 CSS px off, `rtl-underline` has 12 px diff, and `rtl-harakat` / `rtl-ol-out` report `+4.0` / `+1.0` vertical box offsets at 0 diff px. | `rtl-first-line`, `rtl-list`, `rtl-underline`, `rtl-harakat`, `rtl-ol-out` |
 | `<details>` default `"Details"` label (intentionally omitted per `closed_details_hides_its_content`), `balance` (751 px; UA-defined), `shape-inset` (490 px), and `wm-table` (vertical `display: table-cell` still refused per `a_page_says_what_it_cannot_draw`). | `details`, `balance`, `shape-inset`, `wm-table` |
 
 ## open questions
