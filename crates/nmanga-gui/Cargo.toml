@@ -23,6 +23,7 @@ eframe.workspace = true
 egui-scale.workspace = true
 egui-snarl.workspace = true
 nmanga-core.workspace = true
+nmanga-ebook.workspace = true
 nmanga-image.workspace = true
 nmanga-infer = { workspace = true, optional = true }
 nmanga-orchestra.workspace = true
@@ -30,6 +31,7 @@ nmanga-ocr.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
@@ -37,4 +39,4 @@ objc2-app-kit.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true
-tempfile.workspace = true
+zip.workspace = true

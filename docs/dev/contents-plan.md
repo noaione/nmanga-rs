@@ -285,5 +285,4 @@ built; see [optimized runtime](#optimized-runtime).
 - Two pages next to each other, comparing versions, levels or anything else that changes or checks an image
 - Finding the contents page without the user
 - Vertical text and Korean
-- PDF and EPUB volumes, as the Book tab does not show their pages
 - Downloading the reader

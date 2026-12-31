@@ -13,6 +13,7 @@ mod ocr;
 mod pages;
 mod parts;
 mod plan;
+mod render;
 mod settings;
 mod split;
 mod state;

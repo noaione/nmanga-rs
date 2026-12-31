@@ -24,6 +24,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Settings has a Text section to choose or drop the PP-OCRv6 reader model file. It is not
   downloaded, is loaded once when chosen, and is kept loaded for reading text until another is
   chosen.
+- The Book tab shows the pages of PDF and EPUB volumes, drawn into a temporary folder, so their
+  pages can be viewed large and read for chapters like those of an image volume.
 
 - `epub render` draws the pages without a browser, with all text, SVG and the fonts of the book, also if they
   are scrambled. It knows fixed pages, rolls and novels, with tables and text around images and large

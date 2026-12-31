@@ -141,6 +141,8 @@ A page is on its own here, so nodes that need all pages do less than in a run:
 
 1. Drop the folders of the volumes on the tab, or choose "Add folders…". "Add files…" is for archives, PDFs
    and EPUBs. The number of a volume comes from the end of its name, such as `v01`, and can be changed.
+   A PDF or an EPUB is drawn into a temporary folder and shown like a folder of images; its file is
+   not changed.
 2. Fill in the title and the publisher.
 3. Select pages and say what they are, with the buttons above them. They are selected as in
    [Manual split](#splitting-a-volume), also in the large view.
@@ -186,8 +188,8 @@ others that a volume can have. A field that is empty shows what is taken instead
 there are none, and "Reset" leaves them out again.
 
 Mistakes are listed below the pages, and a book can be saved with them. The pages need a number in their
-name, such as `p004`, as for the workflow. Those of a PDF or an EPUB are not shown, so their numbers have to be
-typed.
+name, such as `p004`, as for the workflow. The drawn pages of a PDF or an EPUB are numbered in their
+order, so their numbers can be used in the same way.
 
 A folder is written as seen from the book file, if it is inside of the folder of that file. "Save as…" to
 another folder changes them to fit.

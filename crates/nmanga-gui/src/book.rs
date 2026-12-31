@@ -149,13 +149,6 @@ impl Default for BookView {
 }
 
 fn read_pages(path: &Path, context: &Context) -> Result<Loaded, String> {
-    let extension = path.extension().unwrap_or_default().to_string_lossy();
-    if matches!(&*extension.to_ascii_lowercase(), "pdf" | "epub") {
-        return Err(format!(
-            "The pages of {} cannot be shown here, so type their numbers on the right",
-            file_name(path)
-        ));
-    }
     Loaded::read(path, PageRules::default(), context)
 }
 
@@ -1804,6 +1797,57 @@ mod tests {
         assert!(harness.state().is_changed());
     }
 
+    fn minimal_pdf() -> Vec<u8> {
+        let objects: [(&str, &[u8]); 4] = [
+            ("1", b"<< /Type /Catalog /Pages 2 0 R >>"),
+            ("2", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (
+                "3",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 30] /Contents 4 0 R >>",
+            ),
+            ("4", b"<< /Length 0 >>\nstream\n\nendstream"),
+        ];
+        let mut data = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        for (number, body) in objects {
+            offsets.push(data.len());
+            data.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            data.extend_from_slice(body);
+            data.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = data.len();
+        data.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets.iter().skip(1) {
+            data.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        data.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        data
+    }
+
+    #[test]
+    fn a_pdf_volume_shows_its_pages() {
+        let dir = TempDir::new().unwrap();
+        let pdf = dir.path().join("v01.pdf");
+        fs::write(&pdf, minimal_pdf()).unwrap();
+        let path = dir.path().join("book.json");
+        let book = json!({"volumes": [{"number": 1, "folder": "v01.pdf"}]});
+        fs::write(&path, book.to_string()).unwrap();
+        let mut harness = window();
+        harness.state_mut().open(path);
+        wait(&mut harness);
+        let loaded = harness.state().loaded.as_ref().unwrap().1.as_ref().unwrap();
+        assert_eq!(loaded.pages.len(), 1);
+        assert_eq!(loaded.pages[0].page.first, 1);
+    }
+
     #[test]
     fn a_list_is_typed_and_mistakes_are_told() {
         let dir = TempDir::new().unwrap();
@@ -1817,7 +1861,7 @@ mod tests {
         let mut harness = window();
         harness.state_mut().open(path);
         wait(&mut harness);
-        harness.get_by_label_contains("cannot be shown here");
+        harness.get_by_label_contains("cannot read");
         // What it does not know stays, and is told.
         assert_eq!(json(&harness), book);
         assert!(harness.state().mistakes[0].contains("`more`"));

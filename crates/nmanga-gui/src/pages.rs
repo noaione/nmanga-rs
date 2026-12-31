@@ -14,6 +14,7 @@ use nmanga_core::chapters::{PageRules, SourcePage, collect_source_pages};
 use crate::history::typed_into;
 use crate::look::{self, chapter_color, palette};
 use crate::plan::{Selection, count, page_label};
+use crate::render;
 use crate::thumbnails::{Thumbnail, Thumbnails};
 
 /// Pages in the grid are at least this wide, and wider to fill the line.
@@ -33,17 +34,26 @@ pub struct Loaded {
     /// How the numbers of these pages were read. A split has to do the same.
     pub rules: PageRules,
     pub thumbnails: Thumbnails,
+    /// The pages that were made from a PDF or EPUB, removed when this loading ends.
+    _rendered: Option<tempfile::TempDir>,
 }
 
 impl Loaded {
-    /// Reads a folder or an archive, which can take a while.
+    /// Reads a folder or an archive, or draws the pages of a PDF or EPUB, which can take a while.
     pub fn read(path: &Path, rules: PageRules, context: &Context) -> Result<Self, String> {
-        let pages = collect_source_pages(path, &rules).map_err(|error| error.to_string())?;
-        let thumbnails = Thumbnails::start(path, context).map_err(|error| error.to_string())?;
+        let (source, rendered) = if render::is_rendered(path) {
+            let (folder, pages) = render::render_volume(path)?;
+            (pages, Some(folder))
+        } else {
+            (path.to_path_buf(), None)
+        };
+        let pages = collect_source_pages(&source, &rules).map_err(|error| error.to_string())?;
+        let thumbnails = Thumbnails::start(&source, context).map_err(|error| error.to_string())?;
         Ok(Self {
             pages,
             rules,
             thumbnails,
+            _rendered: rendered,
         })
     }
 }
