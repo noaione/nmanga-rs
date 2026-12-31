@@ -87,9 +87,14 @@ trusted cannot reach anything else, and a test does not need an EPUB.
 
 - In: the document, a way to read the other files of the book, the size of the page, and the fonts to use for those
   that are missing.
-- Out: the pages, and what could not be drawn.
+- In: something that opens and resizes images, as the traits `Images` and `Picture`. The crate has no image library, so
+  another project can use it with its own.
+- Out: the pages, and what could not be drawn. A page has the image that is under all of it, if there is one, and the
+  pixels on top of that. `Pixels::flat` makes both one.
 
 `nmanga-ebook` keeps reading the package and its order of pages, copying pages that are only an image, and saving.
+All that another project needs is in `examples/library/mod.rs`, which the tests use too.
+
 An example in the crate, `cargo run -p nmanga-ebook-paint --example draw -- folder page.xhtml`, draws pages of a book
 that is unpacked, and says where each word is.
 
@@ -113,7 +118,7 @@ It works in five steps, and each can be tested without the next one:
 | layout | our own | |
 | places in `flex` and `grid` | `taffy`, MIT | no |
 | painting | `vello_cpu` and `kurbo` | yes, from `hayro` |
-| images | `nmanga-image` | yes |
+| images | whatever the caller has, `nmanga-image` for `nmanga-ebook` | yes |
 | WOFF and WOFF2 | `wuff`, MIT | no |
 | shapes and text of SVG | `usvg`, painted by our own | no |
 | `data:` links | `data-url` | no |
@@ -326,19 +331,37 @@ memory is that of all processes added up:
 
 | | browser | nmanga |
 | --- | --- | --- |
-| Sora & Haena!, 211 pages, 190 drawn | 13.9 s, 860 MB | 8.3 s, 416 MB |
+| Sora & Haena!, 211 pages, 193 drawn | 13.9 s, 860 MB | 8.3 s, 416 MB |
 | 月刊Gファンタジー, 585 pages, 1 drawn | 2.9 s, 348 MB | 2.2 s, 110 MB |
 | 東京エイリアンズ 12, 253 pages, 1 drawn | 1.7 s, 343 MB | 1.4 s, 93 MB |
-| size of the pages of Sora & Haena! | 447 MB | 447 MB |
 | what it needs next to nmanga | 206 MB | nothing |
 
-The size is that of the art, which both keep as it is. On the 48 drawn pages of Sora & Haena! that were compared, at
-most 0.5% of the pixels are different, all on the edges of letters on the one that was looked at. Most of the time that
-is left goes into compressing the PNGs.
+On the 48 drawn pages of Sora & Haena! that were compared, at most 0.5% of the pixels are different, all on the edges
+of letters on the one that was looked at. Manga that only have images are copied by both, in the same time. Novels
+cannot be compared, as the browser way makes their text white pages.
 
-Manga that only have images are copied by both, in the same time. Novels cannot be compared, as the browser way makes
-their text white pages. Ours draws each of the 12 in the sandbox in 1.7 to 4.1 seconds with 227 to 412 MB, as 276 to 582
-pages that are 82 to 102 MB.
+#### faster and with less memory
+
+After that our own way got faster on the same day, so these are two builds of nmanga. The memory is the peak footprint:
+
+| | time | time of all cores | memory | size of the pages |
+| --- | --- | --- | --- | --- |
+| Sora & Haena! | 8.4 to 5.6 s | 27.4 to 17.3 s | 433 to 319 MB | 447 to 445 MB |
+| 超かぐや姫, 522 pages | 4.5 to 2.0 s | 15.2 to 6.8 s | 453 to 289 MB | 101 to 93 MB |
+| 灯台 8, 582 pages | 4.3 to 2.2 s | 12.4 to 5.8 s | 296 to 173 MB | 102 to 94 MB |
+| Cosmic Princess Kaguya, 376 pages | 2.8 to 1.6 s | 8.1 to 4.3 s | 329 to 224 MB | 101 to 97 MB |
+
+Of the 5,172 pages of the 14 books that have something to draw, 4 have one pixel that is a shade off, and all others
+have the same pixels. What helped:
+
+- A page is put together in the memory that it was drawn in, and the next page is drawn in that again. There were up to
+  eight copies of each page before.
+- `libdeflate` compresses the PNGs. Text gets smaller without a filter, and art with the one called Paeth, so a page is
+  looked at for which of them it is. A lower level for art would take a fifth less time, for files that are 1% larger.
+- The images of a chapter are only decoded while they are drawn.
+- A file with more than one font is only read once, and the pages of a chapter are only counted once.
+
+Two thirds of the time for art still goes into compressing. Much of the memory is what the allocator keeps.
 
 ### later
 
