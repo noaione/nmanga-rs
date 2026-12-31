@@ -3439,3 +3439,102 @@ fn rtl_and_bidi_layout_works() {
         "expected pre-wrap RTL line to stay within width 45: {aaaa:?}"
     );
 }
+
+#[test]
+fn individual_transforms_gradients_lists_and_effects_work() {
+    // Individual `translate`, `rotate`, `scale` properties render without error and move pixels.
+    let img = draw(
+        "body { margin: 0 } div { width: 20px; height: 20px; background: red; translate: 30px 10px; rotate: 15deg; scale: 1.5 }",
+        "<div/>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (w, _h)) = codec::rgb8(&img).unwrap();
+    let is_red = |x: usize, y: usize| {
+        let at = (y * w as usize + x) * 3;
+        pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50
+    };
+    assert!(
+        is_red(40, 20) && !is_red(2, 2),
+        "individual transforms moved box"
+    );
+
+    // Radial, repeating-linear, repeating-radial, conic, and vertical gradients all draw.
+    for (css, body) in [
+        (
+            "div { width: 40px; height: 40px; background: radial-gradient(red, blue) }",
+            "<div/>",
+        ),
+        (
+            "div { width: 40px; height: 40px; background: repeating-linear-gradient(45deg, red 0, red 5px, blue 5px, blue 10px) }",
+            "<div/>",
+        ),
+        (
+            "div { width: 40px; height: 40px; background: repeating-radial-gradient(circle, red 0, red 5px, blue 5px, blue 10px) }",
+            "<div/>",
+        ),
+        (
+            "div { width: 40px; height: 40px; background: conic-gradient(red, yellow, lime, blue, red) }",
+            "<div/>",
+        ),
+        (
+            "body { writing-mode: vertical-rl } div { width: 40px; height: 40px; background: linear-gradient(90deg, red, blue) }",
+            "<div/>",
+        ),
+    ] {
+        assert!(draw(css, body).unwrap().image().is_ok(), "{css}");
+    }
+
+    // String markers and CJK/disclosure counter styles draw; unsupported filters refuse.
+    assert!(draw("ul { list-style-type: '-> ' }", "<ul><li>x</li></ul>").is_ok());
+    assert!(
+        draw(
+            "ol { list-style-type: cjk-ideographic }",
+            "<ol><li>x</li></ol>"
+        )
+        .is_ok()
+    );
+    assert!(
+        draw(
+            "ul { list-style-type: disclosure-closed }",
+            "<ul><li>x</li></ul>"
+        )
+        .is_ok()
+    );
+    assert!(
+        draw(
+            "ul { list-style-type: disclosure-open }",
+            "<ul><li>x</li></ul>"
+        )
+        .is_ok()
+    );
+
+    // `clip-path`, `mix-blend-mode`, and supported `filter` operations draw; unsupported filters refuse.
+    let img = draw(
+        "body { margin: 0 } div { width: 40px; height: 40px; background: red; clip-path: circle(15px at 20px 20px) }",
+        "<div/>",
+    )
+    .unwrap()
+    .image()
+    .unwrap();
+    let (pixels, (w, _h)) = codec::rgb8(&img).unwrap();
+    let is_red = |x: usize, y: usize| {
+        let at = (y * w as usize + x) * 3;
+        pixels[at] > 200 && pixels[at + 1] < 50 && pixels[at + 2] < 50
+    };
+    assert!(
+        is_red(20, 20) && !is_red(1, 1),
+        "clip-path circle clips corner"
+    );
+
+    assert!(
+        draw(
+            "div { width: 30px; height: 30px; background: red; mix-blend-mode: multiply }",
+            "<div/>"
+        )
+        .is_ok()
+    );
+    assert!(draw("div { width: 30px; height: 30px; background: red; filter: blur(2px) drop-shadow(3px 3px 2px blue) opacity(80%) }", "<div/>").is_ok());
+    assert!(draw("div { filter: grayscale(1) }", "<div/>").is_err());
+}

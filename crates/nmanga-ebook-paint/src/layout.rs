@@ -7349,3 +7349,19 @@ fn transformed(text: &str, how: Case) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+
+    #[test]
+    fn extra_list_counters_format() {
+        assert_eq!(counted(1, ListStyle::ArabicIndic), "١");
+        assert_eq!(counted(2, ListStyle::Persian), "۲");
+        assert_eq!(counted(15, ListStyle::Hebrew), "טו");
+        assert_eq!(counted(16, ListStyle::Hebrew), "טז");
+        assert_eq!(counted(100, ListStyle::Armenian), "Ճ");
+        assert_eq!(counted(1, ListStyle::Georgian), "ა");
+        assert_eq!(counted(3, ListStyle::CjkIdeographic), "三");
+    }
+}
