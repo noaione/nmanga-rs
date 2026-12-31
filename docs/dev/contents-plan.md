@@ -64,17 +64,24 @@ struct Entry {
 - 1x1 convolutions and `MatMul` use `matrixmultiply`, with single-batch work split across output
   columns and batches spread across threads. Larger elementwise and unary work, softmax rows and
   resizing rows run in parallel.
-- The reader reads lines of similar width together, up to 8 in one run of the model, padded to the
-  widest line of the batch.
-- The five nodes of each GELU (div, erf, add, mul, mul) are fused into one pass. `exp`, `erf` and
-  `sigmoid` use a small in-crate approximation instead of the system math library, `Pow` with a
-  scalar 2, 3 or 0.5 is a multiply or a square root, `ReduceMean` over the last axis or the whole
-  plane of a four dimensional tensor averages each chunk in parallel, and two dimensional
-  convolutions of a batch are done as an im2col matrix product. A broadcast where one operand
-  repeats a block, such as a channel gate, copies over contiguous chunks.
+- The reader reads lines of similar width together, up to 4 in one run of the model, padded to the
+  widest line of the batch. Four keeps the wide output rows small enough in memory while staying
+  fast.
+- The five nodes of each GELU (div, erf, add, mul, mul) are fused into one pass, and the last
+  linear, its bias and the softmax are fused into `LinearSoftmax`, which does the product, bias and
+  softmax per class row without three very wide tensors. A bias that follows a convolution or a
+  transposed convolution is put into its bias input. Unary operators such as `Relu`, `Sigmoid`,
+  `Erf` and `Softmax` work in place when their input is not needed again.
+- `exp`, `erf` and `sigmoid` use a small in-crate approximation instead of the system math
+  library, `Pow` with a scalar 2, 3 or 0.5 is a multiply or a square root, `ReduceMean` over the
+  last axis or the whole plane of a four dimensional tensor averages each chunk in parallel, and
+  a batch of two dimensional convolutions is done as an im2col matrix product. Wide im2col batches
+  reuse one buffer and run one batch at a time, to keep the memory down. A broadcast where one
+  operand repeats a block, such as a channel gate, copies over contiguous chunks.
 - On the Easy Kana contents page, finding the 65 boxes went from about 2.2 seconds to about 0.2
-  seconds, and reading its 64 lines from about 16 seconds to about 1.0 second, on the development
-  machine.
+  seconds, and reading its 64 lines from about 16 seconds to about 1.2 seconds, on the development
+  machine. The peak memory of the whole page went from about 914 MiB (`time -l` with the RGB page)
+  to about 310 MiB; 219 MiB of that is the detector and the page, and the reader adds about 90 MiB.
 
 Settings that worked in the tests:
 
