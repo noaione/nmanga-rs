@@ -48,13 +48,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `epub render` copies a page that shows only an image only when that image fills the page, keeps
   its shape, and has nothing else drawn over or around it. A page that CSS crops, turns, stretches,
   or gives a background is drawn instead.
-- `ebook-paint` takes string markers in the `list-style` shorthand, relative `bolder` and `lighter`
+- `epub render` takes string markers in the `list-style` shorthand, relative `bolder` and `lighter`
   weights, and the old `-webkit-` names of `text-align`. The `font` shorthand resets what it
   replaces, and calculated or percentage `letter-spacing` and `word-spacing` are drawn.
-- `ebook-paint` keeps `wght` and `opsz` when it applies `font-stretch` or `font-variation-settings`
+- `epub render` keeps `wght` and `opsz` when it applies `font-stretch` or `font-variation-settings`
   to a variable font, and resolves percentage margins at forced page breaks against the page.
-- `scripts/ebook_compare.py` lists a page whose output has another size as wrong instead of hiding
-  it by resizing it for comparison.
 
 ## [0.2.0] - 2026-12-30
 

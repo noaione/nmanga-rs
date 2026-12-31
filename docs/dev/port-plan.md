@@ -263,8 +263,8 @@ fonts.
 
 ### `epub render`
 
-`nmanga-ebook-paint` draws the pages, see [epub-plan.md](epub-plan.md). Until 0.3.0 a Chromium browser did, which
-the user had or nmanga downloaded.
+[`cetak-buku`](https://github.com/noaione/cetak-buku) draws the pages, see [epub-plan.md](epub-plan.md). Until 0.3.0 a
+Chromium browser did, which the user had or nmanga downloaded.
 
 A book is not trusted. Its scripts do not run, and a page only gets files from the folder of the book.
 
