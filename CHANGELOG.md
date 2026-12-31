@@ -19,6 +19,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `epub render` makes text black that a publisher left at the dark gray of black ink on paper, such as
   (35, 31, 32).
 
+- `epub render --font` takes an installed font or a file for text without a font in the book, such as
+  `--font Literata` or `--font sans-serif=Inter.ttf`. `load_epub` of `orchestra` has `fonts` for that.
+
 ### Changed
 
 - `epub render` takes less than half of the time and memory that it did with a browser, for manga with text on its

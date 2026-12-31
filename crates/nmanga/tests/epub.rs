@@ -466,6 +466,13 @@ fn render_needs_only_the_books() {
         (&["in/two.epub"], "-p 9", "none of the pages"),
         (&["in/two.epub"], "--size 5x", "such as 1400x2000"),
         (&["in/two.epub"], "--margin 50%", "from 0 to 40"),
+        (&["in/two.epub"], "--font a.ttf", "no file a.ttf"),
+        (&["in/two.epub"], "--font serif=", "sans-serif=Inter.ttf"),
+        (
+            &["other/two.epub"],
+            "-o fonts --font NoneOfThese",
+            "not installed",
+        ),
         (&["in/two.epub"], "--dpi 300 --size 5x5", "--size"),
         (&["in"], "", "need another folder"),
     ] {

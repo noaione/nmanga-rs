@@ -109,12 +109,37 @@ pages get the size that most of the images have, or 1200x1800 if there are none.
 | `--size 1400x2000` | The same, but in pixels |
 | `--scale 120%` | How large the text of a novel is |
 | `--margin 5%` | How much room is around the text of a novel, as a part of the width of the page. It is 8% without this |
+| `--font "Source Serif 4"` | The font of text that has none in the book, see [below](#fonts-for-a-novel) |
 
 With `--dpi` or `--size`, the images of a novel keep their pixels and only its text gets more, as making them
 larger would not make them sharper.
 
 Some publishers leave text at the dark gray that black ink has on paper, such as (35, 31, 32). It becomes
 black, unless you use `--no-fix-black`. Images are not changed.
+
+### fonts for a novel
+
+Most novels bring no font, so nmanga takes one of your system, such as Times New Roman. `--font` takes another one,
+by its name or as a file:
+
+```sh
+nmanga epub render novel.epub --font "Source Serif 4"
+nmanga epub render novel.epub --font Literata.ttf --font Literata-Bold.ttf --font sans-serif=Inter
+nmanga epub render manga.epub --font "Wild Words=Comic Neue"
+```
+
+- A font is for `serif`, which is also what text without any font gets. Put `sans-serif=`, `monospace=` or `fantasy=`
+  before it for another kind.
+- You can give more than one of the same kind. For each character, nmanga takes the first one that has it, and its
+  usual fonts after them. So one can be for English, and the next one for Japanese. Characters that both
+  have, such as `…`, are then from the first one.
+- The name of a font that the book asks for and does not have works too. A page with a fixed size fails without
+  such a font, as the text may not fit with another one.
+- Fonts in the book always come first.
+
+A file gives the same pages on every computer. In a workflow, `load_epub` has `fonts` for this.
+
+### pages that fail
 
 A page with something that nmanga cannot draw, such as MathML, fails and says what it is. The others are
 still saved. At the end it says which fonts of your system it used, as most novels have none.

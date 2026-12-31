@@ -293,6 +293,16 @@ fn nodes_and_parameters() {
             json!({"path": "a.epub", "mode": "render", "default_w": 5}),
             &["`default_w` and `default_h` have to be given together"],
         ),
+        (
+            "load_epub",
+            json!({"path": "a.epub", "mode": "render", "fonts": "Literata; monospace=none.ttf"}),
+            &["`fonts` has ", "none.ttf, which is not a file"],
+        ),
+        (
+            "load_epub",
+            json!({"path": "a.epub", "mode": "render", "fonts": "Literata;"}),
+            &["`fonts` takes fonts, such as `Literata; sans-serif=Inter.ttf`"],
+        ),
     ] {
         let mistakes = mistakes_of(json!({"load": {"type": kind, "params": params}}));
         assert_one(&mistakes, parts);

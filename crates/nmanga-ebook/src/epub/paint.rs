@@ -25,7 +25,7 @@ use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_image::threads::{limit, share_of};
 
 use super::render::{Made, inside, is_picked, page_size, read, save, say};
-use super::{EpubError, RenderOptions};
+use super::{EpubError, FontSource, RenderOptions};
 
 /// How many pages are drawn at once. Each has all of its pixels in memory.
 const WORKERS: usize = 4;
@@ -212,11 +212,22 @@ impl<'a> Book<'a> {
         package: &'a Package,
         output: &'a Path,
         options: &'a RenderOptions,
-    ) -> Self {
+    ) -> Result<Self, EpubError> {
         let mut painter = Painter::new(Library);
         painter.language = package.language.clone().unwrap_or_default();
         painter.fix_black = options.fix_black;
-        Self {
+        for font in &options.fonts {
+            let family = &font.family;
+            match &font.source {
+                FontSource::Installed(name) => painter.use_font(family, name).map_err(say),
+                FontSource::File(path) => std::fs::read(path)
+                    .map_err(say)
+                    .and_then(|data| painter.use_font_file(family, data).map_err(say))
+                    .map_err(|error| format!("cannot use {}: {error}", path.display())),
+            }
+            .map_err(EpubError::Font)?;
+        }
+        Ok(Self {
             files: Files::new(root, package),
             painter,
             package,
@@ -226,7 +237,7 @@ impl<'a> Book<'a> {
             size: OnceLock::new(),
             is_guessed: AtomicBool::new(false),
             whole: Mutex::default(),
-        }
+        })
     }
 
     /// What the text without its own font was drawn with.
@@ -643,6 +654,7 @@ mod tests {
     use std::fmt::Write;
     use std::fs;
 
+    use super::super::Font;
     use super::super::render::{Rendered, render};
     use super::*;
     use cetak_buku_epub::package::CONTAINER;
@@ -663,6 +675,7 @@ mod tests {
             dpi: None,
             scale: 1.0,
             margin: RenderOptions::MARGIN,
+            fonts: Vec::new(),
             pages: None,
             fix_black: false,
             force: false,
@@ -860,6 +873,7 @@ mod tests {
             dpi: None,
             scale: 1.0,
             margin: RenderOptions::MARGIN,
+            fonts: Vec::new(),
             pages: None,
             fix_black: false,
             force: false,
@@ -931,6 +945,57 @@ mod tests {
         };
         let (done, sizes) = draw(&small, &["novel.xhtml"]);
         assert_eq!((done.guessed, sizes), (Some((300, 450)), [(300, 450); 2]));
+    }
+
+    #[test]
+    fn a_font_can_be_chosen() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let inter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nmanga-gui/fonts/Inter.ttf");
+        let options = |fonts: Vec<Font>| RenderOptions {
+            default_size: Some((400, 600)),
+            dpi: None,
+            scale: 1.0,
+            margin: RenderOptions::MARGIN,
+            fonts,
+            pages: None,
+            fix_black: false,
+            force: true,
+        };
+        let draw = |fonts: Vec<Font>| {
+            let text = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>x</title></head>\
+                <body><p>Some words of a novel.</p></body></html>";
+            let files = [("a.xhtml", text.into())];
+            let found = draw_with(
+                folder.path(),
+                "reflowable",
+                &files,
+                &["a.xhtml"],
+                &options(fonts),
+            )?;
+            assert_eq!(found.failed, []);
+            let image = fs::read(folder.path().join("out/i_0000.png")).unwrap();
+            Ok::<_, EpubError>((image, found.fonts))
+        };
+        let (plain, _) = draw(Vec::new()).unwrap();
+        let font = |source| Font {
+            family: "serif".into(),
+            source,
+        };
+        let (chosen, fonts) = draw(vec![font(FontSource::File(inter))]).unwrap();
+        assert_ne!(plain, chosen);
+        assert!(
+            fonts.contains(&("serif".into(), "Inter".into())),
+            "{fonts:?}"
+        );
+
+        let broken = folder.path().join("a.ttf");
+        fs::write(&broken, "?").unwrap();
+        for source in [
+            FontSource::File(broken),
+            FontSource::Installed("None of These".into()),
+        ] {
+            assert!(matches!(draw(vec![font(source)]), Err(EpubError::Font(_))));
+        }
     }
 
     #[test]

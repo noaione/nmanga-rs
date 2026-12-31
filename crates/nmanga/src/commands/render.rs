@@ -7,6 +7,7 @@ use clap::Args;
 use color_eyre::eyre::{WrapErr, ensure};
 use nmanga_core::cancel::CancelToken;
 use nmanga_core::number::{PageSelection, format_page_numbers};
+use nmanga_ebook::epub::Font;
 use nmanga_ebook::epub::render::{MAX_SIDE, RenderOptions, render, unpack};
 use tempfile::TempDir;
 
@@ -48,6 +49,14 @@ fn scale(text: &str) -> Result<f64, String> {
 
 fn margin(text: &str) -> Result<f64, String> {
     part(text, 0.0, 40.0)
+}
+
+fn font(text: &str) -> Result<Font, String> {
+    let font: Font = text.parse()?;
+    match font.missing() {
+        Some(path) => Err(format!("there is no file {}", path.display())),
+        None => Ok(font),
+    }
 }
 
 #[derive(Debug, Args)]
@@ -98,6 +107,10 @@ pub struct Render {
     /// How much room is around the text of a novel, as a part of the width of the page (default: 8%)
     #[arg(long, value_name = "0%-40%", value_parser = margin, help_heading = PAGE)]
     margin: Option<f64>,
+    /// An installed font or a file for text without a font in the book, such as `Literata` or
+    /// `sans-serif=Inter.ttf`. Can be given more than once
+    #[arg(long = "font", value_name = "[FAMILY=]FONT", value_parser = font, help_heading = PAGE)]
+    fonts: Vec<Font>,
     /// Leave text at the dark gray that black ink has on paper, such as (35, 31, 32)
     #[arg(long, help_heading = COLOR)]
     no_fix_black: bool,
@@ -174,6 +187,7 @@ impl Render {
             dpi: self.dpi.map(f64::from),
             scale: self.scale.unwrap_or(1.0),
             margin: self.margin.unwrap_or(RenderOptions::MARGIN),
+            fonts: self.fonts.clone(),
             pages: self.pages.clone(),
             fix_black: !self.no_fix_black && !self.no_autolevel,
             force: self.force.force,

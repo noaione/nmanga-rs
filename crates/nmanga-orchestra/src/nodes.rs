@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use nmanga_core::export::ExportFormat;
 use nmanga_core::number::{PageSelection, parse_spread};
-use nmanga_ebook::epub::RenderOptions;
+use nmanga_ebook::epub::{Font, FontSource, RenderOptions};
 use nmanga_ebook::pdf::{BoxKind, CropTo, render};
 use nmanga_image::codec::JxlTarget;
 use nmanga_image::color::Model;
@@ -99,6 +99,8 @@ pub enum ParamKind {
     Choice(&'static [&'static str]),
     /// Such as `1,3-5,odd`.
     Pages,
+    /// Such as `Literata; sans-serif=Inter.ttf`.
+    Fonts,
     /// Any text.
     Text,
     /// Whole numbers with names.
@@ -276,6 +278,12 @@ pub const NODES: &[NodeType] = &[
                 "no_fix_black",
                 false,
                 "Leave text at the dark gray that black ink has on paper",
+            ),
+            param(
+                "fonts",
+                ParamKind::Fonts,
+                DefaultValue::Unset,
+                "Installed fonts or files for text without a font in the book. Each one is tried before the next one, for each character",
             ),
         ],
     },
@@ -883,6 +891,7 @@ pub(crate) enum Arg {
     Text(String),
     Path(PathBuf),
     Pages(PageSelection),
+    Fonts(Vec<Font>),
     Options(BTreeMap<String, i64>),
 }
 
@@ -916,6 +925,16 @@ impl Param {
                 .and_then(|text| words.iter().find(|word| word.eq_ignore_ascii_case(text)))
                 .map(|word| Arg::Word(word)),
             ParamKind::Pages => text().and_then(|text| text.parse().ok()).map(Arg::Pages),
+            ParamKind::Fonts => text().and_then(|text| {
+                let fonts = text.split(';').map(|font| {
+                    let mut font: Font = font.parse().ok()?;
+                    if let FontSource::File(path) = &mut font.source {
+                        *path = base.join(&*path);
+                    }
+                    Some(font)
+                });
+                fonts.collect::<Option<_>>().map(Arg::Fonts)
+            }),
             ParamKind::Text => text().map(|text| Arg::Text(text.to_owned())),
             ParamKind::Options => json.as_object().and_then(|options| {
                 let numbers = options
@@ -957,6 +976,7 @@ impl ParamKind {
             Self::Choice(words) if words.len() > 10 => "a name".into(),
             Self::Choice(words) => format!("one of `{}`", words.join("`, `")),
             Self::Pages => "page numbers".into(),
+            Self::Fonts => "fonts, such as `Literata; sans-serif=Inter.ttf`".into(),
             Self::Text => "a text".into(),
             Self::Options => "names with whole numbers".into(),
         }
@@ -1479,9 +1499,21 @@ fn load_epub(args: &Args) -> Result<LoadEpub, Vec<String>> {
             "`default_w` and `default_h` have to be given together".into(),
         ]);
     }
+    let fonts = match args.values.get("fonts") {
+        Some(Arg::Fonts(fonts)) => fonts.clone(),
+        _ => Vec::new(),
+    };
+    let missing = fonts.iter().filter_map(Font::missing);
+    let missing: Vec<String> = missing
+        .map(|path| format!("`fonts` has {}, which is not a file", path.display()))
+        .collect();
+    if !missing.is_empty() {
+        return Err(missing);
+    }
     Ok(LoadEpub {
         path,
         render: Some(RenderOptions {
+            fonts,
             default_size: width.zip(height),
             dpi: None,
             scale: 1.0,

@@ -95,7 +95,7 @@ pub fn render(
         error,
     })?;
 
-    let drawn = Book::new(&root, &package, output, options);
+    let drawn = Book::new(&root, &package, output, options)?;
     let (mut made, total) = drawn.paint(cancel, &mut progress)?;
     let mut done = Rendered {
         fonts: drawn.fonts(),
