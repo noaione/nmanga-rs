@@ -255,7 +255,10 @@ fn plan(
                 // As sharp as the sharpest image, but a blurry one does not make the text blurry too.
                 let mut most = 0.0_f64;
                 sharpest(ops, images, &mut most);
-                let times = if most > 0.0 { most.max(1.0) } else { times };
+                let times = match most > 0.0 {
+                    true => times.max(most).max(1.0),
+                    false => times,
+                };
                 times.min(f64::from(MAX_SIDE) / whole.width().max(whole.height()))
             }
         };

@@ -811,6 +811,32 @@ fn an_image_with_its_own_size_keeps_its_pixels() {
     }
 }
 
+#[test]
+fn a_page_with_a_small_image_keeps_the_scale_it_was_asked_for() {
+    let files = |_: &str, link: &str| {
+        let path = link.to_owned();
+        Some(File {
+            path,
+            data: picture(),
+        })
+    };
+    let draw = |style: &str| {
+        let text = format!(
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title>\
+             <meta name=\"viewport\" content=\"width=100, height=100\"/></head>\
+             <body style=\"margin: 0\"><img src=\"a.png\" style=\"{style}\"/><p>text</p></body></html>"
+        );
+        let page = Painter::new(Library)
+            .paint("page.xhtml", &text, &files, Options::default())
+            .unwrap();
+        page.image().unwrap().size()
+    };
+    // 300 DPI stays 300 DPI, although the image has only one pixel for each CSS pixel.
+    assert_eq!(draw("width: 40px; height: 60px"), (313, 313));
+    // An image with more pixels than that can still make the page sharper.
+    assert_eq!(draw("width: 10px; height: 15px"), (400, 400));
+}
+
 /// A test has a small stack, as a thread that draws pages has.
 #[test]
 fn odd_pages_do_not_take_all_of_the_stack_or_memory() {
