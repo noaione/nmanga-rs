@@ -538,8 +538,8 @@ backgrounds, mixed `content` images, full `::first-line` shaping/heights/variabl
 raise/sink/indent, `drop-fl` color override, sliced inline backgrounds, inline `position: relative` containing blocks
 for `absolute` children, `bi2` split-inline relative offsets, static `font-stretch` matching, `pwid` spacing trim,
 `outline: auto` focus ring, `<details><summary>` disclosure triangle, `petite-caps` fallback to `smcp`, `::marker`
-height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 253 pages, **191** match Chrome Headless
-Shell 147 (170 of the previous 229, plus 21 of 24 new RTL/bidi pages; up from 150 of 229 and 97 of 217 originally),
+height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 261 pages, **196** match Chrome Headless
+Shell 147 (170 of the previous 229, plus 26 of 32 RTL/bidi pages; up from 150 of 229 and 97 of 217 originally),
 **0** hang, **0** crash, and **1** is refused (`wm-table`). All 29 `extreme` pages pass without hanging or crashing
 (28 drawn, `tile-tiny` cleanly refused).
 
@@ -580,10 +580,14 @@ Shell 147 (170 of the previous 229, plus 21 of 24 new RTL/bidi pages; up from 15
   bracket mirroring, `<br>` preserving open overrides, UAX #9 Rule L1/L2 visual line reordering, logical properties
   flipped in RTL, `text-align` / `text-indent` / `::first-line` backgrounds anchored on the right, wrapped inline
   start/end edges flipped per element direction, logical word text order in `Piece::Text::words`, outside/inside list
-  markers, RTL `table` column reversal, and RTL `flex`/`grid` via `taffy`. Of 24 RTL/bidi pages, **21** match Chrome
-  147 at `0 px / 0 words` (`rtl-ar`, `rtl-he`, `rtl-mixed`, `ltr-mixed`, `rtl-parens`, `rtl-bdo`, `rtl-bdi`,
+  markers, RTL `table` column reversal, RTL `flex`/`grid` via `taffy`, logical `float`/`clear`
+  (`inline-start`/`inline-end`, with `initial-letter` defaulting to `inline-start`), `box-decoration-break: clone` edge
+  accounting in bidi lines, and `white-space: pre-wrap` hanging spaces in RTL. Of 32 RTL/bidi pages, **26** match
+  Chrome 147 at `0 px / 0 words` (`rtl-ar`, `rtl-he`, `rtl-mixed`, `ltr-mixed`, `rtl-parens`, `rtl-bdo`, `rtl-bdi`,
   `rtl-auto`, `rtl-wrap`, `rtl-align`, `rtl-logical`, `rtl-inline`, `rtl-wrap-span`, `rtl-flex`, `rtl-br`,
-  `rtl-float`, `rtl-nest`, `rtl-justify`, `rtl-table`, plus `rtl-ol-out` and `rtl-harakat` at `0 px`).
+  `rtl-float`, `rtl-nest`, `rtl-justify`, `rtl-table`, `rtl-clone`, `rtl-prewrap`, `rtl-embed-iso`,
+  `rtl-table-colspan`, `rtl-inline-split`, plus `rtl-ol-out`, `rtl-harakat`, `rtl-join-span`, `rtl-punct-num`, and
+  `rtl-dropcap` at `0 px`).
 - **Text, inlines, and chrome:** `box-decoration-break: clone` reserves leading/trailing edges and wrap width (`clone`,
   `vclone`); `position: relative` and `vertical-align` shift open multi-line inline backgrounds (`breaks/relative`);
   wrapped inline backgrounds slice horizontally across lines (`bg-inline` 17 px / 0 words); `position: relative` inline
