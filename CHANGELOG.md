@@ -67,6 +67,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - Reading a contents page with sideways chapter headings, such as banners, reads them both ways up
   and wide enough to keep the whole heading, and fills the chapters from their columns with the
   page numbers below. A word broken with a hyphen across two title lines is joined.
+- Special Story, Short Story, Bonus Story, Extra, Extra Story, Extra Manga and Bonus Manga are
+  extra chapter headings, and the heading is the title when nothing else is printed under it.
 - `epub render` keeps the resolution asked for by `--dpi`, `--size`, or the size of the book's
   pages on pages with images. A sharper image can still make a page sharper, but a blurry one no
   longer makes the text blurry.

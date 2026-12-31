@@ -139,8 +139,10 @@ the fewest lines left over is kept.
    entry too. Other known labels are Act, Part, Stage, Case, File, Arc, Route, Round, Mission, Quest,
    Level, Rank, Phase, Movement, Track, Issue, Section, Trial, Task, Episode, Ch, Chap and Incident.
    Interlude, Epilogue, Epilog, Extra, Omake, Special, Gaiden and Intermission are extras like Bonus;
-   Side Story, Extra Story and Bonus/Extra/Special Chapter are known as two-word labels. Any other word
-   that repeats with different numbers becomes a label too.
+   Side Story, Short Story, Special Story, Bonus Story, Extra Story, Bonus Manga, Extra Manga and
+   Bonus/Extra/Special Chapter are known as two-word labels, and take the second word as the title
+   only when it is not part of the heading. Any other word that repeats with different numbers
+   becomes a label too.
 3. Try a few layouts, with the title and the page number beside, below or above the label. Keep the one where
    most entries have one page number, the numbers go up, and few lines are left over. A page with sideways
    headings also tries a column layout, where each heading heads the lines below it and the page numbers

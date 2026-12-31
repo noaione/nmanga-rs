@@ -559,7 +559,52 @@ fn find_labels(work: &[WorkLine]) -> BTreeMap<usize, Anchor> {
         matches.push((at, key, number, rest));
     }
     let mut labels = BTreeMap::new();
+    // Labels of two words, which are often side stories, go before the one-word pass so that their
+    // second word is not taken for the title.
+    const PHRASES: [(&str, &str); 12] = [
+        ("side story", "Side Story"),
+        ("short story", "Short Story"),
+        ("special story", "Special Story"),
+        ("bonus story", "Bonus Story"),
+        ("extra story", "Extra Story"),
+        ("bonus manga", "Bonus Manga"),
+        ("extra manga", "Extra Manga"),
+        ("bonus chapter", "Bonus"),
+        ("extra chapter", "Extra"),
+        ("special chapter", "Special"),
+        ("special short story", "Special"),
+        ("short stories", "Short Story"),
+    ];
+    for (at, line) in work.iter().enumerate() {
+        if labels.contains_key(&at) {
+            continue;
+        }
+        let lower = line.text.to_lowercase();
+        for (phrase, title) in PHRASES {
+            if !lower.starts_with(phrase) {
+                continue;
+            }
+            let rest = &line.text[phrase.len()..];
+            let rest = rest.trim_start_matches([':', '-', '–', '—', '.', '·', '・', ' ', '\t']);
+            let (number, rest) = take_number(rest);
+            let mut remainder = strip_label_separators(rest);
+            if title == "Special" && lower.starts_with("special short story") {
+                remainder.clear();
+            }
+            labels.insert(
+                at,
+                Anchor {
+                    kind: LabelKind::Extra(number.as_deref().and_then(parse_digit), title),
+                    remainder,
+                },
+            );
+            break;
+        }
+    }
     for (at, key, number, rest) in matches {
+        if labels.contains_key(&at) {
+            continue;
+        }
         let is_known = known.contains(key.as_str());
         let repeats = seen.get(&key).is_some_and(|numbers| numbers.len() >= 2);
         if !is_known && !repeats {
@@ -591,35 +636,6 @@ fn find_labels(work: &[WorkLine]) -> BTreeMap<usize, Anchor> {
             }
         }
         labels.insert(at, Anchor { kind, remainder });
-    }
-    // Labels of two words, which are often side stories.
-    const PHRASES: [(&str, &str); 5] = [
-        ("side story", "Side Story"),
-        ("extra story", "Extra Story"),
-        ("bonus chapter", "Bonus"),
-        ("extra chapter", "Extra"),
-        ("special chapter", "Special"),
-    ];
-    for (at, line) in work.iter().enumerate() {
-        if labels.contains_key(&at) {
-            continue;
-        }
-        let lower = line.text.to_lowercase();
-        for (phrase, title) in PHRASES {
-            if lower.starts_with(phrase) {
-                let rest = &line.text[phrase.len()..];
-                let rest = rest.trim_start_matches([':', '-', '–', '—', '.', ' ', '\t']);
-                let (number, rest) = take_number(rest);
-                labels.insert(
-                    at,
-                    Anchor {
-                        kind: LabelKind::Extra(number.as_deref().and_then(parse_digit), title),
-                        remainder: strip_label_separators(rest),
-                    },
-                );
-                break;
-            }
-        }
     }
     // The Japanese label, such as 第58話.
     static JAPANESE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1226,10 +1242,9 @@ fn build(
         let mut chosen = chosen;
         if let Some((at, _, from_above)) = chosen
             && has_titles
-            && !raw[at].titles.is_empty()
         {
             let overlap = spans_overlap(raw[at].span, row_span(work, &row.lines));
-            if from_above || !overlap {
+            if !overlap || (from_above && !raw[at].titles.is_empty()) {
                 chosen = None;
             }
         }
@@ -1847,7 +1862,7 @@ mod tests {
         let entries = parse(&lines).entries;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].number, Some(n("0.5")));
-        assert_eq!(entries[0].title.as_deref(), Some("Manga"));
+        assert_eq!(entries[0].title.as_deref(), Some("Bonus Manga"));
         assert_eq!(entries[0].printed, Some(291));
     }
 
@@ -1925,6 +1940,34 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn other_story_headings_are_extras() {
+        let headings = [
+            "Special Story",
+            "Short Story",
+            "Bonus Story",
+            "Extra",
+            "Extra Story",
+            "Extra Manga",
+            "Bonus Manga",
+        ];
+        let lines: Vec<Line> = headings
+            .iter()
+            .enumerate()
+            .map(|(at, heading)| line(heading, 100.0, 100.0 + at as f32 * 40.0))
+            .collect();
+        let entries = parse(&lines).entries;
+        let titles: Vec<Option<String>> = entries.iter().map(|entry| entry.title.clone()).collect();
+        assert_eq!(
+            titles,
+            headings
+                .iter()
+                .map(|heading| Some((*heading).to_owned()))
+                .collect::<Vec<_>>()
+        );
+        assert!(entries.iter().all(|entry| entry.number.is_some()));
     }
 
     #[test]
