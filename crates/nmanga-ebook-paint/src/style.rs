@@ -257,6 +257,24 @@ words! {
     Clear { "none" None, "left" Left, "right" Right, "both" Both, "inline-start" InlineStart, "inline-end" InlineEnd }
     /// Lines from left to right below each other, or from top to bottom with the next one on the left or
     /// on the right. The last two are the first one, turned to the right or left.
+    BlendMode {
+        "normal" Normal,
+        "multiply" Multiply,
+        "screen" Screen,
+        "overlay" Overlay,
+        "darken" Darken,
+        "lighten" Lighten,
+        "color-dodge" ColorDodge,
+        "color-burn" ColorBurn,
+        "hard-light" HardLight,
+        "soft-light" SoftLight,
+        "difference" Difference,
+        "exclusion" Exclusion,
+        "hue" Hue,
+        "saturation" Saturation,
+        "color" Color,
+        "luminosity" Luminosity,
+    }
     WritingMode {
         "horizontal-tb" Horizontal,
         "vertical-rl" Vertical,
@@ -439,6 +457,37 @@ pub struct HangingPunctuation {
 }
 
 impl Compute for HangingPunctuation {}
+
+/// Supported CSS `filter` functions (`blur`, `drop-shadow`, `opacity`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FilterOp {
+    Blur(Length),
+    DropShadow(Shadow),
+    Opacity(f64),
+}
+
+impl Compute for FilterOp {
+    fn compute(&mut self, units: &Units) {
+        match self {
+            Self::Blur(radius) => radius.compute(units),
+            Self::DropShadow(shadow) => shadow.compute(units),
+            Self::Opacity(_) => {}
+        }
+    }
+}
+
+impl Compute for Rc<[FilterOp]> {
+    fn compute(&mut self, units: &Units) {
+        if self.is_empty() {
+            return;
+        }
+        let mut all = self.to_vec();
+        for op in &mut all {
+            op.compute(units);
+        }
+        *self = all.into();
+    }
+}
 
 /// Basic shapes for `shape-outside` on floats.
 #[derive(Debug, Clone, PartialEq)]
@@ -1171,6 +1220,9 @@ properties! {
     "background-attachment" BackgroundAttachment background_fixed: bool = false, false;
     "overflow" Overflow overflow: Overflow = Overflow::Visible, false;
     "opacity" Opacity opacity: f64 = 1.0, false;
+    "clip-path" ClipPath clip_path: ShapeOutside = ShapeOutside::None, false;
+    "mix-blend-mode" MixBlendMode mix_blend_mode: BlendMode = BlendMode::Normal, false;
+    "filter" Filter filter: Rc<[FilterOp]> = Rc::new([]), false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;
     "transform" Transform transform: Rc<[Transform]> = Rc::new([]), false;
     "translate" Translate translate: Option<[Length; 2]> = None, false;

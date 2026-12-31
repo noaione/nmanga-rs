@@ -12,13 +12,16 @@ use vello_cpu::kurbo::{
     self, Affine, BezPath, Cap, CubicBez, Ellipse, ParamCurve, PathEl, Point, Rect as Area, Shape,
     Stroke, StrokeOpts, Vec2,
 };
-use vello_cpu::peniko::{ColorStop, Extend, Gradient, ImageAlphaType, ImageQuality, ImageSampler};
+use vello_cpu::peniko::{
+    BlendMode as PenikoBlend, ColorStop, Compose, Extend, Gradient, ImageAlphaType, ImageQuality,
+    ImageSampler, Mix,
+};
 use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
 use crate::style::{
-    BgBox, BgImage, BgSize, BorderStyle, Color, GradientKind, Length, LineStyle, ListStyle, Repeat,
-    Style, Transform, Visibility, WritingMode, px,
+    BgBox, BgImage, BgSize, BlendMode, BorderStyle, Color, FilterOp, GradientKind, Length,
+    LineStyle, ListStyle, Repeat, ShapeOutside, Style, Transform, Visibility, WritingMode, px,
 };
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
@@ -76,6 +79,10 @@ enum What<'a> {
     Ring(BezPath, [u8; 4]),
     /// Drawn as one, and then made lighter.
     Together(f64, Vec<Op<'a>>),
+    /// Drawn through a CSS `mix-blend-mode`.
+    Blend(BlendMode, Vec<Op<'a>>),
+    /// Drawn through supported CSS `filter` operations (`blur`, `drop-shadow`, `opacity`).
+    Filtered(Rc<[FilterOp]>, &'a Style, Vec<Op<'a>>),
 }
 
 /// Where a box is, and what cuts it off.
@@ -120,7 +127,9 @@ pub fn words(page: &Fragment) -> Vec<Word> {
 fn find_words(ops: &[Op], all: &mut Vec<Word>) {
     for op in ops {
         match &op.what {
-            What::Together(_, ops) => find_words(ops, all),
+            What::Together(_, ops) | What::Blend(_, ops) | What::Filtered(_, _, ops) => {
+                find_words(ops, all)
+            }
             What::Text(text) => {
                 let top = text.baseline - text.metrics.ascent;
                 let height = text.metrics.ascent + text.metrics.descent;
@@ -655,15 +664,50 @@ impl Collect<'_> {
         let front = positioned.partition_point(|one| one.z < 0);
         let above = positioned.split_off(front);
 
+        let mut clips = clips;
+        if fragment.style.clip_path != ShapeOutside::None {
+            let (w, h) = (fragment.rect.width, fragment.rect.height);
+            if let Some(path) = clip_shape_path(&fragment.style.clip_path, w, h) {
+                let mut list = (*clips).clone();
+                list.push((state.place, Clip::Path(path)));
+                clips = Rc::new(list);
+            }
+        }
         let mut all = own;
         all.extend(positioned.into_iter().flat_map(|one| one.ops));
         all.extend(group.join());
         all.extend(above.into_iter().flat_map(|one| one.ops));
         if fragment.style.opacity < 1.0 {
+            all = vec![Op {
+                place: Affine::IDENTITY,
+                clips: Rc::default(),
+                what: What::Together(fragment.style.opacity, all),
+            }];
+        }
+        if !fragment.style.filter.is_empty() {
+            all = vec![Op {
+                place: Affine::IDENTITY,
+                clips: Rc::default(),
+                what: What::Filtered(Rc::clone(&fragment.style.filter), &fragment.style, all),
+            }];
+        }
+        if fragment.style.mix_blend_mode != BlendMode::Normal {
+            all = vec![Op {
+                place: Affine::IDENTITY,
+                clips: Rc::default(),
+                what: What::Blend(fragment.style.mix_blend_mode, all),
+            }];
+        }
+        if fragment.style.clip_path != ShapeOutside::None
+            || (!clips.is_empty()
+                && (fragment.style.opacity < 1.0
+                    || !fragment.style.filter.is_empty()
+                    || fragment.style.mix_blend_mode != BlendMode::Normal))
+        {
             out.push(Op {
                 place: Affine::IDENTITY,
                 clips,
-                what: What::Together(fragment.style.opacity, all),
+                what: What::Together(1.0, all),
             });
         } else {
             out.extend(all);
@@ -785,6 +829,9 @@ impl Collect<'_> {
                     let is_float = child.is_float();
                     let keeps = style.has_transform()
                         || style.opacity < 1.0
+                        || style.clip_path != ShapeOutside::None
+                        || style.mix_blend_mode != BlendMode::Normal
+                        || !style.filter.is_empty()
                         || (style.is_positioned() && style.z_index.is_some());
                     if keeps {
                         let mut ops = Vec::new();
@@ -955,6 +1002,52 @@ fn enter(fragment: &Fragment, state: State) -> State {
         }
     }
     State { place, ..state }
+}
+
+fn clip_shape_path(shape: &ShapeOutside, width: f64, height: f64) -> Option<BezPath> {
+    match shape {
+        ShapeOutside::None => None,
+        ShapeOutside::Circle { radius, center } => {
+            let cx = center[0].of(width);
+            let cy = center[1].of(height);
+            let r = match radius {
+                Some(r) => r.of(width.hypot(height) / std::f64::consts::SQRT_2),
+                None => cx.min(width - cx).min(cy.min(height - cy)),
+            }
+            .max(0.0);
+            Some(Ellipse::new((cx, cy), (r, r), 0.0).to_path(0.1))
+        }
+        ShapeOutside::Ellipse { rx, ry, center } => {
+            let cx = center[0].of(width);
+            let cy = center[1].of(height);
+            let rx = rx.map_or(cx.min(width - cx), |v| v.of(width)).max(0.0);
+            let ry = ry.map_or(cy.min(height - cy), |v| v.of(height)).max(0.0);
+            Some(Ellipse::new((cx, cy), (rx, ry), 0.0).to_path(0.1))
+        }
+        ShapeOutside::Inset([top, right, bottom, left]) => {
+            let x0 = left.of(width);
+            let y0 = top.of(height);
+            let x1 = (width - right.of(width)).max(x0);
+            let y1 = (height - bottom.of(height)).max(y0);
+            Some(Area::new(x0, y0, x1, y1).to_path(0.1))
+        }
+        ShapeOutside::Polygon(points) => {
+            if points.len() < 3 {
+                return None;
+            }
+            let mut path = BezPath::new();
+            for (idx, pt) in points.iter().enumerate() {
+                let (px, py) = (pt[0].of(width), pt[1].of(height));
+                if idx == 0 {
+                    path.move_to((px, py));
+                } else {
+                    path.line_to((px, py));
+                }
+            }
+            path.close_path();
+            Some(path)
+        }
+    }
 }
 
 fn text_clip_path(fragment: &Fragment, place: Affine, out: &mut BezPath) {
@@ -1657,9 +1750,74 @@ fn render_ops(
             }
             What::Text(text) => render_text(context, text),
             What::Together(opacity, ops) => {
-                context.push_opacity_layer(*opacity as f32);
+                if *opacity < 1.0 {
+                    context.push_opacity_layer(*opacity as f32);
+                }
+                render_ops(context, ops, book, view)?;
+                if *opacity < 1.0 {
+                    context.pop_layer();
+                }
+            }
+            What::Blend(mode, ops) => {
+                let mix = match mode {
+                    BlendMode::Normal => Mix::Normal,
+                    BlendMode::Multiply => Mix::Multiply,
+                    BlendMode::Screen => Mix::Screen,
+                    BlendMode::Overlay => Mix::Overlay,
+                    BlendMode::Darken => Mix::Darken,
+                    BlendMode::Lighten => Mix::Lighten,
+                    BlendMode::ColorDodge => Mix::ColorDodge,
+                    BlendMode::ColorBurn => Mix::ColorBurn,
+                    BlendMode::HardLight => Mix::HardLight,
+                    BlendMode::SoftLight => Mix::SoftLight,
+                    BlendMode::Difference => Mix::Difference,
+                    BlendMode::Exclusion => Mix::Exclusion,
+                    BlendMode::Hue => Mix::Hue,
+                    BlendMode::Saturation => Mix::Saturation,
+                    BlendMode::Color => Mix::Color,
+                    BlendMode::Luminosity => Mix::Luminosity,
+                };
+                context.push_blend_layer(PenikoBlend::new(mix, Compose::SrcOver));
                 render_ops(context, ops, book, view)?;
                 context.pop_layer();
+            }
+            What::Filtered(ops_list, style, ops) => {
+                let mut pushed = 0usize;
+                for f in ops_list.iter() {
+                    match f {
+                        FilterOp::Opacity(a) => {
+                            context.push_opacity_layer(*a as f32);
+                            pushed += 1;
+                        }
+                        FilterOp::Blur(r) => {
+                            let sigma = r.value.max(0.0) as f32;
+                            if sigma > 0.0 {
+                                context.push_filter_layer(Filter::from_primitive(
+                                    FilterPrimitive::gaussian_blur(sigma, EdgeMode::None),
+                                ));
+                                pushed += 1;
+                            }
+                        }
+                        FilterOp::DropShadow(s) => {
+                            let [r, g, b, a] = style.rgba(s.color);
+                            let color = vello_cpu::color::AlphaColor::from_rgba8(r, g, b, a);
+                            context.push_filter_layer(Filter::from_primitive(
+                                FilterPrimitive::DropShadow {
+                                    dx: s.x.value as f32,
+                                    dy: s.y.value as f32,
+                                    std_deviation: (s.blur.value.max(0.0) * 0.5) as f32,
+                                    color,
+                                    edge_mode: EdgeMode::None,
+                                },
+                            ));
+                            pushed += 1;
+                        }
+                    }
+                }
+                render_ops(context, ops, book, view)?;
+                for _ in 0..pushed {
+                    context.pop_layer();
+                }
             }
         }
         for _ in op.clips.iter() {

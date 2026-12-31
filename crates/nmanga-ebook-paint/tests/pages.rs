@@ -388,7 +388,7 @@ fn a_page_says_what_it_cannot_draw() {
             "a gradient that is there so often",
         ),
         (
-            "p::first-letter { filter: blur(2px) }",
+            "p::first-letter { filter: grayscale(1) }",
             "<p>x</p>",
             "in `::first-letter` of <p>",
         ),

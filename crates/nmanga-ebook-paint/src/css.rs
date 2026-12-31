@@ -17,12 +17,12 @@ use crate::boxes;
 use crate::calc::{self, Calc, Term};
 use crate::doc::{Document, Element};
 use crate::style::{
-    Auto, BgBox, BgImage, BgSize, BorderStyle, BoxDecorationBreak, BoxSizing, Break, Caps,
-    CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis, Float,
-    FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient, GradientKind,
-    HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle, ListPlace,
-    ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes, RadialSize,
-    Repeat, RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow, Shape,
+    Auto, BgBox, BgImage, BgSize, BlendMode, BorderStyle, BoxDecorationBreak, BoxSizing, Break,
+    Caps, CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis,
+    FilterOp, Float, FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient,
+    GradientKind, HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle,
+    ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes,
+    RadialSize, Repeat, RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow, Shape,
     ShapeOutside, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace, TextCombine,
     TextDirection, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle,
     Thickness, Toward, Transform, UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace,
@@ -40,15 +40,12 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("border-image", &["none"]),
     ("border-image-source", &["none"]),
     ("clip", &["auto"]),
-    ("clip-path", &["none"]),
     ("column-count", &["auto", "1"]),
     ("column-width", &["auto"]),
     ("columns", &["auto"]),
     ("empty-cells", &["show"]),
-    ("filter", &["none"]),
     ("mask", &["none"]),
     ("mask-image", &["none"]),
-    ("mix-blend-mode", &["normal"]),
     ("offset-path", &["none"]),
     ("perspective", &["none"]),
     ("text-wrap", &["wrap", "auto"]),
@@ -1233,6 +1230,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
     let mut words = lower.split_ascii_whitespace();
     let has = |words: &[&str]| lower.split_ascii_whitespace().any(|w| words.contains(&w));
     let valid = match name {
+        "filter" => !lower.is_empty(),
         "display" => words.all(|word| {
             // The last two are what `flex` was before it had its name.
             let parts = [
@@ -1927,6 +1925,9 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "text-stroke-color" => Set::TextStrokeColor(color(input)?),
         "text-fill-color" => Set::TextFillColor(Some(color(input)?)),
         "overflow" => Set::Overflow(word(input, Overflow::parse)?),
+        "filter" => Set::Filter(filter_ops(input)?),
+        "clip-path" => Set::ClipPath(shape_outside(input)?),
+        "mix-blend-mode" => Set::MixBlendMode(word(input, BlendMode::parse)?),
         "opacity" => {
             let value = match input.try_parse(|input| input.expect_percentage()) {
                 Ok(part) => f64::from(part),
@@ -3250,6 +3251,74 @@ fn layers<T>(
 ) -> Parsed<Layers<T>> {
     let all = input.parse_comma_separated(|input| parse(input))?;
     Ok(Rc::new(all))
+}
+
+fn filter_ops(input: &mut Parser) -> Parsed<Rc<[FilterOp]>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(Rc::new([]));
+    }
+    let mut ops = Vec::new();
+    while !input.is_exhausted() {
+        let name = input.expect_function()?.to_ascii_lowercase();
+        let op = input.parse_nested_block(|input| match name.as_str() {
+            "blur" => {
+                let r = if input.is_exhausted() {
+                    px(0.0)
+                } else {
+                    not_negative(input)?
+                };
+                Ok(FilterOp::Blur(r))
+            }
+            "opacity" => {
+                let a = if input.is_exhausted() {
+                    1.0
+                } else if let Ok(p) = input.try_parse(|i| i.expect_percentage()) {
+                    f64::from(p)
+                } else {
+                    number(input)?
+                };
+                Ok(FilterOp::Opacity(a.clamp(0.0, 1.0)))
+            }
+            "drop-shadow" => {
+                let mut col = None;
+                let mut nums = Vec::new();
+                while !input.is_exhausted() {
+                    if col.is_none()
+                        && let Ok(c) = input.try_parse(color)
+                    {
+                        col = Some(c);
+                        continue;
+                    }
+                    nums.push(length(input)?);
+                }
+                if !(2..=3).contains(&nums.len()) {
+                    return Err(input.new_error_for_next_token());
+                }
+                let blur = nums.get(2).copied().unwrap_or(px(0.0));
+                if blur.value < 0.0 {
+                    return Err(input.new_error_for_next_token());
+                }
+                Ok(FilterOp::DropShadow(Shadow {
+                    x: nums[0],
+                    y: nums[1],
+                    blur,
+                    spread: px(0.0),
+                    color: col.unwrap_or(Color::Current),
+                    inset: false,
+                }))
+            }
+            _ => Err(input.new_error_for_next_token()),
+        })?;
+        ops.push(op);
+    }
+    if ops.is_empty() {
+        Err(input.new_error_for_next_token())
+    } else {
+        Ok(ops.into())
+    }
 }
 
 fn shape_outside(input: &mut Parser) -> Parsed<ShapeOutside> {
