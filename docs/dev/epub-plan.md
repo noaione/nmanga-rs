@@ -538,8 +538,8 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 Updated on 2026-12-31, after looking for what was ignored or drawn wrong without a message. Of 327 pages, **252** match
 Chrome Headless Shell (203 of the 269 that were there before, and 49 of 58 new ones), **0** hang, **0** crash, and
 **1** is refused (`wm-table`). Of the 33 `extreme` pages, 31 are drawn, and `tile-tiny` and `border-image-thin` are
-refused. No page and no word
-of the 26 books changed (each 6th document of them), and 193 of the 209 books of the W3C are drawn as before.
+refused. No page and no word of the 26 books changed (each 6th document of them), and 193 of the 209 books of the W3C
+are drawn as before.
 
 #### fixed
 
@@ -560,6 +560,8 @@ of the 26 books changed (each 6th document of them), and 193 of the 209 books of
   - An SVG behind a box or next to a list that has its own `width` and `height` was drawn into a corner of its place
     (`bg-svgsize`).
   - `vertical-lr` text in a block of `vertical-rl` had its lines the wrong way around, and is refused now.
+  - With `box-decoration-break: clone`, the borders and paddings where a page ends and the next one starts had no room,
+    so text was over them (`breaks/clone`, `breaks/vertical-clone`). If they leave no room for a line, it is an error.
   - The words of a page are in the order of the text, and not in the one in which they are drawn.
 
 - **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` and added the missing test glyphs
@@ -636,7 +638,6 @@ of the 26 books changed (each 6th document of them), and 193 of the 209 books of
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
 | `rel-inline` is off by +8.9 px (Chrome 147 anchors `right: 0` to `b`'s unshifted line-1 end instead of its `left: 10px`-shifted padding box), `sh-inline` has a 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
 | A `drop-shadow()` on a part of a text that has more than one line is over the line before, as each line is drawn on its own. | `in-lines` |
-| With `box-decoration-break: clone`, the borders at the end of a page and the start of the next one have no room, so text is over them. | `breaks/clone`, `breaks/border-image-clone` |
 | `…` in vertical text is in the middle of the line, where Chrome has it more to the left. | `ell-vert` |
 | A box in the middle can be half a pixel off, as Chrome starts boxes at whole pixels. | `dialog` |
 | The marker of `list-style: inside` with `disclosure-*` is a letter of the font, which is smaller. | |
