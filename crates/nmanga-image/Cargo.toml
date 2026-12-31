@@ -13,10 +13,12 @@ description = "Image handling for nmanga"
 [dependencies]
 gambaran.workspace = true
 jiff.workspace = true
+libdeflater.workspace = true
 lukisan.workspace = true
 mangacolor.workspace = true
 mangafilters.workspace = true
 mangaspreads.workspace = true
+png.workspace = true
 prasasti-gambar.workspace = true
 rayon.workspace = true
 thiserror.workspace = true

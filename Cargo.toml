@@ -96,6 +96,12 @@ bzip2 = "0.6.1"
 flate2 = { version = "1.2.0", features = ["zlib-rs"] }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 
+## Pages that were drawn
+# MIT or Apache-2.0, and its C code is MIT. Compresses a PNG, as `oxipng` does with it
+libdeflater = "1.27.1"
+# MIT or Apache-2.0. The one of `gambaran` and `lukisan`
+png = "0.18.1"
+
 ## Ebooks
 # MIT or Apache-2.0. Writes PDF files again as qpdf does, without anything in C
 # From git, as the released one needs older versions of what `gambaran` uses

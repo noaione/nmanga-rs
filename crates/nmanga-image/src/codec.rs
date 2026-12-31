@@ -3,6 +3,7 @@
 use std::io::Cursor;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 
 use gambaran::OpenOptions;
 use gambaran::Samples;
@@ -10,7 +11,7 @@ use gambaran::convert::{Space, Target};
 use gambaran::core::decoder::Source;
 use gambaran::core::error::ImgSeqError;
 use gambaran::core::pixel::SampleType;
-use gambaran::core::raster::Picture;
+use gambaran::core::raster::{Picture, Raster};
 use gambaran::edit::{self, ChannelSelector};
 use lukisan::gambaran::GambaranImage;
 use lukisan::jpegli::{JpegOptions, quality_to_distance};
@@ -79,7 +80,7 @@ pub fn open(path: &Path) -> Result<Image, ImageError> {
 }
 
 /// Like [`open`], for the contents of a file.
-pub fn open_bytes(data: Vec<u8>) -> Result<Image, ImageError> {
+pub fn open_bytes(data: impl Into<Arc<[u8]>>) -> Result<Image, ImageError> {
     open_source(Source::Bytes {
         name: None,
         data: data.into(),
@@ -100,6 +101,40 @@ fn open_source(source: Source) -> Result<Image, ImageError> {
 /// Whether the image is stored in gray. One in colour that only shows gray is not.
 pub fn is_stored_gray(image: &Image) -> bool {
     image.layout().space == Space::Gray
+}
+
+/// The pixels of an image in 8 bits of gray or RGB without alpha, if it is one, and so without a copy.
+pub fn plain(image: &Image) -> Result<Option<Arc<Raster>>, ImageError> {
+    let layout = image.layout();
+    let is_plain = matches!(layout.space, Space::Gray | Space::Rgb)
+        && !layout.alpha
+        && layout.depth == 8
+        && layout.sample == SampleType::Integer;
+    if !is_plain || image.cicp()?.is_some() {
+        return Ok(None);
+    }
+    let (_, planes, _) = image.plane_handles()?;
+    Ok(match <[_; 1]>::try_from(planes) {
+        Ok([plane]) => Some(plane),
+        Err(_) => None,
+    })
+}
+
+/// The pixels of an image as they are, which is only a copy if something else has them too.
+pub fn into_pixels(image: Image) -> Result<Vec<u8>, ImageError> {
+    let (_, planes, _) = image.plane_handles()?;
+    drop(image);
+    let planes = planes
+        .into_iter()
+        .map(|plane| match Arc::try_unwrap(plane) {
+            Ok(plane) => plane.data,
+            Err(shared) => shared.data.clone(),
+        });
+    let all = planes.reduce(|mut all, plane| {
+        all.extend(plane);
+        all
+    });
+    Ok(all.unwrap_or_default())
 }
 
 /// Whether the image shows no colour, by comparing its channels.

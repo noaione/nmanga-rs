@@ -11,6 +11,7 @@ pub mod levels;
 pub mod light;
 pub mod optimize;
 pub mod original_size;
+pub mod png;
 pub mod posterize;
 pub mod quality;
 pub mod resize;
