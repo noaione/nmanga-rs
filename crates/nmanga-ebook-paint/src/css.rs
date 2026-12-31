@@ -21,12 +21,12 @@ use crate::style::{
     Caps, CaptionSide, Case, Clear, Collapse, Color, ContainerType, Counters, Display, Emphasis,
     FilterOp, Float, FontFeatures, FontKerning, FontStyle, FontUnit, FontVariations, Gradient,
     GradientKind, HangingPunctuation, Hyphens, Layers, Length, LineBreak, LineHeight, LineStyle,
-    ListPlace, ListStyle, ObjectFit, Overflow, OverflowWrap, Place, Position, Property, Quotes,
-    RadialSize, Repeat, RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow, Shape,
-    ShapeOutside, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace, TextCombine,
+    ListPlace, ListStyle, Matrix, ObjectFit, Overflow, OverflowWrap, Place, Position, Property,
+    Quotes, RadialSize, Repeat, RubyAlign, RubyMerge, RubyOverhang, RubyPosition, Say, Set, Shadow,
+    Shape, ShapeOutside, SkipInk, TabSize, TableLayout, TextAlign, TextAutospace, TextCombine,
     TextDirection, TextOrientation, TextSpacingTrim, TextTransform, TextWrapMode, TextWrapStyle,
     Thickness, Toward, Transform, UnicodeBidi, Unit, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak, WritingMode, px,
+    WordBreak, WritingMode, matrix, px,
 };
 
 pub type Parsed<T> = Result<T, ParseError<()>>;
@@ -1191,17 +1191,17 @@ fn later(name: &str, text: &str) -> Option<Action> {
     let functions = [
         // Such as `rgb(from red r g b)`.
         "(from ",
+        // These only take numbers and angles so far.
         "abs(",
         "hypot(",
         "mod(",
-        "pow(",
         "rem(",
         "round(",
         "sign(",
-        "sqrt(",
+        "tan2(",
         "gradient(",
         "matrix3d(",
-        "rotate3d(",
+        "perspective(",
         "url(",
     ];
     // The other color is only known for an element.
@@ -1213,7 +1213,15 @@ fn later(name: &str, text: &str) -> Option<Action> {
     // The same as for lengths, but not read there yet.
     let is_number = matches!(
         name,
-        "font-weight" | "order" | "orphans" | "transform" | "widows" | "z-index"
+        "font-weight"
+            | "order"
+            | "orphans"
+            | "rotate"
+            | "scale"
+            | "transform"
+            | "translate"
+            | "widows"
+            | "z-index"
     ) || name.starts_with("counter-")
         || ["grid-row", "grid-column", "grid-area"]
             .iter()
@@ -1258,6 +1266,7 @@ fn later(name: &str, text: &str) -> Option<Action> {
         }
         "font" => has(&["caption", "icon", "menu", "status-bar"]),
         "font-variant" | "font-variant-caps" => words.next().is_some(),
+        "transform-origin" => words.count() == 3,
         "word-break" => has(&["auto-phrase"]),
         "list-style-type" | "list-style" => {
             // `list-style-type` accepts any quoted string marker.
@@ -2155,7 +2164,7 @@ pub fn length(input: &mut Parser) -> Parsed<Length> {
             let name = name.clone();
             match calc::function(&name, input, 0)? {
                 Term::Length(calc) => Some(calc.length()),
-                Term::Number(_) => None,
+                Term::Number(_) | Term::Angle(_) => None,
             }
         }
         Token::Number { value: 0.0, .. } => Some(px(0.0)),
@@ -3116,9 +3125,16 @@ fn vertical_align(input: &mut Parser) -> Parsed<VerticalAlign> {
 }
 
 /// Radians.
-fn angle(input: &mut Parser) -> Parsed<f64> {
+pub fn angle(input: &mut Parser) -> Parsed<f64> {
     let found = match *input.next()? {
         Token::Number { value: 0.0, .. } => Some(0.0),
+        Token::Function(ref name) if calc::is_function(name) => {
+            let name = name.clone();
+            match calc::function(&name, input, 0)? {
+                Term::Angle(found) => Some(found),
+                _ => None,
+            }
+        }
         Token::Dimension {
             value, ref unit, ..
         } => {
@@ -3136,52 +3152,108 @@ fn angle(input: &mut Parser) -> Parsed<f64> {
     found.ok_or_else(|| input.new_error_for_next_token())
 }
 
-fn individual_translate(input: &mut Parser) -> Parsed<Option<[Length; 2]>> {
-    if input
+/// How far something goes into the page, which has no size that could have a part.
+fn depth(input: &mut Parser) -> Parsed<Length> {
+    let length = length(input)?;
+    match length.has_part() {
+        true => Err(input.new_error_for_next_token()),
+        false => Ok(length),
+    }
+}
+
+fn is_none(input: &mut Parser) -> bool {
+    input
         .try_parse(|input| input.expect_ident_matching("none"))
         .is_ok()
-    {
+}
+
+fn individual_translate(input: &mut Parser) -> Parsed<Option<[Length; 3]>> {
+    if is_none(input) {
         return Ok(None);
     }
     let x = length(input)?;
-    let y = input.try_parse(length).unwrap_or(px(0.0));
-    Ok(Some([x, y]))
+    let y = input.try_parse(length);
+    let z = match y.is_ok() {
+        true => input.try_parse(depth).unwrap_or(px(0.0)),
+        false => px(0.0),
+    };
+    Ok(Some([x, y.unwrap_or(px(0.0)), z]))
 }
 
-fn individual_rotate(input: &mut Parser) -> Parsed<Option<f64>> {
-    if input
-        .try_parse(|input| input.expect_ident_matching("none"))
-        .is_ok()
-    {
-        return Ok(None);
-    }
-    Ok(Some(angle(input)?))
+/// Around a line from the middle of a box to this place.
+fn turned(axis: [f64; 3], by: f64) -> Matrix {
+    let long = axis.iter().map(|one| one * one).sum::<f64>().sqrt();
+    // One that goes nowhere turns nothing.
+    let (axis, by) = match long > 0.0 && long.is_finite() {
+        true => (axis.map(|one| one / long), by),
+        false => ([0.0, 0.0, 1.0], 0.0),
+    };
+    let ([x, y, z], (sin, cos)) = (axis, by.sin_cos());
+    let rest = 1.0 - cos;
+    matrix(
+        [
+            cos + x * x * rest,
+            y * x * rest + z * sin,
+            z * x * rest - y * sin,
+        ],
+        [
+            x * y * rest - z * sin,
+            cos + y * y * rest,
+            z * y * rest + x * sin,
+        ],
+        [
+            x * z * rest + y * sin,
+            y * z * rest - x * sin,
+            cos + z * z * rest,
+        ],
+        [0.0; 3],
+    )
 }
 
-fn individual_scale(input: &mut Parser) -> Parsed<Option<[f64; 2]>> {
-    if input
-        .try_parse(|input| input.expect_ident_matching("none"))
-        .is_ok()
-    {
+fn individual_rotate(input: &mut Parser) -> Parsed<Option<Matrix>> {
+    if is_none(input) {
         return Ok(None);
     }
-    let factor = |input: &mut Parser| {
-        if let Ok(p) = input.try_parse(|i| i.expect_percentage()) {
-            Ok(f64::from(p))
-        } else {
-            number(input)
+    let axis = |input: &mut Parser| {
+        let named = |name: &str| match name {
+            "x" => Some([1.0, 0.0, 0.0]),
+            "y" => Some([0.0, 1.0, 0.0]),
+            "z" => Some([0.0, 0.0, 1.0]),
+            _ => None,
+        };
+        match input.try_parse(|input| word(input, named)) {
+            Ok(axis) => Ok(axis),
+            Err(_) => Ok::<_, ParseError<()>>([number(input)?, number(input)?, number(input)?]),
         }
     };
+    let first = input.try_parse(axis).ok();
+    let by = angle(input)?;
+    let axis = first
+        .or_else(|| input.try_parse(axis).ok())
+        .unwrap_or([0.0, 0.0, 1.0]);
+    Ok(Some(turned(axis, by)))
+}
+
+/// How many times as large, which can be a percentage too.
+fn factor(input: &mut Parser) -> Parsed<f64> {
+    match input.try_parse(|input| input.expect_percentage()) {
+        Ok(part) => Ok(f64::from(part)),
+        Err(_) => number(input),
+    }
+}
+
+fn individual_scale(input: &mut Parser) -> Parsed<Option<[f64; 3]>> {
+    if is_none(input) {
+        return Ok(None);
+    }
     let x = factor(input)?;
     let y = input.try_parse(factor).unwrap_or(x);
-    Ok(Some([x, y]))
+    let z = input.try_parse(factor).unwrap_or(1.0);
+    Ok(Some([x, y, z]))
 }
 
 fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {
-    if input
-        .try_parse(|input| input.expect_ident_matching("none"))
-        .is_ok()
-    {
+    if is_none(input) {
         return Ok(Rc::new([]));
     }
     let mut all = Vec::new();
@@ -3189,29 +3261,55 @@ fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {
         let name = name.to_ascii_lowercase();
         let one = input.parse_nested_block(|input| {
             let second = |input: &mut Parser| input.try_parse(|input| input.expect_comma()).is_ok();
-            let matrix = |a: f64, b: f64, c: f64, d: f64| Transform::Matrix([a, b, c, d, 0.0, 0.0]);
+            let flat = |a: f64, b: f64, c: f64, d: f64| {
+                Transform::Matrix(matrix([a, b, 0.0], [c, d, 0.0], [0.0, 0.0, 1.0], [0.0; 3]))
+            };
+            let scaled = |x: f64, y: f64, z: f64| {
+                let (x, y, z) = ([x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]);
+                Transform::Matrix(matrix(x, y, z, [0.0; 3]))
+            };
+            let none = px(0.0);
             Ok(match name.as_str() {
                 "translate" => {
                     let x = length(input)?;
-                    let y = if second(input) {
-                        length(input)?
-                    } else {
-                        px(0.0)
-                    };
-                    Transform::Translate(x, y)
+                    let y = if second(input) { length(input)? } else { none };
+                    Transform::Translate([x, y, none])
                 }
-                "translatex" => Transform::Translate(length(input)?, px(0.0)),
-                "translatey" => Transform::Translate(px(0.0), length(input)?),
+                "translatex" => Transform::Translate([length(input)?, none, none]),
+                "translatey" => Transform::Translate([none, length(input)?, none]),
+                "translatez" => Transform::Translate([none, none, depth(input)?]),
+                "translate3d" => {
+                    let x = length(input)?;
+                    input.expect_comma()?;
+                    let y = length(input)?;
+                    input.expect_comma()?;
+                    Transform::Translate([x, y, depth(input)?])
+                }
                 "scale" => {
-                    let x = number(input)?;
-                    let y = if second(input) { number(input)? } else { x };
-                    matrix(x, 0.0, 0.0, y)
+                    let x = factor(input)?;
+                    let y = if second(input) { factor(input)? } else { x };
+                    scaled(x, y, 1.0)
                 }
-                "scalex" => matrix(number(input)?, 0.0, 0.0, 1.0),
-                "scaley" => matrix(1.0, 0.0, 0.0, number(input)?),
-                "rotate" => {
-                    let (sin, cos) = angle(input)?.sin_cos();
-                    matrix(cos, sin, -sin, cos)
+                "scalex" => scaled(factor(input)?, 1.0, 1.0),
+                "scaley" => scaled(1.0, factor(input)?, 1.0),
+                "scalez" => scaled(1.0, 1.0, factor(input)?),
+                "scale3d" => {
+                    let x = factor(input)?;
+                    input.expect_comma()?;
+                    let y = factor(input)?;
+                    input.expect_comma()?;
+                    scaled(x, y, factor(input)?)
+                }
+                "rotate" | "rotatez" => Transform::Matrix(turned([0.0, 0.0, 1.0], angle(input)?)),
+                "rotatex" => Transform::Matrix(turned([1.0, 0.0, 0.0], angle(input)?)),
+                "rotatey" => Transform::Matrix(turned([0.0, 1.0, 0.0], angle(input)?)),
+                "rotate3d" => {
+                    let mut axis = [0.0; 3];
+                    for one in &mut axis {
+                        *one = number(input)?;
+                        input.expect_comma()?;
+                    }
+                    Transform::Matrix(turned(axis, angle(input)?))
                 }
                 "skew" => {
                     let x = angle(input)?.tan();
@@ -3220,17 +3318,19 @@ fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {
                     } else {
                         0.0
                     };
-                    matrix(1.0, y, x, 1.0)
+                    flat(1.0, y, x, 1.0)
                 }
-                "skewx" => matrix(1.0, 0.0, angle(input)?.tan(), 1.0),
-                "skewy" => matrix(1.0, angle(input)?.tan(), 0.0, 1.0),
+                "skewx" => flat(1.0, 0.0, angle(input)?.tan(), 1.0),
+                "skewy" => flat(1.0, angle(input)?.tan(), 0.0, 1.0),
                 "matrix" => {
-                    let mut all = [0.0; 6];
-                    for (at, one) in all.iter_mut().enumerate() {
-                        if at > 0 {
-                            input.expect_comma()?;
-                        }
-                        *one = number(input)?;
+                    let [a, b, c, d, x, y] = numbers(input)?;
+                    let z = [0.0, 0.0, 1.0];
+                    Transform::Matrix(matrix([a, b, 0.0], [c, d, 0.0], z, [x, y, 0.0]))
+                }
+                "matrix3d" => {
+                    let all: Matrix = numbers(input)?;
+                    if [all[3], all[7], all[11], all[15]] != [0.0, 0.0, 0.0, 1.0] {
+                        return Err(input.new_error_for_next_token());
                     }
                     Transform::Matrix(all)
                 }
@@ -3243,6 +3343,18 @@ fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {
         true => Err(input.new_error_for_next_token()),
         false => Ok(all.into()),
     }
+}
+
+/// So many numbers with commas between them.
+fn numbers<const COUNT: usize>(input: &mut Parser) -> Parsed<[f64; COUNT]> {
+    let mut all = [0.0; COUNT];
+    for (at, one) in all.iter_mut().enumerate() {
+        if at > 0 {
+            input.expect_comma()?;
+        }
+        *one = number(input)?;
+    }
+    Ok(all)
 }
 
 fn layers<T>(
@@ -3727,9 +3839,11 @@ fn position(input: &mut Parser) -> Parsed<[Length; 2]> {
 
 fn origin(input: &mut Parser) -> Parsed<[Length; 2]> {
     let found = pair(input)?;
-    // A third one is for depth, which a page does not have.
-    let _ = input.try_parse(length);
-    Ok(found)
+    // A third one is for depth, which only matters for what is turned around a point behind the page.
+    match input.try_parse(length) {
+        Ok(deep) if deep.value != 0.0 => Err(input.new_error_for_next_token()),
+        _ => Ok(found),
+    }
 }
 
 fn pair(input: &mut Parser) -> Parsed<[Length; 2]> {

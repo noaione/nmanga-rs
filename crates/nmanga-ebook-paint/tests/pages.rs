@@ -3538,3 +3538,57 @@ fn individual_transforms_gradients_lists_and_effects_work() {
     assert!(draw("div { width: 30px; height: 30px; background: red; filter: blur(2px) drop-shadow(3px 3px 2px blue) opacity(80%) }", "<div/>").is_ok());
     assert!(draw("div { filter: grayscale(1) }", "<div/>").is_err());
 }
+
+#[test]
+fn boxes_can_be_turned_in_all_directions() {
+    let square = "div { width: 40px; height: 40px; background: red; transform-origin: 0 0;";
+    // From the side, only half of it is seen.
+    for how in [
+        "transform: rotateY(60deg)",
+        "transform: rotate3d(0, 2, 0, 60deg)",
+        "rotate: y 60deg",
+        "rotate: 60deg 0 1 0",
+        "rotate: y calc(30deg * 2)",
+        "scale: calc(1 - 0.5) 1",
+        "scale: 50% 1 7",
+        "transform: scale3d(0.5, 1, 9)",
+        "transform: matrix3d(.5,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)",
+        "transform: scaleX(cos(60deg)) translateZ(9px)",
+    ] {
+        let css = format!("{square} {how} }}");
+        check(&css, "<div/>", &[(18, 38, RED), (22, 38, WHITE)]);
+    }
+    let moved = [
+        (9, 25, WHITE),
+        (11, 25, RED),
+        (11, 19, WHITE),
+        (49, 59, RED),
+    ];
+    check(
+        &format!("{square} transform: translate3d(10px, 20px, 30px) }}"),
+        "<div/>",
+        &moved,
+    );
+    // What is behind the page gets in front of it when it is turned.
+    check(
+        &format!("{square} transform: rotateY(90deg) translateZ(20px) rotateY(-90deg) }}"),
+        "<div/>",
+        &[(18, 9, WHITE), (22, 9, RED), (58, 9, RED)],
+    );
+    for how in [
+        "transform: perspective(99px) rotateY(9deg)",
+        "transform: matrix3d(1,0,0,.1, 0,1,0,0, 0,0,1,0, 0,0,0,1)",
+        "transform-origin: 0 0 9px",
+    ] {
+        let found = draw(&format!("div {{ {how} }}"), "<div>x</div>");
+        assert!(
+            matches!(found, Err(PaintError::Unsupported { .. })),
+            "{how}"
+        );
+    }
+    check(
+        "div { background: red; height: 9px; width: calc(100px * sin(30deg) + 1px * pow(2, 3) + 1px * sqrt(4)) }",
+        "<div/>",
+        &[(59, 4, RED), (61, 4, WHITE)],
+    );
+}

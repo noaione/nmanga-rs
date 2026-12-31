@@ -183,9 +183,29 @@ pub enum VerticalAlign {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Transform {
-    Translate(Length, Length),
-    /// The six numbers of an affine matrix.
-    Matrix([f64; 6]),
+    Translate([Length; 3]),
+    Matrix(Matrix),
+}
+
+/// The numbers of `matrix3d()`, one column after the other. What is seen of a page has no depth, so all of
+/// them keep the last row at `0 0 0 1`: one with a `perspective` would not be affine.
+pub type Matrix = [f64; 16];
+
+/// `x`, `y` and `z` are where the three sides go.
+pub const fn matrix(x: [f64; 3], y: [f64; 3], z: [f64; 3], by: [f64; 3]) -> Matrix {
+    [
+        x[0], x[1], x[2], 0.0, y[0], y[1], y[2], 0.0, z[0], z[1], z[2], 0.0, by[0], by[1], by[2],
+        1.0,
+    ]
+}
+
+fn times(a: &Matrix, b: &Matrix) -> Matrix {
+    std::array::from_fn(|at| {
+        let (column, row) = (at / 4, at % 4);
+        (0..4)
+            .map(|one| a[one * 4 + row] * b[column * 4 + one])
+            .sum()
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1025,8 +1045,8 @@ impl<T: Compute + Clone> Compute for Layers<T> {
 impl Compute for Rc<[Transform]> {
     fn compute(&mut self, units: &Units) {
         let all = self.iter().map(|&one| match one {
-            Transform::Translate(x, y) => {
-                Transform::Translate(Length::compute(x, units), Length::compute(y, units))
+            Transform::Translate(by) => {
+                Transform::Translate(by.map(|one| Length::compute(one, units)))
             }
             matrix @ Transform::Matrix(_) => matrix,
         });
@@ -1226,9 +1246,9 @@ properties! {
     "filter" Filter filter: Rc<[FilterOp]> = Rc::new([]), false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;
     "transform" Transform transform: Rc<[Transform]> = Rc::new([]), false;
-    "translate" Translate translate: Option<[Length; 2]> = None, false;
-    "rotate" Rotate rotate: Option<f64> = None, false;
-    "scale" Scale scale: Option<[f64; 2]> = None, false;
+    "translate" Translate translate: Option<[Length; 3]> = None, false;
+    "rotate" Rotate rotate: Option<Matrix> = None, false;
+    "scale" Scale scale: Option<[f64; 3]> = None, false;
     "transform-origin" TransformOrigin transform_origin: [Length; 2] =
         [Length { value: 0.5, unit: Unit::Percent }; 2], false;
     "aspect-ratio" AspectRatio aspect_ratio: Option<f64> = None, false;
@@ -1385,6 +1405,32 @@ impl Style {
             || self.rotate.is_some()
             || self.scale.is_some()
             || !self.transform.is_empty()
+    }
+
+    /// The six numbers of an affine matrix for a box of this size, from all that moves or turns it.
+    pub fn transformed(&self, (width, height): (f64, f64)) -> [f64; 6] {
+        const NOWHERE: [f64; 3] = [0.0; 3];
+        const SAME: Matrix = matrix([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], NOWHERE);
+        let moved = |[x, y, z]: [Length; 3]| {
+            let mut all = SAME;
+            (all[12], all[13], all[14]) = (x.of(width), y.of(height), z.of(0.0));
+            all
+        };
+        // They come in this order, whatever the order in the book is.
+        let own = [
+            self.translate.map(moved),
+            self.rotate,
+            self.scale
+                .map(|[x, y, z]| matrix([x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z], NOWHERE)),
+        ];
+        let listed = self.transform.iter().map(|one| match one {
+            Transform::Translate(by) => moved(*by),
+            Transform::Matrix(all) => *all,
+        });
+        let all = own.into_iter().flatten().chain(listed);
+        let [a, b, _, _, c, d, _, _, _, _, _, _, x, y, ..] =
+            all.fold(SAME, |before, one| times(&before, &one));
+        [a, b, c, d, x, y]
     }
 
     /// Whether the inline direction is right-to-left.

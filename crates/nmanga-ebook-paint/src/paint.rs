@@ -21,7 +21,7 @@ use vello_cpu::{Image as Brush, ImageSource, PixelMetadata, Pixmap, RenderContex
 use crate::layout::{Fragment, Picture, Piece, Rect, Text};
 use crate::style::{
     BgBox, BgImage, BgSize, BlendMode, BorderStyle, Color, FilterOp, GradientKind, Length,
-    LineStyle, ListStyle, Repeat, ShapeOutside, Style, Transform, Visibility, WritingMode, px,
+    LineStyle, ListStyle, Repeat, ShapeOutside, Style, Visibility, WritingMode, px,
 };
 use crate::svg::Svg;
 use crate::{Files, PaintError, Word};
@@ -986,23 +986,7 @@ fn enter(fragment: &Fragment, state: State) -> State {
         let [left, top] = fragment.style.transform_origin;
         let origin = Point::new(left.of(width), top.of(height)).to_vec2();
         place *= Affine::translate(origin);
-        // CSS Transforms 2 §2: individual properties apply in order translate, rotate, scale, transform.
-        if let Some([tx, ty]) = fragment.style.translate {
-            place *= Affine::translate((tx.of(width), ty.of(height)));
-        }
-        if let Some(rad) = fragment.style.rotate {
-            let (sin, cos) = rad.sin_cos();
-            place *= Affine::new([cos, sin, -sin, cos, 0.0, 0.0]);
-        }
-        if let Some([sx, sy]) = fragment.style.scale {
-            place *= Affine::new([sx, 0.0, 0.0, sy, 0.0, 0.0]);
-        }
-        for one in fragment.style.transform.iter() {
-            place *= match *one {
-                Transform::Translate(x, y) => Affine::translate((x.of(width), y.of(height))),
-                Transform::Matrix(all) => Affine::new(all),
-            };
-        }
+        place *= Affine::new(fragment.style.transformed((width, height)));
         place *= Affine::translate(-origin);
         if is_vertical {
             place *= own.inverse();
