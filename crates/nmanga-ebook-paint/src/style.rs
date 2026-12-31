@@ -410,6 +410,14 @@ words! {
         "cjk-earthly-branch" Branch,
         "cjk-heavenly-stem" Stem,
         "japanese-informal" Japanese,
+        "cjk-ideographic" CjkIdeographic,
+        "arabic-indic" ArabicIndic,
+        "persian" Persian,
+        "hebrew" Hebrew,
+        "armenian" Armenian,
+        "georgian" Georgian,
+        "disclosure-closed" DisclosureClosed,
+        "disclosure-open" DisclosureOpen,
     }
     ListPlace { "outside" Outside, "inside" Inside }
     ObjectFit {
@@ -1222,6 +1230,7 @@ properties! {
     "tab-size" TabSize tab_size: TabSize = TabSize::Spaces(8.0), true;
     "hyphens" Hyphens hyphens: Hyphens = Hyphens::Manual, true;
     "list-style-type" ListStyle list_style: ListStyle = ListStyle::Disc, true;
+    "list-style-text" ListStyleText list_style_text: Option<Rc<str>> = None, true;
     "list-style-position" ListPlace list_place: ListPlace = ListPlace::Outside, true;
     "list-style-image" ListStyleImage list_style_image: Option<BgImage> = None, true;
     "border-collapse" BorderCollapse border_collapse: Collapse = Collapse::Separate, true;

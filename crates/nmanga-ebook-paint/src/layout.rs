@@ -1006,6 +1006,9 @@ impl<'a> Layout<'a> {
 
     /// The number of a part of a list, as text.
     fn number(&self, node: usize, kind: ListStyle) -> String {
+        if let Some(custom) = &self.style(node).list_style_text {
+            return custom.to_string();
+        }
         let number = self.document.nodes[node].number;
         let after = match kind {
             ListStyle::Hiragana
@@ -1015,7 +1018,9 @@ impl<'a> Layout<'a> {
             | ListStyle::CjkDecimal
             | ListStyle::Branch
             | ListStyle::Stem
-            | ListStyle::Japanese => "、",
+            | ListStyle::Japanese
+            | ListStyle::CjkIdeographic => "、",
+            ListStyle::DisclosureClosed | ListStyle::DisclosureOpen => " ",
             _ => ". ",
         };
         format!("{}{after}", counted(number, kind))
@@ -1128,6 +1133,7 @@ impl<'a> Layout<'a> {
             }
         }
         if custom_text.is_none()
+            && style.list_style_text.is_none()
             && matches!(
                 kind,
                 ListStyle::Disc | ListStyle::Circle | ListStyle::Square
@@ -2352,11 +2358,14 @@ impl<'a> Layout<'a> {
                 let custom_text = marker_node
                     .filter(|&m| self.style(m).content.is_some())
                     .map(|m| self.document.text(m));
-                let text = custom_text.unwrap_or_else(|| match style.list_style {
-                    ListStyle::Disc => "\u{2022} ".to_owned(),
-                    ListStyle::Circle => "\u{25E6} ".to_owned(),
-                    ListStyle::Square => "\u{25AA} ".to_owned(),
-                    kind => self.number(container, kind),
+                let text = custom_text.unwrap_or_else(|| match style.list_style_text.as_deref() {
+                    Some(custom) => custom.to_owned(),
+                    None => match style.list_style {
+                        ListStyle::Disc => "\u{2022} ".to_owned(),
+                        ListStyle::Circle => "\u{25E6} ".to_owned(),
+                        ListStyle::Square => "\u{25AA} ".to_owned(),
+                        kind => self.number(container, kind),
+                    },
                 });
                 units.push(Unit::Text(text_node, text));
             }
@@ -7136,14 +7145,164 @@ pub fn counted(number: i64, kind: ListStyle) -> String {
         ListStyle::KatakanaIroha if number > 0 => katakana(IROHA),
         ListStyle::Branch if (1..=12).contains(&number) => letters("子丑寅卯辰巳午未申酉戌亥"),
         ListStyle::Stem if (1..=10).contains(&number) => letters("甲乙丙丁戊己庚辛壬癸"),
-        ListStyle::Japanese if number != 0 && number.abs() < 10_000 => japanese(),
-        ListStyle::CjkDecimal | ListStyle::Branch | ListStyle::Stem | ListStyle::Japanese
+        ListStyle::Japanese | ListStyle::CjkIdeographic if number != 0 && number.abs() < 10_000 => {
+            japanese()
+        }
+        ListStyle::CjkDecimal
+        | ListStyle::Branch
+        | ListStyle::Stem
+        | ListStyle::Japanese
+        | ListStyle::CjkIdeographic
             if number >= 0 =>
         {
             kanji()
         }
+        ListStyle::ArabicIndic if number >= 0 => number
+            .to_string()
+            .chars()
+            .map(|c| char::from_u32(0x0660 + c.to_digit(10).unwrap_or(0)).unwrap_or(c))
+            .collect(),
+        ListStyle::Persian if number >= 0 => number
+            .to_string()
+            .chars()
+            .map(|c| char::from_u32(0x06F0 + c.to_digit(10).unwrap_or(0)).unwrap_or(c))
+            .collect(),
+        ListStyle::Hebrew if (1..=10_999).contains(&number) => hebrew_counter(number),
+        ListStyle::Armenian if (1..=9_999).contains(&number) => additive_counter(
+            number,
+            &[
+                (9000, 'Ք'),
+                (8000, 'Փ'),
+                (7000, 'Ւ'),
+                (6000, 'Ց'),
+                (5000, 'Ր'),
+                (4000, 'Տ'),
+                (3000, 'Վ'),
+                (2000, 'Ս'),
+                (1000, 'Ռ'),
+                (900, 'Ջ'),
+                (800, 'Պ'),
+                (700, 'Չ'),
+                (600, 'Ո'),
+                (500, 'Շ'),
+                (400, 'Ն'),
+                (300, 'Յ'),
+                (200, 'Մ'),
+                (100, 'Ճ'),
+                (90, 'Ղ'),
+                (80, 'Ձ'),
+                (70, 'Հ'),
+                (60, 'Կ'),
+                (50, 'Ծ'),
+                (40, 'Խ'),
+                (30, 'Լ'),
+                (20, 'Ի'),
+                (10, 'Ժ'),
+                (9, 'Թ'),
+                (8, 'Ը'),
+                (7, 'Է'),
+                (6, 'Զ'),
+                (5, 'Ե'),
+                (4, 'Դ'),
+                (3, 'Գ'),
+                (2, 'Բ'),
+                (1, 'Ա'),
+            ],
+        ),
+        ListStyle::Georgian if (1..=19_999).contains(&number) => additive_counter(
+            number,
+            &[
+                (10000, 'ჵ'),
+                (9000, 'ჰ'),
+                (8000, 'ჯ'),
+                (7000, 'ჴ'),
+                (6000, 'ხ'),
+                (5000, 'ჭ'),
+                (4000, 'წ'),
+                (3000, 'ძ'),
+                (2000, 'ც'),
+                (1000, 'ჩ'),
+                (900, 'შ'),
+                (800, 'ყ'),
+                (700, 'ღ'),
+                (600, 'ქ'),
+                (500, 'ფ'),
+                (400, 'ჳ'),
+                (300, 'ტ'),
+                (200, 'ს'),
+                (100, 'რ'),
+                (90, 'ჟ'),
+                (80, 'პ'),
+                (70, 'ო'),
+                (60, 'ჲ'),
+                (50, 'ნ'),
+                (40, 'მ'),
+                (30, 'ლ'),
+                (20, 'კ'),
+                (10, 'ი'),
+                (9, 'თ'),
+                (8, 'ჱ'),
+                (7, 'ზ'),
+                (6, 'ვ'),
+                (5, 'ე'),
+                (4, 'დ'),
+                (3, 'გ'),
+                (2, 'ბ'),
+                (1, 'ა'),
+            ],
+        ),
+        ListStyle::DisclosureClosed => "\u{25B8}".to_owned(),
+        ListStyle::DisclosureOpen => "\u{25BE}".to_owned(),
         _ => number.to_string(),
     }
+}
+
+fn additive_counter(mut number: i64, table: &[(i64, char)]) -> String {
+    let mut out = String::new();
+    for &(value, ch) in table {
+        while number >= value {
+            out.push(ch);
+            number -= value;
+        }
+    }
+    out
+}
+
+fn hebrew_counter(mut number: i64) -> String {
+    let mut out = String::new();
+    const TABLE: &[(i64, &str)] = &[
+        (400, "ת"),
+        (300, "ש"),
+        (200, "ר"),
+        (100, "ק"),
+        (90, "צ"),
+        (80, "פ"),
+        (70, "ע"),
+        (60, "ס"),
+        (50, "נ"),
+        (40, "מ"),
+        (30, "ל"),
+        (20, "כ"),
+        (16, "טז"),
+        (15, "טו"),
+        (10, "י"),
+        (9, "ט"),
+        (8, "ח"),
+        (7, "ז"),
+        (6, "ו"),
+        (5, "ה"),
+        (4, "ד"),
+        (3, "ג"),
+        (2, "ב"),
+        (1, "א"),
+    ];
+    for &(value, s) in TABLE {
+        while number >= value {
+            out.push_str(s);
+            number -= value;
+        }
+    }
+    out
 }
 
 /// The character that is the same as another one, but as wide as Japanese ones.

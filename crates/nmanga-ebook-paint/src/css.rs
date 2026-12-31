@@ -1261,8 +1261,14 @@ fn later(name: &str, text: &str) -> Option<Action> {
         "font" => has(&["caption", "icon", "menu", "status-bar"]),
         "font-variant" | "font-variant-caps" => words.next().is_some(),
         "word-break" => has(&["auto-phrase"]),
-        // Any other word can be the name of a style.
-        "list-style-type" | "list-style" => words.next().is_some(),
+        "list-style-type" | "list-style" => {
+            // `list-style-type` accepts any quoted string marker.
+            if text.starts_with('"') || text.starts_with('\'') {
+                false
+            } else {
+                words.next().is_some()
+            }
+        }
         _ => false,
     };
     if valid { unsupported() } else { None }
@@ -1984,7 +1990,12 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         "text-decoration-skip-ink" => Set::SkipInk(word(input, SkipInk::parse)?),
         "text-underline-offset" => Set::UnderlineOffset(auto(input)?),
         "vertical-align" => Set::VerticalAlign(vertical_align(input)?),
-        "list-style-type" => Set::ListStyle(word(input, ListStyle::parse)?),
+        "list-style-type" => {
+            if let Ok(text) = input.try_parse(|i| i.expect_string_cloned()) {
+                return Ok(Set::ListStyleText(Some(Rc::from(text.as_ref()))));
+            }
+            Set::ListStyle(word(input, ListStyle::parse)?)
+        }
         "list-style-position" => Set::ListPlace(word(input, ListPlace::parse)?),
         "list-style-image" => {
             let none = input.try_parse(|input| input.expect_ident_matching("none"));
