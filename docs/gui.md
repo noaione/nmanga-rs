@@ -22,7 +22,7 @@ dropped on the window, and a folder or an archive on "Book" or "Manual split". D
 Wayland.
 
 The window remembers what was open for the next time: the tab, the workflow with its inputs, the queue, the
-book, the volume to split with its chapters, its own size, and its colors. "Recent" has the last ten of each
+book, the volume to split with its chapters and its own size. "Recent" has the last ten of each
 tab. All of that is in `gui.json`, in `~/.cache/nmanga`, or in `%LOCALAPPDATA%\nmanga` on Windows. It can be
 deleted to start over. Whether files may be replaced is only remembered for what waits in the queue.
 
@@ -150,13 +150,11 @@ A page is on its own here, so nodes that need all pages do less than in a run:
 | --- | --- |
 | Start a chapter | a chapter starts on the first page that is selected, and goes on to the next one |
 | Spread | the selected pages are one picture, or are not any more if the button is lit |
-| Color | the selected pages are in color, or are not any more if the button is lit |
 | Name | gives them the name in the field, such as `Cover` |
 | Read text | finds the lines of text on the large page and draws boxes over them |
 | Fill in chapters | turns the lines of the large page into a table of chapters, when they are a contents page |
 
-When no field is typed into, `C`, `O` and `S` do Start a chapter, Color and Spread for the selected
-pages.
+When no field is typed into, `C` and `S` do Start a chapter and Spread for the selected pages.
 
 Double-click a page to see it large, with the chapter list next to it. The arrow keys go on to the
 other pages, and select them on the way if you hold Shift. `Z`, or "Actual size", shows the page at
@@ -175,10 +173,16 @@ back. "Start on the selected page" in the row menu fills a row without a printed
 entry always starts on page 0; changing a start moves those after it by the same shift. A line below
 the table says what was skipped, such as an afterword or credits.
 
+A volume whose number is a range such as `1-2` is an omnibus, and the list calls it "Volumes 1-2".
+A row of the chapters list has a Volume of its own beside its first page: `2` or `2-3`, or empty to
+use the volume of the list. That lets the chapters of an omnibus name their pages with the volume
+they belong to. The edges of the left and right sides can be dragged wider or narrower, and a long
+folder name shows its whole path when the pointer is over it.
+
 What a page is stands on it, and its chapter below it. On the right are the same facts as text, with the
 others that a volume can have. A field that is empty shows what is taken instead.
 
-"Spreads" and "Color pages" can be left out, so that a workflow looks for them itself. "None" says that
+"Spreads" can be left out, so that a workflow looks for them itself. "None" says that
 there are none, and "Reset" leaves them out again.
 
 Mistakes are listed below the pages, and a book can be saved with them. The pages need a number in their
@@ -213,7 +217,8 @@ list with chapters of about the same length, as a start. The `…` of a chapter 
 or gives it the selected pages. "Undo" and "Redo" are for the list, with the same keys as in a workflow.
 
 Pages can also be typed: `1-20`, `1,5-20`, or `21` for all pages from there to the end. A chapter
-without a volume gets the one above the button, if there is one.
+without a volume gets the one above the button, if there is one. The Volume of a row may be `1` or
+`1-2` for an omnibus, and names the archive of that chapter.
 
 Pages that are in no chapter or in more than one are named above the button. The split then asks first.
 Chapters that exist are skipped, unless "Replace chapters that exist" is on. "Stop", or closing the

@@ -223,11 +223,11 @@ already has the buttons above it, the chapters next to it, and the arrow keys. T
 ### keys for the tags
 
 They do what the buttons do, for the pages that are selected, and only while no field is typed into.
+The Color pages part was removed from the Book tab, since the color model looks at the pages itself.
 
 | key | does |
 | --- | --- |
 | `C` | starts a chapter |
-| `O` | color, or not any more |
 | `S` | spread, or not any more |
 
 ### text

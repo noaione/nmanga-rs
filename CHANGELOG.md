@@ -16,8 +16,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   these" replaces the chapters and names the page `ToC` if it has no name yet. Undo takes both back.
 - The large page of the Book tab and Manual split can be shown at its real size with `Z` or a
   button, and scrolled or dragged when it is larger than the window.
-- `C`, `O` and `S` start a chapter and toggle Color and Spread for the selected pages in the Book
-  tab, while no field is typed into.
+- `C` and `S` start a chapter and toggle Spread for the selected pages in the Book tab, while no
+  field is typed into.
+- A chapter in the Book tab can have its own Volume, such as `2` or `2-3`, so the chapters of an
+  omnibus can name their pages with the volume they come from. An omnibus volume is listed as
+  "Volumes 1-2", and adding a volume named for a range does not overlap one that is there.
 - Settings has a Text section to choose the PP-OCRv6 reader model file. It is not downloaded.
 
 - `epub render` draws the pages without a browser, with all text, SVG and the fonts of the book, also if they
@@ -49,6 +52,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- The Book tab no longer has the Color button, the `O` key or the Color pages list; the color model
+  looks at the pages itself.
 - nmanga neither uses nor downloads a browser anymore, also not in the settings of the window. If it downloaded
   one before, you can delete `~/.cache/nmanga/chromium`, or `AppData/Local/nmanga/chromium` on Windows.
 - The Cargo feature `epub-render`. All builds have `epub render` now.

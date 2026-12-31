@@ -297,6 +297,7 @@ Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a 
 | chapter | `number` | such as `1`, `2.5` or `"1.10"` | |
 | chapter | `title` | the title of the chapter | the chapter has no title |
 | chapter | `start` | its first page | |
+| chapter | `volume` | the volume its pages are named with, such as `2` or `[2, 3]` | the `number` of the volume |
 
 - Page numbers are the ones in the file names, such as `p004` or `004`. The pages of a PDF or an EPUB are
   named `i_0004`, which is page 4. If no name has a number, the first page is 1 and the others are counted
@@ -306,6 +307,9 @@ Only these have to be there: `title`, `publisher`, `volumes`, the `folder` of a 
   detects them, or warns that it joined nothing.
 - `1.10` comes after `1.9` and is not `1.1`, as everywhere in nmanga. It can also be written as a
   text, `"1.10"`.
+- A chapter with no `volume` uses the `number` of the volume, or its first number for an omnibus.
+  A chapter with a `volume` writes that in the page names instead, so the chapters of an omnibus
+  can belong to different volumes.
 
 The book is checked together with the workflow, and all mistakes in both are listed at once, each
 with its place, such as `volume 2, chapter 3`.
