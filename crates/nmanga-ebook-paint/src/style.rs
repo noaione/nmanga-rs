@@ -1959,15 +1959,15 @@ pub fn turn(document: &Document, all: &mut Styles) -> Result<bool, PaintError> {
 fn resolve_weight(weight: u16, around: u16) -> u16 {
     match weight {
         BOLDER => match around {
-            ..350 => 400,
-            ..550 => 700,
-            ..=900 => 900,
+            0..350 => 400,
+            350..550 => 700,
+            550..=900 => 900,
             _ => around,
         },
         LIGHTER => match around {
-            ..=100 => around,
-            ..550 => 100,
-            ..750 => 400,
+            0..=100 => around,
+            101..550 => 100,
+            550..750 => 400,
             _ => 700,
         },
         weight => weight,
