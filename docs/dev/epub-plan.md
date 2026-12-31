@@ -380,20 +380,24 @@ what is still wrong with it:
 | 3 | `initial-letter` and ruby properties | done | `initial-letter` floats and scales `::first-letter` (with raised cap offset when sink is smaller than size). `ruby-align`, `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are supported. |
 | 4 | columns | refused | `column-count`, `column-width` and `columns`. |
 | 5 | `scale`, `rotate` and `translate` properties | done | Applied before `transform` in CSS Transforms 2 order (`translate`, `rotate`, `scale`, `transform`), respecting `transform-origin`. Fixes the silent drop of `translate`. |
-| 6 | other gradients, vertical gradients, and `border-image` | partial | `radial-gradient`, `conic-gradient`, `repeating-*` gradients, and gradients behind vertical text are done. `border-image` is still refused. |
-| 7 | `clip-path`, `mask`, `filter` and blend modes | partial | `clip-path` (`circle`, `ellipse`, `inset`, `polygon`), all 16 `mix-blend-mode` values, and `filter` (`blur`, `drop-shadow`, `opacity`) are done. `mask`, `background-blend-mode`, and color-matrix `filter` functions remain refused. |
+| 6 | other gradients, vertical gradients, and `border-image` | partial | `radial-gradient`, `conic-gradient`, `repeating-*` gradients, and gradients behind vertical text are done, and go on from one page to the next. `border-image`, `-webkit-linear-gradient` and the other old forms, and a hint between two colors are refused. |
+| 7 | `clip-path`, `mask`, `filter` and blend modes | partial | `clip-path` (all shapes but `shape()`, with `padding-box` and such), `isolation`, all 16 `mix-blend-mode` values, and `filter` (`blur`, `drop-shadow`, `opacity`) are done, also for a part of a line. `clip-path: url()`, `mask`, `background-blend-mode`, `-webkit-box-reflect` and color-matrix `filter` functions are refused, and so are these effects on an element in a line that has a block, a float or an absolute position in it. |
 | 8 | SVG gaps | partial | Filters, HTML (`<foreignObject>`) and small capitals in an SVG are refused. Its text is drawn by `usvg` with our choice of fonts; if a text has letters of two scripts, all of them take the font of the second one if that has them all, where a browser uses two fonts. |
-| 9 | unusual table captions | refused | A caption of a table that is in a line, in `flex` or `grid`, or has `position: absolute`. |
+| 9 | `text-overflow: ellipsis` | done | In each direction. A text of its own, such as `text-overflow: "-"`, is refused. |
+| 9 | `<fieldset>`, `<legend>` and `<dialog>` | done | The legend is on the border. A legend in a `<fieldset>` with `overflow` is refused. A closed dialog is not there. |
+| 10 | unusual table captions | refused | A caption of a table that is in a line, in `flex` or `grid`, or has `position: absolute`. |
 
 #### 4. rare
 
 1. Colors made from another one with `from`, and `currentcolor` in `color-mix()`.
 2. `calc()` where only a number can be, such as in `z-index`, and its larger functions such as `round()` and `mod()`.
-3. String markers (`list-style-type: "<string>"`) and `arabic-indic`, `persian`, `hebrew`, `armenian`, `georgian`, `cjk-ideographic`, and `disclosure-*` counters are done; `reversed()` remains refused.
+3. String markers (`list-style-type: "<string>"`) and `arabic-indic`, `persian`, `hebrew`, `armenian`, `georgian`,
+   `cjk-ideographic`, and `disclosure-*` counters are done, and so is `<ol reversed>`. `counter-reset: reversed()`,
+   `@counter-style` and a gradient as the marker are refused.
 4. `word-break: auto-phrase`, and the fonts of the system by name, such as `font: caption`.
 5. `-webkit-box`, the older `flex`.
 6. `subgrid`, `masonry` and `last baseline`.
-7. `rotate3d()`, `matrix3d()`, `perspective`, `zoom` and `offset-path`.
+7. `perspective`, a `matrix3d()` that has one, `zoom`, `clip` and `offset-path`. All other 3D transforms are done.
 
 #### 5. large, for other kinds of books
 
@@ -531,18 +535,28 @@ For the tests of the W3C, run `epub render --engine nmanga` on each folder, as [
 
 ### what it found
 
-Updated on 2026-12-31 after adding RTL and bidi layout (reusing `unicode-bidi` already in `Cargo.lock` with `harfrust`
-RTL shaping), on top of the Ubuntu CI fix (`fonts-noto-cjk` + missing CJK glyphs in `square.ttf`), `viewBox`-only SVG
-backgrounds, mixed `content` images, full `::first-line` shaping/heights/variables/nesting, `initial-letter`
-raise/sink/indent, `drop-fl` color override, sliced inline backgrounds, inline `position: relative` containing blocks
-for `absolute` children, `bi2` split-inline relative offsets, static `font-stretch` matching, `pwid` spacing trim,
-`outline: auto` focus ring, `<details><summary>` disclosure triangle, `petite-caps` fallback to `smcp`, `::marker`
-height/SVG sizing/gap, and `no-repeat` backgrounds on continuation pages. Of 269 pages, **203** match Chrome Headless
-Shell 147 (170 of the original 229, 26 of 32 RTL/bidi, plus 7 of 8 new transform/gradient/list/effect pages; up from
-150 of 229 and 97 of 217 originally), **0** hang, **0** crash, and **1** is refused (`wm-table`). All 29 `extreme`
-pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly refused).
+Updated on 2026-12-31, after looking for what was ignored or drawn wrong without a message. Of 314 pages, **240** match
+Chrome Headless Shell (203 of the 269 that were there before, and 37 of 45 new ones), **0** hang, **0** crash, and
+**1** is refused (`wm-table`). Of the 29 `extreme` pages, 28 are drawn and `tile-tiny` is refused. No page and no word
+of the 26 books changed (each 6th document of them), and 193 of the 209 books of the W3C are drawn as before.
 
 #### fixed
+
+- **Ignored or wrong without a message:**
+  - A block that is higher than a page and has `opacity` or `transform` lost all text after its first page. It goes
+    on now, and one that is turned stays in one piece if it fits on a page.
+  - Backgrounds go on from where the page before ended, and do not start again on each page. One with `no-repeat` is
+    on the page where its place is.
+  - `clip-path` takes `path()`, `rect()`, `xywh()`, `evenodd`, `calc()` and the boxes, cuts the shadow of its own box,
+    and has the right sides in vertical text (`cp-*`).
+  - Blending stops at a box with `isolation`, `z-index`, `transform`, `opacity` or such (`bl-*`).
+  - Filters are one after the other in the order that they have, and go along with a box that is turned (`fi-*`).
+  - `opacity`, `filter`, `clip-path` and `mix-blend-mode` on a part of a line take its background too (`in-*`).
+  - 3D transforms, and `calc()` with angles and functions such as `sin()` (`t3-*`).
+  - `text-overflow: ellipsis` (`ell*`). A line from right to left that is too wide goes over the left end.
+  - `<fieldset>` with `<legend>` (`fs-*`), a closed `<dialog>`, `inset`, `outset`, `groove` and `ridge` for `outline`
+    (`ol-3d`), and the size of the triangles of `<summary>` and lists (`ls-open`, `details` 934 → 524 px).
+  - The words of a page are in the order of the text, and not in the one in which they are drawn.
 
 - **CI:** installed `fonts-noto-cjk` on Linux in `.github/workflows/ci.yml` and added the missing test glyphs
   (`六七八九十えしやつゃォオカケツヶ１ＡＢ`) to `crates/nmanga-ebook-paint/tests/square.py` / `square.ttf` (Linux and macOS
@@ -555,8 +569,8 @@ pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly refused).
   (`sh-spread`), `push_clip_layer` for inset shadows (`sh-inset`, `st-inset2`), vertical background orientation
   (`vbg-*`, `bg-vertical`), and vertical `box-shadow` / `text-shadow` rotation in both `vertical-rl` and `vertical-lr`
   (`vsh`, `v-shadow-lr`).
-- **Layout and pagination:** `overflow` + `border-radius` corners square off across page breaks; `no-repeat`
-  backgrounds drop on continuation pages; `text-wrap: balance` aligns inside the full box width (`bal-*`, `balance` up
+- **Layout and pagination:** `overflow` + `border-radius` corners square off across page breaks; `text-wrap:
+  balance` aligns inside the full box width (`bal-*`, `balance` up
   to 10 lines); `shape-outside: inset(... round ...)` parses (`shape-inset`); `aspect-ratio` works in flex, grid,
   height-only `atom()` floats, content growth, and `auto <ratio>` (`ar-*`, `ar-grid`);
   `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units resolve against `size` vs `inline-size` containers with 5-pass
@@ -617,6 +631,10 @@ pages pass without hanging or crashing (28 drawn, `tile-tiny` cleanly refused).
 | Ruby vertical headroom differs from Chrome 147 by ~6 px on `line-height: normal` paragraphs (`ru-*`, kept as-is to preserve the 99.7% real-novel match), `ru-v` obeys `ruby-overhang: none` while Chrome 147 ignores it (wrapping `字` to column 2), `ruby-position: inter-character` is unsupported in Chrome 147, and `ruby-merge` does not visually merge yet. | `ru-*`, `ru-v` |
 | `text-spacing-trim` differs where Chrome lacks full CSS Text 4 support (`trim-start`, `trim-both`, `space-first`). | `tr-*`, `trim-*` |
 | `rel-inline` is off by +8.9 px (Chrome 147 anchors `right: 0` to `b`'s unshifted line-1 end instead of its `left: 10px`-shifted padding box), `sh-inline` has a 260 px shadow difference, and `marker` (`four`) is off by +1.0 px. | `rel-inline`, `sh-inline`, `marker` |
+| A `drop-shadow()` on a part of a text that has more than one line is over the line before, as each line is drawn on its own. | `in-lines` |
+| `…` in vertical text is in the middle of the line, where Chrome has it more to the left. | `ell-vert` |
+| A box in the middle can be half a pixel off, as Chrome starts boxes at whole pixels. | `dialog` |
+| The marker of `list-style: inside` with `disclosure-*` is a letter of the font, which is smaller. | |
 | `box-shadow` clipping across cut edges on page breaks (`shadow`, `vertical-novel`). | `shadow`, `vertical-novel` |
 | `rtl-first-line` background height differs by 1–2 device px (< 0.7 CSS px) on Geeza Pro (`x` bounds match identically), `rtl-list` outside bullet is ~0.96 CSS px off, `rtl-underline` has 12 px diff, and `rtl-harakat` / `rtl-ol-out` report `+4.0` / `+1.0` vertical box offsets at 0 diff px. | `rtl-first-line`, `rtl-list`, `rtl-underline`, `rtl-harakat`, `rtl-ol-out` |
 | `<details>` default `"Details"` label (intentionally omitted per `closed_details_hides_its_content`), `balance` (751 px; UA-defined), `shape-inset` (490 px), and `wm-table` (vertical `display: table-cell` still refused per `a_page_says_what_it_cannot_draw`). | `details`, `balance`, `shape-inset`, `wm-table` |
