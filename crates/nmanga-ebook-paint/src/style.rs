@@ -1047,6 +1047,9 @@ properties! {
     "opacity" Opacity opacity: f64 = 1.0, false;
     "visibility" Visibility visibility: Visibility = Visibility::Visible, true;
     "transform" Transform transform: Rc<[Transform]> = Rc::new([]), false;
+    "translate" Translate translate: Option<[Length; 2]> = None, false;
+    "rotate" Rotate rotate: Option<f64> = None, false;
+    "scale" Scale scale: Option<[f64; 2]> = None, false;
     "transform-origin" TransformOrigin transform_origin: [Length; 2] =
         [Length { value: 0.5, unit: Unit::Percent }; 2], false;
     "aspect-ratio" AspectRatio aspect_ratio: Option<f64> = None, false;
@@ -1194,6 +1197,14 @@ impl Style {
     /// Whether the next line of vertical text is on the right.
     pub fn is_mirrored(&self) -> bool {
         self.writing_mode == WritingMode::VerticalLeft
+    }
+
+    /// Whether any transform property (`translate`, `rotate`, `scale`, or `transform`) is set.
+    pub fn has_transform(&self) -> bool {
+        self.translate.is_some()
+            || self.rotate.is_some()
+            || self.scale.is_some()
+            || !self.transform.is_empty()
     }
 
     /// Whether the inline direction is right-to-left.

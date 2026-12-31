@@ -735,7 +735,7 @@ impl Collect<'_> {
                     let is_atom =
                         matches!(piece, Piece::Atom(_)) || fragment.style.display.has_boxes();
                     let is_float = child.is_float();
-                    let keeps = !style.transform.is_empty()
+                    let keeps = style.has_transform()
                         || style.opacity < 1.0
                         || (style.is_positioned() && style.z_index.is_some());
                     if keeps {
@@ -865,7 +865,7 @@ fn enter(fragment: &Fragment, state: State) -> State {
         height,
     } = fragment.rect;
     let mut place = state.place * Affine::translate((x, y));
-    if !fragment.style.transform.is_empty() {
+    if fragment.style.has_transform() {
         // The book says it for the page as it is seen.
         let is_vertical = fragment.style.is_vertical();
         let whole = Rect {
@@ -884,6 +884,17 @@ fn enter(fragment: &Fragment, state: State) -> State {
         let [left, top] = fragment.style.transform_origin;
         let origin = Point::new(left.of(width), top.of(height)).to_vec2();
         place *= Affine::translate(origin);
+        // CSS Transforms 2 §2: individual properties apply in order translate, rotate, scale, transform.
+        if let Some([tx, ty]) = fragment.style.translate {
+            place *= Affine::translate((tx.of(width), ty.of(height)));
+        }
+        if let Some(rad) = fragment.style.rotate {
+            let (sin, cos) = rad.sin_cos();
+            place *= Affine::new([cos, sin, -sin, cos, 0.0, 0.0]);
+        }
+        if let Some([sx, sy]) = fragment.style.scale {
+            place *= Affine::new([sx, 0.0, 0.0, sy, 0.0, 0.0]);
+        }
         for one in fragment.style.transform.iter() {
             place *= match *one {
                 Transform::Translate(x, y) => Affine::translate((x.of(width), y.of(height))),

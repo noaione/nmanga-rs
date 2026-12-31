@@ -50,8 +50,6 @@ const UNSUPPORTED: &[(&str, &[&str])] = &[
     ("mix-blend-mode", &["normal"]),
     ("offset-path", &["none"]),
     ("perspective", &["none"]),
-    ("rotate", &["none"]),
-    ("scale", &["none"]),
     ("text-wrap", &["wrap", "auto"]),
     ("zoom", &["1", "normal", "100%"]),
 ];
@@ -1931,6 +1929,9 @@ fn longhand(name: &str, input: &mut Parser, base: &str) -> Parsed<Set> {
         }
         "visibility" => Set::Visibility(word(input, Visibility::parse)?),
         "transform" => Set::Transform(transform(input)?),
+        "translate" => Set::Translate(individual_translate(input)?),
+        "rotate" => Set::Rotate(individual_rotate(input)?),
+        "scale" => Set::Scale(individual_scale(input)?),
         "transform-origin" => Set::TransformOrigin(origin(input)?),
         "outline-width" => Set::OutlineWidth(border_width(input)?),
         "outline-style" => Set::OutlineStyle(word(input, |w| match w {
@@ -3120,6 +3121,47 @@ fn angle(input: &mut Parser) -> Parsed<f64> {
         _ => None,
     };
     found.ok_or_else(|| input.new_error_for_next_token())
+}
+
+fn individual_translate(input: &mut Parser) -> Parsed<Option<[Length; 2]>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let x = length(input)?;
+    let y = input.try_parse(length).unwrap_or(px(0.0));
+    Ok(Some([x, y]))
+}
+
+fn individual_rotate(input: &mut Parser) -> Parsed<Option<f64>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    Ok(Some(angle(input)?))
+}
+
+fn individual_scale(input: &mut Parser) -> Parsed<Option<[f64; 2]>> {
+    if input
+        .try_parse(|input| input.expect_ident_matching("none"))
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let factor = |input: &mut Parser| {
+        if let Ok(p) = input.try_parse(|i| i.expect_percentage()) {
+            Ok(f64::from(p))
+        } else {
+            number(input)
+        }
+    };
+    let x = factor(input)?;
+    let y = input.try_parse(factor).unwrap_or(x);
+    Ok(Some([x, y]))
 }
 
 fn transform(input: &mut Parser) -> Parsed<Rc<[Transform]>> {

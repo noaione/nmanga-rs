@@ -1232,7 +1232,7 @@ impl<'a> Layout<'a> {
         // What is `fixed` is only in one that is moved or turned, and else in the page.
         let (free, mut rest): (Vec<Free>, Vec<Free>) = free.into_iter().partition(|one| {
             let is_fixed = self.style(one.node).position == Position::Fixed;
-            !style.transform.is_empty() || style.is_positioned() && !is_fixed
+            style.has_transform() || style.is_positioned() && !is_fixed
         });
         let [top, right, bottom, left] = edges.border;
         let area = Rect {
