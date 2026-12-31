@@ -2,7 +2,7 @@
 //!
 //! It stays the JSON that it is, so that nothing in a file is lost, also what is wrong in it.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use nmanga_core::chapters::SourcePage;
@@ -41,14 +41,32 @@ pub fn number(text: &str) -> Value {
     number.map_or_else(|_| text.into(), Value::Number)
 }
 
-/// The same for a volume, which can be an omnibus such as `1-2`.
+/// The same for a volume, which can be an omnibus such as `1-2` or `v01-02`.
 pub fn volume_number(text: &str) -> Value {
-    let pair = text.split_once('-');
-    let pair = pair.map(|(first, last)| [number(first), number(last)]);
-    match pair {
-        Some(pair) if pair.iter().all(Value::is_number) => pair.to_vec().into(),
-        _ => number(text),
+    let text = text.trim();
+    match text.parse::<Volume>() {
+        Ok(Volume::Single(number)) => number_value(number),
+        Ok(Volume::Omnibus(first, last)) => vec![number_value(first), number_value(last)].into(),
+        Err(_) => number(text),
     }
+}
+
+fn number_value(value: BookNumber) -> Value {
+    number(&value.to_string())
+}
+
+/// Whether two volume numbers name any of the same volumes.
+fn volume_cover(volume: Volume) -> (BookNumber, BookNumber) {
+    match volume {
+        Volume::Single(number) => (number, number),
+        Volume::Omnibus(first, last) => (first, last),
+    }
+}
+
+fn volumes_overlap(first: Volume, second: Volume) -> bool {
+    let (first_start, first_end) = volume_cover(first);
+    let (second_start, second_end) = volume_cover(second);
+    first_start <= second_end && second_start <= first_end
 }
 
 /// Without a text the key goes too.
@@ -105,7 +123,6 @@ pub fn numbers(page: &SourcePage) -> impl Iterator<Item = u32> + use<> {
 pub struct Marks {
     /// The number and the first page of each chapter.
     chapters: Vec<(String, Option<u32>)>,
-    pub colors: BTreeSet<u32>,
     pub spreads: Vec<Vec<u32>>,
     pub names: Vec<(String, Vec<u32>)>,
 }
@@ -121,11 +138,6 @@ impl Marks {
         let names = names.into_iter().flatten();
         Self {
             chapters: chapters.collect(),
-            colors: volume
-                .get("color_pages")
-                .map_or_else(Vec::new, pages)
-                .into_iter()
-                .collect(),
             spreads: list(volume, "spreads").iter().map(pages).collect(),
             names: names.map(|(name, on)| (name.clone(), pages(on))).collect(),
         }
@@ -153,9 +165,6 @@ impl Marks {
         let mut tags = Vec::new();
         let names = self.names.iter().filter(|(_, pages)| on(pages));
         tags.extend(names.map(|(name, _)| name.clone()));
-        if numbers(page).any(|number| self.colors.contains(&number)) {
-            tags.push("Color".to_owned());
-        }
         let spreads = self.spreads.iter().filter(|spread| on(spread));
         tags.extend(spreads.map(|spread| format!("Spread {}", pages_text(spread.iter().copied()))));
         Facts {
@@ -202,21 +211,6 @@ fn set_list(volume: &mut Object, key: &str, list: Vec<Value>) {
         true => drop(volume.shift_remove(key)),
         false => drop(volume.insert(key.to_owned(), list.into())),
     }
-}
-
-pub fn set_color(volume: &mut Object, pages: &[u32], is_color: bool) {
-    let mut colors = Marks::new(volume).colors;
-    for page in pages {
-        match is_color {
-            true => colors.insert(*page),
-            false => colors.remove(page),
-        };
-    }
-    set_list(
-        volume,
-        "color_pages",
-        colors.into_iter().map(Value::from).collect(),
-    );
 }
 
 /// Whether these can be a spread.
@@ -288,13 +282,6 @@ pub fn read_spreads(text: &str) -> Result<Value, String> {
     Ok(spreads.into())
 }
 
-/// Reads `0-3, 8`.
-pub fn read_pages(text: &str) -> Result<Value, String> {
-    let (pages, _) = parse_ch_ranges(text).map_err(|error| error.to_string())?;
-    let pages: BTreeSet<u32> = pages.into_iter().collect();
-    Ok(pages.into_iter().collect::<Vec<_>>().into())
-}
-
 /// Lets the folders count from another one. The book was in `old`, if it had a file.
 pub fn move_book(book: &mut Object, old: Option<&Path>, new: &Path) {
     for volume in list_mut(book, "volumes") {
@@ -311,7 +298,7 @@ pub fn move_book(book: &mut Object, old: Option<&Path>, new: &Path) {
 /// Adds a volume. Its number is the one at the end of the name, such as `Some Manga v01`, or else the
 /// next one.
 pub fn add_volume(book: &mut Object, folder: &Path, base: Option<&Path>) {
-    let taken: HashSet<Volume> = volumes(book)
+    let taken: Vec<Volume> = volumes(book)
         .iter()
         .filter_map(|volume| text_of(volume.get("number")).parse().ok())
         .collect();
@@ -322,7 +309,10 @@ pub fn add_volume(book: &mut Object, folder: &Path, base: Option<&Path>) {
     let name = name.unwrap_or_default().to_string_lossy();
     let last = name.split_whitespace().next_back().unwrap_or_default();
     let last = last.trim_start_matches(|c: char| !c.is_ascii_digit());
-    let named = last.parse().ok().filter(|number| !taken.contains(number));
+    let named = last
+        .parse::<Volume>()
+        .ok()
+        .filter(|number| !taken.iter().any(|other| volumes_overlap(*other, *number)));
     let number = match named {
         Some(Volume::Single(number)) => number.to_string(),
         Some(Volume::Omnibus(first, last)) => format!("{first}-{last}"),
@@ -484,8 +474,6 @@ mod tests {
     #[test]
     fn pages_are_marked_and_that_is_taken_back() {
         let mut volume = Object::new();
-        set_color(&mut volume, &[3, 0, 1], true);
-        assert_eq!(volume["color_pages"], json!([0, 1, 3]));
         set_spread(&mut volume, &[6, 7], true);
         set_spread(&mut volume, &[4, 5, 6], true);
         assert_eq!(volume["spreads"], json!([[4, 5, 6]]));
@@ -494,13 +482,9 @@ mod tests {
         assert_eq!(volume["page_names"], json!({"Cover": [0], "ToC": [1]}));
 
         let marks = Marks::new(&volume);
-        assert_eq!(marks.facts(&image(0, None)).tags, ["Cover", "Color"]);
-        assert_eq!(
-            marks.facts(&image(3, Some(4))).tags,
-            ["Color", "Spread 004-006"]
-        );
+        assert_eq!(marks.facts(&image(0, None)).tags, ["Cover"]);
+        assert_eq!(marks.facts(&image(3, Some(4))).tags, ["Spread 004-006"]);
 
-        set_color(&mut volume, &[0, 1, 3], false);
         set_spread(&mut volume, &[5], false);
         assert!(!volume.contains_key("color_pages") && !volume.contains_key("spreads"));
     }
@@ -511,11 +495,9 @@ mod tests {
             read_spreads("4-5, 10-12").unwrap(),
             json!([[4, 5], [10, 11, 12]])
         );
-        assert_eq!(read_pages("8, 0-2").unwrap(), json!([0, 1, 2, 8]));
         for wrong in ["4", "4-5,", "4-5-6", "5-4", "x"] {
             assert!(read_spreads(wrong).is_err(), "{wrong}");
         }
-        assert!(read_pages("1,").is_err());
         assert_eq!(
             spreads_text(&[vec![4, 5], vec![10, 11]]),
             "004-005, 010-011"
@@ -546,6 +528,31 @@ mod tests {
         assert_eq!(texts(&book, "folder")[1], "v03-04.cbz");
         let first = Path::new(&texts(&book, "folder")[0]).to_path_buf();
         assert_eq!(first, base.join("Some Manga v02"));
+    }
+
+    #[test]
+    fn omnibus_numbers_are_read_and_do_not_overlap_new_ones() {
+        assert_eq!(volume_number("1-2"), json!([1, 2]));
+        assert_eq!(volume_number("v01-02"), json!([1, 2]));
+        assert_eq!(volume_number("1.5 - 2"), json!([1.5, 2]));
+        assert_eq!(volume_number("2-1"), json!("2-1"));
+        assert_eq!(volume_number("1-1"), json!("1-1"));
+
+        let mut book = Object::new();
+        let base = Path::new("/manga");
+        for folder in [
+            "/manga/Series v01-02",
+            "/manga/Series v02",
+            "/manga/Series v03",
+            "/manga/Series v04-06",
+        ] {
+            add_volume(&mut book, Path::new(folder), Some(base));
+        }
+        let numbers: Vec<String> = volumes(&book)
+            .iter()
+            .map(|volume| text_of(volume.get("number")))
+            .collect();
+        assert_eq!(numbers, ["1-2", "3", "4", "5"]);
     }
 
     #[test]

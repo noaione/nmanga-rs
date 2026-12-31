@@ -431,11 +431,11 @@ fn chapters(volume: usize, place: &Place, mistakes: &mut Vec<String>) -> Vec<Cha
         .get("chapters", "a list of chapters", Value::as_array, mistakes)
         .map_or(&[][..], Vec::as_slice);
     // The number, title and first page of each.
-    let mut found: Vec<(Number, Option<String>, u32)> = Vec::new();
+    let mut found: Vec<(Number, Option<String>, u32, Option<Volume>)> = Vec::new();
     let mut numbers = BTreeSet::new();
     for (at, value) in list.iter().enumerate() {
         let at = format!("volume {volume}, chapter {}", at + 1);
-        let keys = ["number", "title", "start"];
+        let keys = ["number", "title", "start", "volume"];
         let Some(chapter) = Place::new(at, value, &keys, mistakes) else {
             continue;
         };
@@ -444,6 +444,12 @@ fn chapters(volume: usize, place: &Place, mistakes: &mut Vec<String>) -> Vec<Cha
         let what = "a number such as 1, 1.5 or \"1.10\"";
         let number = chapter.get("number", what, number, mistakes);
         let title = chapter.text("title", mistakes);
+        let volume = chapter.get(
+            "volume",
+            "a number such as 1 or \"1.10\", or an omnibus such as [1, 2]",
+            volume_number,
+            mistakes,
+        );
         let what = "a page number from 0 to 100000";
         let start = chapter.get("start", what, page, mistakes);
         let (Some(number), Some(start)) = (number, start) else {
@@ -455,7 +461,7 @@ fn chapters(volume: usize, place: &Place, mistakes: &mut Vec<String>) -> Vec<Cha
                 chapter.at
             ));
         }
-        if let Some((before, _, first)) = found.last()
+        if let Some((before, _, first, _)) = found.last()
             && start <= *first
         {
             mistakes.push(format!(
@@ -464,18 +470,18 @@ fn chapters(volume: usize, place: &Place, mistakes: &mut Vec<String>) -> Vec<Cha
                 chapter.at
             ));
         }
-        found.push((number, title, start));
+        found.push((number, title, start, volume));
     }
     let ends: Vec<Option<u32>> = found
         .iter()
         .skip(1)
-        .map(|(.., start)| Some(*start))
+        .map(|(.., start, _)| Some(*start))
         .chain([None])
         .collect();
     let mut chapters: Vec<ChapterRange> = found
         .into_iter()
         .zip(ends)
-        .map(|((number, name, start), next)| ChapterRange {
+        .map(|((number, name, start, volume), next)| ChapterRange {
             number,
             name,
             // Only the first page of the last one, which goes on to the end.
@@ -484,7 +490,7 @@ fn chapters(volume: usize, place: &Place, mistakes: &mut Vec<String>) -> Vec<Cha
                 None => vec![start],
             },
             is_single: next.is_none(),
-            volume: None,
+            volume,
         })
         .collect();
     chapters.sort_by_key(|chapter| chapter.number);
@@ -538,4 +544,69 @@ fn page_names(place: &Place, mistakes: &mut Vec<String>) -> HashMap<u32, String>
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use nmanga_core::config::Defaults;
+    use nmanga_core::number::Volume;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_chapter_can_have_its_own_volume() {
+        let book = json!({
+            "title": "Some Manga",
+            "publisher": "Some Publisher",
+            "volumes": [{
+                "number": [1, 2],
+                "folder": "v01-02",
+                "chapters": [
+                    {"number": 1, "start": 0, "volume": [2, 3]},
+                    {"number": 2, "start": 10, "volume": "2"},
+                    {"number": 3, "start": 20},
+                ],
+            }],
+        });
+        let mut mistakes = Vec::new();
+        let parsed = read_value(
+            &book,
+            Path::new(""),
+            &Defaults::default(),
+            2026,
+            &mut mistakes,
+        );
+        assert!(mistakes.is_empty(), "{mistakes:?}");
+        let chapters = &parsed.volumes[0].chapters;
+        assert_eq!(
+            chapters[0].volume,
+            Some(Volume::Omnibus("2".parse().unwrap(), "3".parse().unwrap()))
+        );
+        assert_eq!(
+            chapters[1].volume,
+            Some(Volume::Single("2".parse().unwrap()))
+        );
+        assert_eq!(chapters[2].volume, None);
+    }
+
+    #[test]
+    fn a_bad_chapter_volume_is_told() {
+        let book = json!({
+            "title": "Some Manga",
+            "publisher": "Some Publisher",
+            "volumes": [{
+                "number": 1,
+                "folder": "v01",
+                "chapters": [{"number": 1, "start": 0, "volume": "two"}],
+            }],
+        });
+        let mistakes = check_book(&book, &Defaults::default());
+        assert!(
+            mistakes
+                .iter()
+                .any(|text| text.contains("volume 1, chapter 1") && text.contains("`volume`")),
+            "{mistakes:?}"
+        );
+    }
 }

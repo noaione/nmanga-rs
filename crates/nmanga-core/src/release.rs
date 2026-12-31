@@ -260,7 +260,7 @@ impl Release<'_> {
         Some(ImageName {
             chapter_title: chapter.name.as_deref(),
             chapters: numbers,
-            volume,
+            volume: chapter.volume.or(volume),
             fallback_volume_name: "OShot",
             extra_metadata: special_names.get(&page.first).map(String::as_str),
             ..self.image_name(chapter.number, page.text)
@@ -657,6 +657,29 @@ mod tests {
         options.omnibus = true;
         let again = plan_volume_release(dir.path(), &release, &options).unwrap();
         assert!(again.missing_volume && again.omnibus_ignored);
+    }
+
+    #[test]
+    fn a_chapter_can_name_its_own_volume_of_an_omnibus() {
+        let dir = singles(&["T - v01-02 - p001.png", "T - v01-02 - p002.png"]);
+        let chapters = [
+            ChapterRange {
+                volume: Some("2".parse().unwrap()),
+                ..chapter("2", None, "2-2")
+            },
+            chapter("1", None, "1-1"),
+        ];
+        let special = HashMap::new();
+        let options = volume_release(&chapters, &special);
+        let plan = plan_volume_release(dir.path(), &release("T"), &options).unwrap();
+        assert_eq!(plan.archive_title, "T v01-02 (2023) (Digital) [nao]");
+        let names: Vec<String> = plan
+            .moves
+            .iter()
+            .map(|(_, to)| to.to_string_lossy().into_owned())
+            .collect();
+        assert!(names[0].contains("c001 (v01)"), "{names:?}");
+        assert!(names[1].contains("c002 (v02)"), "{names:?}");
     }
 
     #[test]

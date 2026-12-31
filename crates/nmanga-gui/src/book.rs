@@ -413,10 +413,10 @@ impl BookView {
                 else {
                     return;
                 };
-                let read = if key == "title" {
-                    facts::text
-                } else {
-                    facts::number
+                let read = match key {
+                    "title" => facts::text,
+                    "volume" => facts::volume_number,
+                    _ => facts::number,
                 };
                 facts::set(chapter, key, cleaned, read);
             }
@@ -478,7 +478,7 @@ impl BookView {
         Panel::left("volumes")
             .resizable(true)
             .default_size(290.0)
-            .size_range(250.0..=480.0)
+            .size_range(180.0..=720.0)
             .frame(side.inner_margin(Margin::same(16)))
             .show(ui, |ui| self.volumes(ui));
         let has_volume = self.at < facts::volumes(&self.book.0).len();
@@ -664,19 +664,22 @@ impl BookView {
                 });
                 let number = match text_of(volume.get("number")) {
                     number if number.is_empty() => "No number".to_owned(),
-                    number => format!("Volume {number}"),
+                    number => match volume.get("number").and_then(Value::as_array) {
+                        Some(range) if range.len() == 2 => format!("Volumes {number}"),
+                        _ => format!("Volume {number}"),
+                    },
                 };
                 let mut number = RichText::new(number);
                 if is_wrong {
                     number = number.color(palette(ui).error);
                 }
                 let folder = text_of(volume.get("folder"));
-                let folder = file_name(Path::new(&folder));
-                let row = Button::new((number, RichText::new(folder).weak()))
+                let shown = file_name(Path::new(&folder));
+                let row = Button::new((number, RichText::new(shown).weak()))
                     .selected(at == self.at)
                     .truncate()
                     .min_size(vec2(ui.available_width(), 0.0));
-                if ui.add(row).clicked() {
+                if ui.add(row).on_hover_text(folder).clicked() {
                     to = at;
                 }
             }
@@ -741,7 +744,7 @@ impl BookView {
             Entry {
                 key: "number",
                 name: "Number",
-                hint: "such as 1, or 1-2",
+                hint: "such as 1, or 1-2 for an omnibus",
                 value: facts::volume_number,
                 target: Target::Volume {
                     at,
@@ -795,22 +798,6 @@ impl BookView {
                 read: facts::read_spreads,
             },
         );
-        ui.add_space(10.0);
-        page_list(
-            ui,
-            volume,
-            draft,
-            last,
-            &PageList {
-                key: "color_pages",
-                name: "Color pages",
-                now: facts::pages_text(marks.colors.iter().copied()),
-                hint: "such as 0-3, 8",
-                unset: "Not listed, so a workflow looks at each page",
-                read: facts::read_pages,
-            },
-        );
-
         ui.add_space(10.0);
         ui.heading("Page names");
         if marks.names.is_empty() {
@@ -949,12 +936,6 @@ impl BookView {
                 facts::set_spread(volume, &picked, !is_spread);
             }
 
-            let is_color = has_some && picked.iter().all(|page| marks.colors.contains(page));
-            let color = Button::new("Color").selected(is_color);
-            if ui.add_enabled(has_some, color).clicked() {
-                facts::set_color(volume, &picked, !is_color);
-            }
-
             ui.add_space(6.0);
             let edit = TextEdit::singleline(&mut self.name).desired_width(110.0);
             let response = ui.add(edit.hint_text("Cover"));
@@ -1035,8 +1016,8 @@ impl BookView {
             return;
         }
         let pressed = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
-        let (chapter, color, spread) = (pressed(Key::C), pressed(Key::O), pressed(Key::S));
-        if !(chapter || color || spread) {
+        let (chapter, spread) = (pressed(Key::C), pressed(Key::S));
+        if !(chapter || spread) {
             return;
         }
         let Some((_, Ok(loaded))) = &self.loaded else {
@@ -1060,10 +1041,6 @@ impl BookView {
         let first = picked[0];
         if chapter && !marks.starts_chapter(first) {
             facts::start_chapter(volume, first);
-        }
-        if color {
-            let is_color = picked.iter().all(|page| marks.colors.contains(page));
-            facts::set_color(volume, &picked, !is_color);
         }
         if spread {
             let is_spread = marks.has_spread(&picked);
@@ -1224,7 +1201,12 @@ fn table_ui(
         ui.horizontal(|ui| {
             ui.allocate_exact_size(vec2(28.0, MARK.y), Sense::hover());
             ui.allocate_exact_size(MARK, Sense::hover());
-            for (heading, width) in [("Chapter", SHORT), ("Title", title), ("First page", SHORT)] {
+            for (heading, width) in [
+                ("Chapter", SHORT),
+                ("Title", title),
+                ("First page", SHORT),
+                ("Volume", SHORT),
+            ] {
                 let left = Layout::left_to_right(Align::Center);
                 ui.allocate_ui_with_layout(vec2(width, 16.0), left, |ui| {
                     ui.set_min_width(width);
@@ -1532,7 +1514,7 @@ fn chapters(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
         let gaps = ui.spacing().item_spacing.x * 4.0;
-        let others = MARK.x + 2.0 * SHORT + MENU + gaps;
+        let others = MARK.x + 3.0 * SHORT + MENU + gaps;
         let title = (ui.available_width() - others).max(SHORT);
         let height = ui.spacing().interact_size.y;
         ui.horizontal(|ui| {
@@ -1550,10 +1532,11 @@ fn chapters(
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(MARK, Sense::hover());
                 ui.painter().rect_filled(rect, 0.0, chapter_color(at));
-                let columns: [(&str, f32, &str, Read); 3] = [
+                let columns: [(&str, f32, &str, Read); 4] = [
                     ("number", SHORT, "chapter", facts::number),
                     ("title", title, "title", facts::text),
                     ("start", SHORT, "first page", facts::number),
+                    ("volume", SHORT, "volume", facts::volume_number),
                 ];
                 if let Some(chapter) = chapter.as_object_mut() {
                     for (key, width, name, value) in columns {
@@ -1697,7 +1680,6 @@ mod tests {
 
         click(&mut harness, "page 000, no chapter");
         click(&mut harness, "Start a chapter");
-        click(&mut harness, "Color");
         write(&mut harness, "page name", "Cover");
         click(&mut harness, "Name");
         click(&mut harness, "page 001, chapter 1");
@@ -1706,7 +1688,8 @@ mod tests {
         click(&mut harness, "page 003, chapter 1");
         click(&mut harness, "Start a chapter");
         write(&mut harness, "title of row 2", "Home");
-        harness.get_by_label("page 000, chapter 1, cover, color");
+        write(&mut harness, "volume of row 2", "1-2");
+        harness.get_by_label("page 000, chapter 1, cover");
         harness.get_by_label("page 002, chapter 1, spread 001-002");
         harness.get_by_label("page 004, chapter 2");
 
@@ -1714,19 +1697,25 @@ mod tests {
         let volumes = json(&harness)["volumes"].clone();
         assert_eq!(
             volumes[0]["chapters"][1],
-            json!({"number": 2, "start": 3, "title": "Home"})
+            json!({"number": 2, "start": 3, "title": "Home", "volume": [1, 2]})
         );
-        assert_eq!(volumes[0]["color_pages"], json!([0]));
         assert_eq!(volumes[0]["spreads"], json!([[1, 2]]));
         assert_eq!(volumes[0]["page_names"], json!({"Cover": [0]}));
         assert_eq!(volumes[1]["number"], 2);
 
-        // Again for the same pages takes it back.
-        click(&mut harness, "page 000, chapter 1, cover, color");
-        click(&mut harness, "Color");
-        assert_eq!(json(&harness)["volumes"][0].get("color_pages"), None);
+        // Again for the same page takes it back.
+        click(&mut harness, "page 000, chapter 1, cover");
+        write(&mut harness, "page name", "-again");
+        click(&mut harness, "Name");
+        assert_eq!(
+            json(&harness)["volumes"][0]["page_names"],
+            json!({"Cover-again": [0]})
+        );
         click(&mut harness, "Undo");
-        assert_eq!(json(&harness)["volumes"][0]["color_pages"], json!([0]));
+        assert_eq!(
+            json(&harness)["volumes"][0]["page_names"],
+            json!({"Cover": [0]})
+        );
 
         // What is shown may go with an undo.
         harness.state_mut().drop_files(&[dir.path().join("v03")]);
@@ -1824,12 +1813,6 @@ mod tests {
         assert_eq!(json(&harness), book);
         write(&mut harness, "Spreads", "5");
         assert_eq!(json(&harness)["volumes"][0]["spreads"], json!([[4, 5]]));
-        write(&mut harness, "Color pages", "0-2");
-        assert_eq!(
-            json(&harness)["volumes"][0]["color_pages"],
-            json!([0, 1, 2])
-        );
-
         // The volume is told to be wrong above the field, which keeps the focus.
         let number = |harness: &Window| json(harness)["volumes"][0]["number"].clone();
         write(&mut harness, "Number", "-");
@@ -1879,16 +1862,13 @@ mod tests {
         harness.key_press(Key::C);
         harness.run_steps(3);
         assert_eq!(json(&harness)["volumes"][0]["chapters"][0]["number"], 1);
-        harness.key_press(Key::O);
-        harness.run_steps(3);
-        assert_eq!(json(&harness)["volumes"][0]["color_pages"], json!([0]));
         click(&mut harness, "page 001, chapter 1");
         click_with(&mut harness, "page 002, chapter 1", Modifiers::SHIFT);
         harness.key_press(Key::S);
         harness.run_steps(3);
         assert_eq!(json(&harness)["volumes"][0]["spreads"], json!([[1, 2]]));
 
-        open_large(&mut harness, "page 000, chapter 1, color");
+        open_large(&mut harness, "page 000, chapter 1");
         harness.get_by_label("large page 000");
         harness.key_press(Key::Z);
         harness.run_steps(3);
@@ -1994,5 +1974,34 @@ mod tests {
         harness.run_steps(3);
         assert!(json(&harness)["volumes"][0].get("chapters").is_none());
         assert!(json(&harness)["volumes"][0].get("page_names").is_none());
+    }
+    #[test]
+    fn the_volume_side_can_be_dragged_and_knows_an_omnibus() {
+        let dir = TempDir::new().unwrap();
+        let folder = volume(&dir, "Some Manga with a long name v01-02", &["p000.png"]);
+        let mut harness = window();
+        harness
+            .state_mut()
+            .drop_files(std::slice::from_ref(&folder));
+        wait(&mut harness);
+        assert_eq!(json(&harness)["volumes"][0]["number"], json!([1, 2]));
+        harness.get_by_label_contains("Volumes 1-2");
+        harness.get_by_label_contains("Some Manga with a long name v01-02");
+
+        let before = harness
+            .get_by_role_and_label(Role::TextInput, "Publisher")
+            .rect()
+            .max
+            .x;
+        harness.drag_at([before + 16.0, 600.0].into());
+        harness.hover_at([before + 136.0, 600.0].into());
+        harness.drop_at([before + 136.0, 600.0].into());
+        harness.run_steps(3);
+        let wider = harness
+            .get_by_role_and_label(Role::TextInput, "Publisher")
+            .rect()
+            .max
+            .x;
+        assert!(wider > before + 60.0);
     }
 }
