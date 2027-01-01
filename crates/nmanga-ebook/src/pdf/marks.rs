@@ -112,7 +112,7 @@ fn around(path: &[PathEl]) -> Option<Rect> {
 impl<'a> Device<'a> for Marks {
     fn draw_image(&mut self, image: Image<'a, '_>, _: ImageDrawProps<'a>) {
         if let Image::Raster(image) = image
-            && image.stream().obj_id() == self.cover
+            && image.stream().obj_id() == Some(self.cover)
         {
             self.is_covered = true;
             self.is_seen = false;

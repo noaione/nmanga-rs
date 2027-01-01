@@ -767,9 +767,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.16.0"
+version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
+checksum = "355a626255fbe048b67062f9259b69c73477cf818a1e6a2d106bc5a02759bf6d"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1766,9 +1766,9 @@ checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.18"
+version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+checksum = "0d1b9ec354a411fa7d951de8ee54c378126d56a67bb89840242de8472ee9322c"
 
 [[package]]
 name = "fixedbitset"
@@ -1996,7 +1996,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#18d88ed579a2653b54b85915a5d730cb29ad474a"
+source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -2007,7 +2007,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#18d88ed579a2653b54b85915a5d730cb29ad474a"
+source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
 dependencies = [
  "thiserror 2.0.31",
  "yuv",
@@ -2016,7 +2016,7 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#18d88ed579a2653b54b85915a5d730cb29ad474a"
+source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
@@ -2046,7 +2046,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#18d88ed579a2653b54b85915a5d730cb29ad474a"
+source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -2338,7 +2338,7 @@ dependencies = [
 [[package]]
 name = "hayro"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -2352,12 +2352,12 @@ dependencies = [
 [[package]]
 name = "hayro-ccitt"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 
 [[package]]
 name = "hayro-cmap"
 version = "0.1.2"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 dependencies = [
  "brotli-decompressor",
  "hayro-postscript",
@@ -2366,7 +2366,7 @@ dependencies = [
 [[package]]
 name = "hayro-font"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 dependencies = [
  "bitflags 2.13.4",
  "hayro-cmap",
@@ -2380,7 +2380,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 dependencies = [
  "bitflags 2.13.4",
  "hayro-cmap",
@@ -2397,7 +2397,7 @@ dependencies = [
 [[package]]
 name = "hayro-jbig2"
 version = "0.5.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 dependencies = [
  "fearless_simd",
  "hayro-ccitt",
@@ -2406,7 +2406,7 @@ dependencies = [
 [[package]]
 name = "hayro-jpeg2000"
 version = "0.6.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 dependencies = [
  "fearless_simd",
 ]
@@ -2414,12 +2414,12 @@ dependencies = [
 [[package]]
 name = "hayro-postscript"
 version = "0.2.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 
 [[package]]
 name = "hayro-syntax"
 version = "0.10.0"
-source = "git+https://github.com/LaurenzV/hayro.git?rev=dc59f7e0e688eabb51dc659efdd70f8f140677b8#dc59f7e0e688eabb51dc659efdd70f8f140677b8"
+source = "git+https://github.com/LaurenzV/hayro.git?rev=319ddc908f1c1092e4b9181bec27e98c3846210e#319ddc908f1c1092e4b9181bec27e98c3846210e"
 dependencies = [
  "brotli-decompressor",
  "hayro-ccitt",
@@ -2428,7 +2428,6 @@ dependencies = [
  "memchr",
  "miniz_oxide",
  "rustc-hash 2.1.5",
- "smallvec",
  "zlib-rs",
  "zune-jpeg",
 ]
@@ -2874,7 +2873,7 @@ dependencies = [
 [[package]]
 name = "jpegli-bridge"
 version = "0.0.6"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=30856b8#30856b881e6fbd1541e3193badefec2a26e7619a"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
 dependencies = [
  "cc",
  "cmake",
@@ -2895,7 +2894,7 @@ dependencies = [
 [[package]]
 name = "jxl"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=a5283d620532b07ffb33b2c7ffe0b9a50c7853f5#a5283d620532b07ffb33b2c7ffe0b9a50c7853f5"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=ce7648628f1ba0e8940898242458919a897c8d58#ce7648628f1ba0e8940898242458919a897c8d58"
 dependencies = [
  "array-init",
  "byteorder",
@@ -2910,7 +2909,7 @@ dependencies = [
 [[package]]
 name = "jxl_macros"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=a5283d620532b07ffb33b2c7ffe0b9a50c7853f5#a5283d620532b07ffb33b2c7ffe0b9a50c7853f5"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=ce7648628f1ba0e8940898242458919a897c8d58#ce7648628f1ba0e8940898242458919a897c8d58"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2920,12 +2919,12 @@ dependencies = [
 [[package]]
 name = "jxl_simd"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=a5283d620532b07ffb33b2c7ffe0b9a50c7853f5#a5283d620532b07ffb33b2c7ffe0b9a50c7853f5"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=ce7648628f1ba0e8940898242458919a897c8d58#ce7648628f1ba0e8940898242458919a897c8d58"
 
 [[package]]
 name = "jxl_transforms"
 version = "0.8.0"
-source = "git+https://github.com/libjxl/jxl-rs.git?rev=a5283d620532b07ffb33b2c7ffe0b9a50c7853f5#a5283d620532b07ffb33b2c7ffe0b9a50c7853f5"
+source = "git+https://github.com/libjxl/jxl-rs.git?rev=ce7648628f1ba0e8940898242458919a897c8d58#ce7648628f1ba0e8940898242458919a897c8d58"
 dependencies = [
  "jxl_simd",
 ]
@@ -2987,7 +2986,7 @@ dependencies = [
 [[package]]
 name = "libaom-bridge"
 version = "0.0.2"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=30856b8#30856b881e6fbd1541e3193badefec2a26e7619a"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
 dependencies = [
  "cc",
  "cmake",
@@ -3097,7 +3096,7 @@ dependencies = [
 [[package]]
 name = "libwebp-bridge"
 version = "0.0.1"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=30856b8#30856b881e6fbd1541e3193badefec2a26e7619a"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
 dependencies = [
  "libwebp-sys",
  "thiserror 2.0.31",
@@ -3162,7 +3161,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lukisan"
 version = "0.0.8"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=30856b8#30856b881e6fbd1541e3193badefec2a26e7619a"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
 dependencies = [
  "brotli",
  "flate2",
@@ -7077,12 +7076,12 @@ dependencies = [
 [[package]]
 name = "zune-core"
 version = "0.5.6"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=2f08eca3f221b7531711b75f10f2c9a086dbd5c0#2f08eca3f221b7531711b75f10f2c9a086dbd5c0"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee#a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee"
 
 [[package]]
 name = "zune-inflate"
 version = "0.2.56"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=2f08eca3f221b7531711b75f10f2c9a086dbd5c0#2f08eca3f221b7531711b75f10f2c9a086dbd5c0"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee#a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee"
 dependencies = [
  "simd-adler32",
 ]
@@ -7090,7 +7089,7 @@ dependencies = [
 [[package]]
 name = "zune-jpeg"
 version = "0.5.19"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=2f08eca3f221b7531711b75f10f2c9a086dbd5c0#2f08eca3f221b7531711b75f10f2c9a086dbd5c0"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee#a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee"
 dependencies = [
  "zune-core",
 ]
@@ -7098,7 +7097,7 @@ dependencies = [
 [[package]]
 name = "zune-png"
 version = "0.5.4"
-source = "git+https://github.com/etemesi254/zune-image.git?rev=2f08eca3f221b7531711b75f10f2c9a086dbd5c0#2f08eca3f221b7531711b75f10f2c9a086dbd5c0"
+source = "git+https://github.com/etemesi254/zune-image.git?rev=a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee#a9e2feeb0e51fe5b8142e7dea0735ec19ccd36ee"
 dependencies = [
  "bytemuck",
  "zune-core",

@@ -367,8 +367,8 @@ impl PdfFile {
             && let Some(cover) = only_cover(&content)
             && let Some(visible) = visible.visible()
             && let Some(reader) = self.reader()
-            && let Some(page) = reader.pages().get(number as usize - 1)
-            && !has_marks(page, cover, visible)
+            && let Some(page) = reader.page(number as usize - 1)
+            && !has_marks(&page, cover, visible)
         {
             content.lines = false;
             content.fonts.clear();
@@ -608,7 +608,7 @@ impl Renderer {
             if !is_page {
                 // What is on it can be hidden, or not on the page.
                 let first = self.draw(place, plan, 1.0)?;
-                is_page = !first.is_incomplete && first.is_only(id, &self.reader.pages()[place]);
+                is_page = !first.is_incomplete && first.is_only(id, &self.page_at(place));
                 drawn = (plan.times == 1.0).then_some(first);
             }
             if is_page && let Some(copy) = self.copy(jpeg, plan)? {
@@ -669,9 +669,14 @@ impl Renderer {
         Ok(!detect(image, Some(model))?.0)
     }
 
+    fn page_at(&self, place: usize) -> Page<'_> {
+        let page = self.reader.page(place);
+        page.expect("there are as many pages as plans")
+    }
+
     /// The pixels of a page, with `times` as many as its image has.
     fn draw(&self, place: usize, plan: &Plan, times: f64) -> Result<Bitmap, RenderError> {
-        let page = &self.reader.pages()[place];
+        let page = &self.page_at(place);
         let to_page = page.initial_transform(true).to_kurbo();
         let (width, height) = page.render_dimensions();
         let (width, height) = (f64::from(width), f64::from(height));
@@ -748,13 +753,13 @@ impl Renderer {
             });
         let scan = match &self.tops {
             Some(tops) if stored.is_none() && plan.is_below => {
-                only_scan(page, &settings, transform, size, plan.is_bilevel)
-                    .zip(tops.pages().get(place))
+                only_scan(page, &settings, transform, size, plan.is_bilevel).zip(tops.page(place))
             }
             _ => None,
         };
         let (bytes, is_gray) = stored.unwrap_or_else(|| {
-            let (scan, page) = scan.map_or((None, page), |(scan, top)| (Some(scan), top));
+            let (scan, top) = scan.unzip();
+            let page = top.as_ref().unwrap_or(page);
             let how = RenderSettings {
                 force_image_interpolation: true,
                 ..RenderSettings::default()
@@ -999,7 +1004,7 @@ impl Device<'_> for Stored {
         let PdfImage::Raster(image) = image else {
             return;
         };
-        let is_wanted = self.only.map(|id| image.stream().obj_id() == id);
+        let is_wanted = self.only.map(|id| image.stream().obj_id() == Some(id));
         if is_wanted != Some(false) {
             let take = |image, alpha: Option<_>| {
                 self.image = (is_wanted.is_some() || alpha.is_none()).then_some(image);

@@ -34,8 +34,8 @@ static COLORS: LazyLock<Option<Vec<[u8; 3]>>> = LazyLock::new(|| {
         image.len() + 1,
     );
     let reader = Reader::new(Arc::new(file.into_bytes())).ok()?;
-    let page = reader.pages().first()?;
-    match only_image(page, None, &InterpreterSettings::default())? {
+    let page = reader.page(0)?;
+    match only_image(&page, None, &InterpreterSettings::default())? {
         ImageData::Rgb(rgb) if (rgb.width, rgb.height) == (256, 1) => {
             Some(rgb.data.as_chunks::<3>().0.to_vec())
         }
