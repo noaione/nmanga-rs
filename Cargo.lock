@@ -780,11 +780,12 @@ dependencies = [
 [[package]]
 name = "cetak-buku"
 version = "0.1.0"
-source = "git+https://github.com/noaione/cetak-buku.git?rev=26d7f43#26d7f4300474b94451ed83c49cb7d20b51d75b81"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=9f96ba2#9f96ba25477df860884feb7fed59118660277435"
 dependencies = [
  "cssparser",
  "data-url",
  "fontdb",
+ "formulary",
  "harfrust 0.16.2",
  "hypher",
  "icu_locale_core",
@@ -802,7 +803,7 @@ dependencies = [
 [[package]]
 name = "cetak-buku-epub"
 version = "0.1.0"
-source = "git+https://github.com/noaione/cetak-buku.git?rev=26d7f43#26d7f4300474b94451ed83c49cb7d20b51d75b81"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=9f96ba2#9f96ba25477df860884feb7fed59118660277435"
 dependencies = [
  "encoding_rs",
  "quick-xml 0.43.0",
@@ -1913,6 +1914,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "formulary"
+version = "0.3.0"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=9f96ba2#9f96ba25477df860884feb7fed59118660277435"
+dependencies = [
+ "harfrust 0.16.2",
+ "read-fonts 0.47.0",
+ "roxmltree",
+ "skrifa 0.50.0",
 ]
 
 [[package]]
