@@ -1797,7 +1797,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 [[package]]
 name = "flpdf"
 version = "0.11.0"
-source = "git+https://github.com/fulgur-rs/flpdf.git?rev=909263522de8e7ef9cb628b2c0bba7cb2c7b1012#909263522de8e7ef9cb628b2c0bba7cb2c7b1012"
+source = "git+https://github.com/fulgur-rs/flpdf.git?rev=a6dd8dde198fab5f06e4134f149296537eb1394c#a6dd8dde198fab5f06e4134f149296537eb1394c"
 dependencies = [
  "aes",
  "ar_archive_writer",
