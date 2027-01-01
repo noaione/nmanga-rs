@@ -3201,21 +3201,22 @@ dependencies = [
 [[package]]
 name = "mangacolor"
 version = "0.2.0"
-source = "git+https://github.com/noaione/goresan-python.git?rev=73e7e37#73e7e37e459366bdb0d453a914ae8139dd220331"
+source = "git+https://github.com/noaione/goresan-python.git?rev=842d1b2#842d1b2c6f60403f5a4b532091b41f5751b5ce9b"
 dependencies = [
  "lzma-rust2 0.27.0",
+ "mangafilters",
  "thiserror 2.0.28",
 ]
 
 [[package]]
 name = "mangafilters"
 version = "0.4.0"
-source = "git+https://github.com/noaione/goresan-python.git?rev=73e7e37#73e7e37e459366bdb0d453a914ae8139dd220331"
+source = "git+https://github.com/noaione/goresan-python.git?rev=842d1b2#842d1b2c6f60403f5a4b532091b41f5751b5ce9b"
 
 [[package]]
 name = "mangaspreads"
 version = "0.1.0"
-source = "git+https://github.com/noaione/goresan-python.git?rev=73e7e37#73e7e37e459366bdb0d453a914ae8139dd220331"
+source = "git+https://github.com/noaione/goresan-python.git?rev=842d1b2#842d1b2c6f60403f5a4b532091b41f5751b5ce9b"
 dependencies = [
  "mangafilters",
  "thiserror 2.0.28",
@@ -5723,7 +5724,7 @@ checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 [[package]]
 name = "unsize"
 version = "0.0.1"
-source = "git+https://github.com/noaione/goresan-python.git?rev=73e7e37#73e7e37e459366bdb0d453a914ae8139dd220331"
+source = "git+https://github.com/noaione/goresan-python.git?rev=842d1b2#842d1b2c6f60403f5a4b532091b41f5751b5ce9b"
 dependencies = [
  "fast_transpose",
  "pxdct",

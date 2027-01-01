@@ -24,6 +24,7 @@ pub fn detect(image: &Image, model: Option<&Model>) -> Result<(bool, Option<f64>
     let (color, confidence) = match prediction {
         Prediction::Ogsov(prediction) => (prediction.is_color, prediction.confidence),
         Prediction::Ogsox(prediction) => (prediction.is_color, prediction.confidence),
+        Prediction::OgsoxV2(prediction) => (prediction.is_color, prediction.confidence),
     };
     Ok((color, Some(confidence)))
 }
