@@ -11,48 +11,68 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **Book tab**
-  - Click or drag over a page to read its text.
-  - Fill in the chapters from the contents page.
-  - See the pages of PDF and EPUB volumes.
-  - Give a chapter its own volume, for omnibus books.
-  - `C` starts a chapter, and `S` toggles a spread.
-- **Window**: show a page at its real size with `Z`, and choose or download the text reader model in Settings.
+  - Read text from a page with a PP-OCRv6 model. Click a text box to put its text into the last field, or drag
+    over the page to read only that part.
+  - "Fill in chapters" reads a contents page into a table to check, and marks what it is unsure about. "Use these"
+    replaces the chapters, and undo brings the old ones back.
+  - PDF and EPUB volumes show their pages, which can be viewed large and read like those of images.
+  - A chapter can have its own volume, such as `2` or `2-3`, so the pages of an omnibus are named after the volume
+    they come from.
+  - `C` starts a chapter and `S` toggles a spread for the selected pages.
+- **Large pages**: `Z` or a button shows a page at its real size in the Book tab and Manual split. Scroll or drag
+  to move around.
+- **Settings**: the new Text section chooses the model file that reads text, or downloads the official one from
+  Hugging Face.
 - **EPUB**
-  - `epub render` takes several books, and `--pages` for only some pages.
-  - `--dpi`, `--size`, `--scale` and `--margin` change how novels look.
-  - `--font` (`fonts` in `load_epub`) is for text that has no font in the book.
-  - Dark gray text becomes real black.
-- **Color detection**: OGSOX v2 models (`ogsox-v2.mclrpack`) work wherever a color model is used.
+  - `epub render` draws fixed pages, rolls and novels, with the fonts of the book, tables, SVG, and vertical
+    Japanese text with furigana. It says what it cannot draw.
+  - It takes more than one book, only needs `-o` for another output folder, and draws only some pages with `--pages`.
+  - `--dpi` and `--size` set how sharp the pages of a novel are, and `--scale` and `--margin` how they look.
+  - `--font` sets an installed font or a file for text without a font in the book, such as `--font Literata` or
+    `--font sans-serif=Inter.ttf`. `load_epub` has `fonts` for that.
+  - Text in the dark gray of printed ink, such as (35, 31, 32), becomes real black.
+- **Color detection**: `--color-model` of `lookup colorama` and `pdf render`, and `color_model` in workflows, take
+  OGSOX v2 models (`ogsox-v2.mclrpack`).
 
 ### Changed
 
 - **EPUB**
-  - `epub render` and `load_epub` draw pages without a browser, in less than half of the time and memory.
-  - They no longer need a page size.
-  - `epub render` says so if a book is copy protected.
-  - `--size` replaces `--default-w` and `--default-h`, and `--no-fix-black` replaces `--no-autolevel`. The old
-    ones still work for now.
-  - **Breaking**: `no_autolevel` of `load_epub` is now `no_fix_black`.
-- **Color detection**: `lookup colorama` and `detect_color` are much faster for pages stored in gray.
-  - They no longer decode those, so use `lookup broken-images` to find broken ones.
+  - `epub render` takes less than half of the time and memory for manga with text on its images.
+  - `load_epub` with `mode` `render` no longer needs a browser either, and can draw novels.
+  - A book without a page size gets the one that most of its image pages have, or 1200x1800. `default_w` and
+    `default_h` of `load_epub` are optional now.
+  - `epub render` says so if a book is copy protected, and uses the first layout if a book has more than one.
+- **Renamed options**
+  - `epub render`: `--size` replaces `--default-w` and `--default-h`, and `--no-fix-black` replaces
+    `--no-autolevel`. The old ones still work, but are deprecated.
+  - **Breaking**: `load_epub` has `no_fix_black` in place of `no_autolevel`, like `load_pdf`.
+- **Color detection**: `lookup colorama` and `detect_color` no longer decode pages that are stored in gray, which
+  takes almost no time now. They do not notice if such a page is broken, but `lookup broken-images` does.
 
 ### Removed
 
 - **EPUB**
-  - **Breaking**: `--upper-limit`, `--peak-min-pct`, `--peak-prominence-pct` and `--peak-offset`, also in
-    `load_epub`. Black is found without them.
-  - The browser download. You can delete `~/.cache/nmanga/chromium`, or `AppData/Local/nmanga/chromium` on
-    Windows.
-- **Book tab**: the Color button, `O` key and Color pages list, as the color model finds those pages.
-- **Building**: the `epub-render` feature, as it is always included.
+  - nmanga no longer uses or downloads a browser. If it downloaded one before, you can delete
+    `~/.cache/nmanga/chromium`, or `AppData/Local/nmanga/chromium` on Windows.
+  - **Breaking**: `--upper-limit`, `--peak-min-pct`, `--peak-prominence-pct` and `--peak-offset` of `epub render`,
+    and the same options of `load_epub`. Black text is found by its color now.
+- **Book tab**: the Color button, the `O` key and the Color pages list. The color model looks at the pages itself.
+- **Building**: the `epub-render` feature. All builds have `epub render` now.
 
 ### Fixed
 
-- **Contents pages**: columns, sideways headings, split words and extra chapters are read correctly.
+- **Contents pages**
+  - Sideways headings, such as banners, are read both ways up and in full.
+  - Columns side by side keep their own titles and page numbers.
+  - Words that are split across two lines are joined, and page numbers such as `PAGE 005` are not taken for chapters.
+  - Special Story, Short Story, Bonus Story, Extra, Extra Story, Extra Manga and Bonus Manga count as extra chapters.
 - **EPUB**
-  - Blurry images no longer make the text blurry.
-  - Pages with a cropped, turned or covered image are drawn, and not copied.
-  - More CSS for lists, fonts, spacing and margins works.
+  - Pages with images keep the resolution you asked for, and a blurry image no longer makes the text blurry.
+  - A page is only copied if its image fills it. One that is cropped, turned, stretched or has something over it is
+    drawn.
+  - List markers, `bolder` and `lighter` text, letter and word spacing, `font` shorthands and percentage margins
+    follow the CSS of the book.
+  - Variable fonts keep their weight and optical size when a book also changes their width.
 
 ## [0.2.0] - 2026-12-30
 
@@ -62,37 +82,56 @@ release now is a zip that has `nmanga-gui`.
 ### Added
 
 - **GPU inference**
-  - Metal on Apple Silicon, with `--backend metal`.
-  - `--fit-vram` on Vulkan and Metal.
-  - `--precision fp32` for GateRV2 and MoESR models on CUDA.
-- **Posterizing**: `--check-banding` for `posterize` and `autoposterize` skips pages that would show banding.
-- **Workflows**: `pack_gray` for `encode_png` makes smaller files of gray pages with few shades.
-- **Releases**: `--pack` for `releases` and `releasesch` also makes a CBZ.
+  - Metal on macOS arm64 for `nmanga pgrt` and the `infer` node, with `--backend metal`. `auto` tries it before
+    Vulkan. Builds from source need the `metal` feature.
+  - `--fit-vram` and `fit_vram` work on Vulkan and Metal.
+  - GateRV2 and MoESR models also run with `--precision fp32` on CUDA.
+- **Posterizing**: `--check-banding` of `posterize`, `autoposterize` and the node skips pages that would show bands
+  or change in smooth areas. `--max-fc` and `--max-smooth-mae` set the limits.
+- **Workflows**: `pack_gray` of `encode_png` saves gray pages with at most 16 shades in 1, 2 or 4 bits.
+- **Releases**: `--pack` of `releases` and `releasesch` also packs the folder into a CBZ, like `nmanga pack`.
 
 ### Changed
 
-- **Downloads**: one zip for each system, with `nmanga` and `nmanga-gui`.
-  - `nmanga update` installs both from now on, but updating from 0.1.0 only replaces `nmanga`.
-- **PDF**
-  - `pdf render` takes less time and memory, mostly for scans.
-  - Optimized pages save in a quarter of the time, but are about 10% larger. `nmanga optimize` still makes them
-    as small as before.
-  - Black-and-white scans are sharper and smaller.
-  - Pages without images have at least 600 DPI. `--max-dpi 300` makes them smaller.
-  - More gray pages are found without `--color-model`.
-  - CMYK pages with only black ink get real black. `--no-fix-black` turns that off.
-- **Images**
-  - `posterize`, `autoposterize` and `pdf render --bits` save gray pages with few shades as smaller PNG files.
-  - Making a gray image smaller takes half of the time.
+- **Downloads**: a release is one zip for each system, with `nmanga` and `nmanga-gui`, which only Windows had
+  before. `nmanga update` installs both from now on, but updating from 0.1.0 still only replaces `nmanga`.
+- **PDF speed**
+  - `pdf render` starts sooner, mostly for scans, 1200 DPI books and `--pages`.
+  - Optimized pages take about a quarter of the time to save, for files that are about 10% larger. `nmanga optimize`
+    still makes them as small as before.
+  - Scans with text on top take about two thirds of the time, and black-and-white scans half of the CPU time.
+  - Reading a PDF takes half of the memory. On macOS, rendering a whole book takes about 40% less.
+  - `--no-optimize` and `load_pdf` are faster, for larger PNG files.
+- **PDF quality**
+  - Pages without images have at least 600 DPI, even if the rest of the book has less. `--max-dpi 300` makes them as
+    small as before.
+  - Black-and-white scans stay sharper when they are made smaller, and their files are smaller too. This includes
+    scans that are stored in gray.
+  - `--bits auto` is faster, and protects gradients on pages that are otherwise black and white.
+  - `--bits 2` and `--bits 3` no longer make scans lighter.
+- **PDF pages in gray**
+  - Most gray pages that are stored in color are found without `--color-model`. If the page is one JPEG, it becomes
+    gray without encoding it again.
+  - CMYK pages with only black ink get real black, and are saved in gray. `--no-fix-black` turns that off.
+- **Copied pages**: `pdf render` copies the JPEG of more pages, such as those with something on it that cannot be seen.
+- **Posterizing**: `posterize`, `autoposterize` and `pdf render --bits` save gray pages with at most 16 shades in 1, 2
+  or 4 bits right away, without `optimize`.
+- **Resizing**: making a gray image smaller takes about half of the time. A few pixels can be one shade off from
+  before.
 
 ### Fixed
 
-- **PDF**
-  - JPEG pages with other colors or a rotation in the PDF are no longer copied as they are.
-  - Crop marks and hidden images no longer change the resolution of a page.
-  - Gray images with a color profile, and scans that are turned a bit, keep their brightness.
-  - A3 pages work with 1200 DPI.
-  - More fonts show all of their letters, and more unusual files open.
+- **PDF pages**
+  - A JPEG is no longer copied if the PDF shows it with other colors, or if its tags turn it. You get a warning if the
+    end of one is missing.
+  - Crop marks, file names and hidden images no longer change the resolution of a page, also with `--box trim`.
+  - A3 pages can be drawn with 1200 DPI.
+  - PDF files with pages as large as posters no longer give huge images.
+- **PDF colors**
+  - Gray images with a color profile keep their shades. They could be too dark or too light.
+  - Scans that are turned a bit in the PDF are no longer about 1.5% too dark.
+- **PDF files**: letters such as small caps show in fonts that are not in the PDF, and more files with an unusual
+  structure open.
 
 ## [0.1.0] - 2026-12-25
 
@@ -100,35 +139,50 @@ nmanga has a window now, and much of what it does to images, archives, EPUB and 
 
 ### Added
 
-- **Window**: `nmanga gui`, see [docs/gui.md](docs/gui.md).
-  - Edit, run and queue workflows.
-  - Compare pages before and after a workflow.
-  - Make the book file of a release, or split a volume by eye.
-  - Change settings and install updates.
-- **Windows**: `nmanga-gui-windows-x64.exe` opens the window without a console.
-  - It is a separate download that `nmanga update` does not bring.
+- **Window**: `nmanga gui` opens nmanga in a window, see [docs/gui.md](docs/gui.md).
+  - Edit the workflows of `orchestra` as a graph, and run them with the progress on each node.
+  - Queue up several volumes or workflows, which run one after another.
+  - Compare a page before and after a workflow or one of its nodes, without saving anything.
+  - Make the book file of a release: pick the chapters, spreads, color pages and page names of each volume.
+  - Split a volume like `manualsplit`, by picking the pages of each chapter by eye.
+  - Go on where the last window was closed, or open a recent file.
+  - Change what `nmanga config` has, and install new versions, in its settings.
+- **Windows**: `nmanga-gui-windows-x64.exe` opens the window without a console. It is a download of its own, which
+  `nmanga update` does not bring.
+- **Icon**: for the window and for the `.exe` files on Windows.
 
 ### Changed
 
-- **Recursive**: `--recursive` also does each `.cbz`, `.cbr` and `.cb7` in the folder. Commands that change images
-  in place only do the folders.
+- **Recursive**: `--recursive` also does each `.cbz`, `.cbr` and `.cb7` in the folder, and leaves out folders without
+  images. Commands that change images in place only do the folders.
 - **Workflows**
-  - `orchestra run` with `--recursive` or `--book` skips finished volumes. `-f` does them again.
-  - `infer` runs next to the other nodes.
-  - `join_spreads` works without a book, and `level` takes `auto` as `gamma`.
-- **File sizes**
-  - Archives store images as they are, for files that are 2% larger. `--compression-level 7` is what it was before.
-  - `optimize` takes half of the time, for PNG files that are 1% larger. `-l 2` is what it was before.
-- **Speed**: `epub render`, `epub diff`, `pdf render`, `jxlify`, `--use-ssimulacra2`, CB7 and CBR files, and the
-  preview of a workflow take less time.
-- **EPUB**: `epub render` takes an `.epub` file, and not only an unpacked folder.
+  - `orchestra run` with `--recursive` or `--book` goes on after a stop, as it skips volumes that are saved already.
+    `-f` does them again.
+  - `join_spreads` takes the `spreads` to join without a book, pages to `skip`, and every limit of the detection.
+  - `infer` runs next to the other nodes, and no longer waits for all of them first.
+  - `level` takes `auto` as its `gamma`, which is what it did without one.
+- **Archives**: images are stored as they are, as they are compressed already. A CBZ of 168 pages takes 0.5 s and not
+  2.7 s, for files that are 2% larger. `--compression-level 7` is what it was before.
+- **Optimizing**: PNG files take half of the time, and are about 1% larger. `-l 2` is what it was before.
+- **EPUB**
+  - `epub render` takes an `.epub` file, and not only the folder of an unpacked one.
+  - It takes 15 s and not 50 s for a book of 211 pages, and so does `load_epub`.
+  - `epub diff` takes 1.8 s and not 7.2 s for 168 changed images.
+- **PDF**: a large one opens in 2.4 s and not 3.8 s, and drawing its pages takes about a quarter less time and memory.
+  The preview of a workflow shows the next page after 0.3 s.
+- **Images**
+  - Images that are worked on at the same time share the cores, and `jxlify` uses all of them.
+  - `--use-ssimulacra2` of `posterize` is about four times as fast on gray pages, and `pdf render -b auto` takes 40%
+    less time.
+- **CB7 and CBR**: unpacking takes less time and 200 MB less memory.
 - **Building**: needs Rust 1.101 or newer.
 
 ### Fixed
 
-- **PDF**: `pdf render` draws the other pages if one cannot be read.
-- **Workflows**: `join_spreads`, `rename` and `color_pages` work on PDF and EPUB pages, and on names without a
-  `p004`, see [docs/orchestra.md](docs/orchestra.md#the-book-file).
+- **PDF**: `pdf render` draws the other pages of a PDF if the content of one cannot be read.
+- **Workflows**: `join_spreads`, `rename` and the `color_pages` of a book work on the pages of a PDF or an EPUB, and on
+  other names without a `p004`. Every page has a number now, see
+  [docs/orchestra.md](docs/orchestra.md#the-book-file).
 
 ## [0.0.1] - 2026-12-24
 
