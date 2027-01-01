@@ -66,6 +66,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Window**
+  - The queue goes on while the window is minimized or covered. It waited after each run until the window was seen again.
+  - Closing a minimized or covered window asks about unsaved changes and stops what runs, as it does otherwise.
 - **Contents pages**
   - Sideways headings, such as banners, are read both ways up and in full.
   - Columns side by side keep their own titles and page numbers.

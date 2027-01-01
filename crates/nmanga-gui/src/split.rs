@@ -256,7 +256,7 @@ impl SplitView {
     }
 
     /// Takes over what the job has done since the last frame.
-    fn follow_job(&mut self) {
+    pub fn follow_job(&mut self) {
         while let Some(job) = &mut self.job {
             match job {
                 Job::Reading(read) => match read.try_recv() {
@@ -1089,7 +1089,7 @@ mod tests {
     fn closing_waits_for_the_split_to_stop() {
         let mut harness = Harness::builder()
             .with_context_setup(look::apply)
-            .build_ui_state(|ui, app: &mut App| app.show(ui), App::default());
+            .build_ui_state(|ui, app: &mut App| app.frame(ui), App::default());
         let (teller, told) = channel();
         let cancel = CancelToken::default();
         harness.state_mut().split.job = Some(Job::Splitting {

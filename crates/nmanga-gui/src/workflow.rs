@@ -418,10 +418,15 @@ impl WorkflowView {
         of_run.chain(&self.messages).cloned().collect()
     }
 
-    /// Belongs into every frame, also while another view is shown.
-    pub fn update(&mut self, context: &Context) {
+    /// Lets the queue go on, also while the window cannot be seen.
+    pub fn follow(&mut self, context: &Context) {
         self.queue.follow(context);
         self.follow_queue();
+    }
+
+    /// Belongs into every frame, also while another view is shown.
+    pub fn update(&mut self, context: &Context) {
+        self.follow(context);
         self.queue.ask(context);
         // Something else may have changed the files meanwhile.
         let has_focus = context.input(|input| input.focused);

@@ -158,6 +158,19 @@ impl App {
         self.split.open(path, context);
     }
 
+    /// What has to go on while nobody can see the window. Belongs before every [`Self::show`].
+    pub fn follow(&mut self, context: &Context) {
+        self.split.follow_job();
+        self.workflow.follow(context);
+        self.close_safely(context);
+    }
+
+    #[cfg(test)]
+    pub fn frame(&mut self, ui: &mut Ui) {
+        self.follow(ui.ctx());
+        self.show(ui);
+    }
+
     pub fn show(&mut self, ui: &mut Ui) {
         let context = ui.ctx().clone();
         self.split.update(&context);
@@ -167,7 +180,6 @@ impl App {
         if let Some(defaults) = self.settings.follow(&context) {
             self.use_defaults(defaults);
         }
-        self.close_safely(&context);
         let dropped: Vec<PathBuf> = context.input(|input| {
             let files = input.raw.dropped_files.iter();
             files.map(|file| file.path().to_path_buf()).collect()
@@ -299,6 +311,7 @@ impl App {
                 self.show_tab(Tab::Workflow);
             }
             self.workflow.close();
+            raise_to_ask(context, self.workflow.file.is_asking());
             self.closing = Some(Closing::Leaving(Tab::Workflow));
         }
         if self.closing == Some(Closing::Leaving(Tab::Workflow)) && self.workflow.file.may_close {
@@ -306,12 +319,21 @@ impl App {
                 self.show_tab(Tab::Book);
             }
             self.book.close();
+            raise_to_ask(context, self.book.file.is_asking());
             self.closing = Some(Closing::Leaving(Tab::Book));
         }
         if self.closing == Some(Closing::Leaving(Tab::Book)) && self.book.file.may_close {
             self.closing = Some(Closing::Ready);
             context.send_viewport_cmd(ViewportCommand::Close);
         }
+    }
+}
+
+/// Nobody can answer a question in a window that is minimized or covered.
+fn raise_to_ask(context: &Context, is_asking: bool) {
+    if is_asking {
+        context.send_viewport_cmd(ViewportCommand::Minimized(false));
+        context.send_viewport_cmd(ViewportCommand::Focus);
     }
 }
 
@@ -355,7 +377,7 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
-    use eframe::egui::{DroppedFile, ViewportEvent, ViewportId};
+    use eframe::egui::{DroppedFile, RawInput, ViewportEvent, ViewportId};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use tempfile::TempDir;
@@ -391,7 +413,7 @@ mod tests {
             .with_size([1280.0, 860.0])
             .with_step_dt(1.0 / 60.0)
             .with_context_setup(look::apply)
-            .build_ui_state(|ui, app: &mut App| app.show(ui), App::default());
+            .build_ui_state(|ui, app: &mut App| app.frame(ui), App::default());
         harness.run_steps(3);
         type Window<'a> = Harness<'a, App>;
         let drop = |harness: &mut Window<'_>, path: &Path| {
@@ -474,7 +496,7 @@ mod tests {
                             ui.ctx(),
                         )
                     };
-                    app.get_or_insert_with(restored).show(ui);
+                    app.get_or_insert_with(restored).frame(ui);
                 })
         };
         let gone = dir.path().join("gone.json");
@@ -561,7 +583,7 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size([1280.0, 860.0])
             .with_context_setup(look::apply)
-            .build_ui_state(|ui, app: &mut App| app.show(ui), App::default());
+            .build_ui_state(|ui, app: &mut App| app.frame(ui), App::default());
         let context = harness.ctx.clone();
         harness.state_mut().open(path, &context);
         harness.run_steps(3);
@@ -602,6 +624,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_window_asks_before_it_closes() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("some.json");
+        fs::write(&path, r#"{"title": "Some Manga", "volumes": []}"#).unwrap();
+        let context = Context::default();
+        let mut app = App::default();
+        app.open(path, &context);
+        let mut close = |app: &mut App| {
+            let mut input = RawInput::default();
+            let window = input.viewports.entry(ViewportId::ROOT).or_default();
+            window.minimized = Some(true);
+            window.events.push(ViewportEvent::Close);
+            let output = context.run_logic(&input, |context| app.follow(context));
+            output.viewport_commands[&ViewportId::ROOT].clone()
+        };
+        app.book.drop_files(&[dir.path().join("v07")]);
+        let commands = close(&mut app);
+        assert!(commands.contains(&ViewportCommand::CancelClose));
+        assert!(commands.contains(&ViewportCommand::Minimized(false)));
+        assert!(!commands.contains(&ViewportCommand::Close));
+
+        // Without changes there is nothing to ask.
+        let commands = close(&mut App::default());
+        assert!(commands.contains(&ViewportCommand::Close));
+        assert!(!commands.contains(&ViewportCommand::Minimized(false)));
+    }
+
+    #[test]
     fn a_new_version_is_installed_and_started() {
         let host = Host {
             update: Some(|| {
@@ -626,7 +676,7 @@ mod tests {
                     app.starts_again = asked.clone();
                     app
                 });
-                app.show(ui);
+                app.frame(ui);
             });
         let wait = |harness: &mut Harness<'_>, label: &str| {
             let start = std::time::Instant::now();
@@ -658,7 +708,7 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size([1280.0, 860.0])
             .with_context_setup(look::apply)
-            .build_ui_state(|ui, app: &mut App| app.show(ui), App::default());
+            .build_ui_state(|ui, app: &mut App| app.frame(ui), App::default());
         // Workflows come first.
         harness.get_by_label("Run");
         assert!(harness.query_by_label("Split into chapters").is_none());

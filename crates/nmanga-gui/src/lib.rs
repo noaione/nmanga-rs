@@ -35,6 +35,11 @@ pub use ocr::{READER_MODEL_BYTES, READER_MODEL_NAME};
 use state::Keeper;
 
 impl eframe::App for App {
+    /// Also called while the window is minimized or covered, which `ui` is not.
+    fn logic(&mut self, context: &egui::Context, _: &mut Frame) {
+        self.follow(context);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut Frame) {
         self.show(ui);
     }
