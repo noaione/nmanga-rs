@@ -165,7 +165,7 @@ tempfile = "3.27.0"
 
 ## Text, time and serialization
 encoding_rs = "0.8.35"
-jiff = "1.1.1"
+jiff = "1.2.0"
 regex = "1.13.1"
 roxmltree = "0.21.3"
 serde = "1.0.230"
@@ -180,7 +180,7 @@ matrixmultiply = "0.3.11"
 ## Error handling
 # Without tracing, which nothing here uses
 color-eyre = { version = "0.6.5", default-features = false, features = ["track-caller"] }
-thiserror = "2.0.28"
+thiserror = "2.0.31"
 
 [profile.release]
 opt-level = 3

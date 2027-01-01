@@ -458,6 +458,9 @@ impl SnarlViewer<Node> for Viewer<'_> {
                 level => level_color(ui, level),
             };
             ui.add(Label::new(RichText::new(&status.text).small().color(color)).extend());
+            if !status.speed.is_empty() {
+                ui.add(Label::new(RichText::new(&status.speed).small().weak()).extend());
+            }
             if let Some(part) = status.part {
                 let (rect, _) =
                     ui.allocate_exact_size((BAR * self.view.size).round_ui(), Sense::hover());

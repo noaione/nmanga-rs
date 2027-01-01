@@ -14,8 +14,8 @@ use nmanga_core::config::{self, Config};
 use nmanga_core::number::Volume;
 use nmanga_core::times::current_year;
 use nmanga_orchestra::{
-    Goal, LoadError, NodeProgress, Observer, Options, Progress, RunError, Saved, Setup, Workflow,
-    check_file, run,
+    Goal, LoadError, NodeProgress, Observer, Options, Progress, RunError, Saved, Setup, Work,
+    Workflow, check_file, run,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -363,6 +363,8 @@ pub struct Board {
 /// What a node shows of a run.
 pub struct Status {
     pub text: String,
+    /// On a line of its own, as nodes are narrow. Empty if it is not known.
+    pub speed: String,
     /// From 0 to 1, while it works.
     pub part: Option<f32>,
     pub level: Level,
@@ -382,28 +384,46 @@ fn pages(node: &NodeProgress, passed: &[usize]) -> String {
 
 /// `6.2s`, or `1:02:03` from a minute on.
 pub fn clock(time: Duration) -> String {
-    let seconds = time.as_secs();
+    match time.as_secs() {
+        0..60 => format!("{:.1}s", time.as_secs_f64()),
+        seconds => minutes(seconds),
+    }
+}
+
+/// `0:42`, or `1:02:03` from an hour on.
+fn minutes(seconds: u64) -> String {
     let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
-    match (hours, minutes) {
-        (0, 0) => format!("{:.1}s", time.as_secs_f64()),
-        (0, _) => format!("{minutes}:{:02}", seconds % 60),
+    match hours {
+        0 => format!("{minutes}:{:02}", seconds % 60),
         _ => format!("{hours}:{minutes:02}:{:02}", seconds % 60),
     }
+}
+
+/// `52.0 MPx/s · 3.3 img/s`
+fn speed(work: &Work) -> String {
+    let speeds = work.speeds().into_iter();
+    let known: Vec<_> = speeds.filter(|speed| !speed.is_empty()).collect();
+    known.join(" · ")
 }
 
 fn status(node: &NodeProgress, goal: Goal, end: Option<bool>) -> Status {
     let quiet = |text: String| Status {
         text,
+        speed: String::new(),
         part: None,
         level: Level::Info,
         is_working: false,
     };
-    if end == Some(true) {
-        let (text, took) = (pages(node, &node.earlier.passed), clock(node.earlier.took));
-        return quiet(format!("{text} · {took}"));
-    }
-    if goal.reached {
-        return quiet(pages(node, &node.now.passed));
+    let work = match end {
+        Some(true) => Some(&node.earlier),
+        _ => goal.reached.then_some(&node.now),
+    };
+    if let Some(work) = work {
+        let (text, took) = (pages(node, &work.passed), clock(work.took));
+        return Status {
+            speed: speed(work),
+            ..quiet(format!("{text} · {took}"))
+        };
     }
     let (at, word) = match node.packed {
         0 => (node.sum(), ""),
@@ -415,10 +435,8 @@ fn status(node: &NodeProgress, goal: Goal, end: Option<bool>) -> Status {
     };
     if end.is_some() {
         return Status {
-            text: format!("not done, {text}"),
-            part: None,
             level: Level::Error,
-            is_working: false,
+            ..quiet(format!("not done, {text}"))
         };
     }
     if node.waits && node.due.is_none() {
@@ -427,11 +445,19 @@ fn status(node: &NodeProgress, goal: Goal, end: Option<bool>) -> Status {
             None => format!("waits for all, {} here", node.looked),
         });
     }
+    let now = Instant::now();
+    let text = match node.left(goal, now) {
+        Some(left) => format!("{text} · eta {}", minutes(left.as_secs())),
+        None => text,
+    };
     Status {
-        text,
+        // Packing has a speed of its own.
+        speed: match node.packed {
+            0 => speed(&node.so_far(now)),
+            _ => String::new(),
+        },
         part: goal.pages.map(|goal| at as f32 / goal.max(1) as f32),
-        level: Level::Info,
-        is_working: false,
+        ..quiet(text)
     }
 }
 
@@ -477,6 +503,40 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_node_tells_its_speed_and_what_is_left() {
+        let node = || NodeProgress::new(&[], Vec::new(), false, false);
+        let mut board = Board {
+            names: vec!["clean".to_owned()],
+            progress: Arc::new(Mutex::new(Progress(vec![node()]))),
+            end: None,
+        };
+        let status = |board: &Board| board.statuses().remove("clean").unwrap();
+        board.progress().due(0, 4);
+        assert_eq!(status(&board).text, "0 of 4");
+        assert_eq!(status(&board).speed, "");
+        for _ in 0..2 {
+            let mut progress = board.progress();
+            progress.started(0);
+            progress.stopped(0, Duration::from_millis(500));
+            progress.pixels(0, 26_000_000, None);
+            progress.passed(0, 0);
+        }
+        board.progress().0[0].now.worked = Duration::from_secs(100);
+        assert_eq!(status(&board).text, "2 of 4 · eta 1:40");
+        assert_eq!(status(&board).speed, "0.5 MPx/s · 0.0 img/s");
+        // Only the time of the GPU counts if it is known.
+        let gpu = Some(Duration::from_secs(1));
+        board.progress().pixels(0, 0, gpu);
+        assert_eq!(status(&board).speed, "52.0 MPx/s · 2.0 img/s");
+
+        (0..2).for_each(|_| board.progress().passed(0, 0));
+        assert_eq!(status(&board).text, "4 pages · 1.0s");
+        board.end(true);
+        assert_eq!(status(&board).text, "4 pages · 1.0s");
+        assert_eq!(status(&board).speed, "52.0 MPx/s · 4.0 img/s");
+    }
 
     #[test]
     fn messages_do_not_speak_of_options() {

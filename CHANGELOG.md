@@ -19,6 +19,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - A chapter can have its own volume, such as `2` or `2-3`, so the pages of an omnibus are named after the volume
     they come from.
   - `C` starts a chapter and `S` toggles a spread for the selected pages.
+- **Workflow tab**: while a workflow runs, each node shows its speed in MPx/s and img/s and about how long it still
+  takes, like `nmanga orchestra` does. Nodes that are done keep their speed and time.
 - **Large pages**: `Z` or a button shows a page at its real size in the Book tab and Manual split. Scroll or drag
   to move around.
 - **Settings**: the new Text section chooses the model file that reads text, or downloads the official one from

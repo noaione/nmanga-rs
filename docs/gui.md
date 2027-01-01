@@ -88,8 +88,10 @@ Click the background to see the inputs and options on the right. They are not pa
 - "Replace files that exist" is `--force`.
 - "Pages at once" is `--threads`.
 
-"Run" can be used once there are no mistakes. Each node then shows how many of its pages are done, and
-a dotted line moves around those that work on one. A right-click on a message below copies it.
+"Run" can be used once there are no mistakes. Each node then shows how many of its pages are done, how fast it
+is in MPx/s and img/s, and about how long the others will take. The speed of a node that uses the GPU only counts
+the time of the GPU. A dotted line moves around the nodes that work on a page. Nodes that are done keep their
+speed and time. A right-click on a message below copies it.
 Changes during a run count from the next one. "Stop", or closing the window, saves nothing of the volume
 that runs. Other workflows can be opened meanwhile.
 
