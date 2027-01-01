@@ -30,6 +30,12 @@ these are direct instructions from the maintainer. follow them literally.
 - `README.md` is for users, `docs/` holds the guides.
 - verify code from the docs by running it.
 - update `CHANGELOG.md` for anything a user can see.
+  - write it for people who use nmanga, not for other agents. say what changed for them, not how it works
+    inside. follow the style of 0.0.1.
+  - one item for each area, such as `- **EPUB**: ...`. if there is more to say, put it in short sub-items, one
+    sentence or two each, never a paragraph.
+  - mark what stops working with `**Breaking**`, and say what to use instead.
+  - use plain words, and no phrases that sound like AI wrote them.
 - writing style: lowercase headings, direct sentences, list items end with a full
   stop or nothing, and comments explain why.
 
