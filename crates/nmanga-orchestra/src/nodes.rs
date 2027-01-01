@@ -58,12 +58,43 @@ pub enum Gives {
     Same,
 }
 
+/// Where a window lists a node type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Load,
+    Pages,
+    Images,
+    Files,
+    Save,
+}
+
+impl Group {
+    pub const ALL: [Self; 5] = [
+        Self::Load,
+        Self::Pages,
+        Self::Images,
+        Self::Files,
+        Self::Save,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Load => "Load",
+            Self::Pages => "Pages",
+            Self::Images => "Images",
+            Self::Files => "Files",
+            Self::Save => "Save",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct NodeType {
     /// Its `type` in a file.
     pub name: &'static str,
     /// What a window calls it.
     pub title: &'static str,
+    pub group: Group,
     pub help: &'static str,
     pub takes: Takes,
     /// The names of the outputs, if there are several.
@@ -153,6 +184,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "load_folder",
         title: "Load folder",
+        group: Group::Load,
         help: "The images of a folder, in natural order",
         takes: Takes::Nothing,
         outputs: &[],
@@ -167,6 +199,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "load_archive",
         title: "Load archive",
+        group: Group::Load,
         help: "The images of an archive, in natural order",
         takes: Takes::Nothing,
         outputs: &[],
@@ -181,6 +214,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "load_pdf",
         title: "Load PDF",
+        group: Group::Load,
         help: "The pages of a PDF, drawn as `pdf render` does",
         takes: Takes::Nothing,
         outputs: &[],
@@ -245,6 +279,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "load_epub",
         title: "Load EPUB",
+        group: Group::Load,
         help: "The images of an EPUB as `epub extract` gives them, or its pages as `epub render` draws them",
         takes: Takes::Nothing,
         outputs: &[],
@@ -290,6 +325,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "save_folder",
         title: "Save to folder",
+        group: Group::Save,
         help: "Puts the pages into a folder when the whole run has worked",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -304,6 +340,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "save_archive",
         title: "Save archive",
+        group: Group::Save,
         help: "Packs the pages into an archive when the whole run has worked",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -338,6 +375,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "detect_color",
         title: "Detect color",
+        group: Group::Pages,
         help: "Sends color pages one way and the others another",
         takes: Takes::One(None),
         outputs: &["color", "gray"],
@@ -352,6 +390,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "select",
         title: "Select pages",
+        group: Group::Pages,
         help: "Splits off pages by number, format or size",
         takes: Takes::One(None),
         outputs: &["match", "rest"],
@@ -378,6 +417,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "join",
         title: "Merge pages",
+        group: Group::Pages,
         help: "Puts branches back together",
         takes: Takes::Many,
         outputs: &[],
@@ -387,6 +427,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "infer",
         title: "Denoise / upscale",
+        group: Group::Images,
         help: "Denoises or upscales with a `.ummodel` package, on a GPU",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -488,6 +529,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "autolevel",
         title: "Auto level",
+        group: Group::Images,
         help: "Stretches shades so that ink is black and paper is white, as `autolevel2` does",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -540,6 +582,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "rescale",
         title: "Resize",
+        group: Group::Images,
         help: "Changes the size of pages",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -570,6 +613,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "posterize",
         title: "Posterize",
+        group: Group::Images,
         help: "Turns pages gray with a few shades",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -626,6 +670,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "optimize",
         title: "Optimize files",
+        group: Group::Files,
         help: "Makes PNG and JPEG files smaller",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -647,6 +692,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "level",
         title: "Levels",
+        group: Group::Images,
         help: "Stretches the shades between the black and white that are given",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -676,6 +722,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "join_spreads",
         title: "Join spreads",
+        group: Group::Pages,
         help: "Joins the two pages of each spread into one",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -761,6 +808,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "confirm",
         title: "Ask to go on",
+        group: Group::Pages,
         help: "Waits for all pages before it, and asks whether to go on",
         takes: Takes::One(None),
         outputs: &[],
@@ -775,6 +823,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "shiftname",
         title: "Renumber pages",
+        group: Group::Pages,
         help: "Numbers pages again in their order, as `shiftname` does",
         takes: Takes::One(None),
         outputs: &[],
@@ -802,6 +851,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "rename",
         title: "Release names",
+        group: Group::Pages,
         help: "Names pages as `releases` does, from the book and the page numbers they have",
         takes: Takes::One(None),
         outputs: &[],
@@ -811,6 +861,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "tag",
         title: "Tag pages",
+        group: Group::Files,
         help: "Writes the archive title of the book and the email into pages",
         takes: Takes::One(Some(Kind::Files)),
         outputs: &[],
@@ -820,6 +871,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "encode_png",
         title: "Encode PNG",
+        group: Group::Files,
         help: "Encodes pages as PNG",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -833,6 +885,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "encode_jpeg",
         title: "Encode JPEG",
+        group: Group::Files,
         help: "Encodes pages as JPEG",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],
@@ -854,6 +907,7 @@ pub const NODES: &[NodeType] = &[
     NodeType {
         name: "encode_jxl",
         title: "Encode JPEG XL",
+        group: Group::Files,
         help: "Encodes pages as JPEG XL",
         takes: Takes::One(Some(Kind::Images)),
         outputs: &[],

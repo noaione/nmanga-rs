@@ -22,11 +22,11 @@ use eframe::egui::{
 use egui_snarl::NodeId;
 use egui_snarl::ui::get_selected_nodes;
 use nmanga_core::config::default_threads;
-use nmanga_orchestra::{DefaultValue, NODES, NodeType, Param, ParamKind, read};
+use nmanga_orchestra::{DefaultValue, NodeType, Param, ParamKind, read};
 use rfd::FileDialog;
 use serde_json::{Map, Number, Value};
 
-use canvas::{ByNode, Fit, View, Viewer, draw_dragged, label};
+use canvas::{ByNode, Fit, View, Viewer, by_group, draw_dragged, label};
 pub use document::on_one_line;
 use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
 use preview::{Choice, PreviewPanel};
@@ -605,21 +605,25 @@ impl WorkflowView {
             ui.set_width(ui.available_width() - 10.0);
             // So that all of them fit into the window.
             let spacing = ui.spacing_mut();
-            (spacing.item_spacing.y, spacing.interact_size.y) = (4.0, 24.0);
-            spacing.button_padding.y = 2.0;
+            (spacing.item_spacing.y, spacing.interact_size.y) = (3.0, 22.0);
+            spacing.button_padding.y = 1.0;
             let size = vec2(ui.available_width(), 0.0);
-            for kind in NODES {
-                let plus = RichText::new("+").color(palette(ui).accent);
-                let row = Button::new(kind.title).right_text(plus).min_size(size);
-                let row = ui.add(row.sense(Sense::click_and_drag()));
-                row.dnd_set_drag_payload::<&NodeType>(kind);
-                if row.on_hover_text(kind.help).clicked() {
-                    // Not right on top of the one before.
-                    let step = (self.document.graph.nodes().count() % 8) as f32 * 24.0;
-                    let at = self.middle + Vec2::splat(step);
-                    self.selected = Some(add(&mut self.document.graph, kind, at));
-                }
-            }
+            by_group(
+                ui,
+                |_| true,
+                |ui, kind| {
+                    let plus = RichText::new("+").color(palette(ui).accent);
+                    let row = Button::new(kind.title).right_text(plus).min_size(size);
+                    let row = ui.add(row.sense(Sense::click_and_drag()));
+                    row.dnd_set_drag_payload::<&NodeType>(kind);
+                    if row.on_hover_text(kind.help).clicked() {
+                        // Not right on top of the one before.
+                        let step = (self.document.graph.nodes().count() % 8) as f32 * 24.0;
+                        let at = self.middle + Vec2::splat(step);
+                        self.selected = Some(add(&mut self.document.graph, kind, at));
+                    }
+                },
+            );
         });
     }
 
@@ -1728,11 +1732,13 @@ mod tests {
         click(&mut harness, "New");
         harness.get_by_label("Save the changes to the workflow?");
         click(&mut harness, "Go back");
-        click(&mut harness, "Save");
+        harness.get_by_role_and_label(Role::Button, "Save").click();
+        harness.run_steps(3);
         assert!(!harness.state().is_changed());
         assert_eq!(read(&path).unwrap(), file);
         fs::write(&path, "{}").unwrap();
-        click(&mut harness, "Save");
+        harness.get_by_role_and_label(Role::Button, "Save").click();
+        harness.run_steps(3);
         harness.get_by_label("Replace the file?");
         assert_eq!(fs::read(&path).unwrap(), b"{}");
         click(&mut harness, "Replace");
@@ -1821,7 +1827,7 @@ mod tests {
         // Two of a kind get other names, and an input takes its parameters with it.
         let graph = &mut harness.state_mut().document.graph;
         for _ in 0..2 {
-            add(graph, &NODES[0], Pos2::ZERO);
+            add(graph, &nmanga_orchestra::NODES[0], Pos2::ZERO);
         }
         let view = harness.state_mut();
         view.document.rename_input(0, "target");

@@ -13,7 +13,7 @@ use egui_snarl::ui::{
     AnyPins, BackgroundPattern, PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget, WireStyle,
 };
 use egui_snarl::{InPin, InPinId, NodeId, OutPin, OutPinId};
-use nmanga_orchestra::{Gives, Kind, NODES, NodeType, Takes};
+use nmanga_orchestra::{Gives, Group, Kind, NODES, NodeType, Takes};
 use serde_json::Value;
 
 use super::document::{Graph, Node, add, connect, on_one_line};
@@ -329,16 +329,32 @@ pub fn label(name: &str) -> String {
     }
 }
 
+/// Shows the node types that fit, below the names of their groups.
+pub fn by_group(
+    ui: &mut Ui,
+    fits: impl Fn(&NodeType) -> bool,
+    mut show: impl FnMut(&mut Ui, &'static NodeType),
+) {
+    for group in Group::ALL {
+        let kinds = NODES.iter().filter(|kind| kind.group == group);
+        let mut kinds = kinds.filter(|kind| fits(kind)).peekable();
+        if kinds.peek().is_some() {
+            ui.label(RichText::new(group.title()).small().weak());
+        }
+        kinds.for_each(|kind| show(ui, kind));
+    }
+}
+
 /// The node types to choose from in a menu.
 fn choose(ui: &mut Ui, fits: impl Fn(&NodeType) -> bool) -> Option<&'static NodeType> {
     let mut chosen = None;
     ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        for kind in NODES.iter().filter(|kind| fits(kind)) {
+        by_group(ui, fits, |ui, kind| {
             if ui.button(kind.title).on_hover_text(kind.help).clicked() {
                 chosen = Some(kind);
                 ui.close();
             }
-        }
+        });
     });
     chosen
 }
