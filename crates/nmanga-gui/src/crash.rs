@@ -166,6 +166,8 @@ impl Crashes {
             if let Some(reports) = reports {
                 ScrollArea::both()
                     .max_height(260.0)
+                    // Or it stays as low as the panel was before.
+                    .min_scrolled_height(260.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let text = RichText::new(reports).monospace().small();
