@@ -63,7 +63,7 @@ relative paths, so that they still lead to the same files.
 
 | to | do this |
 | --- | --- |
-| add a node | drag it from the left to its place or click it there, or right-click the background |
+| add a node | drag it from the groups on the left to its place or click it there, or right-click the background |
 | connect two nodes | drag from a dot on the right of one, and drop it anywhere on the other |
 | add a connected node | drag from a dot to the background |
 | move a link | drag it off the dot on its right end to another node |
@@ -102,7 +102,8 @@ Click the background to see the inputs and options on the right. They are not pa
 "Run" can be used once there are no mistakes. Each node then shows how many of its pages are done, how fast it
 is in MPx/s and img/s, and about how long the others will take. The speed of a node that uses the GPU only counts
 the time of the GPU. A dotted line moves around the nodes that work on a page. Nodes that are done keep their
-speed and time. A right-click on a message below copies it.
+speed and time. "Progress" below the graph has the same as a list, which can be folded up. A right-click on a
+message below copies it.
 Changes during a run count from the next one. "Stop", or closing the window, saves nothing of the volume
 that runs. Other workflows can be opened meanwhile.
 
@@ -115,7 +116,8 @@ While something runs, the queue goes on by itself after it. Otherwise "Start" in
 
 - "Up" and "Down" change the order of those that wait.
 - One that fails does not hold up the others. It tells why, and "Run again" puts it back at the end.
-- "Details" has everything that a run told.
+- "Nodes" has the progress of each node of the run, like the list below the graph.
+- "Details" has everything that a run told, and what its nodes did.
 - "Stop" stops the whole queue. The run it was at waits again. If that has several volumes, it goes on with those
   that are not saved yet, unless it replaces files.
 - A `confirm` node holds up the queue until it is answered. It asks over any tab.

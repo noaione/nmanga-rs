@@ -19,8 +19,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - A chapter can have its own volume, such as `2` or `2-3`, so the pages of an omnibus are named after the volume
     they come from.
   - `C` starts a chapter and `S` toggles a spread for the selected pages.
-- **Workflow tab**: while a workflow runs, each node shows its speed in MPx/s and img/s and about how long it still
-  takes, like `nmanga orchestra` does. Nodes that are done keep their speed and time.
+- **Workflow tab**
+  - While a workflow runs, each node shows its speed in MPx/s and img/s and about how long it still takes, like
+    `nmanga orchestra` does. Nodes that are done keep their speed and time.
+  - A list below the graph and in the Queue tab shows the same for all nodes, also if the graph is too small to read.
+  - The nodes on the left and in the menus are in groups: Load, Pages, Images, Files and Save.
 - **Crash reports**: if something in the window crashes, it now says what went wrong, with a report that can be copied
   for an issue. It is also in `crash.txt`, next to `gui.json`, so the next start can tell about a crash that closed the
   window. The report can have names of your files and folders in it.

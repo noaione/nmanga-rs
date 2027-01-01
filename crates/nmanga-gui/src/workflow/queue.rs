@@ -5,12 +5,13 @@ use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::Duration;
 
 use eframe::egui::{
-    Align, Button, CentralPanel, Context, Frame, Id, Label, Layout, Margin, Modal, Panel,
-    ProgressBar, RichText, ScrollArea, Ui, vec2,
+    Align, Button, CentralPanel, CollapsingHeader, Context, Frame, Id, Label, Layout, Margin,
+    Modal, Panel, ProgressBar, RichText, ScrollArea, Ui, vec2,
 };
 use nmanga_orchestra::Saved;
 use serde::{Deserialize, Serialize};
 
+use super::canvas::bar;
 use super::run::{Board, Job, Order, Told, clock};
 use crate::crash::GONE;
 use crate::look::{self, palette};
@@ -49,6 +50,39 @@ pub struct Entry {
     /// Where it saved to.
     pub folder: Option<PathBuf>,
     is_open: bool,
+}
+
+/// The nodes of a run below each other, as the graph can be too small to read.
+pub fn nodes(ui: &mut Ui, board: &Board) {
+    /// How wide the name, the pages and the speed are. The rest is for the bar.
+    const WIDTHS: [f32; 3] = [130.0, 190.0, 165.0];
+    const ROW: f32 = 18.0;
+
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let left = Layout::left_to_right(Align::Center);
+    for (name, status) in board.rows() {
+        let name = match status.is_working {
+            true => look::bold(name),
+            false => RichText::new(name),
+        };
+        let text = RichText::new(status.text).color(level_color(ui, status.level));
+        let speed = RichText::new(status.speed).weak();
+        let row = vec2(ui.available_width(), ROW);
+        ui.allocate_ui_with_layout(row, left, |ui| {
+            ui.spacing_mut().interact_size.y = ROW;
+            for (width, text) in WIDTHS.into_iter().zip([name, text, speed]) {
+                ui.allocate_ui_with_layout(vec2(width, ROW), left, |ui| {
+                    ui.set_min_width(width);
+                    ui.add(Label::new(text).truncate());
+                });
+            }
+            if let Some(part) = status.part {
+                // The bar for scrolling would be over it.
+                let width = (ui.available_width() - 10.0).clamp(0.0, 320.0);
+                bar(ui, vec2(width, 4.0), part);
+            }
+        });
+    }
 }
 
 /// What a button of an entry does.
@@ -466,10 +500,17 @@ impl Entry {
                 ui.visuals_mut().extreme_bg_color = ui.visuals().widgets.inactive.weak_bg_fill;
                 ui.add(ProgressBar::new(part).corner_radius(3).show_percentage());
             });
+            if let Some(board) = &self.board {
+                let header = CollapsingHeader::new("Nodes").default_open(true);
+                header.show(ui, |ui| nodes(ui, board));
+            }
         } else if self.stage == Stage::Waiting {
             ui.weak("Waiting");
         }
         if self.is_open && self.messages.len() > 1 {
+            if let Some(board) = self.board.as_ref().filter(|_| job.is_none()) {
+                nodes(ui, board);
+            }
             ScrollArea::vertical()
                 .max_height(220.0)
                 .auto_shrink([false, true])

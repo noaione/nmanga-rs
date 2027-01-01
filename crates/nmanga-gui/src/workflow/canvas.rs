@@ -19,7 +19,7 @@ use serde_json::Value;
 use super::document::{Graph, Node, add, connect, on_one_line};
 use super::run::Status;
 use super::wires::{BEND, Dot, Wires};
-use crate::look::{self, Palette};
+use crate::look::{self, Palette, palette};
 use crate::parts::{Level, level_color};
 
 /// The mistakes of each node, by its name.
@@ -329,6 +329,15 @@ pub fn label(name: &str) -> String {
     }
 }
 
+/// `part` is from 0 to 1.
+pub fn bar(ui: &mut Ui, size: Vec2, part: f32) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let fill = ui.visuals().widgets.inactive.bg_fill;
+    ui.painter().rect_filled(rect, 0.0, fill);
+    let done = rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0));
+    ui.painter().rect_filled(done, 0.0, palette(ui).accent);
+}
+
 /// Shows the node types that fit, below the names of their groups.
 pub fn by_group(
     ui: &mut Ui,
@@ -478,12 +487,7 @@ impl SnarlViewer<Node> for Viewer<'_> {
                 ui.add(Label::new(RichText::new(&status.speed).small().weak()).extend());
             }
             if let Some(part) = status.part {
-                let (rect, _) =
-                    ui.allocate_exact_size((BAR * self.view.size).round_ui(), Sense::hover());
-                let fill = ui.visuals().widgets.inactive.bg_fill;
-                ui.painter().rect_filled(rect, 0.0, fill);
-                let done = rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0));
-                ui.painter().rect_filled(done, 0.0, self.palette.accent);
+                bar(ui, (BAR * self.view.size).round_ui(), part);
             }
         });
     }

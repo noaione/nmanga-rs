@@ -490,6 +490,11 @@ impl Board {
 
     /// By the names of the nodes.
     pub fn statuses(&self) -> HashMap<String, Status> {
+        self.rows().into_iter().collect()
+    }
+
+    /// The names of the nodes with what they show, each after those that it reads.
+    pub fn rows(&self) -> Vec<(String, Status)> {
         let progress = self.progress();
         let nodes = progress.0.iter().zip(progress.goals());
         let nodes = nodes.map(|(node, goal)| Status {

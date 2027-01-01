@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
-    Align, Align2, Atom, Button, CentralPanel, Checkbox, ComboBox, Context, CursorIcon,
-    DragAndDrop, DragValue, Frame, Id, Key, Label, LayerId, Layout, Margin, Modifiers, Panel,
-    PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui, Vec2,
-    vec2,
+    Align, Align2, Atom, Button, CentralPanel, Checkbox, CollapsingHeader, ComboBox, Context,
+    CursorIcon, DragAndDrop, DragValue, Frame, Id, Key, Label, LayerId, Layout, Margin, Modifiers,
+    Panel, PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
+    Vec2, vec2,
 };
 use egui_snarl::NodeId;
 use egui_snarl::ui::get_selected_nodes;
@@ -31,7 +31,7 @@ pub use document::on_one_line;
 use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
 use preview::{Choice, PreviewPanel};
 pub use queue::Request;
-use queue::{Entry, Queue, Stage};
+use queue::{Entry, Queue, Stage, nodes};
 use run::{Board, Checker, Findings, Order, clock};
 
 use crate::drops::dropped_on;
@@ -488,6 +488,26 @@ impl WorkflowView {
             Panel::bottom("workflow messages")
                 .frame(side.inner_margin(Margin::symmetric(16, 10)))
                 .show(ui, |ui| Self::messages(ui, &others));
+        }
+        let is_running = |run: &&Entry| run.stage == Stage::Running;
+        if let Some(run) = self.shown_run().filter(is_running)
+            && let Some(board) = &run.board
+        {
+            Panel::bottom("workflow nodes")
+                .frame(side.inner_margin(Margin::symmetric(16, 8)))
+                .show(ui, |ui| {
+                    let header = CollapsingHeader::new("Progress").default_open(true);
+                    header.show(ui, |ui| {
+                        /// Nine nodes.
+                        const HEIGHT: f32 = 180.0;
+                        ScrollArea::vertical()
+                            .max_height(HEIGHT)
+                            // Or it stays as low as the panel was before.
+                            .min_scrolled_height(HEIGHT)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| nodes(ui, board));
+                    });
+                });
         }
         CentralPanel::default()
             .frame(Frame::new().fill(palette(ui).canvas))
