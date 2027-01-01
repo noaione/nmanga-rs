@@ -62,6 +62,7 @@ pub struct App {
     /// Set when it is closed for a restart, for whoever opened the window.
     pub starts_again: Arc<AtomicBool>,
     pub crashes: Crashes,
+    title: String,
     window: WindowState,
     keeper: Keeper,
 }
@@ -163,6 +164,12 @@ impl App {
         self.split.follow_job();
         self.workflow.follow(context);
         self.close_safely(context);
+        let title = self.workflow.queue.title();
+        let title = title.unwrap_or_else(|| "nmanga".to_owned());
+        if title != self.title {
+            context.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
     }
 
     #[cfg(test)]
@@ -631,7 +638,7 @@ mod tests {
         let context = Context::default();
         let mut app = App::default();
         app.open(path, &context);
-        let mut close = |app: &mut App| {
+        let close = |app: &mut App| {
             let mut input = RawInput::default();
             let window = input.viewports.entry(ViewportId::ROOT).or_default();
             window.minimized = Some(true);

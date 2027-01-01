@@ -122,6 +122,10 @@ While something runs, the queue goes on by itself after it. Otherwise "Start" in
   that are not saved yet, unless it replaces files.
 - A `confirm` node holds up the queue until it is answered. It asks over any tab.
 
+The queue goes on while the window is minimized or covered. The title of the window then has the percent and the name
+of the run, such as `62% · clean`. The window calls for you, with its icon in the Dock or the taskbar, when a run
+fails, when all of them are done, and when a `confirm` node waits for an answer.
+
 What waits is still there after the window was closed, and does not start by itself. A workflow can only be added
 once it has no mistakes, so a folder that an earlier run is still to make has to exist already.
 

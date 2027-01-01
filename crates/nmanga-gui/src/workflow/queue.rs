@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     Align, Button, CentralPanel, CollapsingHeader, Context, Frame, Id, Label, Layout, Margin,
-    Modal, Panel, ProgressBar, RichText, ScrollArea, Ui, vec2,
+    Modal, Panel, ProgressBar, RichText, ScrollArea, Ui, UserAttentionType, ViewportCommand, vec2,
 };
 use nmanga_orchestra::Saved;
 use serde::{Deserialize, Serialize};
@@ -168,6 +168,11 @@ impl Entry {
     }
 }
 
+/// Does nothing if the window is the one in use.
+fn call(context: &Context, how: UserAttentionType) {
+    context.send_viewport_cmd(ViewportCommand::RequestUserAttention(how));
+}
+
 impl Queue {
     /// Those that are not done, for the next window. A run that was not in the queue is not kept.
     pub fn left(&self) -> Vec<Request> {
@@ -204,6 +209,18 @@ impl Queue {
 
     pub fn is_running(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// How far the run is, for the title of the window.
+    pub fn title(&self) -> Option<String> {
+        let (entry, _) = self.running()?;
+        let name = &entry.request.name;
+        if self.question.is_some() {
+            return Some(format!("Waiting · {name}"));
+        }
+        let part = entry.board.as_ref().map_or(0.0, Board::part);
+        // It is not at 100% before it is done.
+        Some(format!("{}% · {name}", (part * 100.0) as u32))
     }
 
     fn is_stopping(&self) -> bool {
@@ -314,6 +331,8 @@ impl Queue {
                 Ok(Told::Ask(text, reply)) => {
                     if !job.cancel.is_cancelled() {
                         self.question = Some((text, reply));
+                        // It stands still until somebody looks.
+                        call(context, UserAttentionType::Critical);
                     }
                     continue;
                 }
@@ -325,8 +344,13 @@ impl Queue {
                 // Only the queue was stopped, and it goes on with this one.
                 entry.stage = Stage::Waiting;
             }
+            let stage = entry.stage;
             (self.job, self.question) = (None, None);
             self.go_on(context);
+            // One that somebody stopped is no news, nor is one that is done while others wait.
+            if stage == Stage::Failed || stage == Stage::Done && self.job.is_none() {
+                call(context, UserAttentionType::Informational);
+            }
         }
         if self.job.is_some() {
             context.request_repaint_after(FRAME);
@@ -542,6 +566,7 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
+    use eframe::egui::RawInput;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use nmanga_image::codec::white_png;
@@ -669,6 +694,40 @@ mod tests {
         assert!(dir.path().join("full/001.png").is_file());
         click(&mut harness, "Clear finished", 0);
         harness.get_by_label("The queue is empty");
+    }
+
+    #[test]
+    fn a_queue_goes_on_and_calls_without_being_seen() {
+        let dir = pages();
+        let mut queue = Queue::default();
+        queue.add(request(&dir, "one", false));
+        queue.add(request(&dir, "two", true));
+        let context = Context::default();
+        queue.start(&context);
+        let until = |queue: &mut Queue, is_done: fn(&Queue) -> bool| {
+            let (start, mut calls) = (Instant::now(), Vec::new());
+            while !is_done(queue) {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                let output = context.run_logic(&RawInput::default(), |context| {
+                    queue.follow(context);
+                });
+                calls.extend(output.viewport_commands.into_values().flatten());
+                thread::sleep(Duration::from_millis(5));
+            }
+            calls
+        };
+        let call = ViewportCommand::RequestUserAttention;
+        // The end of the first one is no reason to look.
+        let calls = until(&mut queue, |queue| queue.question.is_some());
+        assert_eq!(calls, [call(UserAttentionType::Critical)]);
+        assert_eq!(queue.title().unwrap(), "Waiting · two");
+        let (_, reply) = queue.question.take().unwrap();
+        assert!(queue.title().unwrap().ends_with("% · two"));
+        reply.send(true).unwrap();
+        let calls = until(&mut queue, |queue| !queue.is_running());
+        assert_eq!(calls, [call(UserAttentionType::Informational)]);
+        assert_eq!(queue.title(), None);
+        assert!(dir.path().join("two/001.png").is_file());
     }
 
     #[test]
