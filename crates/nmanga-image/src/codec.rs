@@ -17,6 +17,7 @@ use lukisan::gambaran::GambaranImage;
 use lukisan::jpegli::{JpegOptions, quality_to_distance};
 use lukisan::jxl::{JxlOptions, Speed};
 use lukisan::png::PngOptions;
+use mangacolor::ogsox_v2::is_low_chroma;
 use prasasti_gambar::{Edit, EditPlan, Group, TagSelector, Value, WriteOptions, rewrite};
 
 pub use gambaran::Image;
@@ -137,13 +138,16 @@ pub fn into_pixels(image: Image) -> Result<Vec<u8>, ImageError> {
     Ok(all.unwrap_or_default())
 }
 
-/// Whether the image shows no colour, by comparing its channels.
+/// Whether the image shows no colour, by comparing its channels. One that is stored in gray is not
+/// decoded for that, so this does not find out if it is broken.
 pub fn looks_gray(image: &Image) -> Result<bool, ImageError> {
+    if is_stored_gray(image) {
+        return Ok(true);
+    }
     let image = without_yuv(image)?;
     let layout = image.layout();
     let (_, planes, palette) = image.plane_handles()?;
     let raster = match (layout.space, palette) {
-        (Space::Gray, _) => return Ok(true),
         (Space::Palette, Some(palette)) => palette,
         (Space::Rgb, _) => planes[0].clone(),
         _ => return Ok(false),
@@ -155,6 +159,9 @@ pub fn looks_gray(image: &Image) -> Result<bool, ImageError> {
     } else {
         raster.channels
     };
+    if sample == 1 {
+        return Ok(is_low_chroma(&raster.data, channels, 0, 0));
+    }
     Ok(raster.data.chunks_exact(channels * sample).all(|pixel| {
         let (red, rest) = pixel.split_at(sample);
         red == &rest[..sample] && red == &rest[sample..2 * sample]

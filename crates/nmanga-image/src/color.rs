@@ -56,4 +56,15 @@ mod tests {
         }
         assert!(!color(PngFormat::Gray, 0));
     }
+
+    #[test]
+    fn a_page_stored_in_gray_is_not_decoded() {
+        let cut = |format| {
+            let mut data = page(format, (40, 40), |x, y, _| (x * y) as u8);
+            data.truncate(data.len() / 2);
+            detect(&open_bytes(data).unwrap(), None)
+        };
+        assert!(!cut(PngFormat::Gray).unwrap().0);
+        assert!(cut(PngFormat::Rgb).is_err());
+    }
 }
