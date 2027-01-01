@@ -5,6 +5,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -936,6 +937,25 @@ fn a_cancelled_run_saves_nothing() {
         assert_eq!(observer.pages.into_inner(), after);
         assert_nothing_new(&dir);
     }
+}
+
+/// Something that goes wrong in a worker.
+struct Broken;
+
+impl Observer for Broken {
+    fn page_passed(&self, step: usize, _: usize) {
+        assert!(step == 0, "the page is upside down");
+    }
+}
+
+#[test]
+fn a_crash_of_a_worker_keeps_what_it_says() {
+    let dir = book();
+    let run = || run_with(&dir, clean(), 4, false, &Broken);
+    let panic = catch_unwind(AssertUnwindSafe(run)).err().unwrap();
+    let said = panic.downcast_ref::<&str>();
+    assert_eq!(said, Some(&"the page is upside down"));
+    assert_nothing_new(&dir);
 }
 
 #[test]

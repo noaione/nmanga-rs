@@ -16,6 +16,7 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -1013,11 +1014,16 @@ impl<'a> Runner<'a> {
         let schedule = Schedule::new(self.workflow, &self.readers, is_run);
         schedule.start(jobs);
         std::thread::scope(|scope| {
+            let mut threads = Vec::new();
             for _ in 0..workers {
-                scope.spawn(|| self.do_jobs(&schedule, Lane::Cpu));
+                threads.push(scope.spawn(|| self.do_jobs(&schedule, Lane::Cpu)));
             }
             for _ in 0..if has_gpu { GPU_WORKERS } else { 0 } {
-                scope.spawn(|| self.do_jobs(&schedule, Lane::Gpu(0)));
+                threads.push(scope.spawn(|| self.do_jobs(&schedule, Lane::Gpu(0))));
+            }
+            // The scope would only say that one of them panicked, and not why.
+            for thread in threads {
+                thread.join().unwrap_or_else(|panic| resume_unwind(panic));
             }
         });
         self.options.cancel.check()?;

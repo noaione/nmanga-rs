@@ -4,6 +4,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
@@ -172,9 +173,10 @@ fn each<T: Send>(
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
         let (sender, results) = channel();
+        let mut threads = Vec::new();
         for _ in 0..WORKERS.min(total) {
             let (sender, next, work) = (sender.clone(), &next, &work);
-            scope.spawn(move || {
+            threads.push(scope.spawn(move || {
                 limit(share_of(WORKERS));
                 loop {
                     let at = next.fetch_add(1, Ordering::Relaxed);
@@ -184,11 +186,15 @@ fn each<T: Send>(
                         break;
                     }
                 }
-            });
+            }));
         }
         drop(sender);
         for (at, result) in results {
             done(at, result?);
+        }
+        // The scope would only say that one of them panicked, and not why.
+        for thread in threads {
+            thread.join().unwrap_or_else(|panic| resume_unwind(panic));
         }
         Ok(cancel.check()?)
     })
