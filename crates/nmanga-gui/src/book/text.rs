@@ -9,6 +9,7 @@ use nmanga_core::contents::{Entry, Line, Note, Parsed, parse};
 use serde_json::Value;
 
 use super::facts;
+use crate::crash::caught;
 use crate::ocr::Ocr;
 use crate::thumbnails::PageSource;
 
@@ -194,7 +195,7 @@ impl TextState {
         self.reading = Some((at, receiver));
         let context = context.clone();
         thread::spawn(move || {
-            let result = read_page(source, at, &ocr, region);
+            let result = caught(|| read_page(source, at, &ocr, region));
             let _ = sender.send(result);
             context.request_repaint();
         });

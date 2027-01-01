@@ -1,6 +1,7 @@
 //! Rendering the pages of a PDF or EPUB into images for the Book tab.
 
 use std::fs;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,8 +75,9 @@ fn render_pdf(path: &Path, folder: &Path) -> Result<(), String> {
         .min(numbers.len())
         .min(4);
     thread::scope(|scope| {
+        let mut threads = Vec::new();
         for _ in 0..workers {
-            scope.spawn(|| {
+            threads.push(scope.spawn(|| {
                 loop {
                     if failed
                         .lock()
@@ -110,7 +112,11 @@ fn render_pdf(path: &Path, folder: &Path) -> Result<(), String> {
                         break;
                     }
                 }
-            });
+            }));
+        }
+        // The scope would only say that one of them panicked, and not why.
+        for thread in threads {
+            thread.join().unwrap_or_else(|panic| resume_unwind(panic));
         }
     });
     if let Some(error) = failed

@@ -16,6 +16,7 @@ use nmanga_core::cancel::CancelToken;
 use nmanga_core::config::{self, Config, Defaults};
 use nmanga_core::naming::MANGA_PUBLICATION_TYPES;
 
+use crate::crash::caught;
 use crate::drops::dropped_on;
 use crate::fetch::{Fetch, Host};
 use crate::ocr::{Ocr, READER_MODEL_BYTES, READER_MODEL_NAME};
@@ -141,7 +142,7 @@ impl SettingsView {
         let (context, count, stop) = (context.clone(), done.clone(), cancel.clone());
         thread::spawn(move || {
             let mut progress = |now| count.store(now, Ordering::Relaxed);
-            let result = download(&dest, &stop, &mut progress).map(|()| dest);
+            let result = caught(|| download(&dest, &stop, &mut progress)).map(|()| dest);
             let _ = sender.send(result);
             context.request_repaint();
         });

@@ -16,6 +16,7 @@ use nmanga_core::chapters::{
 use nmanga_core::number::Volume;
 use rfd::FileDialog;
 
+use crate::crash::{GONE, caught};
 use crate::drops::outline_drop;
 use crate::files::Recent;
 use crate::history::{History, Version, typed_into};
@@ -36,6 +37,8 @@ const FEW: usize = 6;
 enum Told {
     Created(PathBuf),
     Done(Result<SplitReport, ChapterError>),
+    /// With what the crash said.
+    Crashed(String),
 }
 
 /// What runs in the background, one at a time.
@@ -173,7 +176,7 @@ impl SplitView {
         let (sender, receiver) = channel();
         let context = context.clone();
         thread::spawn(move || {
-            let _ = sender.send(Loaded::read(&path, rules, &context));
+            let _ = sender.send(caught(|| Loaded::read(&path, rules, &context)));
             context.request_repaint();
         });
         self.job = Some(Job::Reading(receiver));
@@ -231,16 +234,18 @@ impl SplitView {
             ),
         );
         thread::spawn(move || {
-            let done = split_chapters(
-                &source,
-                &output,
-                &chapters,
-                volume,
-                &rules,
-                &options,
-                &mut teller,
-            );
-            teller.tell(Told::Done(done));
+            let done = caught(|| {
+                Ok(split_chapters(
+                    &source,
+                    &output,
+                    &chapters,
+                    volume,
+                    &rules,
+                    &options,
+                    &mut teller,
+                ))
+            });
+            teller.tell(done.map_or_else(Told::Crashed, Told::Done));
         });
         self.job = Some(Job::Splitting {
             told,
@@ -252,14 +257,13 @@ impl SplitView {
 
     /// Takes over what the job has done since the last frame.
     fn follow_job(&mut self) {
-        let gone = "it stopped by itself, which is a bug in nmanga";
         while let Some(job) = &mut self.job {
             match job {
                 Job::Reading(read) => match read.try_recv() {
                     Err(TryRecvError::Empty) => return,
                     read => {
                         self.job = None;
-                        self.take_pages(read.unwrap_or_else(|_| Err(gone.to_owned())));
+                        self.take_pages(read.unwrap_or_else(|_| Err(GONE.to_owned())));
                     }
                 },
                 Job::Splitting { told, created, .. } => match told.try_recv() {
@@ -273,9 +277,13 @@ impl SplitView {
                         self.job = None;
                         self.tell_split(done);
                     }
+                    Ok(Told::Crashed(text)) => {
+                        self.job = None;
+                        self.say(Level::Error, text);
+                    }
                     Err(TryRecvError::Disconnected) => {
                         self.job = None;
-                        self.say(Level::Error, gone);
+                        self.say(Level::Error, GONE);
                     }
                 },
             }

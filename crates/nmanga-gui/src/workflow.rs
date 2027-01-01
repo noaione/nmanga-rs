@@ -32,7 +32,6 @@ use document::{Document, INPUT_KINDS, Input, add, free_name, to_text};
 use preview::{Choice, PreviewPanel};
 pub use queue::Request;
 use queue::{Entry, Queue, Stage};
-pub use run::GONE;
 use run::{Board, Checker, Findings, Order, clock};
 
 use crate::drops::dropped_on;

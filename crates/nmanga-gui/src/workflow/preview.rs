@@ -1,5 +1,6 @@
 //! One page before and after the workflow, or one of its nodes.
 
+use std::mem::take;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -17,7 +18,8 @@ use nmanga_image::codec;
 use nmanga_image::resize::{ResizeTarget, resize};
 use nmanga_orchestra::{Observer, Options, Picture, Preview, Previewer, RunError};
 
-use super::run::{GONE, Order, cache_dir, in_window};
+use super::run::{Order, cache_dir, in_window};
+use crate::crash::{GONE, caught};
 use crate::look::{self, palette};
 use crate::parts::{Level, say_in};
 
@@ -188,14 +190,25 @@ impl Worker {
                 let is_same = |made: &Made| {
                     (made.volume, made.place) == (ask.volume, ask.place) && made.order == ask.order
                 };
-                let seen = match made.take().filter(is_same) {
-                    Some(same) => Ok(same),
-                    None => match make(&mut previewer, &ask, &cancel, &mut volumes) {
-                        Some(new) => new,
-                        None => continue,
-                    },
+                let seen = caught(|| {
+                    let new = match made.take().filter(is_same) {
+                        Some(same) => same,
+                        None => {
+                            // A crash drops what it used, as that may be half done.
+                            let mut used = take(&mut previewer);
+                            let new = make(&mut used, &ask, &cancel, &mut volumes);
+                            previewer = used;
+                            match new {
+                                Some(new) => new?,
+                                None => return Ok(None),
+                            }
+                        }
+                    };
+                    look_at(made.insert(new), &ask).map(Some)
+                });
+                let Some(seen) = seen.transpose() else {
+                    continue;
                 };
-                let seen = seen.and_then(|new| look_at(made.insert(new), &ask));
                 if answer.send((ask, volumes.clone(), seen)).is_err() {
                     return;
                 }

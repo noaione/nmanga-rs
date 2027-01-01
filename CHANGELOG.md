@@ -21,6 +21,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - `C` starts a chapter and `S` toggles a spread for the selected pages.
 - **Workflow tab**: while a workflow runs, each node shows its speed in MPx/s and img/s and about how long it still
   takes, like `nmanga orchestra` does. Nodes that are done keep their speed and time.
+- **Crash reports**: if something in the window crashes, it now says what went wrong, with a report that can be copied
+  for an issue. It is also in `crash.txt`, next to `gui.json`, so the next start can tell about a crash that closed the
+  window. The report can have names of your files and folders in it.
 - **Large pages**: `Z` or a button shows a page at its real size in the Book tab and Manual split. Scroll or drag
   to move around.
 - **Settings**: the new Text section chooses the model file that reads text, or downloads the official one from

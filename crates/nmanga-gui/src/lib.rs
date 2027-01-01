@@ -4,6 +4,7 @@
 
 mod app;
 mod book;
+mod crash;
 mod drops;
 mod fetch;
 mod files;
@@ -28,6 +29,7 @@ use eframe::egui::ViewportBuilder;
 use eframe::{Frame, NativeOptions, egui};
 
 use app::App;
+use crash::Crashes;
 pub use fetch::{Host, Install, Look, Offer, ReaderDownload};
 pub use ocr::{READER_MODEL_BYTES, READER_MODEL_NAME};
 use state::Keeper;
@@ -58,6 +60,7 @@ fn icon() -> egui::IconData {
 /// Opens the window, with `source` in it, and comes back when it is closed. This has to be called from the
 /// main thread. Returns whether the program should be started again, for a new version of it.
 pub fn run(source: Option<PathBuf>, host: Host) -> Result<bool, String> {
+    let crashes = Crashes::watch(crash::path());
     // It is remembered for a window that is opened from another folder.
     let source = source.map(|source| absolute(&source).unwrap_or(source));
     let keeper = Keeper::open(Keeper::path());
@@ -78,7 +81,7 @@ pub fn run(source: Option<PathBuf>, host: Host) -> Result<bool, String> {
         Box::new(|context| {
             look::apply(&context.egui_ctx);
             let mut app = App::restored(keeper, source, host, &context.egui_ctx);
-            app.starts_again = asked;
+            (app.starts_again, app.crashes) = (asked, crashes);
             Ok(Box::new(app))
         }),
     );

@@ -14,6 +14,7 @@ use nmanga_core::config::{self, Defaults};
 use serde::{Deserialize, Serialize};
 
 use crate::book::{BookView, is_book};
+use crate::crash::Crashes;
 use crate::drops;
 use crate::fetch::Host;
 use crate::look::{self, palette};
@@ -60,6 +61,7 @@ pub struct App {
     restarts: bool,
     /// Set when it is closed for a restart, for whoever opened the window.
     pub starts_again: Arc<AtomicBool>,
+    pub crashes: Crashes,
     window: WindowState,
     keeper: Keeper,
 }
@@ -207,6 +209,7 @@ impl App {
                     });
                 });
             });
+        self.crashes.show(ui);
         // Each view has its own panels, which must not share their state.
         let mut wish = Wish::Nothing;
         let is_busy = self.is_busy();

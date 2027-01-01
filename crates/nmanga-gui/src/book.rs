@@ -25,6 +25,7 @@ use facts::{Marks, Object, Read, set, text_of};
 
 pub use facts::is_book;
 
+use crate::crash::{GONE, caught};
 use crate::drops::outline_drop;
 use crate::files::{Next, Now, OpenFile, SAVE, Step};
 use crate::history::{History, Version, typed_into};
@@ -319,8 +320,7 @@ impl BookView {
             match told.try_recv() {
                 Err(TryRecvError::Empty) => {}
                 read => {
-                    let gone = "it stopped by itself, which is a bug in nmanga";
-                    let read = read.unwrap_or_else(|_| Err(gone.to_owned()));
+                    let read = read.unwrap_or_else(|_| Err(GONE.to_owned()));
                     self.loaded = Some((path.clone(), read));
                     self.reading = None;
                 }
@@ -338,7 +338,7 @@ impl BookView {
             let (path, context) = (folder.clone(), context.clone());
             thread::spawn(move || {
                 // Without a window there is nobody to tell.
-                let _ = sender.send(read_pages(&path, &context));
+                let _ = sender.send(caught(|| read_pages(&path, &context)));
                 context.request_repaint();
             });
             self.reading = Some((folder, told));

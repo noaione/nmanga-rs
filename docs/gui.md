@@ -44,6 +44,17 @@ keep both next to each other and make a shortcut to it. Files can be dropped on 
 The release for each system has it next to `nmanga`, and `nmanga update` replaces both. From source, it is
 `cargo install --path crates/nmanga-gui --locked`.
 
+## if it crashes
+
+A crash is a bug in nmanga. The window then says at the top what went wrong, and a run, a preview or a split that was
+stopped by it says so too. After a crash that closed the window, the next one tells about it.
+
+- "Crash details" shows the report, which says where in the code it happened.
+- "Copy the report" copies it, for an [issue](https://github.com/noaione/nmanga-rs/issues). It can have names of
+  your files and folders in it, so look at it before you post it.
+- "Show the report" opens its folder. It is `crash.txt`, next to `gui.json`.
+- "Close the report" hides it, and renames the file to `crash-old.txt`. Only the last one is kept.
+
 ## editing a workflow
 
 The window starts with an example. "Open workflow…" opens a file that `nmanga orchestra` can run, and

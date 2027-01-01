@@ -11,7 +11,8 @@ use eframe::egui::{
 use nmanga_orchestra::Saved;
 use serde::{Deserialize, Serialize};
 
-use super::run::{Board, GONE, Job, Order, Told, clock};
+use super::run::{Board, Job, Order, Told, clock};
+use crate::crash::GONE;
 use crate::look::{self, palette};
 use crate::parts::{Level, file_name, level_color, say_in, show_folder};
 use crate::plan::count;

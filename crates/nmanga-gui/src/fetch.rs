@@ -12,8 +12,8 @@ use std::time::Duration;
 use eframe::egui::{Context, ProgressBar, Ui};
 use nmanga_core::cancel::CancelToken;
 
+use crate::crash::{GONE, caught};
 use crate::parts::{Level, say_in};
-use crate::workflow::GONE;
 
 /// Something new to download.
 pub struct Offer {
@@ -82,7 +82,7 @@ impl Fetch {
         let (sender, receiver) = channel();
         let context = context.clone();
         thread::spawn(move || {
-            let _ = sender.send(look());
+            let _ = sender.send(caught(look));
             context.request_repaint();
         });
         (self.stage, self.is_quiet) = (Stage::Looking(receiver), is_quiet);
@@ -146,7 +146,7 @@ impl Fetch {
         let (context, count, stop) = (context.clone(), done.clone(), cancel.clone());
         thread::spawn(move || {
             let mut progress = |now| count.store(now, Ordering::Relaxed);
-            let _ = sender.send((offer.install)(&stop, &mut progress));
+            let _ = sender.send(caught(|| (offer.install)(&stop, &mut progress)));
             context.request_repaint();
         });
         self.stage = Stage::Installing {

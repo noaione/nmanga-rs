@@ -20,6 +20,7 @@ use nmanga_orchestra::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::crash::{GONE, caught};
 use crate::parts::Level;
 use crate::plan::count;
 
@@ -180,7 +181,8 @@ impl Checker {
         let (sender, receiver) = channel();
         let (context, checked) = (context.clone(), order.clone());
         thread::spawn(move || {
-            let findings = match checked.load() {
+            let loaded = caught(|| Ok(checked.load()));
+            let findings = match loaded.unwrap_or_else(|crash| Err(vec![crash])) {
                 Ok(workflow) => Findings {
                     warnings: workflow.warnings,
                     mistakes: Vec::new(),
@@ -196,8 +198,6 @@ impl Checker {
         (self.order, self.checking) = (Some(order), Some(receiver));
     }
 }
-
-pub const GONE: &str = "it stopped by itself, which is a bug in nmanga";
 
 pub enum Told {
     /// It is fine, and starts now.
@@ -298,7 +298,8 @@ impl Job {
         let (sender, told) = channel();
         let context = context.clone();
         thread::spawn(move || {
-            let workflow = order.load();
+            let loaded = caught(|| Ok(order.load()));
+            let workflow = loaded.unwrap_or_else(|crash| Err(vec![crash]));
             let progress = match &workflow {
                 Ok(workflow) => Progress::new(workflow),
                 Err(_) => Progress(Vec::new()),
@@ -320,7 +321,8 @@ impl Job {
                         progress: teller.progress.clone(),
                         end: None,
                     }));
-                    run(&workflow, &options, &teller).map_err(failed)
+                    let done = caught(|| Ok(run(&workflow, &options, &teller).map_err(failed)));
+                    done.unwrap_or_else(|crash| Err((Level::Error, crash)))
                 }
             };
             teller.tell(Told::Done(done));
