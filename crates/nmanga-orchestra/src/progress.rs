@@ -4,6 +4,15 @@ use std::time::{Duration, Instant};
 
 use crate::graph::{Link, Workflow};
 
+/// Speeds are left out for less, as they say nothing.
+const SHORT: Duration = Duration::from_millis(100);
+
+/// Such as `52.0 MPx/s` or `142 MPx/s`.
+pub fn rate(speed: f64, unit: &str) -> String {
+    let digits = usize::from(speed < 100.0);
+    format!("{speed:.digits$} {unit}")
+}
+
 /// One for each step. The numbers are those of the volume that runs.
 pub struct Progress(pub Vec<NodeProgress>);
 
@@ -64,6 +73,27 @@ impl Work {
     pub fn sum(&self) -> usize {
         self.passed.iter().sum()
     }
+
+    /// Such as `52.0 MPx/s` and `3.3 img/s`, each empty if it is not known. On the GPU only its own
+    /// time counts, not that of opening the model or of waiting for another node.
+    pub fn speeds(&self) -> [String; 2] {
+        let time = if self.gpu.is_zero() {
+            self.worked
+        } else {
+            self.gpu
+        };
+        let speed = |amount: f64, unit: &str| {
+            if amount == 0.0 || time < SHORT {
+                String::new()
+            } else {
+                rate(amount / time.as_secs_f64(), unit)
+            }
+        };
+        [
+            speed(self.pixels as f64 / 1e6, "MPx/s"),
+            speed(self.sum() as f64, "img/s"),
+        ]
+    }
 }
 
 /// How many pages will leave a node, and whether they all have.
@@ -101,6 +131,21 @@ impl NodeProgress {
     /// How long it has worked. It stands still while there is no page to work on.
     pub fn time(&self, now: Instant) -> Duration {
         self.now.worked + self.since.map_or(Duration::ZERO, |since| now - since)
+    }
+
+    /// What it has done until `now`, with the time of the page that it is at.
+    pub fn so_far(&self, now: Instant) -> Work {
+        Work {
+            worked: self.time(now),
+            ..self.now.clone()
+        }
+    }
+
+    /// How long the other pages will take, if that can be told. Packing them has a speed of its own.
+    pub fn left(&self, goal: Goal, now: Instant) -> Option<Duration> {
+        let (at, pages) = (self.sum(), goal.pages?);
+        let is_known = goal.fed && self.packed == 0 && (1..=pages).contains(&at);
+        is_known.then(|| self.time(now).mul_f64((pages - at) as f64 / at as f64))
     }
 
     pub fn sum(&self) -> usize {

@@ -7,7 +7,7 @@ use anstyle::{AnsiColor, Style};
 use nmanga_orchestra::{Goal, NodeProgress, Progress, Work, Workflow};
 
 use crate::commands::{elapsed, plural};
-use crate::console::{clock, rate, running_bar, sanitize, spinner};
+use crate::console::{clock, running_bar, sanitize, spinner};
 
 const DONE: Style = AnsiColor::Green.on_default();
 const ACTIVE: Style = AnsiColor::Yellow.on_default();
@@ -19,33 +19,10 @@ const NUMBER: Style = AnsiColor::Cyan.on_default();
 const GRAY: Style = AnsiColor::BrightBlack.on_default();
 /// Lines do not get wider than this, or the times are too far from the names.
 const WIDEST: usize = 100;
-/// Speeds are left out for less, as they say nothing.
-const SHORT: Duration = Duration::from_millis(100);
 
 pub struct Board {
     names: Vec<String>,
     pub progress: Progress,
-}
-
-/// Such as `52.0 MPx/s` and `3.3 img/s`, each empty if it is not known. On the GPU only its own
-/// time counts, not that of opening the model or of waiting for another node.
-fn speeds(work: &Work) -> (String, String) {
-    let time = if work.gpu.is_zero() {
-        work.worked
-    } else {
-        work.gpu
-    };
-    let speed = |amount: f64, unit: &str| {
-        if amount == 0.0 || time < SHORT {
-            String::new()
-        } else {
-            rate(amount / time.as_secs_f64(), unit)
-        }
-    };
-    (
-        speed(work.pixels as f64 / 1e6, "MPx/s"),
-        speed(work.sum() as f64, "img/s"),
-    )
 }
 
 fn paint(style: Style, text: impl std::fmt::Display) -> String {
@@ -73,7 +50,7 @@ fn done(node: &NodeProgress, name: &str, work: &Work, width: usize) -> String {
     };
     let text = pages(node, &work.passed);
     let used = measure_text_width(name) + measure_text_width(&text) + 6;
-    let (pixels, images) = speeds(work);
+    let [pixels, images] = work.speeds();
     let mut end = format!("{:>8}", elapsed(work.took));
     // Speeds are left out if there is no space for them.
     for speed in [format!("{images:>12}  "), format!("{pixels:>13}")] {
@@ -121,28 +98,18 @@ fn active(
         None => format!("{}{word}", plural(at, "page")),
     }];
     if node.packed == 0 {
-        let run = node.time(Instant::now());
+        let now = Instant::now();
+        let run = node.time(now);
         columns.push(if run < Duration::from_secs(1) {
             elapsed(run)
         } else {
             clock(run)
         });
-        if let Some(pages) = goal
-            .pages
-            .filter(|&pages| time.is_some() && goal.fed && at > 0 && pages >= at)
-        {
-            let left = run.mul_f64((pages - at) as f64 / at as f64);
+        if let Some(left) = node.left(goal, now).filter(|_| time.is_some()) {
             columns.push(format!("eta {}", clock(left)));
         }
-        let (pixels, images) = speeds(&Work {
-            worked: run,
-            ..node.now.clone()
-        });
-        columns.extend(
-            [pixels, images]
-                .into_iter()
-                .filter(|speed| !speed.is_empty()),
-        );
+        let speeds = node.so_far(now).speeds().into_iter();
+        columns.extend(speeds.filter(|speed| !speed.is_empty()));
     }
     let (mark, style, color) = match time {
         None => ("✗", STOPPED.on_default(), Some(STOPPED)),

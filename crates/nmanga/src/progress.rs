@@ -18,6 +18,7 @@ use std::time::Duration;
 use anstyle::{Ansi256Color, AnsiColor, Color, Style};
 use console::{Term, measure_text_width, truncate_str};
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
+use nmanga_orchestra::rate;
 
 use crate::console::sanitize;
 use crate::terminal;
@@ -392,12 +393,6 @@ fn bar(
             }
         }
     }
-}
-
-/// Such as `52.0 MPx/s` or `142 MPx/s`.
-pub fn rate(speed: f64, unit: &str) -> String {
-    let digits = usize::from(speed < 100.0);
-    format!("{speed:.digits$} {unit}")
 }
 
 /// Such as `0:01:05`.
