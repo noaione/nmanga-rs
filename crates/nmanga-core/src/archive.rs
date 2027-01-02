@@ -95,6 +95,8 @@ pub struct Image {
     pub extension: String,
     /// The file itself, for a folder.
     pub path: Option<PathBuf>,
+    /// The uncompressed size of the image in bytes.
+    pub size: u64,
     /// The position of the entry in its archive.
     index: usize,
 }
@@ -165,6 +167,7 @@ pub struct Source {
 struct Entry {
     index: usize,
     name: String,
+    size: u64,
     encrypted: bool,
 }
 
@@ -236,7 +239,7 @@ impl Source {
         };
 
         for entry in entries {
-            if let Some(image) = image(entry.index, entry.name, None) {
+            if let Some(image) = image(entry.index, entry.name, None, entry.size) {
                 if entry.encrypted {
                     return Err(encrypted());
                 }
@@ -457,7 +460,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 }
 
 /// The image an entry or a file is, if it is one.
-fn image(index: usize, name: String, path: Option<PathBuf>) -> Option<Image> {
+fn image(index: usize, name: String, path: Option<PathBuf>, size: u64) -> Option<Image> {
     // Archives made on Windows may use either separator. A file in a folder is only itself.
     let file_name = match path {
         Some(_) => name.as_str(),
@@ -479,6 +482,7 @@ fn image(index: usize, name: String, path: Option<PathBuf>) -> Option<Image> {
         extension,
         name,
         path,
+        size,
         index,
     })
 }
@@ -572,7 +576,8 @@ fn list_folder(path: &Path) -> io::Result<Vec<Image>> {
         let file = entry.path();
         if file.is_file() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            images.extend(image(index, name, Some(file)));
+            let size = entry.metadata()?.len();
+            images.extend(image(index, name, Some(file), size));
         }
     }
     Ok(images)
@@ -586,6 +591,7 @@ fn list_zip(zip: &mut ZipArchive<BufReader<File>>) -> io::Result<Vec<Entry>> {
             entries.push(Entry {
                 index,
                 name: decode_name(entry.name_raw()),
+                size: entry.size(),
                 encrypted: entry.encrypted(),
             });
         }
@@ -623,6 +629,7 @@ fn list_rar(path: &Path) -> rar_reader::Result<Vec<Entry>> {
         .map(|(index, entry)| Entry {
             index,
             name: entry.name.clone(),
+            size: entry.size,
             encrypted: entry.encrypted,
         })
         .collect())
@@ -643,6 +650,7 @@ fn list_7z(path: &Path) -> Result<Vec<Entry>, sevenz_rust2::Error> {
         .map(|(index, entry)| Entry {
             index,
             name: entry.name.clone(),
+            size: entry.size,
             encrypted: archive.is_file_encrypted(index),
         })
         .collect())
@@ -687,6 +695,7 @@ fn list_tar_entries<R: Read>(
         entries.push(Entry {
             index,
             name: decode_name(&entry.path_bytes()),
+            size: entry.size(),
             encrypted: false,
         });
     }

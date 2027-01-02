@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Write, stdout};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Subcommand};
@@ -19,9 +20,9 @@ use nmanga_core::rename::rename_no_replace;
 use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::spreads::{self, DetectOptions, PageFeatures};
 
-use super::{check_failed, images_in, plural};
+use super::{check_failed, images_in, open_from_source, open_source, plural};
 use crate::console::Cell;
-use crate::options::{FolderArg, ShortThreadsArg};
+use crate::options::{FolderArg, PathOrArchiveArg, ShortThreadsArg};
 use crate::{console, jobs};
 
 #[derive(Debug, Subcommand)]
@@ -37,7 +38,7 @@ pub enum Spreads {
 #[derive(Debug, Args)]
 pub struct Detect {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     /// Reverse the order of the spreads (manga mode)
     #[arg(short, long)]
     reverse: bool,
@@ -413,20 +414,32 @@ fn apply(change: &Change, backup: &Path, data: Vec<Vec<u8>>) -> color_eyre::Resu
 
 impl Detect {
     fn run(self) -> color_eyre::Result<()> {
-        let images = images_in(&self.folder.path)?;
-        let mut pages: BTreeMap<u32, Vec<&Path>> = BTreeMap::new();
-        for (path, page) in numbered(&images) {
-            if page.last.is_none() {
-                pages.entry(page.first).or_default().push(path);
+        let source = open_source(&self.folder.path)?;
+        let images = source.images();
+        let mut unnamed = Vec::new();
+        let mut pages: BTreeMap<u32, Vec<&nmanga_core::archive::Image>> = BTreeMap::new();
+        for image in images.iter() {
+            match parse_page_name(&image.stem) {
+                Some(page) if page.last.is_none() => {
+                    pages.entry(page.first).or_default().push(image);
+                }
+                Some(_) => {}
+                None => unnamed.push(image.file_name.clone()),
             }
+        }
+        if !unnamed.is_empty() {
+            console::warn(&format!(
+                "there is no page number in the name of {}",
+                console::few(unnamed.into_iter())
+            ));
         }
         let mut work = Vec::new();
         for (number, images) in pages {
             match images.as_slice() {
-                &[path] => work.push((number, path)),
+                &[image] => work.push((number, image)),
                 images => console::warn(&format!(
                     "page {number} has more than one image, so none of them is used: {}",
-                    console::few(images.iter().map(|path| console::file_name(path)))
+                    console::few(images.iter().map(|image| image.file_name.clone()))
                 )),
             }
         }
@@ -438,18 +451,19 @@ impl Detect {
             return Ok(());
         }
 
-        let features = jobs::run("Reading", &work, self.threads.threads, |(_, path)| {
-            spreads::features(&jobs::open(path)?)
+        let source = Mutex::new(source);
+        let features = jobs::run("Reading", &work, self.threads.threads, |(_, image)| {
+            Ok::<_, color_eyre::Report>(spreads::features(&open_from_source(&source, image)?))
         })?;
         let mut entries = Vec::new();
         let mut failed = Vec::new();
-        for (&(number, path), result) in work.iter().zip(features) {
-            match result {
+        for (&(number, image), result) in work.iter().zip(features) {
+            match result.and_then(|res| res.map_err(Into::into)) {
                 Ok(features) => entries.push(PageFeatures {
                     number: number.into(),
                     features: Some(features),
                 }),
-                Err(error) => failed.push((path.to_path_buf(), error.to_string())),
+                Err(error) => failed.push((PathBuf::from(&image.file_name), error.to_string())),
             }
         }
         let options = DetectOptions {

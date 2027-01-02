@@ -364,3 +364,29 @@ fn detect() {
         "{err}"
     );
 }
+
+#[test]
+fn detect_reads_archive_directly() {
+    let drawing = |x: usize, y: usize| {
+        let stripe = ((x * 3 + y) / 23).is_multiple_of(2);
+        let blob = ((x / 17) * 31 + (y / 29) * 7).is_multiple_of(5);
+        if stripe ^ blob { 30 } else { 230 }
+    };
+    let dir = TempDir::new().unwrap();
+    let cbz = dir.path().join("vol.cbz");
+    {
+        let file = fs::File::create(&cbz).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        use std::io::Write;
+        for (name, shift) in [("p001.pgm", 0), ("p002.pgm", 400)] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(&gray(400, 600, |x, y| drawing(x + shift, y)))
+                .unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    let run = spreads(&cbz, "detect", "--json");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert_eq!(run.out, "[[1, 2]]\n");
+}

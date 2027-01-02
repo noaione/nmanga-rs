@@ -15,10 +15,10 @@ use nmanga_image::deblur::{MAX_ITERATIONS, Method, Params, deblur};
 use nmanga_image::resize::{KERNELS, Mode, ResizeTarget, resize};
 use nmanga_image::threads::share_of;
 
-use super::{Failure, images_in, output_for, plural, unpacked, volumes, warn_failed};
+use super::{Failure, images_in, open_source, output_for, plural, unpacked, volumes, warn_failed};
 use crate::options::{
     ForceArg, OutputFolderArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg,
-    ShortThreadsArg, ThreadsArg, existing_folder, one_of,
+    ShortThreadsArg, ThreadsArg, existing_path, one_of,
 };
 use crate::{UsageError, console, jobs};
 
@@ -318,9 +318,9 @@ pub struct Forcegray {
 
 #[derive(Debug, Args)]
 pub struct Mixmatch {
-    #[arg(value_name = "DIR_A", value_parser = existing_folder())]
+    #[arg(value_name = "DIR_A", value_parser = existing_path())]
     dir_a: PathBuf,
-    #[arg(value_name = "DIR_B", value_parser = existing_folder())]
+    #[arg(value_name = "DIR_B", value_parser = existing_path())]
     dir_b: PathBuf,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
@@ -592,15 +592,22 @@ pub(super) fn same_folder(a: &Path, b: &Path) -> bool {
 impl Mixmatch {
     pub fn run(self) -> color_eyre::Result<()> {
         let output = &self.output.output;
-        let (first, second) = (images_in(&self.dir_a)?, images_in(&self.dir_b)?);
+        let (mut source_a, mut source_b) = (open_source(&self.dir_a)?, open_source(&self.dir_b)?);
+        let (first, second) = (source_a.images(), source_b.images());
+        if first.is_empty() {
+            console::warn(&format!("there are no images in {}", self.dir_a.display()));
+        }
+        if second.is_empty() {
+            console::warn(&format!("there are no images in {}", self.dir_b.display()));
+        }
         let mut others: HashMap<_, _> = second
             .iter()
-            .map(|image| (image.file_stem(), image))
+            .map(|image| (image.stem.as_str(), image))
             .collect();
         let mut pairs = Vec::new();
         let mut alone = Vec::new();
-        for image in &first {
-            match others.remove(&image.file_stem()) {
+        for image in first.iter() {
+            match others.remove(image.stem.as_str()) {
                 Some(other) => pairs.push((image, other)),
                 None => alone.push(image),
             }
@@ -608,13 +615,13 @@ impl Mixmatch {
         alone.extend(
             second
                 .iter()
-                .filter(|image| others.contains_key(&image.file_stem())),
+                .filter(|image| others.contains_key(image.stem.as_str())),
         );
         if !alone.is_empty() {
             console::warn(&format!(
                 "{} left out, as the other folder has none of that name: {}",
                 plural(alone.len(), "image"),
-                console::few(alone.iter().map(|image| console::file_name(image)))
+                console::few(alone.iter().map(|image| image.file_name.clone()))
             ));
         }
         ensure!(
@@ -629,21 +636,23 @@ impl Mixmatch {
         let progress = console::progress("Comparing", Some(pairs.len() as u64));
         let (mut from_first, mut from_second, mut existing) = (0, 0, Vec::new());
         for (a, b) in pairs {
-            let failed = |path: &Path| format!("cannot read {}", path.display());
-            let size_a = fs::metadata(a).wrap_err_with(|| failed(a))?.len();
-            let size_b = fs::metadata(b).wrap_err_with(|| failed(b))?.len();
-            let (chosen, count) = if size_a <= size_b {
-                (a, &mut from_first)
+            let (chosen, source, count) = if a.size <= b.size {
+                (a, &mut source_a, &mut from_first)
             } else {
-                (b, &mut from_second)
+                (b, &mut source_b, &mut from_second)
             };
-            let target = output.join(chosen.file_name().unwrap_or_default());
+            let target = output.join(&chosen.file_name);
             if target.exists() {
                 existing.push(target);
-            } else {
-                copy_file(chosen, &target).wrap_err_with(|| {
-                    format!("cannot copy {} to {}", chosen.display(), target.display())
+            } else if let Some(path) = &chosen.path {
+                copy_file(path, &target).wrap_err_with(|| {
+                    format!("cannot copy {} to {}", path.display(), target.display())
                 })?;
+                *count += 1;
+            } else {
+                let data = source.read(chosen)?;
+                write_bytes(&target, &data)
+                    .wrap_err_with(|| format!("cannot write {}", target.display()))?;
                 *count += 1;
             }
             progress.inc();

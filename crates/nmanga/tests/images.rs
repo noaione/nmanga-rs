@@ -334,6 +334,32 @@ fn mixmatch_takes_the_smaller_one() {
     assert!(run.err.contains("p3.png, p5.jpg"), "{}", run.err);
     let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
     assert_eq!(time(&output.join("p2.jpg")), time(&b.join("p2.jpg")));
+
+    // Mixmatch also accepts archives directly without unpacking.
+    let a_cbz = work.path().join("a.cbz");
+    let b_cbz = work.path().join("b.cbz");
+    ok(&on(&home, "pack", &[&a], "-t A -vol 1"));
+    let first_packed = names(work.path())
+        .into_iter()
+        .find(|name| name.ends_with(".cbz"))
+        .unwrap();
+    fs::rename(work.path().join(first_packed), &a_cbz).unwrap();
+    ok(&on(&home, "pack", &[&b], "-t B -vol 1"));
+    let second_packed = names(work.path())
+        .into_iter()
+        .find(|name| name.ends_with(".cbz") && name != "a.cbz")
+        .unwrap();
+    fs::rename(work.path().join(second_packed), &b_cbz).unwrap();
+    let mixed = work.path().join("mixed");
+    ok(&on(
+        &home,
+        "mixmatch",
+        &[&a_cbz, &b_cbz, Path::new("-o"), &mixed],
+        "",
+    ));
+    assert_eq!(names(&mixed), ["p1.png", "p2.jpg", "p4.png"]);
+    assert_eq!(fs::metadata(mixed.join("p1.png")).unwrap().len(), 5);
+    assert_eq!(fs::metadata(mixed.join("p2.jpg")).unwrap().len(), 8);
 }
 
 #[test]
