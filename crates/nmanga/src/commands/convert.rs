@@ -17,15 +17,15 @@ use nmanga_image::threads::share_of;
 
 use super::{Failure, images_in, output_for, plural, unpacked, volumes, warn_failed};
 use crate::options::{
-    FolderArg, ForceArg, OutputFolderArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
-    ThreadsArg, existing_folder, one_of,
+    ForceArg, OutputFolderArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg,
+    ShortThreadsArg, ThreadsArg, existing_folder, one_of,
 };
 use crate::{UsageError, console, jobs};
 
 #[derive(Debug, Args)]
 pub struct Jpegify {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     /// Quality of the output JPEG images
     #[arg(
         short,
@@ -52,7 +52,7 @@ pub struct Jpegify {
 #[derive(Debug, Args)]
 pub struct Jxlify {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     /// Quality of the output JXL images, instead of a distance
     #[arg(
         short,
@@ -96,7 +96,7 @@ pub struct Jxlify {
 #[derive(Debug, Args)]
 pub struct Rescale {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
     /// Rescaling kernel to use
@@ -115,7 +115,7 @@ pub struct Rescale {
 #[derive(Debug, Args)]
 pub struct Rescale2 {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
     /// Rescaling kernel for color pages
@@ -186,7 +186,7 @@ pub enum Imops {
 #[derive(Debug, Args)]
 pub struct Chop {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     /// How many pixels to cut off the top
     #[arg(
         long,
@@ -232,7 +232,7 @@ pub struct Chop {
 #[derive(Debug, Args)]
 pub struct Deblur {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     /// `deconv` is a deconvolution pass, `edge` is an edge-masked unsharp mask
     #[arg(
         long,
@@ -309,7 +309,7 @@ pub struct Deblur {
 #[derive(Debug, Args)]
 pub struct Forcegray {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     output: OutputFolderArg,
     #[command(flatten)]
@@ -445,7 +445,7 @@ impl Rescale2 {
 }
 
 fn rescale(
-    folder: &FolderArg,
+    folder: &PathOrArchiveArg,
     output: &RequiredOutputFolderArg,
     recursive: &RecursiveArg,
     threads: &ThreadsArg,
@@ -546,6 +546,12 @@ impl Forcegray {
             return conversion.run(|image, _| to_gray(image));
         }
 
+        ensure!(
+            folder.is_dir(),
+            UsageError(
+                "give `-o` to convert an archive, as only a folder can be changed in place".into()
+            )
+        );
         let images = images_in(folder)?;
         let mut planned = plan(&images, folder, "png")?;
         // Without this a second run would move the gray images over the originals.

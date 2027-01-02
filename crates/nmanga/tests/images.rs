@@ -655,3 +655,117 @@ fn posterizing_copies_what_it_cannot_improve() {
         assert_eq!(fs::read(out.join("p2.png")).unwrap(), grad_png);
     }
 }
+
+#[test]
+fn single_archive_inputs() {
+    let home = TempDir::new().unwrap();
+    let work = work(&["src/p001.png", "src/p002.png"]);
+    let src = work.path().join("src");
+    ok(&on(&home, "pack", &[&src], "-t T -vol 1"));
+    let cbz = work.path().join("ch01.cbz");
+    let packed = names(work.path())
+        .into_iter()
+        .find(|name| name.ends_with(".cbz"))
+        .unwrap();
+    fs::rename(work.path().join(packed), &cbz).unwrap();
+
+    // Conversion, filtering and lookup accept a single archive directly.
+    let jpg_out = work.path().join("jpg");
+    ok(&on(
+        &home,
+        "jpegify",
+        &[&cbz, Path::new("-o"), &jpg_out],
+        "",
+    ));
+    assert_eq!(names(&jpg_out), ["p001.jpg", "p002.jpg"]);
+
+    let gray_out = work.path().join("gray");
+    ok(&on(
+        &home,
+        "forcegray",
+        &[&cbz, Path::new("-o"), &gray_out],
+        "",
+    ));
+    assert_eq!(names(&gray_out), ["p001.png", "p002.png"]);
+
+    let level_out = work.path().join("level");
+    ok(&on(
+        &home,
+        "autolevel2",
+        &[&cbz, Path::new("-o"), &level_out],
+        "",
+    ));
+    assert_eq!(names(&level_out), ["p001.png", "p002.png"]);
+
+    let post_out = work.path().join("post");
+    ok(&on(
+        &home,
+        "autoposterize",
+        &[&cbz, Path::new("-o"), &post_out],
+        "",
+    ));
+    assert_eq!(names(&post_out), ["p001.png", "p002.png"]);
+
+    let run = on(&home, "lookup", &[Path::new("broken-images"), &cbz], "");
+    ok(&run);
+    assert!(
+        run.err.contains("No broken images in ch01.cbz\n"),
+        "{}",
+        run.err
+    );
+
+    let run = on(&home, "lookup", &[Path::new("shades"), &cbz], "");
+    ok(&run);
+    assert!(run.out.contains("in ch01.cbz:"), "{}", run.out);
+
+    let run = on(&home, "lookup", &[Path::new("unsize"), &cbz], "");
+    ok(&run);
+    assert!(run.out.contains("in ch01.cbz"), "{}", run.out);
+
+    // Copy-only split commands work on archives; mutating forms are refused.
+    let split_out = work.path().join("split");
+    ok(&on(
+        &home,
+        "lookup",
+        &[Path::new("nongray"), &cbz, Path::new("-o"), &split_out],
+        "",
+    ));
+    ok(&on(
+        &home,
+        "lookup",
+        &[Path::new("colorama"), &cbz, Path::new("-o"), &split_out],
+        "",
+    ));
+    let page = src.join("p001.png");
+    for (cmd, paths, opts, expected) in [
+        (
+            "jpegify",
+            vec![cbz.as_path(), Path::new("-o"), &jpg_out],
+            "-r",
+            "--recursive",
+        ),
+        ("forcegray", vec![cbz.as_path()], "", "give `-o`"),
+        (
+            "lookup",
+            vec![Path::new("nongray"), &cbz, Path::new("-o"), &split_out],
+            "-f",
+            "only the images of a folder",
+        ),
+        (
+            "lookup",
+            vec![Path::new("colorama"), &cbz, Path::new("-o"), &split_out],
+            "-gr",
+            "only the images of a folder",
+        ),
+        (
+            "lookup",
+            vec![Path::new("broken-images"), page.as_path()],
+            "",
+            "not a folder",
+        ),
+    ] {
+        let run = on(&home, cmd, &paths, opts);
+        assert_eq!(run.code, Some(2), "{cmd} {opts}: {}", run.err);
+        assert!(run.err.contains(expected), "{cmd} {opts}: {}", run.err);
+    }
+}

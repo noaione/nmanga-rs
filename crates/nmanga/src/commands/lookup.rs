@@ -19,8 +19,7 @@ use super::{
 };
 use crate::console::Cell;
 use crate::options::{
-    FolderArg, ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg,
-    one_of,
+    ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of,
 };
 use crate::{UsageError, console, jobs};
 
@@ -59,7 +58,7 @@ pub struct Imagesize {
 #[derive(Debug, Args)]
 pub struct Nongray {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
     #[command(flatten)]
@@ -73,7 +72,7 @@ pub struct Nongray {
 #[derive(Debug, Args)]
 pub struct Images {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     recursive: RecursiveArg,
     #[command(flatten)]
@@ -262,7 +261,7 @@ impl Nongray {
                     Err(error) => failed.push((image, format!("{error:#}"))),
                 }
             }
-            let name = console::file_name(&folder);
+            let name = console::file_name(&volume);
             if found.is_empty() {
                 console::done(&format!("No images in color in {name}"));
             } else {
@@ -329,7 +328,9 @@ impl Images {
         for volume in volumes(&self.folder.path, self.recursive.recursive, None, false)? {
             let (folder, _temp) = match unpacked(&volume) {
                 Ok(unpacked) => unpacked,
-                Err(error) if error.is::<console::Interrupted>() => return Err(error),
+                Err(error) if error.is::<console::Interrupted>() || error.is::<UsageError>() => {
+                    return Err(error);
+                }
                 // Being told is what this is for.
                 Err(_) => continue,
             };
@@ -349,7 +350,7 @@ impl Images {
                     Some(format!("{}: {error}", console::file_name(image)))
                 })
                 .collect();
-            let name = console::file_name(&folder);
+            let name = console::file_name(&volume);
             if broken.is_empty() {
                 console::done(&format!("No broken images in {name}"));
             } else {
@@ -374,7 +375,7 @@ impl Images {
         let headers = [&["image"], headers.as_slice()].concat();
         for volume in volumes(&self.folder.path, self.recursive.recursive, None, false)? {
             let (folder, _temp) = unpacked(&volume)?;
-            let name = console::file_name(&folder);
+            let name = console::file_name(&volume);
             let mut images = images_in(&folder)?;
             let any = !images.is_empty();
             if let Some((_, extensions)) = kind {

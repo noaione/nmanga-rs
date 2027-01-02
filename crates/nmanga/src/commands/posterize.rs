@@ -12,14 +12,14 @@ use super::convert::{change_or_copy, each_folder, plan};
 use super::lookup::Images;
 use super::{check_failed, images_in, plural};
 use crate::options::{
-    FolderArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, percentage,
+    PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, percentage,
 };
 use crate::{console, jobs};
 
 #[derive(Debug, Args)]
 pub struct Posterize {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     /// How many bits the shades of the result have to fit in, such as 4 for 16 shades
     #[arg(
         short,
@@ -112,7 +112,7 @@ struct ThresholdArg {
 #[derive(Debug, Args)]
 pub struct Autoposterize {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     threshold: ThresholdArg,
     /// Use evenly spaced shades without dithering, instead of the shades of the page

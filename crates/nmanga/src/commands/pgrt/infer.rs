@@ -16,14 +16,15 @@ use nmanga_infer::session::{
 use super::LibraryFolders;
 use crate::commands::convert::Conversion;
 use crate::options::{
-    FolderArg, ForceArg, RecursiveArg, RequiredOutputFolderArg, ThreadsArg, existing_file, one_of,
+    ForceArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ThreadsArg, existing_file,
+    one_of,
 };
 use crate::{UsageError, console, jobs};
 
 #[derive(Debug, Args)]
 pub struct Infer {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
     /// The `.ummodel` package to run, a x1 model denoises and a x2/x4 model upscales

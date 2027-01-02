@@ -58,6 +58,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - **Breaking**: `load_epub` has `no_fix_black` in place of `no_autolevel`, like `load_pdf`.
 - **Color detection**: `lookup colorama` and `detect_color` no longer decode pages that are stored in gray, which
   takes almost no time now. They do not notice if such a page is broken, but `lookup broken-images` does.
+- **Archives**: `jpegify`, `jxlify`, `rescale`, `rescale2`, `imops chop`, `imops deblur`, `pgrt infer`, `autolevel2`,
+  `posterize`, `autoposterize`, `forcegray` (with `-o`), `lookup broken-images`, `lookup jpeg-quality`,
+  `lookup webp-quality`, `lookup avif-quality`, `lookup shades`, `lookup unsize`, `lookup nongray` (without `-f`), and
+  `lookup colorama` (without `-f` or `-gr`) now accept a single archive directly, not only a folder.
+  - Passing `-r` on an archive, or using in-place options (`forcegray` without `-o`, `lookup nongray -f`,
+    `lookup colorama -f`/`-gr`) on a single archive, now stops with a usage error.
+  - `lookup` commands now print the archive's name instead of its temporary unpack folder.
 
 ### Removed
 

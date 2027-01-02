@@ -14,7 +14,8 @@ use serde_json::ser::{PrettyFormatter, Serializer};
 use super::convert::{change_or_copy, each_folder, plan};
 use super::{check_failed, images_in, plural};
 use crate::options::{
-    FolderArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, percentage,
+    FolderArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of,
+    percentage,
 };
 use crate::{console, jobs};
 
@@ -79,7 +80,7 @@ enum Format {
 #[derive(Debug, Args)]
 pub struct Autolevel2 {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     output: RequiredOutputFolderArg,
     #[command(flatten)]

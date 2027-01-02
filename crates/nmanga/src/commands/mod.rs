@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 
 use clap::Subcommand;
 use color_eyre::eyre::{Report, WrapErr, bail, ensure};
-use nmanga_core::archive::{Source, collect_volumes};
+use nmanga_core::archive::{ArchiveError, Source, collect_volumes};
 use nmanga_core::times::set_file_times;
 use tempfile::TempDir;
 
 use crate::settings::SETTINGS;
-use crate::{console, jobs};
+use crate::{UsageError, console, jobs};
 
 pub mod autosplit;
 pub mod calc;
@@ -352,8 +352,20 @@ fn volumes(
     in_place: bool,
 ) -> color_eyre::Result<Vec<PathBuf>> {
     if !recursive {
+        if in_place {
+            ensure!(
+                !folder.is_file(),
+                UsageError(
+                    "only the images of a folder can be changed or moved, not an archive".into()
+                )
+            );
+        }
         return Ok(vec![folder.to_path_buf()]);
     }
+    ensure!(
+        folder.is_dir(),
+        UsageError("`--recursive` is only for a folder, not for an archive".into())
+    );
     let made = output.and_then(|output| output.canonicalize().ok());
     let mut found = collect_volumes(folder)?;
     found.retain(|path| path.is_file() || path.canonicalize().ok() != made);
@@ -418,6 +430,7 @@ fn unpacked(volume: &Path) -> color_eyre::Result<(PathBuf, Option<TempDir>)> {
     let result = unpack(volume);
     if let Err(error) = &result
         && !error.is::<console::Interrupted>()
+        && !error.is::<UsageError>()
     {
         console::warn(&format!("cannot unpack {name}: {error:#}"));
         bail!("could not unpack {name}");
@@ -431,7 +444,10 @@ fn unpack(archive: &Path) -> color_eyre::Result<(PathBuf, TempDir)> {
     let folder = temp.path().join(archive.file_name().unwrap_or_default());
     fs::create_dir(&folder)?;
     let time = fs::metadata(archive)?.modified()?;
-    let mut source = Source::open(archive)?;
+    let mut source = Source::open(archive).map_err(|error| match error {
+        ArchiveError::Unknown { .. } => color_eyre::Report::from(UsageError(error.to_string())),
+        other => other.into(),
+    })?;
     source.unpack_in(temp.path());
     let images = source.images();
     let source = Mutex::new(source);
@@ -462,8 +478,16 @@ fn unpack(archive: &Path) -> color_eyre::Result<(PathBuf, TempDir)> {
 /// The images of a folder in natural order, with a warning if there are none. Those of an archive are
 /// named as if it was a folder.
 fn images_in(folder: &Path) -> color_eyre::Result<Vec<PathBuf>> {
-    let source = Source::open(folder)
-        .wrap_err_with(|| format!("cannot look for images in {}", folder.display()))?;
+    let source = match Source::open(folder) {
+        Ok(source) => source,
+        Err(error @ ArchiveError::Unknown { .. }) => {
+            return Err(UsageError(error.to_string()).into());
+        }
+        Err(error) => {
+            return Err(error)
+                .wrap_err_with(|| format!("cannot look for images in {}", folder.display()));
+        }
+    };
     let images: Vec<PathBuf> = source
         .images()
         .iter()

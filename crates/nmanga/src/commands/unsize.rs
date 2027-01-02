@@ -8,13 +8,13 @@ use nmanga_image::original_size::{Detection, Resolution, Scoring, detect, estima
 
 use super::{Failure, images_in, plural, unpacked, volumes, warn_failed};
 use crate::console::Cell;
-use crate::options::{FolderArg, RecursiveArg, ShortThreadsArg, one_of};
+use crate::options::{PathOrArchiveArg, RecursiveArg, ShortThreadsArg, one_of};
 use crate::{console, jobs};
 
 #[derive(Debug, Args)]
 pub struct Unsize {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     recursive: RecursiveArg,
     #[command(flatten)]
@@ -72,12 +72,12 @@ impl Unsize {
     pub fn run(self) -> color_eyre::Result<()> {
         for volume in volumes(&self.folder.path, self.recursive.recursive, None, false)? {
             let (folder, _temp) = unpacked(&volume)?;
-            self.folder(&folder)?;
+            self.folder(&folder, &console::file_name(&volume))?;
         }
         Ok(())
     }
 
-    fn folder(&self, folder: &Path) -> color_eyre::Result<()> {
+    fn folder(&self, folder: &Path, name: &str) -> color_eyre::Result<()> {
         let images = images_in(folder)?;
         if images.is_empty() {
             return Ok(());
@@ -115,7 +115,6 @@ impl Unsize {
             upscaled.push((name, detection));
         }
 
-        let name = console::file_name(folder);
         if !rows.is_empty() {
             let title = format!(
                 "Found {} in {name} ({} at native size), with how sure that is:",
