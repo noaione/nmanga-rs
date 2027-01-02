@@ -779,8 +779,8 @@ dependencies = [
 
 [[package]]
 name = "cetak-buku"
-version = "0.1.0"
-source = "git+https://github.com/noaione/cetak-buku.git?rev=9f96ba2#9f96ba25477df860884feb7fed59118660277435"
+version = "0.0.1"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=2ba3c98#2ba3c980f55edfc5e61ae7909c60e9037e2f7fca"
 dependencies = [
  "cssparser",
  "data-url",
@@ -792,6 +792,7 @@ dependencies = [
  "icu_properties",
  "icu_segmenter",
  "quick-xml 0.43.0",
+ "read-fonts 0.47.0",
  "taffy",
  "thiserror 2.0.31",
  "unicode-bidi",
@@ -802,8 +803,8 @@ dependencies = [
 
 [[package]]
 name = "cetak-buku-epub"
-version = "0.1.0"
-source = "git+https://github.com/noaione/cetak-buku.git?rev=9f96ba2#9f96ba25477df860884feb7fed59118660277435"
+version = "0.0.1"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=2ba3c98#2ba3c980f55edfc5e61ae7909c60e9037e2f7fca"
 dependencies = [
  "encoding_rs",
  "quick-xml 0.43.0",
@@ -1919,7 +1920,7 @@ dependencies = [
 [[package]]
 name = "formulary"
 version = "0.3.0"
-source = "git+https://github.com/noaione/cetak-buku.git?rev=9f96ba2#9f96ba25477df860884feb7fed59118660277435"
+source = "git+https://github.com/noaione/cetak-buku.git?rev=2ba3c98#2ba3c980f55edfc5e61ae7909c60e9037e2f7fca"
 dependencies = [
  "harfrust 0.16.2",
  "read-fonts 0.47.0",

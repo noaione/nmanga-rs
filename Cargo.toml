@@ -115,8 +115,8 @@ similar = "3.3.0"
 
 ## Drawing the documents of an EPUB
 # MPL-2.0. `cetak-buku` has no image library, so it gets `nmanga-image`. The other one reads the package
-cetak-buku = { git = "https://github.com/noaione/cetak-buku.git", rev = "9f96ba2" }
-cetak-buku-epub = { git = "https://github.com/noaione/cetak-buku.git", rev = "9f96ba2" }
+cetak-buku = { git = "https://github.com/noaione/cetak-buku.git", rev = "2ba3c98" }
+cetak-buku-epub = { git = "https://github.com/noaione/cetak-buku.git", rev = "2ba3c98" }
 
 # Only for macOS, whose own one keeps much of the memory that is free again. Drawing a book took twice as much.
 mimalloc = "3.7.3"

@@ -59,6 +59,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - A book without a page size gets the one that most of its image pages have, or 1200x1800. `default_w` and
     `default_h` of `load_epub` are optional now.
   - `epub render` says so if a book is copy protected, and uses the first layout if a book has more than one.
+  - Updated `cetak-buku` to 0.0.1 for `epub render` and `load_epub`, adding color and bitmap glyphs, CSS masks,
+    filters, blending, reflections, `shape-outside`, SVG filters and `<foreignObject>` HTML, local `<iframe>`s,
+    static form controls, MathML effects and line breaks, mixed writing modes, and `revert-layer`.
 - **Renamed options**
   - `epub render`: `--size` replaces `--default-w` and `--default-h`, and `--no-fix-black` replaces
     `--no-autolevel`. The old ones still work, but are deprecated.
