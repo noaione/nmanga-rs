@@ -65,6 +65,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - **Breaking**: `load_epub` has `no_fix_black` in place of `no_autolevel`, like `load_pdf`.
 - **Color detection**: `lookup colorama` and `detect_color` no longer decode pages that are stored in gray, which
   takes almost no time now. They do not notice if such a page is broken, but `lookup broken-images` does.
+- **JXL**: `jxlify -d 0` and `encode_jxl` with `distance: 0` now losslessly transcode unmodified JPEG files with
+  JPEG reconstruction data instead of re-encoding their pixels, and only write `JXLEffort` in Exif. Lossy targets,
+  edited images, and unsupported JPEGs still re-encode as before.
 - **Archives**: `jpegify`, `jxlify`, `rescale`, `rescale2`, `imops chop`, `imops deblur`, `pgrt infer`, `autolevel2`,
   `posterize`, `autoposterize`, `forcegray` (with `-o`), `lookup broken-images`, `lookup jpeg-quality`,
   `lookup webp-quality`, `lookup avif-quality`, `lookup shades`, `lookup unsize`, `lookup nongray` (without `-f`), and

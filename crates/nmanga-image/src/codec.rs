@@ -5,17 +5,16 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
-use gambaran::OpenOptions;
-use gambaran::Samples;
 use gambaran::convert::{Space, Target};
 use gambaran::core::decoder::Source;
 use gambaran::core::error::ImgSeqError;
 use gambaran::core::pixel::SampleType;
 use gambaran::core::raster::{Picture, Raster};
 use gambaran::edit::{self, ChannelSelector};
+use gambaran::{Format, OpenOptions, Samples};
 use lukisan::gambaran::GambaranImage;
 use lukisan::jpegli::{JpegOptions, quality_to_distance};
-use lukisan::jxl::{JxlOptions, Speed};
+use lukisan::jxl::{JxlOptions, Speed, TranscodeOptions};
 use lukisan::png::PngOptions;
 use mangacolor::ogsox_v2::is_low_chroma;
 use prasasti_gambar::{Edit, EditPlan, Group, TagSelector, Value, WriteOptions, rewrite};
@@ -463,14 +462,21 @@ pub fn encode_jpeg(image: &Image, quality: u8, search: bool) -> Result<Vec<u8>, 
     })
 }
 
-/// Encode as JPEG XL, with an effort from 1 to 10 as in `cjxl`. The file says in its Exif which
-/// distance and effort it was made with.
+/// Encode as JPEG XL, with an effort from 1 to 10 as in `cjxl`. For an unmodified JPEG at a
+/// lossless distance (0), it transcodes the JPEG stream directly with reconstruction data instead
+/// of re-encoding pixels, and only stamps `JXLEffort` in Exif. Otherwise it stamps both
+/// `JXLDistance` and `JXLEffort`.
 pub fn encode_jxl(
     image: &Image,
     target: JxlTarget,
     effort: u8,
     threads: usize,
 ) -> Result<Vec<u8>, ImageError> {
+    let lossless = matches!(target, JxlTarget::Distance(distance) if distance <= 0.0);
+    if lossless && let Some(data) = transcode_jpeg_jxl(image, effort, threads) {
+        return stamp_jxl(data, None, effort);
+    }
+
     let mut options = JxlOptions {
         speed: Some(speed(effort)),
         num_threads: Some(threads.max(1)),
@@ -494,11 +500,36 @@ pub fn encode_jxl(
     let data = encode(&without_palette(&image)?, |image| {
         lukisan::gambaran::encode_jxl(image, &options)
     })?;
+    stamp_jxl(data, Some(distance), effort)
+}
 
+fn transcode_jpeg_jxl(image: &Image, effort: u8, threads: usize) -> Option<Vec<u8>> {
+    if image.format() != Some(Format::Jpeg) || !image.is_original() {
+        return None;
+    }
+    let options = TranscodeOptions {
+        jpeg_reconstruction: Some(true),
+        num_threads: Some(threads.max(1)),
+        speed: Some(speed(effort)),
+        ..TranscodeOptions::default()
+    };
+    let result = match image.source()? {
+        Source::Bytes { data, .. } => lukisan::jxl::transcode_jpeg_lossless(data, &options),
+        Source::Path(path) => {
+            let data = std::fs::read(path).ok()?;
+            lukisan::jxl::transcode_jpeg_lossless(&data, &options)
+        }
+    };
+    result.ok()
+}
+
+fn stamp_jxl(data: Vec<u8>, distance: Option<f32>, effort: u8) -> Result<Vec<u8>, ImageError> {
     let tag = |name| TagSelector::qualified(Group::Ifd0, name);
     let mut plan = EditPlan::default();
-    let rounded = (f64::from(distance) * 1e4).round() / 1e4;
-    plan.push(Edit::set(tag("JXLDistance"), Value::Float(rounded)));
+    if let Some(distance) = distance {
+        let rounded = (f64::from(distance) * 1e4).round() / 1e4;
+        plan.push(Edit::set(tag("JXLDistance"), Value::Float(rounded)));
+    }
     plan.push(Edit::set(tag("JXLEffort"), u32::from(effort)));
     let mut options = WriteOptions::default();
     // The Exif needs a container around the bare codestream.
@@ -748,6 +779,62 @@ pub(crate) mod tests {
             let same = pixels(&open_bytes(data).unwrap()) == pixels(&image);
             assert!(same || distance > 0.0);
         }
+    }
+
+    #[test]
+    fn lossless_jxl_transcodes_unmodified_jpeg() {
+        let rgb = open_bytes(page(PngFormat::Rgb, (16, 16), color)).unwrap();
+        let jpeg = encode_jpeg(&rgb, 90, false).unwrap();
+
+        let from_bytes = open_bytes(jpeg.clone()).unwrap();
+        let transcoded = encode_jxl(&from_bytes, JxlTarget::Distance(0.0), 4, 1).unwrap();
+        assert!(transcoded.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n"));
+        assert!(transcoded.windows(4).any(|box_type| box_type == b"jbrd"));
+        let tags = read(&mut Bytes::new(&transcoded), &ReadOptions::default()).unwrap();
+        assert!(
+            tags.get(&TagSelector::qualified(Group::Ifd0, "JXLDistance"))
+                .is_none()
+        );
+        let effort = tags
+            .get(&TagSelector::qualified(Group::Ifd0, "JXLEffort"))
+            .unwrap()
+            .display_value();
+        assert_eq!(effort, "4");
+        // Transcoded JXL preserves the JPEG bitstream in `jbrd`, though decoding
+        // through jxl-rs uses a different IDCT/upsampler than zune-jpeg.
+        let decoded = open_bytes(transcoded).unwrap();
+        assert_eq!(
+            (decoded.mode(), decoded.size()),
+            (from_bytes.mode(), from_bytes.size())
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page.jpg");
+        std::fs::write(&path, &jpeg).unwrap();
+        let from_path = open(&path).unwrap();
+        let transcoded = encode_jxl(&from_path, JxlTarget::Distance(0.0), 3, 1).unwrap();
+        assert!(transcoded.windows(4).any(|box_type| box_type == b"jbrd"));
+
+        // Lossy targets and edited images re-encode instead of transcoding.
+        let lossy = encode_jxl(&from_bytes, JxlTarget::Distance(1.0), 4, 1).unwrap();
+        assert!(!lossy.windows(4).any(|box_type| box_type == b"jbrd"));
+        let lossy_tags = read(&mut Bytes::new(&lossy), &ReadOptions::default()).unwrap();
+        assert!(
+            lossy_tags
+                .get(&TagSelector::qualified(Group::Ifd0, "JXLDistance"))
+                .is_some()
+        );
+
+        let profile = gambaran::Profile::builtin("srgb").unwrap();
+        let retagged = from_bytes.with_profile(Some(&profile)).unwrap();
+        let reencoded = encode_jxl(&retagged, JxlTarget::Distance(0.0), 4, 1).unwrap();
+        assert!(!reencoded.windows(4).any(|box_type| box_type == b"jbrd"));
+        let reencoded_tags = read(&mut Bytes::new(&reencoded), &ReadOptions::default()).unwrap();
+        assert!(
+            reencoded_tags
+                .get(&TagSelector::qualified(Group::Ifd0, "JXLDistance"))
+                .is_some()
+        );
     }
 
     #[test]
