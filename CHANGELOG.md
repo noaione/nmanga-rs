@@ -25,6 +25,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   - A list below the graph and in the Queue tab shows the same for all nodes, also if the graph is too small to read.
   - The title of the window says how far a run is, such as `62% · clean`. The icon in the Dock or the taskbar calls for
     you when a run fails, when all runs are done, and when "Ask to go on" waits for an answer.
+  - Workflow inputs now have a `path` type for a folder or a file (such as an archive). `load_folder` and
+    `load_archive` take `path` and accept either one; existing `folder` and `file` inputs still work with them.
+    In the Workflow tab, `path` fields show `Folder…` and `File…` buttons and accept either on drop.
   - The nodes on the left and in the menus are in groups: Load, Pages, Images, Files and Save.
 - **Crash reports**: if something in the window crashes, it now says what went wrong, with a report that can be copied
   for an issue. It is also in `crash.txt`, next to `gui.json`, so the next start can tell about a crash that closed the

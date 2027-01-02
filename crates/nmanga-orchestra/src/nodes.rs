@@ -115,6 +115,8 @@ pub struct Param {
 pub enum ParamKind {
     Folder,
     File,
+    /// Either a folder or a file (such as an archive).
+    Path,
     Bool,
     /// A whole number in this range.
     Int(i64, i64),
@@ -185,30 +187,30 @@ pub const NODES: &[NodeType] = &[
         name: "load_folder",
         title: "Load folder",
         group: Group::Load,
-        help: "The images of a folder, in natural order",
+        help: "The images of a folder or archive, in natural order",
         takes: Takes::Nothing,
         outputs: &[],
         gives: Gives::Kind(Kind::Files),
         params: &[param(
             "path",
-            ParamKind::Folder,
+            ParamKind::Path,
             DefaultValue::Book("the `folder` of the volume"),
-            "The folder to read",
+            "The folder or archive to read",
         )],
     },
     NodeType {
         name: "load_archive",
         title: "Load archive",
         group: Group::Load,
-        help: "The images of an archive, in natural order",
+        help: "The images of an archive or folder, in natural order",
         takes: Takes::Nothing,
         outputs: &[],
         gives: Gives::Kind(Kind::Files),
         params: &[param(
             "path",
-            ParamKind::File,
+            ParamKind::Path,
             DefaultValue::Book("the `folder` of the volume"),
-            "The archive to read",
+            "The archive or folder to read",
         )],
     },
     NodeType {
@@ -955,7 +957,9 @@ impl Param {
     pub(crate) fn check(&self, json: &Value, base: &Path) -> Result<Arg, String> {
         let text = || json.as_str().filter(|text| !text.is_empty());
         let checked = match self.kind {
-            ParamKind::Folder | ParamKind::File => text().map(|path| Arg::Path(base.join(path))),
+            ParamKind::Folder | ParamKind::File | ParamKind::Path => {
+                text().map(|path| Arg::Path(base.join(path)))
+            }
             ParamKind::Bool => json.as_bool().map(Arg::Bool),
             ParamKind::IntOr(.., word) | ParamKind::PositiveOr(word)
                 if json
@@ -1018,6 +1022,7 @@ impl ParamKind {
         match self {
             Self::Folder => "a folder".into(),
             Self::File => "a file".into(),
+            Self::Path => "a folder or a file".into(),
             Self::Bool => "`true` or `false`".into(),
             Self::Int(low, MOST) => format!("a whole number from {low}"),
             Self::Int(low, high) => format!("a whole number from {low} to {high}"),
@@ -1276,8 +1281,8 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
     let node = match name {
         "load_folder" => {
             let folder = args.path("path");
-            if let Some(folder) = folder.as_ref().filter(|folder| !folder.is_dir()) {
-                return Err(vec![format!("{} is not a folder", folder.display())]);
+            if let Some(folder) = folder.as_ref().filter(|folder| !folder.exists()) {
+                return Err(vec![format!("{} is not there", folder.display())]);
             }
             Node::LoadFolder(folder)
         }
@@ -1290,8 +1295,8 @@ pub(crate) fn build(name: &str, args: &Args, book: bool) -> Result<Node, Vec<Str
         }
         "load_archive" => {
             let file = args.path("path");
-            if let Some(file) = file.as_ref().filter(|file| !file.is_file()) {
-                return Err(vec![format!("{} is not a file", file.display())]);
+            if let Some(file) = file.as_ref().filter(|file| !file.exists()) {
+                return Err(vec![format!("{} is not there", file.display())]);
             }
             Node::LoadArchive(file)
         }

@@ -130,7 +130,7 @@ impl Previewer {
                 unreachable!("refused before without a book")
             };
             match &step.node {
-                Node::LoadFolder(_) if path.is_dir() => {
+                Node::LoadFolder(_) | Node::LoadArchive(_) if path.is_dir() => {
                     let found = listed((at, &step.name), path, (None, false), observer)?;
                     pages.extend(found.into_iter().map(|page| Job::Loaded(page, at)));
                 }

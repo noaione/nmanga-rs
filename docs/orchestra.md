@@ -355,8 +355,8 @@ nmanga orchestra run clean.json -r --set folder=./volumes --set color_model=./x.
 
 - `version` is `1`.
 - `name` is shown when the workflow runs. It can be left out.
-- `inputs` are the values that are given with `--set`, each with a `type`: `folder`, `file` or
-  `text`. Every input needs a value.
+- `inputs` are the values that are given with `--set`, each with a `type`: `folder`, `file`, `path`
+  (a folder or a file), or `text`. Every input needs a value.
 - `nodes` has the nodes by their names, which cannot have a `.`.
 - `layout` is ignored. It is where an editor may keep node positions.
 
@@ -501,8 +501,8 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 
 | node | takes | gives | what it does |
 | --- | --- | --- | --- |
-| `load_folder` | nothing | files | The images of a folder, in natural order |
-| `load_archive` | nothing | files | The images of an archive, in natural order |
+| `load_folder` | nothing | files | The images of a folder or archive, in natural order |
+| `load_archive` | nothing | files | The images of an archive or folder, in natural order |
 | `load_pdf` | nothing | files | The pages of a PDF, drawn as `pdf render` does |
 | `load_epub` | nothing | files | The images of an EPUB as `epub extract` gives them, or its pages as `epub render` draws them |
 | `save_folder` | files | nothing | Puts the pages into a folder when the whole run has worked |
@@ -529,8 +529,8 @@ PNG holds no CMYK, so a CMYK page that was rescaled cannot wait for `autolevel`,
 
 | node | parameter | takes | default | what it is |
 | --- | --- | --- | --- | --- |
-| `load_folder` | `path` | a folder | the `folder` of the volume | The folder to read |
-| `load_archive` | `path` | a file | the `folder` of the volume | The archive to read |
+| `load_folder` | `path` | a folder or a file | the `folder` of the volume | The folder or archive to read |
+| `load_archive` | `path` | a folder or a file | the `folder` of the volume | The archive or folder to read |
 | `load_pdf` | `path` | a file | the `folder` of the volume | The PDF to read |
 | `load_pdf` | `pages` | page numbers |  | The pages to draw, such as `1,3-5,odd`, or all of them |
 | `load_pdf` | `max_dpi` | a whole number from 36 to 2400 or `native` |  | The most dots per inch of a page. Without it that is 600, and pages that are only one image keep their size |

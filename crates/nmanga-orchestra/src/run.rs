@@ -847,7 +847,9 @@ fn run_volume(
                     observer,
                 )
             }),
-            Node::LoadFolder(_) if path.is_dir() => listed(node, path, (None, false), observer),
+            Node::LoadFolder(_) | Node::LoadArchive(_) if path.is_dir() => {
+                listed(node, path, (None, false), observer)
+            }
             // Also one that a recursive run has found.
             _ => work_of(at, 1, observer, || {
                 unpack(node, path, stash.path(), cancel, observer)

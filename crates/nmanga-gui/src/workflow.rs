@@ -716,8 +716,18 @@ impl WorkflowView {
         let kind = if path.is_dir() { "folder" } else { "file" };
         let values = &self.values;
         let is_empty = |name: &str| values.get(name).is_none_or(|value| value.trim().is_empty());
-        let mut inputs = self.document.inputs.iter();
-        let Some(input) = inputs.find(|input| input.kind == kind && is_empty(&input.name)) else {
+        let found = self
+            .document
+            .inputs
+            .iter()
+            .find(|input| input.kind == kind && is_empty(&input.name))
+            .or_else(|| {
+                self.document
+                    .inputs
+                    .iter()
+                    .find(|input| input.kind == "path" && is_empty(&input.name))
+            });
+        let Some(input) = found else {
             let text = format!(
                 "no input is waiting for the {kind} {}, so drop it on the field that it is for",
                 file_name(path)
@@ -1063,6 +1073,7 @@ impl WorkflowView {
         let kind = match kind {
             "folder" => ParamKind::Folder,
             "file" => ParamKind::File,
+            "path" => ParamKind::Path,
             _ => ParamKind::Text,
         };
         path_field(ui, &name, "", kind, value, false);
@@ -1080,27 +1091,52 @@ fn path_field(
     text: &mut String,
     is_link: bool,
 ) -> bool {
-    let is_path = matches!(kind, ParamKind::Folder | ParamKind::File);
+    let is_path = matches!(kind, ParamKind::Folder | ParamKind::File | ParamKind::Path);
     let mut is_changed = false;
     let row = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         ui.set_max_height(ui.spacing().interact_size.y);
-        if is_path
-            && ui
-                .button("Choose…")
-                .on_hover_text(format!("Choose {name}"))
-                .clicked()
-        {
-            let near = typed_path(text);
-            let near = near
-                .as_deref()
-                .and_then(|path| path.ancestors().find(|path| path.is_dir()));
-            let dialog = match near {
-                Some(folder) => FileDialog::new().set_directory(folder),
-                None => FileDialog::new(),
+        if is_path {
+            let near = || {
+                let near = typed_path(text);
+                let near = near
+                    .as_deref()
+                    .and_then(|path| path.ancestors().find(|path| path.is_dir()));
+                match near {
+                    Some(folder) => FileDialog::new().set_directory(folder),
+                    None => FileDialog::new(),
+                }
             };
             let chosen = match kind {
-                ParamKind::Folder => dialog.pick_folder(),
-                _ => dialog.pick_file(),
+                ParamKind::Path => {
+                    let mut picked = None;
+                    if ui
+                        .button("File…")
+                        .on_hover_text(format!("Choose a file for {name}"))
+                        .clicked()
+                    {
+                        picked = near().pick_file();
+                    }
+                    if ui
+                        .button("Folder…")
+                        .on_hover_text(format!("Choose a folder for {name}"))
+                        .clicked()
+                    {
+                        picked = near().pick_folder();
+                    }
+                    picked
+                }
+                ParamKind::Folder => ui
+                    .button("Choose…")
+                    .on_hover_text(format!("Choose {name}"))
+                    .clicked()
+                    .then(|| near().pick_folder())
+                    .flatten(),
+                _ => ui
+                    .button("Choose…")
+                    .on_hover_text(format!("Choose {name}"))
+                    .clicked()
+                    .then(|| near().pick_file())
+                    .flatten(),
             };
             if let Some(path) = chosen {
                 *text = path.display().to_string();
@@ -1133,8 +1169,11 @@ fn path_field(
         let mut field = row.response.rect;
         // With its name, which is above it.
         field.min.y -= ui.spacing().interact_size.y;
-        let is_folder = matches!(kind, ParamKind::Folder);
-        if let Some(path) = dropped_on(ui, field, |path| path.is_dir() == is_folder) {
+        if let Some(path) = dropped_on(ui, field, |path| match kind {
+            ParamKind::Folder => path.is_dir(),
+            ParamKind::File => !path.is_dir(),
+            _ => true,
+        }) {
             *text = path.display().to_string();
             is_changed = true;
         }
@@ -1152,6 +1191,7 @@ fn show_param(
     let kind = match param.kind {
         ParamKind::Folder => "folder",
         ParamKind::File => "file",
+        ParamKind::Path => "path",
         _ => "text",
     };
     let name = label(param.name);
@@ -1162,10 +1202,10 @@ fn show_param(
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let (button, _) = MenuButton::new("Input").ui(ui, |ui| {
-                for input in inputs
-                    .iter()
-                    .filter(|input| input.kind == kind || input.kind == "text")
-                {
+                for input in inputs.iter().filter(|input| match param.kind {
+                    ParamKind::Path => matches!(input.kind, "path" | "folder" | "file" | "text"),
+                    _ => input.kind == kind || input.kind == "text",
+                }) {
                     if ui.button(&input.name).clicked() {
                         params.insert(param.name.into(), format!("${}", input.name).into());
                     }

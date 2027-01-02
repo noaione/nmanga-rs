@@ -126,7 +126,7 @@ fn inputs_need_values() {
     let kind = json!({
         "version": 1,
         "inputs": {"model": {"type": "file"}, "bad": {"type": "number", "x": 1}},
-        "nodes": {"load": {"type": "load_folder", "params": {"path": "$model"}}},
+        "nodes": {"save": {"type": "save_folder", "params": {"path": "$model"}}},
     });
     let (_dir, result) = read(&kind.to_string(), &[("model", "file"), ("bad", "1")]);
     let text = result.err().unwrap().to_string();
@@ -137,6 +137,25 @@ fn inputs_need_values() {
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
+
+    // A `path` input fits `load_folder` and `load_archive`, not folder-only `save_folder`.
+    let path_kind = json!({
+        "version": 1,
+        "inputs": {"src": {"type": "path"}},
+        "nodes": {
+            "load": {"type": "load_folder", "params": {"path": "$src"}},
+            "arch": {"type": "load_archive", "params": {"path": "$src"}},
+            "save": {"type": "save_folder", "params": {"path": "$src"}},
+        },
+    });
+    let (_dir, result) = read(&path_kind.to_string(), &[("src", "in")]);
+    let text = result.err().unwrap().to_string();
+    assert!(
+        text.contains("`path` takes a folder, and the input `src` is a path"),
+        "{text}"
+    );
+    assert!(!text.contains("`load`"), "{text}");
+    assert!(!text.contains("`arch`"), "{text}");
 }
 
 #[test]
@@ -268,8 +287,8 @@ fn nodes_and_parameters() {
     for (kind, params, parts) in [
         (
             "load_folder",
-            json!({"path": "file"}),
-            &["is not a folder"][..],
+            json!({"path": "none"}),
+            &["is not there"][..],
         ),
         ("load_pdf", json!({"path": "file"}), &["is not a .pdf file"]),
         ("load_pdf", json!({"path": "none.pdf"}), &["is not a file"]),
@@ -307,6 +326,18 @@ fn nodes_and_parameters() {
         let mistakes = mistakes_of(json!({"load": {"type": kind, "params": params}}));
         assert_one(&mistakes, parts);
     }
+    assert!(
+        mistakes_of(json!({"load": {"type": "load_folder", "params": {"path": "file"}}}))
+            .is_empty()
+    );
+    assert!(
+        mistakes_of(json!({"load": {"type": "load_archive", "params": {"path": "in"}}})).is_empty()
+    );
+    let save_file = mistakes_of(json!({
+        "load": load_in(),
+        "save": {"type": "save_folder", "from": "load", "params": {"path": "file"}},
+    }));
+    assert_one(&save_file, &["is not a folder"]);
 }
 
 #[test]

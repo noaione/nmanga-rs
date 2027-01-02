@@ -282,7 +282,7 @@ fn every_mistake_of_a_book_is_listed_with_its_place() {
         "volume 4: it needs `folder`",
         "volume 4: it needs `number`",
         "`x`",
-        "gone is not a folder",
+        "gone is not there",
     ];
     for part in expected {
         assert!(

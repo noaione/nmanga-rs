@@ -26,7 +26,7 @@ pub struct Node {
     pub params: Map<String, Value>,
 }
 
-pub const INPUT_KINDS: [&str; 3] = ["folder", "file", "text"];
+pub const INPUT_KINDS: [&str; 4] = ["folder", "file", "path", "text"];
 
 #[derive(Clone)]
 pub struct Input {
@@ -237,7 +237,10 @@ impl Document {
         for node in self.graph.nodes_mut() {
             for param in node.kind.params {
                 if let Some(Value::String(path)) = node.params.get_mut(param.name)
-                    && matches!(param.kind, ParamKind::Folder | ParamKind::File)
+                    && matches!(
+                        param.kind,
+                        ParamKind::Folder | ParamKind::File | ParamKind::Path
+                    )
                     // The value of an input does not count from the file.
                     && !path.is_empty()
                     && !path.starts_with('$')

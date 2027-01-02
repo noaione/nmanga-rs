@@ -175,6 +175,13 @@ fn folders_inside(drafts: &[Draft], mistakes: &mut Vec<String>) -> Vec<PathBuf> 
         mistakes.push("`--recursive` needs one `load_folder`, and nothing else that loads".into());
         return Vec::new();
     };
+    if !path.is_dir() {
+        mistakes.push(format!(
+            "`--recursive` needs a folder, and {} is not one",
+            path.display()
+        ));
+        return Vec::new();
+    }
     let mut folders = match collect_volumes(path) {
         Ok(found) => found,
         Err(error) => {
@@ -503,7 +510,7 @@ struct Input {
     value: Option<String>,
 }
 
-const INPUT_KINDS: [&str; 3] = ["folder", "file", "text"];
+const INPUT_KINDS: [&str; 4] = ["folder", "file", "path", "text"];
 
 fn inputs<'a>(
     declared: Option<&'a Value>,
@@ -673,8 +680,9 @@ fn draft(
                     value: Some(set),
                 }) => {
                     let fits = match *input_kind {
-                        "folder" => matches!(param.kind, ParamKind::Folder),
-                        "file" => matches!(param.kind, ParamKind::File),
+                        "folder" => matches!(param.kind, ParamKind::Folder | ParamKind::Path),
+                        "file" => matches!(param.kind, ParamKind::File | ParamKind::Path),
+                        "path" => matches!(param.kind, ParamKind::Path),
                         _ => true,
                     };
                     if fits {
@@ -997,8 +1005,7 @@ fn places(drafts: &[Draft], runs: &[Scope], mistakes: &mut Vec<String>) {
             // One that the workflow names was checked with its node.
             if let (None, Some(volume)) = (path, run.volume()) {
                 let (there, what) = match reads {
-                    Reads::Folder => (folder.is_dir(), "a folder"),
-                    Reads::Archive => (folder.exists(), "there"),
+                    Reads::Folder | Reads::Archive => (folder.exists(), "there"),
                     Reads::Document => (folder.is_file(), "a file"),
                 };
                 if !there {
