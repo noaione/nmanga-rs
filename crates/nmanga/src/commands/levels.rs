@@ -2,6 +2,7 @@
 
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use clap::Args;
 use color_eyre::eyre::WrapErr;
@@ -12,10 +13,9 @@ use serde::Serialize;
 use serde_json::ser::{PrettyFormatter, Serializer};
 
 use super::convert::{change_or_copy, each_folder, plan};
-use super::{check_failed, images_in, plural};
+use super::{check_failed, images_in, open_from_source, open_source, plural};
 use crate::options::{
-    FolderArg, PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of,
-    percentage,
+    PathOrArchiveArg, RecursiveArg, RequiredOutputFolderArg, ShortThreadsArg, one_of, percentage,
 };
 use crate::{console, jobs};
 
@@ -123,7 +123,7 @@ pub struct Autolevel2 {
 #[derive(Debug, Args)]
 pub struct Peaks {
     #[command(flatten)]
-    folder: FolderArg,
+    folder: PathOrArchiveArg,
     #[command(flatten)]
     peaks: PeakArgs,
     #[command(flatten)]
@@ -252,16 +252,23 @@ struct Page {
 impl Peaks {
     pub fn run(self) -> color_eyre::Result<()> {
         let folder = &self.folder.path;
-        let images = images_in(folder)?;
+        let source = open_source(folder)?;
+        let images = source.images();
         if images.is_empty() {
+            console::warn(&format!("there are no images in {}", folder.display()));
             return Ok(());
         }
+        let source = Mutex::new(source);
         let options = self.peaks.options();
         let results = jobs::run("Analyzing", &images, self.threads.threads, |image| {
-            let opened = jobs::open(image)?;
+            let opened = open_from_source(&source, image)?;
             let peaks = levels::measure(&opened, &options)?.peaks;
-            Ok::<_, ImageError>(Page {
-                image: image.clone(),
+            let path = image
+                .path
+                .clone()
+                .unwrap_or_else(|| folder.join(&image.file_name));
+            Ok::<_, color_eyre::Report>(Page {
+                image: path,
                 black: levels::black_point(peaks, self.peaks.peak_offset),
                 white: peaks.white,
                 gamma: levels::gamma(peaks),
@@ -273,7 +280,13 @@ impl Peaks {
         for (image, result) in images.iter().zip(results) {
             match result {
                 Ok(page) => pages.push(page),
-                Err(error) => failed.push((image.clone(), error.to_string())),
+                Err(error) => {
+                    let path = image
+                        .path
+                        .clone()
+                        .unwrap_or_else(|| folder.join(&image.file_name));
+                    failed.push((path, error.to_string()));
+                }
             }
         }
 

@@ -722,20 +722,78 @@ fn single_archive_inputs() {
     ok(&run);
     assert!(run.out.contains("in ch01.cbz"), "{}", run.out);
 
+    let run = on(&home, "lookup", &[Path::new("peaks"), &cbz], "");
+    ok(&run);
+    assert!(home.path().join("ch01.cbz_autolevel.json").exists());
+
+    // Archive with a JPEG and a color PNG tests quality_bytes and split_off_bytes.
+    let color_src = work.path().join("color-src");
+    fs::create_dir(&color_src).unwrap();
+    fs::write(color_src.join("gray.png"), png()).unwrap();
+    let red = lukisan::encode_png(
+        [255u8, 0, 0].as_slice(),
+        1,
+        1,
+        &lukisan::png::PngOptions::new(lukisan::png::PngFormat::Rgb),
+    )
+    .unwrap();
+    fs::write(color_src.join("red.png"), &red).unwrap();
+    let jpg_src = work.path().join("jpg-src");
+    ok(&on(
+        &home,
+        "jpegify",
+        &[&color_src, Path::new("-o"), &jpg_src],
+        "-q 85",
+    ));
+    fs::copy(jpg_src.join("red.jpg"), color_src.join("photo.jpg")).unwrap();
+    let color_cbz = work.path().join("color.cbz");
+    ok(&on(&home, "pack", &[&color_src], "-t C -vol 1"));
+    let packed = names(work.path())
+        .into_iter()
+        .find(|name| name.ends_with(".cbz") && name != "ch01.cbz")
+        .unwrap();
+    fs::rename(work.path().join(packed), &color_cbz).unwrap();
+
+    let run = on(
+        &home,
+        "lookup",
+        &[Path::new("jpeg-quality"), &color_cbz],
+        "",
+    );
+    ok(&run);
+    assert!(
+        run.out.contains("photo.jpg") && run.out.contains("85"),
+        "{}",
+        run.out
+    );
+
     // Copy-only split commands work on archives; mutating forms are refused.
     let split_out = work.path().join("split");
     ok(&on(
         &home,
         "lookup",
-        &[Path::new("nongray"), &cbz, Path::new("-o"), &split_out],
+        &[
+            Path::new("nongray"),
+            &color_cbz,
+            Path::new("-o"),
+            &split_out,
+        ],
         "",
     ));
+    assert_eq!(names(&split_out), ["photo.jpg", "red.png"]);
+    let colorama_out = work.path().join("colorama-split");
     ok(&on(
         &home,
         "lookup",
-        &[Path::new("colorama"), &cbz, Path::new("-o"), &split_out],
+        &[
+            Path::new("colorama"),
+            &color_cbz,
+            Path::new("-o"),
+            &colorama_out,
+        ],
         "",
     ));
+    assert_eq!(names(&colorama_out), ["photo.jpg", "red.png"]);
     let page = src.join("p001.png");
     for (cmd, paths, opts, expected) in [
         (

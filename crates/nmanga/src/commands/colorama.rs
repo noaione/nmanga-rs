@@ -12,7 +12,7 @@ use nmanga_core::rename::rename_no_replace;
 use nmanga_image::codec;
 use nmanga_image::color::{self, Model};
 
-use super::lookup::Nongray;
+use super::lookup::{Nongray, PageInput};
 use super::plural;
 use crate::options::existing_file;
 use crate::{UsageError, console, jobs};
@@ -50,33 +50,43 @@ impl Colorama {
         } else {
             "read"
         };
-        let result = self.split.split(verb, self.force_gray, |path| {
-            let image = jobs::open(path)?;
+        let result = self.split.split(verb, self.force_gray, |input| {
+            let (name, image, folder_path) = match input {
+                PageInput::Path(path) => (console::file_name(path), jobs::open(path)?, Some(path)),
+                PageInput::Bytes { name, data } => (name.to_owned(), jobs::open_bytes(data)?, None),
+            };
             let (color, confidence) = color::detect(&image, model.as_ref())?;
             if let Some(confidence) = confidence {
                 console::debug(&format!(
-                    "{}: {}, {confidence:.2}% sure",
-                    console::file_name(path),
+                    "{name}: {}, {confidence:.2}% sure",
                     if color { "in color" } else { "not in color" }
                 ));
             }
-            // With `--recursive` the originals of an earlier run are a folder like the others.
-            let originals = recursive && path.parent().is_some_and(|dir| dir.ends_with("backup"));
-            // The others would only get bigger as PNG.
-            let lossless = path.extension().is_some_and(|extension| {
-                let extension = extension.to_string_lossy().to_lowercase();
-                matches!(extension.as_str(), "png" | "bmp" | "tif" | "tiff")
-            });
-            if self.force_gray && lossless && !color && !originals && !codec::is_stored_gray(&image)
-            {
-                // The other frames would be lost.
-                ensure!(
-                    image.n_frames() == 1,
-                    "cannot turn an image with several frames gray"
-                );
-                let data = codec::encode_png(&codec::to_gray(&image)?)?;
-                replace_with_gray(path, &data, force, &naming).wrap_err("cannot turn it gray")?;
-                converted.fetch_add(1, Ordering::Relaxed);
+            if let Some(path) = folder_path {
+                // With `--recursive` the originals of an earlier run are a folder like the others.
+                let originals =
+                    recursive && path.parent().is_some_and(|dir| dir.ends_with("backup"));
+                // The others would only get bigger as PNG.
+                let lossless = path.extension().is_some_and(|extension| {
+                    let extension = extension.to_string_lossy().to_lowercase();
+                    matches!(extension.as_str(), "png" | "bmp" | "tif" | "tiff")
+                });
+                if self.force_gray
+                    && lossless
+                    && !color
+                    && !originals
+                    && !codec::is_stored_gray(&image)
+                {
+                    // The other frames would be lost.
+                    ensure!(
+                        image.n_frames() == 1,
+                        "cannot turn an image with several frames gray"
+                    );
+                    let data = codec::encode_png(&codec::to_gray(&image)?)?;
+                    replace_with_gray(path, &data, force, &naming)
+                        .wrap_err("cannot turn it gray")?;
+                    converted.fetch_add(1, Ordering::Relaxed);
+                }
             }
             Ok(color)
         });

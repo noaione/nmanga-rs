@@ -295,14 +295,16 @@ fn posterize(
 impl Shades {
     pub fn run(self) -> color_eyre::Result<()> {
         let threshold = self.threshold.threshold;
-        self.images.list(None, "read", &["shades", "bits"], |page| {
-            let shades = posterize::shades(&jobs::open(page)?, threshold)?;
-            Ok(if shades.is_empty() {
-                ["none common enough".into(), String::new()]
-            } else {
-                let bits = posterize::bits_for(shades.len());
-                [shades.len().to_string(), bits.to_string()]
+        self.images
+            .list(None, "read", &["shades", "bits"], |source, image| {
+                let shades =
+                    posterize::shades(&super::open_from_source(source, image)?, threshold)?;
+                Ok(if shades.is_empty() {
+                    ["none common enough".into(), String::new()]
+                } else {
+                    let bits = posterize::bits_for(shades.len());
+                    [shades.len().to_string(), bits.to_string()]
+                })
             })
-        })
     }
 }

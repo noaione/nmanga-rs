@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use clap::Subcommand;
 use color_eyre::eyre::{Report, WrapErr, bail, ensure};
-use nmanga_core::archive::{ArchiveError, Source, collect_volumes};
+use nmanga_core::archive::{ArchiveError, Image as ArchiveImage, Source, collect_volumes};
 use nmanga_core::times::set_file_times;
 use tempfile::TempDir;
 
@@ -438,16 +438,42 @@ fn unpacked(volume: &Path) -> color_eyre::Result<(PathBuf, Option<TempDir>)> {
     result.map(|(folder, temp)| (folder, Some(temp)))
 }
 
+/// Opens a folder or an archive, treating unknown formats as a usage error.
+fn open_source(path: &Path) -> color_eyre::Result<Source> {
+    match Source::open(path) {
+        Ok(source) => Ok(source),
+        Err(error @ ArchiveError::Unknown { .. }) => Err(UsageError(error.to_string()).into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Reads an image's bytes from `source` when it comes from an archive.
+fn read_source_bytes(source: &Mutex<Source>, image: &ArchiveImage) -> color_eyre::Result<Vec<u8>> {
+    Ok(source
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .read(image)?)
+}
+
+/// Opens an image from `source` directly (from disk for a folder, or from memory for an archive)
+/// and counts its pixels for [`jobs::run`].
+fn open_from_source(
+    source: &Mutex<Source>,
+    image: &ArchiveImage,
+) -> color_eyre::Result<nmanga_image::codec::Image> {
+    match &image.path {
+        Some(path) => Ok(jobs::open(path)?),
+        None => Ok(jobs::open_bytes(read_source_bytes(source, image)?)?),
+    }
+}
+
 fn unpack(archive: &Path) -> color_eyre::Result<(PathBuf, TempDir)> {
     let temp = TempDir::new()?;
     // Messages name the folder, which is the archive to whoever reads them.
     let folder = temp.path().join(archive.file_name().unwrap_or_default());
     fs::create_dir(&folder)?;
     let time = fs::metadata(archive)?.modified()?;
-    let mut source = Source::open(archive).map_err(|error| match error {
-        ArchiveError::Unknown { .. } => color_eyre::Report::from(UsageError(error.to_string())),
-        other => other.into(),
-    })?;
+    let mut source = open_source(archive)?;
     source.unpack_in(temp.path());
     let images = source.images();
     let source = Mutex::new(source);
@@ -478,16 +504,13 @@ fn unpack(archive: &Path) -> color_eyre::Result<(PathBuf, TempDir)> {
 /// The images of a folder in natural order, with a warning if there are none. Those of an archive are
 /// named as if it was a folder.
 fn images_in(folder: &Path) -> color_eyre::Result<Vec<PathBuf>> {
-    let source = match Source::open(folder) {
-        Ok(source) => source,
-        Err(error @ ArchiveError::Unknown { .. }) => {
-            return Err(UsageError(error.to_string()).into());
+    let source = open_source(folder).map_err(|error| {
+        if error.is::<UsageError>() {
+            error
+        } else {
+            error.wrap_err(format!("cannot look for images in {}", folder.display()))
         }
-        Err(error) => {
-            return Err(error)
-                .wrap_err_with(|| format!("cannot look for images in {}", folder.display()));
-        }
-    };
+    })?;
     let images: Vec<PathBuf> = source
         .images()
         .iter()

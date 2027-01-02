@@ -64,7 +64,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `lookup colorama` (without `-f` or `-gr`) now accept a single archive directly, not only a folder.
   - Passing `-r` on an archive, or using in-place options (`forcegray` without `-o`, `lookup nongray -f`,
     `lookup colorama -f`/`-gr`) on a single archive, now stops with a usage error.
-  - `lookup` commands now print the archive's name instead of its temporary unpack folder.
+  - `lookup` commands (`peaks`, `broken-images`, `shades`, `unsize`, `jpeg-quality`, `webp-quality`, `avif-quality`,
+    `nongray`, and `colorama`) now read images straight from archives without unpacking them to a temporary folder,
+    and print the archive's name. `lookup peaks` also accepts a single archive directly now.
 
 ### Removed
 

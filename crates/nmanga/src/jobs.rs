@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nmanga_image::codec::{self, Image, ImageError};
 use nmanga_image::threads::{limit, share_of};
@@ -18,6 +18,13 @@ thread_local! {
 /// Opens the image that an item of [`run`] is about, and counts its pixels for the speed.
 pub fn open(path: &Path) -> Result<Image, ImageError> {
     let image = codec::open(path)?;
+    count(image.size());
+    Ok(image)
+}
+
+/// Like [`open`], for the contents of a file.
+pub fn open_bytes(data: impl Into<Arc<[u8]>>) -> Result<Image, ImageError> {
+    let image = codec::open_bytes(data)?;
     count(image.size());
     Ok(image)
 }

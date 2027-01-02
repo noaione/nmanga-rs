@@ -1,12 +1,12 @@
 //! `lookup unsize`, from `cli/lookup.py`.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use clap::Args;
-use nmanga_image::codec;
 use nmanga_image::original_size::{Detection, Resolution, Scoring, detect, estimate};
 
-use super::{Failure, images_in, plural, unpacked, volumes, warn_failed};
+use super::{Failure, open_from_source, open_source, plural, volumes, warn_failed};
 use crate::console::Cell;
 use crate::options::{PathOrArchiveArg, RecursiveArg, ShortThreadsArg, one_of};
 use crate::{console, jobs};
@@ -71,32 +71,35 @@ fn candidates(found: &[Resolution]) -> String {
 impl Unsize {
     pub fn run(self) -> color_eyre::Result<()> {
         for volume in volumes(&self.folder.path, self.recursive.recursive, None, false)? {
-            let (folder, _temp) = unpacked(&volume)?;
-            self.folder(&folder, &console::file_name(&volume))?;
+            self.volume(&volume)?;
         }
         Ok(())
     }
 
-    fn folder(&self, folder: &Path, name: &str) -> color_eyre::Result<()> {
-        let images = images_in(folder)?;
+    fn volume(&self, volume: &Path) -> color_eyre::Result<()> {
+        let name = console::file_name(volume);
+        let source = open_source(volume)?;
+        let images = source.images();
         if images.is_empty() {
+            console::warn(&format!("there are no images in {}", volume.display()));
             return Ok(());
         }
-        let results = jobs::run("Checking", &images, self.threads.threads, |path| {
-            let image = jobs::open(path)?;
-            let detection = detect(&image, self.method, self.range as usize, self.threshold)?;
-            Ok::<_, codec::ImageError>((image.size(), detection))
+        let source = Mutex::new(source);
+        let results = jobs::run("Checking", &images, self.threads.threads, |image| {
+            let opened = open_from_source(&source, image)?;
+            let detection = detect(&opened, self.method, self.range as usize, self.threshold)?;
+            Ok::<_, color_eyre::Report>((opened.size(), detection))
         })?;
 
         let mut read = 0;
         let mut rows: Vec<Vec<Cell>> = Vec::new();
         let mut upscaled: Vec<(String, Detection)> = Vec::new();
-        let mut failed: Vec<Failure> = Vec::new();
-        for (path, result) in images.iter().zip(results) {
+        let mut failed: Vec<(String, String)> = Vec::new();
+        for (image, result) in images.iter().zip(results) {
             let ((width, height), detection) = match result {
                 Ok(found) => found,
                 Err(error) => {
-                    failed.push((path, error.to_string()));
+                    failed.push((image.file_name.clone(), error.to_string()));
                     continue;
                 }
             };
@@ -104,15 +107,15 @@ impl Unsize {
             let Some((wide, high)) = estimate((width, height), &detection) else {
                 continue;
             };
-            let name = console::file_name(path);
+            let file_name = &image.file_name;
             rows.push(vec![
-                name.as_str().into(),
+                file_name.as_str().into(),
                 format!("{width}x{height}").into(),
                 format!("{}x{}", wide.size, high.size).into(),
                 format!("{:.2}", wide.confidence).into(),
                 format!("{:.2}", high.confidence).into(),
             ]);
-            upscaled.push((name, detection));
+            upscaled.push((file_name.clone(), detection));
         }
 
         if !rows.is_empty() {
@@ -134,6 +137,10 @@ impl Unsize {
                 candidates(&detection.heights)
             ));
         }
+        let failed: Vec<Failure> = failed
+            .iter()
+            .map(|(name, error)| (Path::new(name), error.clone()))
+            .collect();
         warn_failed("read", &failed);
         Ok(())
     }
