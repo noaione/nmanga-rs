@@ -1996,7 +1996,7 @@ dependencies = [
 [[package]]
 name = "gambaran"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
+source = "git+https://github.com/noaione/gambaran-python.git#5d4bd54e51062db171490ab153b04c3a5faae312"
 dependencies = [
  "gambaran-dasar",
  "gambaran-kerangka",
@@ -2007,7 +2007,7 @@ dependencies = [
 [[package]]
 name = "gambaran-dasar"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
+source = "git+https://github.com/noaione/gambaran-python.git#5d4bd54e51062db171490ab153b04c3a5faae312"
 dependencies = [
  "thiserror 2.0.31",
  "yuv",
@@ -2016,7 +2016,7 @@ dependencies = [
 [[package]]
 name = "gambaran-kerangka"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
+source = "git+https://github.com/noaione/gambaran-python.git#5d4bd54e51062db171490ab153b04c3a5faae312"
 dependencies = [
  "dav1d-sys",
  "fdeflate",
@@ -2046,7 +2046,7 @@ dependencies = [
 [[package]]
 name = "gambaran-operasi"
 version = "0.0.3"
-source = "git+https://github.com/noaione/gambaran-python.git#595a7d0df94bf895d6fe84fc6d06a3d3a9eca0c1"
+source = "git+https://github.com/noaione/gambaran-python.git#5d4bd54e51062db171490ab153b04c3a5faae312"
 dependencies = [
  "gainforge",
  "gambaran-dasar",
@@ -2873,7 +2873,7 @@ dependencies = [
 [[package]]
 name = "jpegli-bridge"
 version = "0.0.6"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=58374b9#58374b9ea913c464e37dc43d5cd73bf5764ed74b"
 dependencies = [
  "cc",
  "cmake",
@@ -2986,7 +2986,7 @@ dependencies = [
 [[package]]
 name = "libaom-bridge"
 version = "0.0.2"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=58374b9#58374b9ea913c464e37dc43d5cd73bf5764ed74b"
 dependencies = [
  "cc",
  "cmake",
@@ -3096,7 +3096,7 @@ dependencies = [
 [[package]]
 name = "libwebp-bridge"
 version = "0.0.1"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=58374b9#58374b9ea913c464e37dc43d5cd73bf5764ed74b"
 dependencies = [
  "libwebp-sys",
  "thiserror 2.0.31",
@@ -3161,7 +3161,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lukisan"
 version = "0.0.8"
-source = "git+https://github.com/noaione/lukisan-python.git?rev=b774d79#b774d79c996ce021c20527773de182c490638ce4"
+source = "git+https://github.com/noaione/lukisan-python.git?rev=58374b9#58374b9ea913c464e37dc43d5cd73bf5764ed74b"
 dependencies = [
  "brotli",
  "flate2",

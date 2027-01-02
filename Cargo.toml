@@ -54,7 +54,7 @@ gambaran = { git = "https://github.com/noaione/gambaran-python.git" }
 gambaran-kerangka = { git = "https://github.com/noaione/gambaran-python.git" }
 
 # Encoding and optimizing
-lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "b774d79" }
+lukisan = { git = "https://github.com/noaione/lukisan-python.git", rev = "58374b9" }
 # What `lukisan` optimizes a PNG with, to say how many threads it may use
 rayon = "1.12.0"
 
