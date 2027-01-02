@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anstyle::{AnsiColor, Style};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::{Report, WrapErr, ensure};
+use nmanga_core::archive::ArchiveError;
 use nmanga_ebook::epub::EpubError;
 use nmanga_ebook::epub::diff::{BookDiff, Status, diff};
 use nmanga_ebook::epub::extract::extract;
@@ -13,7 +14,9 @@ use nmanga_ebook::epub::merge::{MergeError, merge_images};
 use super::plural;
 use crate::UsageError;
 use crate::console::{self, Cell, Progress};
-use crate::options::{ForceArg, RequiredOutputFolderArg, existing_file, existing_folder};
+use crate::options::{
+    ForceArg, RequiredOutputFolderArg, existing_file, existing_folder, existing_path,
+};
 
 #[derive(Debug, Subcommand)]
 pub enum Epub {
@@ -41,7 +44,7 @@ pub struct Extract {
 pub struct MergeImages {
     #[arg(value_name = "EXTRACTED_FOLDER", value_parser = existing_folder())]
     extracted: PathBuf,
-    #[arg(value_name = "IMAGE_FOLDER", value_parser = existing_folder())]
+    #[arg(value_name = "IMAGES_PATH", value_parser = existing_path())]
     images: PathBuf,
     /// Delete the old image files after references are updated
     #[arg(long)]
@@ -50,9 +53,9 @@ pub struct MergeImages {
 
 #[derive(Debug, Args)]
 pub struct Diff {
-    #[arg(value_name = "OLD_EPUB", value_parser = existing_file())]
+    #[arg(value_name = "OLD_EPUB", value_parser = existing_path())]
     old: PathBuf,
-    #[arg(value_name = "NEW_EPUB", value_parser = existing_file())]
+    #[arg(value_name = "NEW_EPUB", value_parser = existing_path())]
     new: PathBuf,
     /// Include volatile OPF metadata (per-build timestamps) in the comparison
     #[arg(long)]
@@ -164,6 +167,9 @@ impl MergeImages {
         console::watch_ctrl_c()?;
         let merged = merge_images(&self.extracted, &self.images, self.remove_originals);
         let replaced = match merged {
+            Err(EpubError::Archive(error @ ArchiveError::Unknown { .. })) => {
+                return Err(UsageError(error.to_string()).into());
+            }
             Err(EpubError::Merge(MergeError::Partly {
                 path,
                 error,
@@ -311,8 +317,12 @@ fn block(title: &str, lines: &[String]) -> String {
 
 impl Diff {
     fn run(self) -> color_eyre::Result<()> {
-        check_extension(&self.old)?;
-        check_extension(&self.new)?;
+        if !self.old.is_dir() {
+            check_extension(&self.old)?;
+        }
+        if !self.new.is_dir() {
+            check_extension(&self.new)?;
+        }
         console::info(&format!(
             "Comparing {} -> {}",
             console::file_name(&self.old),

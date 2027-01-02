@@ -115,6 +115,8 @@ pub enum EpubError {
     Cancelled(#[from] nmanga_core::cancel::Cancelled),
     #[error(transparent)]
     Merge(#[from] merge::MergeError),
+    #[error(transparent)]
+    Archive(#[from] nmanga_core::archive::ArchiveError),
     #[error(
         "{} is protected against copies{kind}, so nobody but the app of its shop can read {name}",
         path.display()

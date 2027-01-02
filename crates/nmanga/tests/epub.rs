@@ -481,3 +481,76 @@ fn render_needs_only_the_books() {
         assert!(done.err.contains(problem), "{options}: {}", done.err);
     }
 }
+
+#[test]
+fn diff_accepts_unpacked_folders() {
+    let home = TempDir::new().unwrap();
+    let opf = package(&["Text/p1.xhtml"], &[], "now");
+    let page = xhtml("<img src=\"../Images/p1.png\"/>");
+    let files = [
+        ("META-INF/container.xml", CONTAINER.into()),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/Text/p1.xhtml", page),
+        ("OEBPS/Images/p1.png", png()),
+    ];
+    let epub = home.path().join("book.epub");
+    epub_file(&epub, &files);
+    let folder = home.path().join("unpacked");
+    unpacked(&folder, &files);
+
+    // An EPUB file and its unpacked folder compare identical.
+    let run = on(&home, "epub", &[Path::new("diff"), &epub, &folder], "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(run.err.contains("No differences"), "{}", run.err);
+
+    // Two unpacked folders report changes normally.
+    let other = home.path().join("other");
+    unpacked(&other, &files);
+    fs::write(other.join("OEBPS/Images/p1.png"), white(2)).unwrap();
+    let run = on(&home, "epub", &[Path::new("diff"), &folder, &other], "");
+    assert_eq!(run.code, Some(1), "{}", run.err);
+    assert!(run.out.contains("Found 1 change"), "{}", run.out);
+}
+
+#[test]
+fn merge_images_accepts_archive() {
+    let home = TempDir::new().unwrap();
+    let root = home.path().join("book");
+    let opf = package(&["p.xhtml"], &[("Images/a.png", "image/png")], "now");
+    unpacked(
+        &root,
+        &[
+            ("META-INF/container.xml", CONTAINER.into()),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/p.xhtml", xhtml("<img src=\"Images/a.png\"/>")),
+            ("OEBPS/Images/a.png", png()),
+        ],
+    );
+    let cbz = home.path().join("new.cbz");
+    {
+        use std::io::Write;
+        let file = fs::File::create(&cbz).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("sub/a.jpg", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"replacement").unwrap();
+        zip.finish().unwrap();
+    }
+    let run = on(
+        &home,
+        "epub",
+        &[Path::new("merge-images"), &root, &cbz],
+        "--remove-originals",
+    );
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.err.contains("Merged 1 replacement image"),
+        "{}",
+        run.err
+    );
+    assert_eq!(names(&root.join("OEBPS/Images")), ["a.jpg"]);
+    assert_eq!(
+        fs::read(root.join("OEBPS/Images/a.jpg")).unwrap(),
+        b"replacement"
+    );
+}

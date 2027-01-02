@@ -1,12 +1,15 @@
 //! What differs between two EPUBs, from `epub_diff.py`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::io;
 use std::ops::Range;
 use std::panic::resume_unwind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread::{self, ScopedJoinHandle};
 
 use cetak_buku_epub::Book;
+use cetak_buku_epub::package::{CONTAINER, Package, read_package, rootfile};
 use cetak_buku_epub::page::{Shown, read_page};
 use cetak_buku_epub::path::resolve;
 use cetak_buku_epub::text::decode;
@@ -17,6 +20,120 @@ use nmanga_image::threads::{limit, share_of};
 use similar::TextDiff;
 
 use super::EpubError;
+use super::merge::{broken, canonical, files, read_text, unreadable};
+
+/// An EPUB file or an unpacked EPUB folder.
+enum EpubBook {
+    Zip(Book),
+    Folder {
+        root: PathBuf,
+        files: BTreeSet<String>,
+        package_path: String,
+        package: Package,
+    },
+}
+
+impl EpubBook {
+    fn open(path: &Path) -> Result<Self, EpubError> {
+        if !path.is_dir() {
+            return Ok(Self::Zip(Book::open(path)?));
+        }
+        let root = canonical(path)?;
+        let names = files(&root, false)?;
+        let file_set: BTreeSet<String> = names.into_iter().collect();
+        let exists = |name: &str| file_set.contains(name);
+        let container = read_text(&root, CONTAINER)?;
+        let package_path =
+            rootfile(&container.text).map_err(|reason| broken(&root, CONTAINER, reason))?;
+        let package = read_text(&root, &package_path)?;
+        let package = read_package(&package.text, &package_path, exists)
+            .map_err(|reason| broken(&root, &package_path, reason))?;
+        Ok(Self::Folder {
+            root,
+            files: file_set,
+            package_path,
+            package,
+        })
+    }
+
+    fn package(&self) -> &Package {
+        match self {
+            Self::Zip(book) => &book.package,
+            Self::Folder { package, .. } => package,
+        }
+    }
+
+    fn package_mut(&mut self) -> &mut Package {
+        match self {
+            Self::Zip(book) => &mut book.package,
+            Self::Folder { package, .. } => package,
+        }
+    }
+
+    fn package_path(&self) -> &str {
+        match self {
+            Self::Zip(book) => &book.package_path,
+            Self::Folder { package_path, .. } => package_path,
+        }
+    }
+
+    fn names(&self) -> HashSet<String> {
+        match self {
+            Self::Zip(book) => book.names(),
+            Self::Folder { files, .. } => files.iter().cloned().collect(),
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        match self {
+            Self::Zip(book) => book.has(name),
+            Self::Folder { files, .. } => files.contains(name),
+        }
+    }
+
+    fn stamp(&mut self, name: &str) -> Option<(u64, u32)> {
+        match self {
+            Self::Zip(book) => book.stamp(name),
+            Self::Folder { root, files, .. } => {
+                if !files.contains(name) {
+                    return None;
+                }
+                let data = fs::read(root.join(name)).ok()?;
+                Some((data.len() as u64, crc32(&data)))
+            }
+        }
+    }
+
+    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, EpubError> {
+        match self {
+            Self::Zip(book) => Ok(book.read(name)?),
+            Self::Folder { root, files, .. } => {
+                if !files.contains(name) {
+                    return Ok(None);
+                }
+                let path = root.join(name);
+                match fs::read(&path) {
+                    Ok(data) => Ok(Some(data)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(unreadable(&path, error)),
+                }
+            }
+        }
+    }
+}
+
+/// Standard IEEE CRC-32, matching ZIP entry CRCs so unpacked folders pair identically with EPUBs.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
 
 /// Files that are compared as text, and ones that never are. Others are text if they read as it.
 const TEXT: [&str; 11] = [
@@ -105,8 +222,8 @@ struct Page {
     image_stamp: Option<(u64, u32)>,
 }
 
-fn pages(book: &mut Book) -> Result<Vec<Page>, EpubError> {
-    let spine = std::mem::take(&mut book.package.spine);
+fn pages(book: &mut EpubBook) -> Result<Vec<Page>, EpubError> {
+    let spine = std::mem::take(&mut book.package_mut().spine);
     let mut pages = Vec::new();
     for entry in spine {
         let name = entry.unwrap_or_else(|name| name);
@@ -188,8 +305,8 @@ pub fn diff(
     cancel: &CancelToken,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<BookDiff, EpubError> {
-    let mut old = Book::open(old_path)?;
-    let mut new = Book::open(new_path)?;
+    let mut old = EpubBook::open(old_path)?;
+    let mut new = EpubBook::open(new_path)?;
     let old_pages = pages(&mut old)?;
     let new_pages = pages(&mut new)?;
     let pairs = line_up(&old_pages, &new_pages);
@@ -203,7 +320,7 @@ pub fn diff(
         .collect();
     let mut names: BTreeSet<String> = old.names().into_iter().chain(new.names()).collect();
     for book in [&old, &new] {
-        names.extend(book.package.manifest.iter().map(|item| item.path.clone()));
+        names.extend(book.package().manifest.iter().map(|item| item.path.clone()));
     }
     names.retain(|name| !used.contains(name.as_str()));
 
@@ -245,7 +362,7 @@ pub fn diff(
     Ok(BookDiff { pages, files })
 }
 
-fn alone(book: &Book, page: &Page, position: usize, status: Status) -> PageDiff {
+fn alone(book: &EpubBook, page: &Page, position: usize, status: Status) -> PageDiff {
     let detail = match &page.image {
         _ if !book.has(&page.name) => "page is missing",
         Some(image) if !book.has(image) => "image is missing",
@@ -308,14 +425,14 @@ fn compare_images(pages: Vec<(PageDiff, Option<Images>)>) -> Vec<PageDiff> {
 
 /// Everything but how the images differ, which [`compare_images`] adds.
 fn diff_page(
-    (old, old_page): (&mut Book, &Page),
-    (new, new_page): (&mut Book, &Page),
+    (old, old_page): (&mut EpubBook, &Page),
+    (new, new_page): (&mut EpubBook, &Page),
     (old_position, position): (usize, usize),
     context: usize,
 ) -> Result<(PageDiff, Option<Images>), EpubError> {
     let before = old.read(&old_page.name)?;
     let after = new.read(&new_page.name)?;
-    let read = |book: &mut Book, page: &Page| match &page.image {
+    let read = |book: &mut EpubBook, page: &Page| match &page.image {
         Some(image) => book.read(image),
         None => Ok(None),
     };
@@ -424,8 +541,8 @@ fn compare(old: Vec<u8>, new: Vec<u8>) -> (String, bool) {
 }
 
 fn diff_file(
-    old: &mut Book,
-    new: &mut Book,
+    old: &mut EpubBook,
+    new: &mut EpubBook,
     name: String,
     strict: bool,
     context: usize,
@@ -445,7 +562,7 @@ fn diff_file(
         (Some(mut before), Some(mut after)) => {
             if !strict {
                 for (book, data) in [(&*old, &mut before), (&*new, &mut after)] {
-                    if name == book.package_path {
+                    if name == book.package_path() {
                         normalize(data);
                     }
                 }

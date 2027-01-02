@@ -11,7 +11,7 @@ use cetak_buku_epub::package::{CONTAINER, Package, read_package, rootfile};
 use cetak_buku_epub::path::resolve;
 use cetak_buku_epub::text::{Text, decode};
 use cetak_buku_epub::xml::{Attribute, Node, get, scan, unescape};
-use nmanga_core::archive::natural_cmp;
+use nmanga_core::archive::{Image as ArchiveImage, Source, natural_cmp};
 use nmanga_core::export::write_bytes;
 use nmanga_core::rename::fold;
 
@@ -86,7 +86,12 @@ pub fn merge_images(
     let package = read_package(&package.text, &package_path, exists)
         .map_err(|reason| broken(&folder, &package_path, reason))?;
 
-    let plan = plan(&folder, &images, &package)?;
+    let mut archive = if images.is_dir() {
+        None
+    } else {
+        Some(Source::open(&images)?)
+    };
+    let (plan, entries) = plan(&folder, &images, archive.as_ref(), &package)?;
     if plan.is_empty() {
         return Err(MergeError::NothingMatched(images).into());
     }
@@ -133,13 +138,22 @@ pub fn merge_images(
         }
     }
 
-    write(&folder, &plan, documents, remove_originals)?;
+    write(
+        &folder,
+        &plan,
+        &entries,
+        archive.as_mut(),
+        documents,
+        remove_originals,
+    )?;
     Ok(plan)
 }
 
 fn write(
     folder: &Path,
     plan: &[Replacement],
+    entries: &[Option<ArchiveImage>],
+    mut archive: Option<&mut Source>,
     documents: Vec<(String, Vec<u8>)>,
     remove_originals: bool,
 ) -> Result<(), MergeError> {
@@ -151,9 +165,13 @@ fn write(
     };
     // Originals that are the same file as their replacement, on a disk that ignores case.
     let mut same_file = HashSet::new();
-    for found in plan {
+    for (found, entry) in plan.iter().zip(entries) {
         let target = folder.join(&found.new);
-        let result = fs::read(&found.source).and_then(|data| {
+        let data = match (entry, archive.as_deref_mut()) {
+            (Some(entry), Some(source)) => source.read(entry).map_err(io::Error::other),
+            _ => fs::read(&found.source),
+        };
+        let result = data.and_then(|data| {
             // Only the case of the name differs. Writing over it would keep the old name.
             if found.old != found.new && fold(&found.old) == fold(&found.new) && target.exists() {
                 fs::rename(folder.join(&found.old), &target)?;
@@ -191,20 +209,41 @@ fn write(
 }
 
 /// Which image replaces which, without changing anything.
-fn plan(folder: &Path, images: &Path, package: &Package) -> Result<Vec<Replacement>, EpubError> {
-    let mut sources: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    // A link to an image elsewhere is as good as the image.
-    for name in files(images, true)? {
-        let extension = extension_of(&name).to_ascii_lowercase();
-        if IMAGES.contains(&extension.as_str())
-            && let Some(stem) = Path::new(&name).file_stem()
-        {
-            let stem = fold(&stem.to_string_lossy());
-            sources.entry(stem).or_default().push(images.join(&name));
+fn plan(
+    folder: &Path,
+    images: &Path,
+    archive: Option<&Source>,
+    package: &Package,
+) -> Result<(Vec<Replacement>, Vec<Option<ArchiveImage>>), EpubError> {
+    let mut sources: HashMap<String, Vec<(PathBuf, Option<ArchiveImage>)>> = HashMap::new();
+    if let Some(archive) = archive {
+        for entry in archive.images().iter() {
+            if IMAGES.contains(&entry.extension.as_str()) {
+                let stem = fold(&entry.stem);
+                sources
+                    .entry(stem)
+                    .or_default()
+                    .push((images.join(&entry.name), Some(entry.clone())));
+            }
+        }
+    } else {
+        // A link to an image elsewhere is as good as the image.
+        for name in files(images, true)? {
+            let extension = extension_of(&name).to_ascii_lowercase();
+            if IMAGES.contains(&extension.as_str())
+                && let Some(stem) = Path::new(&name).file_stem()
+            {
+                let stem = fold(&stem.to_string_lossy());
+                sources
+                    .entry(stem)
+                    .or_default()
+                    .push((images.join(&name), None));
+            }
         }
     }
 
     let mut plan = Vec::new();
+    let mut entries = Vec::new();
     let mut seen = HashSet::new();
     let mut targets = HashSet::new();
     for item in &package.manifest {
@@ -221,10 +260,10 @@ fn plan(folder: &Path, images: &Path, package: &Package) -> Result<Vec<Replaceme
         let Some(found) = sources.get(&fold(&stem.to_string_lossy())) else {
             continue;
         };
-        let [source] = found.as_slice() else {
+        let [(source, entry)] = found.as_slice() else {
             let choices: Vec<String> = found
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|(path, _)| path.display().to_string())
                 .collect();
             return Err(MergeError::Ambiguous {
                 old: old.to_owned(),
@@ -249,8 +288,9 @@ fn plan(folder: &Path, images: &Path, package: &Package) -> Result<Vec<Replaceme
             old: old.to_owned(),
             new,
         });
+        entries.push(entry.clone());
     }
-    Ok(plan)
+    Ok((plan, entries))
 }
 
 /// Fails if writing `new` would replace a file other than `old`, or leave the EPUB.
@@ -516,7 +556,7 @@ fn extension_of(name: &str) -> &str {
 
 /// Every file below `root`, as paths from it with `/`, in natural order. Links to folders are not
 /// followed, and links to files that leave `root` only with `outside`.
-fn files(root: &Path, outside: bool) -> Result<Vec<String>, EpubError> {
+pub(super) fn files(root: &Path, outside: bool) -> Result<Vec<String>, EpubError> {
     let mut found = Vec::new();
     let mut folders = vec![String::new()];
     while let Some(prefix) = folders.pop() {
@@ -548,16 +588,16 @@ fn files(root: &Path, outside: bool) -> Result<Vec<String>, EpubError> {
     Ok(found)
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, EpubError> {
+pub(super) fn canonical(path: &Path) -> Result<PathBuf, EpubError> {
     path.canonicalize().map_err(|error| unreadable(path, error))
 }
 
-fn unreadable(path: &Path, error: io::Error) -> EpubError {
+pub(super) fn unreadable(path: &Path, error: io::Error) -> EpubError {
     let path = path.to_path_buf();
     BookError::Open { path, error }.into()
 }
 
-fn broken(folder: &Path, name: &str, reason: String) -> EpubError {
+pub(super) fn broken(folder: &Path, name: &str, reason: String) -> EpubError {
     let error = BookError::Document {
         path: folder.to_path_buf(),
         name: name.to_owned(),
@@ -566,7 +606,7 @@ fn broken(folder: &Path, name: &str, reason: String) -> EpubError {
     error.into()
 }
 
-fn read_text(folder: &Path, name: &str) -> Result<Text, EpubError> {
+pub(super) fn read_text(folder: &Path, name: &str) -> Result<Text, EpubError> {
     let path = folder.join(name);
     let data = fs::read(&path).map_err(|error| unreadable(&path, error))?;
     decode(&data).ok_or_else(|| broken(folder, name, "it is not UTF-8 or UTF-16".into()))

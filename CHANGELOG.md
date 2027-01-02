@@ -34,6 +34,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Settings**: the new Text section chooses the model file that reads text, or downloads the official one from
   Hugging Face.
 - **EPUB**
+  - `epub diff` now accepts unpacked EPUB folders as well as `.epub` files (including comparing an `.epub` against an
+    unpacked folder).
+  - `epub merge-images` now accepts an archive (such as a `.cbz`) for the replacement images without unpacking it to a
+    temporary folder.
   - `epub render` draws fixed pages, rolls and novels, with the fonts of the book, tables, SVG, and vertical
     Japanese text with furigana. It says what it cannot draw.
   - It takes more than one book, only needs `-o` for another output folder, and draws only some pages with `--pages`.
